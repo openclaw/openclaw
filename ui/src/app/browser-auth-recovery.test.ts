@@ -119,6 +119,38 @@ describe("browser sign-in recovery", () => {
     },
   );
 
+  it("reuses a verified read transport and recovers an older backend", async () => {
+    getAuth = () => ({ settings: { token: "secret" } });
+    let olderBackend = false;
+    const transports: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      const dedicated = headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret";
+      transports.push(dedicated ? "dedicated" : "ordinary");
+      const accepted = olderBackend ? !dedicated : dedicated;
+      return new Response(accepted ? "resource" : null, {
+        status: accepted ? 200 : 401,
+        headers: accepted && dedicated ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
+      });
+    });
+    const read = () =>
+      fetchWithControlUiAuth(
+        "/nested/resource",
+        {
+          signal: new AbortController().signal,
+        },
+        ["secret"],
+        () => true,
+      );
+    expect(await (await read()).text()).toBe("resource");
+    expect(await (await read()).text()).toBe("resource");
+    expect(transports.splice(0)).toEqual(["ordinary", "dedicated", "dedicated"]);
+    olderBackend = true;
+    expect(await (await read()).text()).toBe("resource");
+    expect(await (await read()).text()).toBe("resource");
+    expect(transports).toEqual(["dedicated", "ordinary", "ordinary"]);
+  });
+
   it.each([true, false])(
     "requires a verified transport receipt before a Basic-protected write (ack=%s)",
     async (ack) => {

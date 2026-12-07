@@ -284,8 +284,8 @@ retries a request after losing its response. Operations that need that guarantee
 must provide their own idempotency contract.
 
 The Control UI verifies this transport once for the current connection and
-credentials. Warm writes then send their actual request without a preliminary
-HTTP request. A reconnect, Gateway selection, credential replacement, or renewed
+credentials. Later reads reuse it, and warm writes send their actual request
+without a preliminary HTTP request. A reconnect, Gateway selection, credential replacement, or renewed
 proxy login clears that result. Gateway upgrades and rollbacks are covered by
 the new connection. An explicit authentication rejection also clears the
 affected result. Failed or timed-out probes preserve ordinary Bearer access,

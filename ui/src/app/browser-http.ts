@@ -203,7 +203,7 @@ async function fetchWithGatewayHttpAuthorization(
       ...(init.signal ? [init.signal] : []),
     ]);
   };
-  let qualification = attempt.qualification;
+  let qualification = attempt.qualification ?? (readOnly ? state.result : undefined);
   if (!readOnly && !qualification) {
     if (state.result) {
       qualification = state.result;
@@ -248,6 +248,7 @@ async function fetchWithGatewayHttpAuthorization(
     throw new Error(t("connection.browserSignIn.gatewayAuthorizationUnavailable"));
   }
   if (
+    !readOnly &&
     qualification?.dedicated &&
     response.status === 401 &&
     !acceptedGatewayHttpAuthorization(response)
@@ -285,8 +286,8 @@ async function fetchWithGatewayHttpAuthorization(
   ) {
     state.result = undefined;
   }
-  // Safari can complete the proxy's Basic challenge internally and expose only
-  // the Gateway's final denial. A read can safely try the independent header.
+  // Safari can conceal the proxy's Basic challenge behind the Gateway's final
+  // denial. Reads can safely try the other transport after a backend changes.
   if (!readOnly || response.status !== 401 || acceptedGatewayHttpAuthorization(response)) {
     return response;
   }
@@ -294,7 +295,7 @@ async function fetchWithGatewayHttpAuthorization(
   if (!current()) {
     return response;
   }
-  const alternate = await fetch(url, dedicatedAuthorization(init));
+  const alternate = await fetch(url, dedicated ? init : dedicatedAuthorization(init));
   void response.body?.cancel().catch(() => undefined);
   if (acceptedGatewayHttpAuthorization(alternate) && owner.state === state) {
     if (!state.result?.dedicated) {
