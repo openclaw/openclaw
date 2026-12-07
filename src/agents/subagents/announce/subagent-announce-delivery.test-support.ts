@@ -65,6 +65,11 @@ export function registerDescendantWakeCurrencyTests({
         replaceSubagentRunAfterSteer,
       });
 
+      expect(dispatch.mock.calls[0]?.[1]).toMatchObject({
+        inputProvenance: {
+          sourceRuns: [{ sessionKey: childSessionKey, runId: "nested-parent-run" }],
+        },
+      });
       expect(woke).toBe(currency === "current");
       if (currency === "current") {
         expect(callGateway).not.toHaveBeenCalled();

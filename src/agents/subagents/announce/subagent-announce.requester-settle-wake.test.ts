@@ -137,6 +137,9 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
         ).toBe(true);
       }
       expectMessage(children.map((entry) => `Saved result from ${entry.runId}`));
+      expect(deliveredCallArg().sourceRuns).toEqual(
+        children.map((entry) => ({ sessionKey: entry.childSessionKey, runId: entry.runId })),
+      );
       expect(children.map((entry) => entry.completion?.resultText)).toEqual([
         "Saved result from run-a",
         "Saved result from run-b",

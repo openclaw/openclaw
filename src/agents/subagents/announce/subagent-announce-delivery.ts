@@ -151,6 +151,7 @@ async function deliverSubagentAnnouncementBound(
         inputProvenance: {
           kind: "inter_session",
           ...(params.sourceSessionKey ? { sourceSessionKey: params.sourceSessionKey } : {}),
+          ...(params.sourceRuns?.length ? { sourceRuns: params.sourceRuns } : {}),
           sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
           sourceTool: params.sourceTool ?? "subagent_announce",
         },
@@ -253,6 +254,7 @@ async function deliverSubagentAnnouncementBound(
     const provenance: InputProvenance = {
       kind: "inter_session",
       ...(sourceSessionKey ? { sourceSessionKey } : {}),
+      ...(params.sourceRuns?.length ? { sourceRuns: params.sourceRuns } : {}),
       sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
       sourceTool: sourceTool ?? "subagent_announce",
     };

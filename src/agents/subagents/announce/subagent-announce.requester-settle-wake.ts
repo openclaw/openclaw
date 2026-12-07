@@ -596,6 +596,10 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             requesterSessionOrigin,
             directOrigin,
             sourceSessionKey: batchSessionKeys[0],
+            sourceRuns: completionRows.map((entry) => ({
+              sessionKey: entry.childSessionKey,
+              runId: entry.runId,
+            })),
             settleWakeSourceSessionKeys: batchSessionKeys,
             sourceTool: "subagent_settle",
             targetRequesterSessionKey: requesterSessionKey,

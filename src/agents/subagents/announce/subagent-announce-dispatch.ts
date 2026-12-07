@@ -1,6 +1,7 @@
 import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { AgentRunRequest } from "../../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
@@ -66,6 +67,7 @@ export type SubagentAnnounceDirectParams = {
   directOrigin?: DeliveryContext;
   requesterSessionOrigin?: DeliveryContext;
   sourceSessionKey?: string;
+  sourceRuns?: InputProvenance["sourceRuns"];
   sourceAgentId?: string;
   oneShotSourceRevision?: string;
   sourceTool?: string;

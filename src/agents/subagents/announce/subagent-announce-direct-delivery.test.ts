@@ -184,6 +184,26 @@ function steering(
   return { queueMessage, input, operation };
 }
 
+it.each(["subagent_announce", "subagent_settle"])(
+  "passes exact completion sources to the %s agent request",
+  async (sourceTool) => {
+    const fixture = setup(sourceTool);
+    const sourceRuns = [
+      { runId: "child-run-1", sessionKey: "agent:main:subagent:first" },
+      { runId: "child-run-2", sessionKey: "agent:main:subagent:second" },
+    ];
+    fixture.params.sourceRuns = sourceRuns;
+    const delivered = fixture.startDelivery();
+    await fixture.dispatchEntered.promise;
+    expect(fixture.dispatch.mock.calls[0]?.[1]).toMatchObject({
+      inputProvenance: { kind: "inter_session", sourceTool, sourceRuns },
+    });
+    fixture.startExecution();
+    fixture.dispatchDone.resolve(response([], sentDeliveryStatus));
+    await delivered;
+  },
+);
+
 it.each(["rpc", "restart"])(
   "settles a private completion interrupted by %s",
   async (stopReason) => {

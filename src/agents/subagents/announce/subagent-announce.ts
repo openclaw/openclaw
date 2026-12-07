@@ -516,6 +516,7 @@ async function runSubagentAnnounceFlowBound(
           sourceSessionKey: params.childSessionKey,
           sourceAgentId: params.childAgentId,
           sourceRunId: params.childRunId,
+          sourceRuns: [{ sessionKey: params.childSessionKey, runId: params.childRunId }],
           oneShotSourceRevision:
             params.spawnMode === "run" ? params.childSessionIdentity?.lifecycleRevision : undefined,
           sourceTool: "subagent_announce",

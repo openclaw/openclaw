@@ -92,6 +92,7 @@ export async function runDescendantWake(params: {
         inputProvenance: {
           kind: "inter_session",
           sourceSessionKey: params.childSessionKey,
+          sourceRuns: [{ sessionKey: params.childSessionKey, runId: params.runId }],
           sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
           sourceTool: "subagent_announce",
         },

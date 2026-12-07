@@ -14,6 +14,8 @@ export type InputProvenance = {
   kind: InputProvenanceKind;
   originSessionId?: string;
   sourceSessionKey?: string;
+  /** Exact runs that caused this input; informational, never an authority grant. */
+  sourceRuns?: readonly { sessionKey: string; runId: string }[];
   sourceChannel?: string;
   sourceTool?: string;
   sourceRole?: "subagent";
@@ -138,6 +140,17 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
     const normalized = normalizeOptionalString(record[key]);
     if (normalized) {
       provenance[key] = normalized;
+    }
+  }
+  if (Array.isArray(record.sourceRuns)) {
+    const sourceRuns = record.sourceRuns.flatMap((item) => {
+      const source = asOptionalObjectRecord(item);
+      const sessionKey = normalizeOptionalString(source?.sessionKey);
+      const runId = normalizeOptionalString(source?.runId);
+      return sessionKey && runId ? [{ sessionKey, runId }] : [];
+    });
+    if (sourceRuns.length) {
+      provenance.sourceRuns = sourceRuns;
     }
   }
   if (provenance.kind === "internal_system" && provenance.sourceTool === "tool_handoff") {

@@ -152,6 +152,9 @@ describe("requester settle dispatch deadline", () => {
               getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority
                 ?.invocation,
             ).toBe(invocations[index]);
+            expect(turn.preflight.request.inputProvenance?.sourceRuns).toEqual([
+              { sessionKey: children[index]!.childSessionKey, runId: children[index]!.runId },
+            ]);
             expect(turn.preflight.request.message).toContain(`${children[index]!.runId} result`);
             expect(turn.preflight.request.message).not.toContain(
               `${children[1 - index]!.runId} result`,

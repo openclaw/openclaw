@@ -231,6 +231,9 @@ describe("subagent announce seam flow", () => {
       });
       expect(didAnnounce).toBe("delivered");
       expect(agentSpy).toHaveBeenCalledTimes(1);
+      expect(agentSpy.mock.calls[0]?.[0].sourceRuns).toEqual([
+        { sessionKey: "agent:main:subagent:test", runId: "run-test" },
+      ]);
       expect(agentSpy.mock.calls[0]?.[0].triggerMessage).toContain(roundOneReply.trim());
       expectChildDeleted(spawnMode === "session");
     },
