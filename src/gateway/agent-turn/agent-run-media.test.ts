@@ -570,3 +570,25 @@ it("publishes a Markdown file-link ZIP as a managed download and retains the aut
     );
     expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("file://");
   }));
+
+it("publishes a ChatGPT-style sandbox: link as the same managed download", () =>
+  withOpenClawTestState({ label: "agent-sandbox-link" }, async (state) => {
+    const csvPath = path.join(state.workspaceDir, "reports", "orders.csv");
+    const csv = Buffer.from("order,units\nA-1,40\n");
+    await fs.mkdir(path.dirname(csvPath), { recursive: true });
+    await fs.writeFile(csvPath, csv);
+    const text = `Saved [orders.csv](sandbox:${csvPath}) at \`reports/orders.csv\`.`;
+    const authored = assistantText(text);
+    const turn = await runMediaTurn(state, authored, { payloads: [{ text }] });
+    expectSuccess(turn);
+    expect(turn.message?.content).toEqual(authored.content);
+    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
+    expect(records).toHaveLength(1);
+    const record = records[0]?.record;
+    assert(record);
+    expect(await fs.readFile(resolveManagedImageOriginalPath(record))).toEqual(csv);
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).toContain(
+      "/api/chat/media/outgoing/",
+    );
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("sandbox:");
+  }));

@@ -966,6 +966,28 @@ describe("explicit Markdown file attachments", () => {
     ]);
   });
 
+  it("lifts a ChatGPT-style sandbox: link into the same attachment as a file: link", () => {
+    expect(
+      splitMediaFromOutput(
+        "Saved [orders.csv](sandbox:/workspace/reports/orders.csv) at `reports/orders.csv`.",
+      ),
+    ).toMatchObject({
+      text: "Saved at `reports/orders.csv`.",
+      mediaUrls: ["file:///workspace/reports/orders.csv"],
+    });
+  });
+
+  it.each([
+    "`[CSV](sandbox:/workspace/orders.csv)`",
+    "```md\n[CSV](sandbox:/workspace/orders.csv)\n```",
+    "![image](sandbox:/workspace/chart.png)",
+    "[CSV](sandbox:orders.csv)",
+    "[CSV](sandbox://host/orders.csv)",
+  ])("preserves sandbox: text that is not an absolute file link: %s", (text) => {
+    expect(splitMediaFromOutput(text)).toMatchObject({ text });
+    expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
+  });
+
   it("does not extract links while selecting tool-owned images", () => {
     const text = "[ZIP](file:///workspace/output/final.zip)";
     expect(splitMediaFromOutput(text, { extractMediaDirectives: false })).toEqual({ text });

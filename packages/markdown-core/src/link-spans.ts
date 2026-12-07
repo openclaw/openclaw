@@ -36,13 +36,17 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
   return spans.toSorted((left, right) => left[0] - right[0]);
 }
 
+// ChatGPT-trained models link files they wrote as `sandbox:/absolute/path`; that names the same
+// local file as a `file:` URL, so it takes the same attachment route.
+const SANDBOX_FILE_LINK_RE = /^sandbox:(\/(?!\/))/i;
+
 /** Explicit file links are attachment requests; references and images retain their own contracts. */
 export function findMarkdownFileLinkSpans(markdown: string): Array<{
   start: number;
   end: number;
   destination: string;
 }> {
-  if (!/file:/i.test(markdown)) {
+  if (!/file:|sandbox:\//i.test(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
@@ -58,11 +62,19 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
     while ((node.type === "strong" || node.type === "emphasis") && node.children?.length === 1) {
       node = expectDefined(node.children[0], "Sole emphasis child");
     }
-    if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
+    if (
+      node.type === "link" &&
+      node.url &&
+      (/^file:/i.test(node.url) || SANDBOX_FILE_LINK_RE.test(node.url))
+    ) {
       const start = span.position?.start?.offset;
       const end = span.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
-        links.push({ start, end, destination: node.url });
+        links.push({
+          start,
+          end,
+          destination: node.url.replace(SANDBOX_FILE_LINK_RE, "file://$1"),
+        });
       }
     } else {
       pending.push(...(node.children ?? []));

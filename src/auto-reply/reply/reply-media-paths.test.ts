@@ -390,3 +390,13 @@ it("does not promote a Markdown file link outside the sandbox into a host read",
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
 });
+
+it("maps a ChatGPT-style sandbox: link through the same sandbox reader", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const result = await createTestReplyMediaNormalizer()(
+    parseReplyDirectives("[final.zip](sandbox:/workspace/output/final.zip)"),
+  );
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/final.zip"));
+  expect(result.mediaUrl).toBeDefined();
+  expect(result.text).not.toContain("sandbox:");
+});
