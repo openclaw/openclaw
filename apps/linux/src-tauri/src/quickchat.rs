@@ -788,6 +788,15 @@ fn is_assistant_history_output(message: &Value) -> bool {
     }
 }
 
+fn is_history_failure_notice(message: &Value) -> bool {
+    message["role"] == "custom"
+        && message["customType"] == "run-failed-before-reply"
+        && message["openclawRunError"]["runId"].is_string()
+        && message["openclawRunError"]["summary"]
+            .as_str()
+            .is_some_and(|summary| !summary.trim().is_empty())
+}
+
 fn allows_silent_receipt_check(message: &Value, key: &str) -> bool {
     let intact = reject_incomplete_history_message(message).is_ok();
     if intact && history_reply_content(message) != HistoryReplyContent::Displayable {
@@ -908,12 +917,20 @@ fn reply_recovery_candidate(
     let mut has_displayable = false;
     let mut identities = HashMap::new();
     for (position, message) in &ordered {
-        if !is_assistant_history_output(message) {
+        let failed = is_history_failure_notice(message);
+        if !failed && !is_assistant_history_output(message) {
             continue;
         }
         let keys = history_reply_keys(message);
         let same_write = recovery_identity_matches(&keys[1..], &assistant_key)?;
-        if same_write || message.get("openclawAbort").is_some() {
+        if failed {
+            if !recovery_identity_matches(
+                &[message["openclawRunError"].get("runId"), keys[0]],
+                key,
+            )? {
+                continue;
+            }
+        } else if same_write || message.get("openclawAbort").is_some() {
             // The saved partial names the stopped run and has a separate transcript write key.
             let abort = &message["openclawAbort"];
             let same_run = recovery_identity_matches(&[abort.get("runId"), keys[0]], key)?;
@@ -958,12 +975,14 @@ fn reply_recovery_candidate(
             continue;
         }
         let content = history_reply_content(message);
-        if content != HistoryReplyContent::None {
+        if failed || content != HistoryReplyContent::None {
             has_displayable |= content == HistoryReplyContent::Displayable;
             recovered.push((*message).clone());
         }
     }
-    if recovered.last().is_some_and(is_completed_history_reply) {
+    if recovered.last().is_some_and(|message| {
+        is_completed_history_reply(message) || is_history_failure_notice(message)
+    }) {
         return Ok(Some(HistoryRecovery::Complete(recovered)));
     }
     if has_displayable {
@@ -2506,6 +2525,41 @@ mod tests {
             };
             assert_eq!(result.recovered_messages.unwrap(), expected);
             assert_eq!(fixture.chat_frames().len(), 1);
+        }
+    }
+
+    #[test]
+    fn saved_failure_recovers_only_its_run_with_any_partial_output() {
+        for with_partial in [false, true] {
+            let failure = |run, seq| {
+                history_record(
+                    json!({
+                        "role": "custom", "customType": "run-failed-before-reply",
+                        "content": "The request failed.",
+                        "__openclaw": {"runId": run},
+                        "openclawRunError": {"runId": run, "summary": "The request failed."},
+                    }),
+                    seq,
+                )
+            };
+            let mut rows = vec![history_anchor("run", 1), failure("other-run", 2)];
+            let mut expected = Vec::new();
+            if with_partial {
+                let partial = history_record(
+                    json!({
+                        "role": "assistant", "content": "Partial reply",
+                        "__openclaw": {"runId": "run"},
+                    }),
+                    3,
+                );
+                rows.push(partial.clone());
+                expected.push(partial);
+            }
+            let notice = failure("run", 4);
+            rows.push(notice.clone());
+            expected.push(notice);
+            assert!(matches!(reply_recovery_candidate(&rows, "run").unwrap(),
+                Some(HistoryRecovery::Complete(recovered)) if recovered == expected));
         }
     }
 
