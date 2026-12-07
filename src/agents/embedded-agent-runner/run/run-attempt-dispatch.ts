@@ -40,6 +40,7 @@ import { resolveAttemptDispatchApiKey } from "./auth-store.js";
 import { runEmbeddedAttemptWithBackend } from "./backend.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
+import { buildPromptImageFailureNotice, formatPromptImageHydrationError } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
@@ -280,7 +281,18 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         skipPromptSubmission: false,
         pluginHarness: true,
       })
-    : { images: params.images, imageOrder: params.imageOrder, media: params.media };
+    : {
+        images: params.images,
+        imageOrder: params.imageOrder,
+        media: params.media,
+        failedMediaCount: 0,
+        failedMediaReasons: undefined,
+      };
+  if (promptMedia.failedMediaCount) {
+    log.warn(
+      `${formatPromptImageHydrationError(promptMedia, "plugin harness")}; continuing the turn without them`,
+    );
+  }
   // Plugin harnesses own their tool materialization, so the host cannot attest
   // a message tool. Finalize conservatively instead of leaking phantom guidance.
   const pluginHarnessPrompt =
@@ -491,7 +503,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : { authoredContextTokenCap: runtime.authoredContextTokenCap }),
     skillsSnapshot,
     prompt: remapSkillReferencePaths(
-      pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt,
+      promptMedia.failedMediaCount
+        ? `${(pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt).trimEnd()}\n\n${buildPromptImageFailureNotice(promptMedia.failedMediaCount)}`
+        : (pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt),
       skillReferencePaths,
     ),
     transcriptPrompt:

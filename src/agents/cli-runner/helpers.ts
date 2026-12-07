@@ -27,6 +27,7 @@ import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import {
+  buildPromptImageFailureNotice,
   detectAndLoadPromptImages,
   detectImageReferences,
   formatPromptImageHydrationError,
@@ -339,7 +340,7 @@ type CliPromptImageInput = {
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
 };
 
-export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
+async function hydrateCliPromptImages(params: CliPromptImageInput) {
   const imagePrompt = params.imagePrompt ?? params.prompt;
   const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
     cfg: params.config,
@@ -369,10 +370,22 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
           : getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
       })
     : undefined;
-  if (imageResult?.failedMediaCount) {
-    throw new Error(formatPromptImageHydrationError(imageResult, "CLI"));
+  return {
+    images: imageResult?.images ?? params.images ?? [],
+    failedMediaCount: imageResult?.failedMediaCount ?? 0,
+    failureDescription: imageResult?.failedMediaCount
+      ? formatPromptImageHydrationError(imageResult, "CLI")
+      : undefined,
+  };
+}
+
+/** Strict loader for callers that inspect or forward images and cannot proceed on a partial set. */
+export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
+  const loaded = await hydrateCliPromptImages(params);
+  if (loaded.failureDescription) {
+    throw new Error(loaded.failureDescription);
   }
-  return imageResult?.images ?? params.images ?? [];
+  return loaded.images;
 }
 
 /** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
@@ -407,7 +420,14 @@ export async function prepareCliPromptImagePayload(
   imagePaths?: string[];
 }> {
   let prompt = params.prompt;
-  const resolvedImages = params.preparedImages ?? (await loadCliPromptImages(params));
+  const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
+  const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
+  if (hydrated?.failureDescription) {
+    cliBackendLog.warn(`${hydrated.failureDescription}; continuing the turn without them`);
+    prompt = `${prompt.trimEnd()}
+
+${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
+  }
   const inlinePaths =
     !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
   // Documents expand into model-facing text without an @image path. Correlate

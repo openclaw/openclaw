@@ -48,6 +48,7 @@ import { requireGit } from "../../worktrees/git.js";
 import { insertRegistryWorktree } from "../../worktrees/registry.js";
 import { initializeManagedWorktreeTestRepository } from "../../worktrees/service.test-support.js";
 import type { ManagedWorktreeRecord } from "../../worktrees/types.js";
+import { buildPromptImageFailureNotice } from "./images.js";
 import { createEmbeddedRunLaneController } from "./lane-controller.js";
 import {
   assertDurableTranscriptRevocation,
@@ -822,15 +823,6 @@ it.each(dispatchCases)(
             expect(remoteImageRead).not.toHaveBeenCalled();
           }
           await expect(fs.stat(remoteWorkspace)).rejects.toMatchObject({ code: "ENOENT" });
-          if (hostMedia === "outside") {
-            expect(outcome.error).toBeInstanceOf(Error);
-            expect(outcome.error).toMatchObject({
-              message:
-                "failed to hydrate 1 structured image attachment(s) for plugin harness input (no image available from source)",
-            });
-            expect(runAttempt).not.toHaveBeenCalled();
-            return;
-          }
           expect(outcome.error).toBeUndefined();
           expect(outcome.result?.dispatchedAttempt.rawAttempt.terminal).toEqual({ kind: "ok" });
           expect(runAttempt).toHaveBeenCalledOnce();
@@ -841,7 +833,11 @@ it.each(dispatchCases)(
             sessionRoot: workspaceDir,
             sandbox: remoteSandbox,
           });
-          expect(dispatched?.prompt).toBe("Use the skill at /remote/inbound/0/SKILL.md.");
+          expect(dispatched?.prompt).toBe(
+            hostMedia === "outside"
+              ? `Use the skill at /remote/inbound/0/SKILL.md.\n\n${buildPromptImageFailureNotice(1)}`
+              : "Use the skill at /remote/inbound/0/SKILL.md.",
+          );
           expect(dispatched?.explicitSkillSelections).toEqual([
             { name: "demo", path: "/remote/inbound/0/SKILL.md" },
             { name: "native", path: "node://worker/skills/native/SKILL.md" },
