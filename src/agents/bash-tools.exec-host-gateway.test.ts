@@ -1046,6 +1046,25 @@ describe("processGatewayAllowlist", () => {
     expectNoCalls(commitAuthorizationMock, runExecProcessMock, followupMock);
   });
 
+  it("propagates local cancellation during a same-call approval wait without dispatch", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled during the decision wait");
+    requiresApprovalMock.mockReturnValue(true);
+    approvalDecisionMock.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return "allow-once";
+    });
+
+    await expect(
+      runGatewayAllowlist({
+        command: "echo ok",
+        turnSourceChannel: "webchat",
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expectNoCalls(commitAuthorizationMock, runExecProcessMock, followupMock);
+  });
+
   it("consumes rejected detached request-failure and fallback follow-ups", async () => {
     const unhandledRejections = captureProcessUnhandledRejections();
     approvalDecisionMock.mockRejectedValueOnce(new Error("approval request failed"));

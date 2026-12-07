@@ -636,6 +636,36 @@ it("refuses policy tightening until a consumed remote launch acknowledges initia
   }
 });
 
+it("reports expiry on first consume without counting a use or allowing launch", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  expectApproved(result);
+
+  const store = await import("../gateway/operator-approval-store.js");
+  const consume = store.consumeCronStandingGrant;
+  // Set the real store's clock for this consume only; the host clock is still before expiry.
+  const firstConsume = vi
+    .spyOn(store, "consumeCronStandingGrant")
+    .mockImplementationOnce((context, input, assertCurrent) =>
+      consume(context, { ...input, nowMs: expiresAtMs }, assertCurrent),
+    );
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    firstConsume.mockRestore();
+  }
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect(await readGrantUseCounts()).toEqual([0]);
+});
+
 it("reports expiry when the grant owner receives a committed use at its expiry time", async () => {
   const expiresAtMs = 4_000_000_000_000;
   await prepareCronRun(true, expiresAtMs);
