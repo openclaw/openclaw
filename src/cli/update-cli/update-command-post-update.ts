@@ -20,6 +20,7 @@ import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import { verifyUpdateFailureRecovery } from "./update-command-failure-recovery.js";
 import type { FinishUpdateOptions, FinishUpdateParams } from "./update-command-finish-types.js";
 import { parkForegroundUpdateForActivation } from "./update-command-handoff.js";
+import { restoreUpdateNode } from "./update-command-node-service.js";
 import { appendPluginUpdateWarnings } from "./update-command-plugins-internals.js";
 import { runPostActivationInspections } from "./update-command-post-activation-inspections.js";
 import {
@@ -90,11 +91,7 @@ export async function finishUpdate(
 
 async function finishSettledUpdate(
   params: FinishUpdateParams,
-  {
-    candidateRuntime = false,
-    adoptedFinalization,
-    onGatewayStartAttempted: observeGatewayStartAttempted,
-  }: FinishUpdateOptions,
+  { candidateRuntime = false, adoptedFinalization, onServiceStartAttempted }: FinishUpdateOptions,
   captured: ReturnType<typeof terminal.captureUpdateFinalization>,
   progressFailure?: { cause: unknown },
 ): Promise<UpdateRunResult> {
@@ -103,7 +100,7 @@ async function finishSettledUpdate(
   let gatewayStartAttempted: "install" | "restart" | undefined;
   const onGatewayStartAttempted = (action: "install" | "restart" = "restart") => {
     gatewayStartAttempted = gatewayStartAttempted === "restart" ? gatewayStartAttempted : action;
-    observeGatewayStartAttempted?.();
+    onServiceStartAttempted?.();
   };
   const definitionRecovery: UpdateServiceDefinitionRecovery = {};
   const parkForegroundOrigin = () => parkForegroundUpdateForActivation(params, assertCurrent);
@@ -397,6 +394,50 @@ async function finishSettledUpdate(
         currentServiceStop,
       );
     }
+    let nodeFailure: string | undefined;
+    if (
+      params.stoppedNode &&
+      params.shouldRestart &&
+      (finalResult.status === "ok" ||
+        (!candidateRuntime &&
+          !params.rollbackBlockedReason &&
+          (finalResult.recovery?.serviceRestartSafe === true ||
+            (!params.mutationStarted && !finalResult.recovery)))) &&
+      finalResult.recovery?.serviceRestartSafe !== false
+    ) {
+      const step = {
+        name: "node-service-start",
+        command: "start the previously running node service",
+        cwd: params.stoppedNode.packageRoot,
+      };
+      const started = Date.now();
+      try {
+        onServiceStartAttempted?.();
+        await restoreUpdateNode(
+          params.stoppedNode,
+          finalResult.root ?? params.root,
+          params.opts.run,
+          assertCurrent,
+          params.updateStepTimeoutMs,
+          params.packageUpdateNodeRunner,
+        );
+        finalResult.steps.push({ ...step, durationMs: Date.now() - started, exitCode: 0 });
+      } catch (cause) {
+        if (hasCommandProcessCleanupError(cause)) {
+          throw cause;
+        }
+        nodeFailure = `Node service restoration failed: ${formatErrorMessage(cause)}. Check openclaw node status before retrying openclaw node start.`;
+        finalResult = {
+          ...finalResult,
+          status: "error",
+          reason: finalResult.reason ?? "node-service-start-failed",
+          steps: [
+            ...finalResult.steps,
+            { ...step, durationMs: Date.now() - started, exitCode: 1, stderrTail: nodeFailure },
+          ],
+        };
+      }
+    }
     pendingResult = terminal.completeUpdateCommandResult(
       params,
       captured.interruptedResult(finalResult),
@@ -406,6 +447,9 @@ async function finishSettledUpdate(
       : undefined;
     assertCurrent();
     const reportedResult = deferredTerminal ? pendingResult : await publishFinalResult();
+    if (nodeFailure) {
+      throw new UpdateCommandFailure(reportedResult, 1, nodeFailure);
+    }
     if (cleanupFailure) {
       const { detail } = cleanupFailure;
       throw new UpdateCommandFailure(reportedResult, 1, detail, { cause: cleanupFailure });

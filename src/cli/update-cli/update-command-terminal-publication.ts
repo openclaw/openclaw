@@ -165,7 +165,10 @@ export function completeUpdateCommandResult(
     result.reason !== UPDATE_ACTIVATION_TIMEOUT_REASON &&
     params.rollbackBlockedReason
       ? {
-          reason: params.rollbackBlockedReason,
+          reason:
+            result.reason === "node-service-start-failed"
+              ? result.reason
+              : params.rollbackBlockedReason,
           recovery: unsafeUpdateRecovery(result.recovery, params.rollbackBlockedReason),
         }
       : {}),

@@ -41,10 +41,11 @@ import { createPostUpdateExceptionResult } from "./update-command-terminal-publi
 
 /** The package route leaves node-owned runtimes alone and names their activation commands. */
 function appendNodeOnlyPackageUpdateAdvice(
-  params: Pick<FinishUpdateParams, "root" | "opts" | "preManagedServiceStop">,
+  params: Pick<FinishUpdateParams, "root" | "opts" | "preManagedServiceStop" | "stoppedNode">,
   result: UpdateRunResult,
 ): void {
   if (
+    params.stoppedNode ||
     result.status === "error" ||
     !["npm", "pnpm", "bun"].includes(result.mode) ||
     params.preManagedServiceStop?.serviceUpdateVerdict?.kind !== "absent"

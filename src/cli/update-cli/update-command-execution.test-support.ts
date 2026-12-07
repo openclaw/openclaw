@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
     >(),
   nativeSupport: vi.fn<typeof serviceCommand.isUpdatedInstallGatewayExecutorSupported>(),
   nodeServiceCommand: vi.fn(),
+  nodeServiceStop: vi.fn(),
   nodeServiceRuntime: vi.fn(),
   serviceStopped: false,
   shouldBlockServiceUpdate: vi.fn(),
@@ -150,6 +151,7 @@ vi.mock(import("../../daemon/node-service.js"), async (original) => {
     resolveNodeService: () => ({
       ...actual.resolveNodeService(),
       readCommand: mocks.nodeServiceCommand,
+      stop: mocks.nodeServiceStop,
       readRuntime: mocks.nodeServiceRuntime,
     }),
   };

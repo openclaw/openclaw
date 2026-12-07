@@ -39,6 +39,7 @@ import {
   type OwnedManagedUpdateContext,
 } from "./update-command-managed-context.js";
 import { withMutableUpdateForwardScope } from "./update-command-mutable-signals.js";
+import { prepareUpdateNodeStop, type StoppedUpdateNode } from "./update-command-node-service.js";
 import { observeOriginalManagedServiceRuntime } from "./update-command-original-service.js";
 import { createPackageUpdateActivationOptions } from "./update-command-package-activation.js";
 import {
@@ -52,7 +53,6 @@ import {
 } from "./update-command-result.js";
 import {
   assertPendingMigrationsAdmitted,
-  assertNodeServiceReleasesUpdateState,
   captureUpdateActivationSchemas,
 } from "./update-command-schema.js";
 import {
@@ -159,6 +159,8 @@ export async function executeMutableUpdate(
   let schemaVersions: UpdateStateSchemaVersion[] | undefined;
   let candidateSchemaVersions: OpenClawSchemaVersions | undefined;
   let gatewayRestartCompletion = false;
+  let nodeServiceCompletion = false;
+  let stoppedNode: StoppedUpdateNode | undefined;
   let previousSchemaVersions: OpenClawSchemaVersions | undefined;
   let previousVerified = false;
   let originalManagedServiceRuntime: MutableUpdateExecutionResult["originalManagedServiceRuntime"];
@@ -395,6 +397,7 @@ export async function executeMutableUpdate(
         validatedConfigSnapshot = snapshot;
         candidateSchemaVersions = validation.candidateSchemaVersions;
         gatewayRestartCompletion = validation.gatewayRestartCompletion === true;
+        nodeServiceCompletion = validation.nodeServiceCompletion === true;
         doctorConfigWrites = validation.doctorConfigWrites === true;
       }
       candidateFailureReason =
@@ -430,18 +433,39 @@ export async function executeMutableUpdate(
       originalServiceVerdict?.kind === "owned" && originalServiceVerdict.requiresInstallRootRefresh
         ? originalServiceVerdict.root
         : params.root;
+    const stopNode = await prepareUpdateNodeStop({
+      env,
+      timeoutMs: params.updateStepTimeoutMs,
+      assertCurrent: assertExecutionCurrent,
+      packageRoot:
+        params.installKind === "package" &&
+        params.updateInstallKind === "package" &&
+        params.shouldRestart &&
+        !admission?.foreground &&
+        !params.managedServiceRootRedirect
+          ? (params.packageInstallTarget.packageRoot ?? undefined)
+          : undefined,
+      onStopped: (receipt) => {
+        stoppedNode = receipt;
+      },
+    });
     const activationSchemas = await captureUpdateActivationSchemas({
       root: previousRoot,
       env,
       config,
       run: opts.run,
-      candidateSchemaVersions,
+      candidateSchemaVersions:
+        candidateSchemaVersions ?? (stopNode ? admittedTargetSchemaVersions : undefined),
       gatewayRestartCompletion,
       timeoutMs: params.updateStepTimeoutMs,
     });
     ({ previousSchemaVersions, schemaVersions } = activationSchemas);
-    // Refuse before the Gateway stops: Doctor cannot take the state from a running node service.
-    await assertNodeServiceReleasesUpdateState({ env, timeoutMs: params.updateStepTimeoutMs });
+    if (stopNode && activationSchemas.pendingMigrations.length && !nodeServiceCompletion) {
+      throw new UpdatePreMutationError(
+        "target-native-unsupported",
+        "This version needs to migrate your database but cannot verify that the node restarted before recording success. The node is still running and the CLI was not replaced. Choose a target that supports this update, or stop the node, update, then start it again.",
+      );
+    }
     if (
       preManagedServiceStop?.running &&
       !servicePrepared &&
@@ -550,6 +574,23 @@ export async function executeMutableUpdate(
     await reportUpdateStepCompletion(params.progress, { ...postStopStep, index: 0, total: 0 });
     // Both install paths require schema admission and current publication authority before mutation.
     if (!mutationStarted) {
+      try {
+        await stopNode?.();
+        if (stoppedNode) {
+          await params.executionGuards.recordStep({
+            step: "node-service-stop",
+            status: "completed",
+            endedAtMs: Date.now(),
+          });
+          assertExecutionCurrent();
+        }
+      } catch (cause) {
+        if (!stoppedNode || hasCommandProcessCleanupError(cause)) {
+          throw cause;
+        }
+        // The native stop took effect, but no package or database change has started.
+        throw new UpdatePreMutationError("managed-service-stop-failed", String(cause), { cause });
+      }
       preManagedServiceStop?.windowsTaskAutoStartRecovery?.beginMutation();
       mutationStarted = true;
       params.onActivation?.();
@@ -706,6 +747,7 @@ export async function executeMutableUpdate(
     mutationStarted,
     // A Git release starts nothing from the candidate before its restart. A package
     // candidate opens state only through its Doctor or the --no-restart boot check.
+    stoppedNode,
     candidateOpenedState:
       params.updateInstallKind === "package" && (doctorEntered || !params.shouldRestart),
     preManagedServiceStop,

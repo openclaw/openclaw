@@ -317,7 +317,7 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
               configSnapshot: await readConfigFileSnapshot({ observe: false }),
               ownedManagedUpdateEnv: state.env,
             }),
-            { onGatewayStartAttempted },
+            { onServiceStartAttempted: onGatewayStartAttempted },
           ),
         ).rejects.toMatchObject({
           result: {

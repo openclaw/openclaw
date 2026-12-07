@@ -218,6 +218,11 @@ export async function continueMigratedUpdateInFreshProcess(
         workerRuntime,
       ),
     ];
+    if (params.stoppedNode && !run.executorFence) {
+      throw new UpdateCommandRecoveryPendingError(
+        "Node restoration requires its original update executor.",
+      );
+    }
     const workerOptions = {
       cwd: root,
       baseEnv: {},
@@ -277,6 +282,11 @@ export async function continueMigratedUpdateInFreshProcess(
       if (run.completionOwner === "gateway-restart" && contract.gatewayRestartCompletion !== true) {
         throw new UpdateCommandRecoveryPendingError(
           "Candidate runtime cannot defer foreground update completion to Gateway restart; recovery remains pending.",
+        );
+      }
+      if (params.stoppedNode && contract.nodeServiceCompletion !== true) {
+        throw new UpdateCommandRecoveryPendingError(
+          "The installed version cannot finish this node update after the database changed; recovery remains pending.",
         );
       }
     }

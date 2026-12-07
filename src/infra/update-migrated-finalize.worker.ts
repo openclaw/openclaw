@@ -156,6 +156,7 @@ async function finalizeMigratedUpdate(): Promise<void> {
         doctorRetirementOnly: true,
         pluginCohortSettlement: true,
         gatewayRestartCompletion: true,
+        nodeServiceCompletion: true,
         state: OPENCLAW_STATE_SCHEMA_VERSION,
         agent: OPENCLAW_AGENT_SCHEMA_VERSION,
       }),
@@ -568,6 +569,7 @@ async function finalizeInput(
   const transferredRun = input.params.opts.run;
   if (
     !transferredRun ||
+    (input.params.stoppedNode && !input.executor) ||
     "executorFence" in transferredRun ||
     (input.params.rollbackBlockedReason !== "state-migrated-no-rollback" &&
       input.params.rollbackBlockedReason !== "rollback-state-unverified")
@@ -652,7 +654,7 @@ async function finalizeInput(
       {
         candidateRuntime: true,
         adoptedFinalization: true,
-        onGatewayStartAttempted: () => {
+        onServiceStartAttempted: () => {
           candidateStartAttempted = true;
         },
       },

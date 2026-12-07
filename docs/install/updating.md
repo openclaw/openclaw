@@ -684,7 +684,17 @@ The old Gateway keeps serving during preparation. State migration happens when
 the new Gateway starts, through the canonical in-place schema owners, not through
 a private rehearsal or an in-place package swap.
 
-Updates stop Gateways, not node services. The update Doctor needs exclusive
+On a node-only package installation, finish active node work before running an
+update. The updater temporarily stops a running node service that starts from
+the package being updated and uses the same state directory. It starts that
+service again after success or safe recovery. It never starts a node that was
+already stopped. If the update must change an existing database schema and the
+target cannot verify the node restart before recording success, it refuses before
+stopping the node or replacing the CLI. Same-schema updates do not need that
+target capability. If recovery cannot verify the installed code and data, the node
+stays stopped until recovery finishes.
+
+For other installations or with `--no-restart`, the update Doctor still needs exclusive
 access to `state/openclaw.sqlite`, and a running node host service using the
 same state directory keeps that database open. The update then refuses before
 it stops the Gateway or changes anything, naming the database and the node
@@ -700,7 +710,7 @@ OpenClaw.app, rerun `openclaw update`, and reopen the app.
 
 When the target Doctor contains the node-launcher repair, it also replaces a
 legacy direct `dist/index.js node run` service command with the node launcher
-during the update. The node must already be stopped, and the service must belong
+during the update. The node must be stopped during Doctor, and the service must belong
 to the same installation and user service manager. Doctor preserves the stopped
 state; the final `openclaw node start` uses the launcher without a separate
 `doctor --fix` run. Running or unverified nodes, external supervisors, and custom

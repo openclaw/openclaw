@@ -3,6 +3,7 @@ import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js"
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
 import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
 import {
+  hasInstalledLaunchAgentDefinition,
   installLaunchAgent,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
@@ -238,6 +239,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     stop: stopLaunchAgent,
     restart: restartLaunchAgent,
     isLoaded: isLaunchAgentLoaded,
+    hasInstalledDefinition: hasInstalledLaunchAgentDefinition,
     isEnabled: isLaunchAgentEnabled,
     readCommand: readLaunchAgentProgramArguments,
     readRuntime: readLaunchAgentRuntime,
@@ -287,6 +289,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     stop: stopScheduledTask,
     restart: restartScheduledTask,
     isLoaded: isScheduledTaskInstalled,
+    hasInstalledDefinition: (args) => isScheduledTaskInstalled({ ...args, requireEffective: true }),
     isEnabled: isScheduledTaskEnabled,
     readCommand: readScheduledTaskCommand,
     readRuntime: readScheduledTaskRuntime,

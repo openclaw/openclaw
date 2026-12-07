@@ -6,6 +6,7 @@ import { isStringArray, isStringRecord } from "@openclaw/normalization-core/reco
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { statIfExists } from "../infra/path-existence.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import {
   hasCommandProcessCleanupError,
@@ -656,6 +657,29 @@ export async function launchAgentPlistExists(env: GatewayServiceEnv): Promise<bo
   } catch {
     return false;
   }
+}
+
+export async function hasInstalledLaunchAgentDefinition(
+  args: GatewayServiceEnvArgs,
+): Promise<boolean> {
+  const env = args.env ?? process.env;
+  const plist = await statIfExists(resolveLaunchAgentPlistPath(env));
+  if (plist) {
+    if (!plist.isFile()) {
+      throw new Error("The LaunchAgent definition is not a file.");
+    }
+    return true;
+  }
+  if (await isLaunchAgentLoaded(args)) {
+    return true;
+  }
+  const system = await inspectSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(env), {
+    timeoutMs: args.timeoutMs,
+  });
+  if (system.status === "unverifiable") {
+    throw new Error(formatSystemLaunchDaemonOwnershipSummary(system));
+  }
+  return system.status !== "absent";
 }
 
 export async function readLaunchAgentRuntime(

@@ -639,6 +639,105 @@ it.for([
   },
 );
 
+it.each([0, 1])(
+  "candidate owns migrated node start and terminal history (start exit %i)",
+  async (exitCode) => {
+    const stateDir = await fs.realpath(dirs.make("migrated-node-terminal-"));
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    };
+    const root = path.join(stateDir, "candidate");
+    await fs.mkdir(root);
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "1.0.0" }),
+    );
+    const { runId } = createUpdateRun({ trigger: "cli" }, { env });
+    const { path: databasePath } = openOpenClawStateDatabase({ env });
+    const sourcePath = path.join(stateDir, "node.service");
+    const started = path.join(stateDir, "start-attempts");
+    await fs.writeFile(
+      path.join(root, "openclaw.mjs"),
+      `import { appendFileSync } from 'node:fs'; import { DatabaseSync } from 'node:sqlite';
+     if (JSON.stringify(process.argv.slice(2)) !== '["node","start","--json"]') process.exit(2);
+     const db = new DatabaseSync(${JSON.stringify(databasePath)}, {readOnly:true});
+     const row = db.prepare('SELECT status FROM update_runs WHERE run_id=?').get(${JSON.stringify(runId)});
+     db.close(); appendFileSync(${JSON.stringify(started)}, row.status+'\\n'); process.exitCode=${exitCode};`,
+    );
+    {
+      using db = new DatabaseSync(databasePath);
+      const version = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+      db.exec(
+        `BEGIN IMMEDIATE; PRAGMA user_version=${version}; UPDATE schema_meta SET schema_version=${version} WHERE meta_key='primary'; COMMIT;`,
+      );
+    }
+    const control = path.join(stateDir, "executor-control");
+    await fs.mkdir(control);
+    vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
+    vi.spyOn(childCommands, "runUtf8CommandWithTimeout").mockResolvedValue(candidateContract);
+    const dispatch = childCommandBuffers.runUtf8CommandBuffersWithTimeout;
+    vi.spyOn(childCommandBuffers, "runUtf8CommandBuffersWithTimeout").mockImplementation(
+      (_argv, options) =>
+        dispatch(
+          finalizerCommand({ serviceAbsent: true, node: { root, sourcePath, started } }),
+          options,
+        ),
+    );
+    const onResult = vi.fn();
+    const work = withUpdateCommandTerminalResult(
+      async (register) =>
+        withUpdateCommandExecutor(runId, async (executor) => {
+          const run = { runId, env, executorFence: await executor.enter(root) };
+          register(run);
+          const final = await continueMigratedUpdateInFreshProcess(
+            finishParams({
+              root,
+              result: updateResult({ root }),
+              configSnapshot: createTestConfigSnapshot({}, {}, env.OPENCLAW_CONFIG_PATH),
+              opts: { json: true, run },
+              packageUpdateNodeRunner: process.execPath,
+              stoppedNode: { packageRoot: root, sourcePath },
+              preManagedServiceStop: {
+                stopped: false,
+                inspected: true,
+                runtimeInspected: true,
+                running: false,
+                serviceUpdateVerdict: { kind: "absent" },
+              },
+              rollbackBlockedReason: "state-migrated-no-rollback",
+            }),
+            [],
+          );
+          // Even a failed native start may have opened the new schema. Never offer the database back.
+          expect(final.candidateStartAttempted).toBe(true);
+          if (final.preparedFailure) {
+            throw final.preparedFailure;
+          }
+          return final;
+        }),
+      { json: true, onResult },
+    );
+    if (exitCode) {
+      await expect(work).rejects.toMatchObject({
+        exitCode: 1,
+        result: { reason: "node-service-start-failed" },
+      });
+    } else {
+      await expect(work).resolves.toMatchObject({ exitCode: 0 });
+    }
+    expect(await fs.readFile(started, "utf8")).toBe("running\n");
+    expect(onResult).toHaveBeenCalledTimes(1);
+    const record = readMigratedUpdateRunRow(databasePath, runId);
+    expect(record?.status).toBe(exitCode ? "failed" : "succeeded");
+    expect(onResult.mock.calls[0]?.[0].steps).toContainEqual(
+      expect.objectContaining({ name: "node-service-start", exitCode }),
+    );
+  },
+  30_000,
+);
+
 it.each([
   { code: 3, error: /worker termination=exit, code=3, signal=null, cleanup=normal\.$/u },
   { code: 0, error: /the worker exited without a readable result\.$/u },

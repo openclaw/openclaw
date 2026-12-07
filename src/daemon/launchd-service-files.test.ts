@@ -9,6 +9,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
+import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
@@ -21,6 +24,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import * as launchdSystem from "./launchd-system.js";
 import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
@@ -82,6 +86,23 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHD_LABEL", undefined);
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("keeps an unloaded node with its installer unless a Gateway definition is present", async () => {
+  mockProcessPlatform("darwin");
+  vi.spyOn(launchdSystem, "inspectSystemLaunchDaemonOwnership").mockResolvedValue({
+    status: "absent",
+    serviceTarget: "system/ai.openclaw.gateway-test",
+  });
+  const { env, plistPath } = fixture("gateway", { OPENCLAW_PROFILE: "test" }, true);
+  const nodePlist = serviceFiles.resolveLaunchAgentPlistPath({
+    ...env,
+    ...resolveNodeServiceIdentityEnvironment(env),
+  });
+  await writePlist(nodePlist, { label: "ai.openclaw.node-test" });
+  await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(true);
+  await writePlist(plistPath, { label: env.OPENCLAW_LAUNCHD_LABEL });
+  await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
+});
 
 const buildPlist = (overrides: Partial<Parameters<typeof buildLaunchAgentPlist>[0]> = {}) =>
   buildLaunchAgentPlist({

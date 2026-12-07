@@ -12,6 +12,7 @@ import type {
   UpdateRestartParams,
 } from "./update-command-service-context-types.js";
 export type FinishUpdateParams = UpdateRestartParams & {
+  stoppedNode?: import("./update-command-node-service.js").StoppedUpdateNode;
   coreAlreadyCurrent?: boolean;
   /** A Git install update, which switches the release link. */
   gitRelease?: boolean;
@@ -46,6 +47,6 @@ export type FinishUpdateOptions = {
   candidateRuntime?: boolean;
   /** Set by the candidate after it adopts restart and terminal reporting. */
   adoptedFinalization?: true;
-  onGatewayStartAttempted?: () => void;
+  onServiceStartAttempted?: () => void;
   beforeFinalization?: () => Promise<void>;
 };

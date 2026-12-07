@@ -314,7 +314,7 @@ describe("successful update finalization ordering", () => {
           windowsTaskAutoStartRecovery: recovery,
         },
         {},
-        { onGatewayStartAttempted },
+        { onServiceStartAttempted: onGatewayStartAttempted },
       );
       try {
         try {
