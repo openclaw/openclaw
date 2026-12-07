@@ -146,7 +146,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
-  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap } =
+  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepScheduled } =
     await withGatewayServiceInstallationRecovery(
       async () => {
         await assertExternalLaunchAgentMutation(args.env, "install");
@@ -172,9 +172,10 @@ export async function installLaunchAgent(
           throw new Error("Only an installed, stopped Gateway can be staged for its next start.");
         }
         let customRunAtLoad = false;
+        let resumeTriggers = false;
         if (
           wasRestorable &&
-          captured.kind === "local" &&
+          (captured.kind === "local" || args.parkIdleLaunchAgent) &&
           args.env.OPENCLAW_SERVICE_KIND !== NODE_SERVICE_KIND
         ) {
           // A forced install can also repair an unparseable plist with the install defaults.
@@ -182,7 +183,20 @@ export async function installLaunchAgent(
             ignoreNonCleanupCommandError,
           );
           const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
-          captured.files.hooks.preservePolicy = keys;
+          if (captured.kind === "local") {
+            captured.files.hooks.preservePolicy = keys;
+          }
+          // Registering a passive schedule resumes its triggers without replaying login or a respawn.
+          resumeTriggers = Boolean(
+            args.parkIdleLaunchAgent &&
+            probe.state === "stopped" &&
+            probe.runtime.subState === "waiting-for-trigger" &&
+            plist &&
+            (plist.RunAtLoad === undefined || plist.RunAtLoad === false) &&
+            (plist.KeepAlive === false ||
+              (plist.KeepAlive === undefined && plist.OnDemand !== false)) &&
+            (await isLaunchAgentEnabled({ env: args.env })),
+          );
           customRunAtLoad = keys !== undefined && plist?.RunAtLoad !== true;
         }
         if (wasLoaded && !wasRestorable) {
@@ -193,8 +207,9 @@ export async function installLaunchAgent(
         return {
           publication: captured,
           previousJob: wasLoaded ? probe : null,
-          restoreLoaded: wasRestorable && !args.parkIdleLaunchAgent,
+          restoreLoaded: wasRestorable && (!args.parkIdleLaunchAgent || resumeTriggers),
           enabled: wasEnabled,
+          keepScheduled: resumeTriggers,
           startAfterBootstrap: probe.state === "running" && customRunAtLoad,
         };
       },
@@ -219,6 +234,7 @@ export async function installLaunchAgent(
       assertCurrent: assertGatewayServiceUpdateCurrent,
       preserveAutoStart: args.preserveAutoStart,
       preservedEnabled: enabled,
+      skipEnable: keepScheduled,
     });
     if (startAfterBootstrap) {
       // A plain kickstart resumes a demand-only job without replacing an already-running process.
@@ -256,6 +272,9 @@ export async function installLaunchAgent(
     }
     if (args.parkIdleLaunchAgent) {
       await waitForLaunchAgentUnloaded(serviceTarget, [], assertGatewayServiceUpdateCurrent);
+      if (keepScheduled) {
+        await bootstrap(published.plistPath, "openclaw gateway start");
+      }
       return published;
     }
     await bootstrap(published.plistPath, "openclaw gateway install --force", previousJob);
@@ -270,7 +289,7 @@ export async function installLaunchAgent(
           // A booted-out process that never exits, or a failing hook, never skips restoring the
           // previous agent; its error is thrown once that recovery is done.
           let failure: { error: unknown } | undefined;
-          if (args.parkIdleLaunchAgent && activationAttempted) {
+          if (args.parkIdleLaunchAgent && !keepScheduled && activationAttempted) {
             await files.assertCurrent();
             const current = await probeLaunchAgentState(serviceTarget);
             if (!canStageLaunchAgent(current)) {

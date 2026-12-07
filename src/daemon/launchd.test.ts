@@ -376,7 +376,8 @@ describe("launchd install", () => {
     const old = state.files.get(PLIST);
     Object.assign(state, {
       serviceRunning: false,
-      printOutput: "state = not running\nproperties = inferred program",
+      bootstrapStartsService: false,
+      printOutput: "state = not running\nproperties = inferred program\nrun interval = 300 seconds",
     });
     const beforeRecovery = vi.fn(async () => {});
     vi.mocked(fs.rename).mockRejectedValueOnce(new Error("write failed"));
@@ -392,7 +393,10 @@ describe("launchd install", () => {
       defaultProgramArguments,
     );
     expect(launchctlCommandNames().filter((cmd) => cmd === "bootout")).toHaveLength(1);
-    expect(launchctlCommandNames()).not.toContain("bootstrap");
+    expect(launchctlCommandNames()).toContain("bootstrap");
+    expect(launchctlCommandNames()).not.toContain("kickstart");
+    expect(state.serviceLoaded).toBe(true);
+    expect(state.serviceRunning).toBe(false);
   });
 
   it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
@@ -717,7 +721,14 @@ describe("launchd install", () => {
 
   it("publishes the rewritten plist before restart bootstrap", async () => {
     state.serviceLoaded = false;
-    setGatewayPlist(["node", "gateway.js"], { OPENCLAW_SERVICE_VERSION: "2026.4.24" });
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      [
+        "<key>OnDemand</key><false/>",
+        "<key>EnvironmentVariables</key><dict><key>OPENCLAW_SERVICE_VERSION</key><string>2026.4.24</string></dict>",
+      ],
+      ["node", "gateway.js"],
+    );
 
     const execLaunchctl = launchdExec.execLaunchctl;
     using launchctl = vi.spyOn(launchdExec, "execLaunchctl");
@@ -735,6 +746,7 @@ describe("launchd install", () => {
     expect(plist).toContain(`<key>StandardOutPath</key>\n    <string>${logPath}</string>`);
     expect(plist).toContain(`<key>StandardErrorPath</key>\n    <string>${logPath}</string>`);
     expect(plist).not.toContain("<key>KeepAlive</key>");
+    expect(plist).toMatch(/<key>OnDemand<\/key>\s*<false\s*\/>/u);
     expect(plist).toContain("<string>node</string>");
     expect(plist).not.toContain("OPENCLAW_SERVICE_VERSION");
   });

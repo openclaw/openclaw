@@ -1,8 +1,10 @@
 // The Git installer may remove the previous npm tree only after saved and registered
 // Gateway commands have moved away from it, including other profiles.
-import { realpath } from "node:fs/promises";
+import { access, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isPotentialGatewayServiceName } from "../../src/daemon/inspect-files.ts";
+import { hasGatewaySubcommandArg } from "../../src/daemon/inspect-markers.ts";
+import { parseLaunchctlJob } from "../../src/daemon/launchctl-job.ts";
 import { resolveLaunchAgentLabel } from "../../src/daemon/launchd-label.ts";
 import { readLaunchAgentProgramArgumentsFromFile } from "../../src/daemon/launchd-plist.ts";
 import { resolveLaunchAgentGuiDomain } from "../../src/daemon/launchd-runtime.ts";
@@ -87,9 +89,14 @@ async function packageIsUnused(root: string) {
   const records = new Map<string, string>();
   for (const match of dump.stdout
     .toString("utf8")
-    .matchAll(/^((?:system|gui\/\d+)(?:\/[^\n]+)?) = \{\n([\s\S]*?)^\}$/gm)) {
-    records.set(match[1]!, match[2]!);
+    .matchAll(/^((?:system|gui\/\d+)(?:\/[^\n]+)?) = \{\n[\s\S]*?^\}$/gm)) {
+    records.set(match[1]!, match[0]);
   }
+  const registrationDirs = new Set([
+    path.dirname(resolveLaunchAgentPlistPath(process.env)),
+    "/Library/LaunchAgents",
+    "/Library/LaunchDaemons",
+  ]);
   for (const domain of [resolveLaunchAgentGuiDomain(), "system"]) {
     const services = records.get(domain)?.match(/^\tservices = \{\n((?:\t\t[^\n]*\n)*)\t\}$/m);
     if (!services) {
@@ -99,16 +106,38 @@ async function packageIsUnused(root: string) {
       const label = row.trim().match(/^\S+\s+\S+\s+(.+)$/)?.[1];
       const target = `${domain}/${label}`;
       const job = records.get(target);
-      if (!label || !job || !/^\tprogram = .+$/m.test(job)) {
+      if (!label || !job) {
         return false;
       }
+      if (inspected.has(target)) {
+        continue;
+      }
+      const native = parseLaunchctlJob(job, target);
+      const program = native.fields.get("program");
+      if (!program) {
+        return false;
+      }
+      const argv = [program, ...(native.arguments?.slice(1) ?? [])];
       if (
-        !inspected.has(target) &&
-        (isPotentialGatewayServiceName(label, "darwin") ||
-          job.includes("\n\t\tgateway\n") ||
-          job.includes("\n\t\tOPENCLAW_SERVICE_KIND => gateway\n") ||
-          job.includes(root) ||
-          job.includes(physicalRoot))
+        isPotentialGatewayServiceName(label, "darwin") ||
+        hasGatewaySubcommandArg(argv) ||
+        argv.includes("gateway") ||
+        argv.some((arg) => /\b(?:openclaw|clawdbot)\b[^\n]*\bgateway\b/iu.test(arg)) ||
+        job.includes("\n\t\tOPENCLAW_SERVICE_KIND => gateway\n") ||
+        job.includes(root) ||
+        job.includes(physicalRoot)
+      ) {
+        return false;
+      }
+      const source = native.fields.get("path");
+      // A missing definition can hide the identity of a custom wrapper or CLI alias.
+      if (
+        source &&
+        registrationDirs.has(path.dirname(source)) &&
+        !(await access(source).then(
+          () => true,
+          () => false,
+        ))
       ) {
         return false;
       }

@@ -28,7 +28,8 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
-const LAUNCH_AGENT_TRIGGERS = [
+const LAUNCH_AGENT_OTHER_ACTIVATION_KEYS = [
+  "OnDemand",
   "StartCalendarInterval",
   "StartInterval",
   "StartOnMount",
@@ -41,7 +42,7 @@ const LAUNCH_AGENT_TRIGGERS = [
 export const LAUNCH_AGENT_ACTIVATION_KEYS: ReadonlySet<string> = new Set([
   "RunAtLoad",
   "KeepAlive",
-  ...LAUNCH_AGENT_TRIGGERS,
+  ...LAUNCH_AGENT_OTHER_ACTIVATION_KEYS,
 ]);
 
 type LaunchAgentCommand = GatewayServiceCommandConfig & {
@@ -397,7 +398,7 @@ export function launchAgentStartupPolicyKeys(
   if (!plist) {
     return undefined;
   }
-  const triggers = LAUNCH_AGENT_TRIGGERS.filter((key) => Object.hasOwn(plist, key));
+  const triggers = LAUNCH_AGENT_OTHER_ACTIVATION_KEYS.filter((key) => Object.hasOwn(plist, key));
   if (plist.RunAtLoad === true && plist.KeepAlive === true) {
     return triggers.length ? triggers : undefined;
   }
@@ -445,7 +446,7 @@ export async function resolveLaunchAgentProgramArguments(
   options?.onManualLaunchAgent?.(
     plist?.RunAtLoad === false &&
       plist.KeepAlive === false &&
-      !LAUNCH_AGENT_TRIGGERS.some((key) => Object.hasOwn(plist, key)),
+      !LAUNCH_AGENT_OTHER_ACTIVATION_KEYS.some((key) => Object.hasOwn(plist, key)),
   );
   return {
     ...(preservePolicy ? { preservePolicy } : {}),

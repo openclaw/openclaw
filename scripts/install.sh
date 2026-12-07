@@ -3491,8 +3491,7 @@ refresh_gateway_service_if_loaded() {
     fi
     ui_success "Gateway service metadata refreshed"
 
-    # Reinstall registers an idle on-demand LaunchAgent without starting it.
-    # Probe only an active service and restart it after Doctor/plugin changes.
+    # Wait for readiness on the restart path. Finalization applies Doctor and plugin changes.
     if [[ "$mode" == restart || "$mode" == resume ]]; then
         run_quiet_step "Waiting for gateway service" "$claw" gateway start || true
     fi
