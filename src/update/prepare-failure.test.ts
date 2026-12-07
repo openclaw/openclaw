@@ -412,7 +412,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   }
 });
 
-it.each(["pending", "trial", "restoring"] as const)(
+it.each(["trial", "restoring"] as const)(
   "explains a %s trial published before the preparation lock is acquired",
   async (phase) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -442,7 +442,7 @@ it.each(["pending", "trial", "restoring"] as const)(
         status: "failed",
         reason: "update-running",
         message:
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
       });
       expect(await readTrial()).toMatchObject({ runId: trialRun.runId, phase });
     } finally {

@@ -537,7 +537,8 @@ describe("package release conversion", () => {
           .filter((field) => field.startsWith("worktree "))
           .map((field) => path.resolve(field.slice("worktree ".length)));
         expect(worktrees).toContain(await fs.realpath(path.resolve(resolvePrefix(), trial.target)));
-        // Like --no-restart, preparation leaves activation to a later Gateway start.
+        // Like --no-restart, preparation leaves activation to a later Gateway start. With no
+        // Gateway to start it, the next update replaces the unstarted trial.
         const retry = await createUpdateRunAsync({ trigger: "cli" });
         expect(
           await prepareUpdate({
@@ -547,12 +548,8 @@ describe("package release conversion", () => {
             channel: "dev",
             node,
           }),
-        ).toMatchObject({
-          status: "failed",
-          reason: "update-running",
-          message:
-            "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
-        });
+        ).toMatchObject({ status: "pending" });
+        expect(await readTrial()).toMatchObject({ phase: "pending", runId: retry.runId });
       } else {
         expect(outcome).toMatchObject(
           releaseAware === "unreadable"

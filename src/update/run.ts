@@ -176,11 +176,14 @@ export async function prepareUpdate(params: {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
     try {
-      const trial = await readTrial(prefix);
-      if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
+      // No Gateway has started a pending trial yet, so this update replaces it.
+      const trial = await readTrial(prefix).then((found) =>
+        found?.phase === "pending" ? null : found,
+      );
+      if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
       await checkUpdateInstallationSlot(params.runningRoot, env);
