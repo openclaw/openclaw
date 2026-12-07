@@ -291,7 +291,7 @@ describe("plugin tools MCP server", () => {
     },
   );
 
-  it("strips Symbol metadata keys (such as @sinclair/typebox Kind/Modifier) when listing tool schemas", async () => {
+  it("lists TypeBox symbol-bearing and ordinary tools together and calls them over MCP transport", async () => {
     const kindSym = Symbol.for("TypeBox.Kind");
     const modifierSym = Symbol.for("TypeBox.Modifier");
     const typeboxLikeSchema = {
@@ -322,34 +322,72 @@ describe("plugin tools MCP server", () => {
       },
       required: ["query"],
     };
-    const tool = {
-      ...createTool("lcm_grep", stored()),
+    const lcmExecute = vi.fn().mockResolvedValue({
+      content: [{ type: "text", text: "matched: needle" }],
+    });
+    const plainExecute = vi.fn().mockResolvedValue({
+      content: [{ type: "text", text: "plain-ok" }],
+    });
+    const typeboxTool = {
+      ...createTool("lcm_grep", lcmExecute),
       parameters: typeboxLikeSchema,
     };
+    const ordinaryTool = {
+      ...createTool("plain_lookup", plainExecute),
+      parameters: {
+        type: "object",
+        properties: { key: { type: "string" } },
+        required: ["key"],
+      },
+    };
 
-    const handlers = createPluginToolsMcpHandlers([tool]);
-    const listed = await handlers.listTools();
+    const { createToolsMcpServer } =
+      await vi.importActual<typeof import("./tools-stdio-server.js")>("./tools-stdio-server.js");
+    const server = createToolsMcpServer({
+      name: "openclaw-plugin-tools",
+      tools: [typeboxTool, ordinaryTool],
+    });
 
-    expect(listed.tools).toEqual([
-      {
-        name: "lcm_grep",
-        description: "lcm_grep",
-        inputSchema: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Search pattern" },
-            limit: { type: "number" },
-            filters: {
-              type: "array",
-              items: {
-                anyOf: [{ type: "string" }, { type: "number" }],
+    await withMcpConnection(server, async (client) => {
+      const listed = await client.listTools();
+      expect(listed.tools).toEqual([
+        {
+          name: "lcm_grep",
+          description: "lcm_grep",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Search pattern" },
+              limit: { type: "number" },
+              filters: {
+                type: "array",
+                items: {
+                  anyOf: [{ type: "string" }, { type: "number" }],
+                },
               },
             },
+            required: ["query"],
           },
-          required: ["query"],
         },
-      },
-    ]);
+        {
+          name: "plain_lookup",
+          description: "plain_lookup",
+          inputSchema: {
+            type: "object",
+            properties: { key: { type: "string" } },
+            required: ["key"],
+          },
+        },
+      ]);
+
+      const callResult = await client.callTool({
+        name: "lcm_grep",
+        arguments: { query: "needle", limit: 5 },
+      });
+      expect(callResult.isError).toBeUndefined();
+      expect(callResult.content).toEqual([{ type: "text", text: "matched: needle" }]);
+      expect(lcmExecute).toHaveBeenCalledOnce();
+    });
     expect(Object.getOwnPropertySymbols(typeboxLikeSchema)).toEqual([kindSym]);
   });
 });
