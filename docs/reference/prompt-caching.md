@@ -338,9 +338,10 @@ A session gets prewarms only when all of these hold:
   reset or model change after it, its prompt was at least 50,000 tokens, and it
   still has headroom below the model's compaction threshold.
 - A person used the session within one cache lifetime of its last request.
-  Automation runs, subagents and ACP sessions get none. Sessions that get an
-  [idle summary](#idle-summary) are the exception: they get prewarms whatever
-  started their last turn, except subagent, cron-run, ACP and internal sessions.
+  Automation runs, subagents and ACP sessions get none. With
+  [idle summaries](#idle-summary) turned on, sessions that get one are the
+  exception: they get prewarms whatever started their last turn, except
+  subagent, cron-run, ACP and internal sessions.
 - The request does not use Anthropic budget thinking, a forced tool or
   structured output, which cannot be prewarmed without changing the cached
   prefix.
@@ -365,8 +366,24 @@ Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
 ### Idle summary
 
-A session whose last prompt was at least 150,000 tokens ends its prewarm series
-with a summary instead of a third prewarm. That slot sends the
+Idle summaries are off by default. Turn them on in the Control UI under
+**Settings → Agent defaults → Agents → Compaction → Idle Compaction**, or in
+config:
+
+```json5
+{
+  agents: {
+    defaults: {
+      compaction: { idle: true },
+    },
+  },
+}
+```
+
+With the setting off, keep-warm sends its normal prewarm series and nothing is
+summarized or held. With it on, a session whose last prompt was at least
+150,000 tokens ends its prewarm series with a summary instead of a third
+prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
@@ -400,8 +417,9 @@ Edges to know:
 - A provider that evicts the cache early makes the warm-cache case cost a full
   uncached request, the same as without idle summaries.
 
-Idle summaries follow the same off switches as compaction before requests:
-`agents.defaults.promptCacheKeepWarm: false`,
+Turning `agents.defaults.compaction.idle` off discards a summary already held.
+Idle summaries also follow the same off switches as compaction before
+requests: `agents.defaults.promptCacheKeepWarm: false`,
 `agents.defaults.compaction.enabled: false`, or a selected
 [context engine](/concepts/context-engine) turns them off.
 

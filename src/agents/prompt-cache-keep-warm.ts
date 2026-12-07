@@ -528,8 +528,14 @@ async function processCandidate(
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
   const plan = await readPlan(cfg, candidate, entry, signal);
   const held = state.held.get(key);
-  // A summary of an earlier reply can no longer apply.
-  if (held && (typeof plan === "string" || held.anchorEntryId !== plan.series.anchorEntryId)) {
+  // A summary of an earlier reply, or one held before idle compaction was turned off, can no
+  // longer apply; with it gone, the series continues with pings.
+  if (
+    held &&
+    (typeof plan === "string" ||
+      held.anchorEntryId !== plan.series.anchorEntryId ||
+      !plan.series.compaction)
+  ) {
     state.held.delete(key);
   }
   if (typeof plan === "string") {

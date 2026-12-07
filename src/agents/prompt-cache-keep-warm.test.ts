@@ -302,6 +302,8 @@ describe("keep-warm eligibility", () => {
       storePath: params.storePath,
       dueAtMs: params.replyTimestamp + 28 * 60_000,
     });
+    // The reply a series anchors on.
+    return manager.getBranch().at(-1)!.id;
   }
 
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
@@ -387,6 +389,30 @@ describe("keep-warm eligibility", () => {
       slot: "none",
     },
     { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
+    // Idle compaction is opt-in: unset keeps today's prewarm series and interactive gate.
+    {
+      name: "idle compaction unset",
+      promptTokens: 160_000,
+      pings: 2,
+      idleUnset: true,
+      slot: "ping",
+    },
+    {
+      name: "an automation session with idle compaction unset",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      idleUnset: true,
+      slot: "none",
+    },
+    {
+      name: "a summary held before idle compaction was turned off",
+      promptTokens: 160_000,
+      pings: 2,
+      idleUnset: true,
+      heldBefore: true,
+      slot: "ping",
+    },
   ] as const)("gives $name its slot: $slot", async (row) => {
     await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
@@ -397,7 +423,7 @@ describe("keep-warm eligibility", () => {
       const replyTs = 1_700_000_000_000;
       const sessionKey = "agent:main:dashboard:slot-session";
       try {
-        await seedKeepWarmCandidate({
+        const anchorEntryId = await seedKeepWarmCandidate({
           storePath: scope.storePath,
           sessionKey,
           sessionId: "slot-sid",
@@ -406,12 +432,26 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
         });
+        if ("heldBefore" in row) {
+          promptCacheKeepWarmState.held.set(`main\u0000${sessionKey}`, {
+            anchorEntryId,
+            route: { provider: "openai", model: "gpt-5.6" },
+            ttlMs: 30 * 60_000,
+            endedAt: replyTs,
+            result: {
+              summary: "held",
+              firstKeptEntryId: anchorEntryId,
+              tokensBefore: row.promptTokens,
+            },
+          });
+        }
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: {
             defaults: {
               model: { primary: "openai/gpt-5.6" },
               compaction: {
                 keepRecentTokens: 100,
+                ...("idleUnset" in row ? {} : { idle: true }),
                 ...("compactionOff" in row ? { enabled: false } : {}),
               },
             },

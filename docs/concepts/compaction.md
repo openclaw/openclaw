@@ -18,7 +18,11 @@ Compaction runs in four situations:
 - **Before a model request.** Before each request, OpenClaw estimates how much of the context window the request will fill. When it reaches the smaller of 85% of the window and the window minus the output reserve, OpenClaw compacts first. For a 1,000,000-token window that is 850,000 tokens. The remaining headroom holds new tool results and the summary request itself. This check runs at request boundaries, including between completed tool rounds, and it waits for running tools to finish. At most one compaction runs per turn.
 - **On `/compact`.** You can compact at any time. Text after the command guides the checkpoint, for example `/compact Focus on the API design decisions`. The focus text is limited to 800 characters.
 - **When the provider rejects a request as too large.** OpenClaw compacts once and retries the request once. If the provider rejects the retry too, you get an error instead of another attempt.
-- **On the first request after an idle cache expires.** A session of at least 150,000 tokens that sat idle gets its checkpoint written while its prompt cache is still warm. If you come back after the cache expired, OpenClaw applies that checkpoint before the request, so the request does not pay to rewrite the whole history. If you come back while the cache is warm, nothing is compacted. This compaction skips the [memory flush](#memory-flush). See [Idle summary](/reference/prompt-caching#idle-summary).
+- **On the first request after an idle cache expires (opt-in).** With `agents.defaults.compaction.idle: true` (Control UI: **Settings → Agent defaults → Agents → Compaction → Idle Compaction**; default off), a session of at least 150,000 tokens that sat idle gets its checkpoint written while its prompt cache is still warm. If you come back after the cache expired, OpenClaw applies that checkpoint before the request, so the request does not pay to rewrite the whole history. If you come back while the cache is warm, nothing is compacted. This compaction skips the [memory flush](#memory-flush). See [Idle summary](/reference/prompt-caching#idle-summary).
+
+  ```json5
+  { agents: { defaults: { compaction: { idle: true } } } }
+  ```
 
 Set `agents.defaults.compaction.enabled: false` to turn off compaction before requests and after idle. `/compact` and overflow recovery still work. Sessions whose compaction belongs to a [context engine](/concepts/context-engine) use that engine's compaction instead.
 

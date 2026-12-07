@@ -684,6 +684,7 @@ describe("warm text compaction at the request boundary", () => {
 describe("idle summary held by keep-warm", () => {
   const idleKey = promptCacheKeepWarmCandidateKey("main", "agent:main:main");
   const heldSummary = "Held summary: the codeword is copper.";
+  const idleOn: OpenClawConfig = { agents: { defaults: { compaction: { idle: true } } } };
   afterEach(() => {
     promptCacheKeepWarmState.held.clear();
   });
@@ -716,7 +717,7 @@ describe("idle summary held by keep-warm", () => {
         tokensBefore: 150_000,
       },
     });
-    return { manager, ...(await fixture({ history: manager, config: options.config })) };
+    return { manager, ...(await fixture({ history: manager, config: options.config ?? idleOn })) };
   }
 
   it("commits a held summary on a cold return without a summary request", async () => {
@@ -750,12 +751,18 @@ describe("idle summary held by keep-warm", () => {
     ["another route", "route"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
+    ["idle compaction was turned off", "idle-off"],
   ] as const)("discards a held summary after %s", async (_name, change) => {
     const f = await idleSession({
       ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
       ...(change === "off"
-        ? { config: { agents: { defaults: { promptCacheKeepWarm: false } } } }
+        ? {
+            config: {
+              agents: { defaults: { promptCacheKeepWarm: false, compaction: { idle: true } } },
+            },
+          }
         : {}),
+      ...(change === "idle-off" ? { config: {} } : {}),
     });
     if (change === "reply") {
       await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
@@ -774,7 +781,7 @@ describe("idle summary held by keep-warm", () => {
   });
 
   it("keeps threshold compaction available when the held commit writes nothing", async () => {
-    const f = await fixture();
+    const f = await fixture({ config: idleOn });
     const anchor = f.sessionManager.getEntries().findLast((entry) => entry.type === "message")!;
     promptCacheKeepWarmState.held.set(idleKey, {
       anchorEntryId: anchor.id,
