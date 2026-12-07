@@ -372,9 +372,9 @@ export function renderSessionVisibilityDenial(
       return renderCreatorReadAudienceRefusal(params.action, params.targetSessionKey);
     case "cross_agent_visibility_restricted":
       if (params.action === "send") {
-        return "Session send visibility is restricted. Configure agents.entries.<id>.tools.agentToAgent.send for explicit send-only destinations, or tools.sessions.visibility=all for shared access. Global agent-to-agent and sandbox limits still apply.";
+        return "Session send visibility is restricted. Configure agents.entries.<id>.tools.agentToAgent.send for send-only destinations, or agents.entries.<id>.tools.sessions.visibility=all for shared access. Without an agent override, tools.sessions.visibility sets the default. Global agent-to-agent and sandbox limits still apply.";
       }
-      return `${actionPrefix(params.action)} visibility is restricted. Set tools.sessions.visibility=all to allow cross-agent access; use tools.agentToAgent to restrict permitted agent pairs.`;
+      return `${actionPrefix(params.action)} visibility is restricted. Set agents.entries.<id>.tools.sessions.visibility=all for the requesting agent, or tools.sessions.visibility=all if that agent has no override. Use tools.agentToAgent to restrict permitted agent pairs.`;
     case "agent_to_agent_disabled":
       if (params.action === "send") {
         return "Agent-to-agent messaging is disabled. Set tools.agentToAgent.enabled=true to allow cross-agent sends.";

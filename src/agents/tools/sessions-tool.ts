@@ -165,7 +165,7 @@ async function resolvePatchTarget(
       targetAgentId: agentId,
       targetSessionKey: resolved.key,
       requesterOwned: resolved.requesterOwned,
-      visibility: context.sessionVisibility,
+      visibility: context.resolveSessionVisibility(requesterAgentId),
       a2aPolicy: context.a2aPolicy,
       callGateway,
     });

@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
 import { listAgentEntries } from "../agents/agent-roster.js";
+import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../gateway/call.js";
 import { matchesStarSegments } from "../shared/star-pattern.js";
@@ -128,21 +129,34 @@ async function resolveScopedSessionAccessAsync(
 /** Minimal session row metadata needed to evaluate ownership and cross-agent access. */
 export type SessionVisibilityRow = SessionVisibilityDecisionRow;
 
-/** Resolve configured session-tool visibility, defaulting invalid or missing values to all. */
-export function resolveSessionToolsVisibility(cfg: OpenClawConfig): SessionToolsVisibility {
-  const value = normalizeLowercaseStringOrEmpty(cfg.tools?.sessions?.visibility);
+function parseSessionToolsVisibility(raw: unknown): SessionToolsVisibility | undefined {
+  const value = normalizeLowercaseStringOrEmpty(raw);
   if (value === "self" || value === "tree" || value === "agent" || value === "all") {
     return value;
   }
-  return "all";
+  return undefined;
+}
+
+/** Resolve the requesting agent's override, then the global session-tool default. */
+export function resolveSessionToolsVisibility(
+  cfg: OpenClawConfig,
+  requesterAgentId?: string,
+): SessionToolsVisibility {
+  const agent = requesterAgentId ? readAgentConfigEntry(cfg, requesterAgentId) : undefined;
+  return (
+    parseSessionToolsVisibility(agent?.tools?.sessions?.visibility) ??
+    parseSessionToolsVisibility(cfg.tools?.sessions?.visibility) ??
+    "all"
+  );
 }
 
 /** Resolve visibility after applying sandbox clamps for spawned-session-only agents. */
 export function resolveEffectiveSessionToolsVisibility(params: {
   cfg: OpenClawConfig;
   sandboxed: boolean;
+  requesterAgentId?: string;
 }): SessionToolsVisibility {
-  const visibility = resolveSessionToolsVisibility(params.cfg);
+  const visibility = resolveSessionToolsVisibility(params.cfg, params.requesterAgentId);
   if (!params.sandboxed) {
     return visibility;
   }

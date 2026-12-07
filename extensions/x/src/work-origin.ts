@@ -76,7 +76,11 @@ export async function buildXWorkSessionContext(params: {
   const checker = visibility.createSessionVisibilityRowChecker({
     action: "list",
     requesterSessionKey,
-    visibility: visibility.resolveEffectiveSessionToolsVisibility({ cfg, sandboxed }),
+    visibility: visibility.resolveEffectiveSessionToolsVisibility({
+      cfg,
+      sandboxed,
+      requesterAgentId: parseAgentSessionKey(requesterSessionKey)?.agentId,
+    }),
     a2aPolicy: visibility.createAgentToAgentPolicy(cfg, { sandboxed }),
   });
   const references: string[] = [];
