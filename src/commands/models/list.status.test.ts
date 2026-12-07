@@ -309,6 +309,8 @@ function configureStatus(params: {
   routeVariants?: unknown[];
   utilityModel?: AgentModelConfig;
   modelPolicyAllow?: string[];
+  providers?: NonNullable<OpenClawConfig["models"]>["providers"];
+  plugins?: OpenClawConfig["plugins"];
 }) {
   mocks.loadConfig.mockReturnValue({
     ...statusConfig(params.primary, params.fallbacks, false, {
@@ -316,10 +318,13 @@ function configureStatus(params: {
       utilityModel: params.utilityModel ?? "",
     }),
     ...(params.authOrder ? { auth: { order: { openai: params.authOrder } } } : {}),
+    ...(params.plugins ? { plugins: params.plugins } : {}),
     models: {
-      providers: params.providerBaseUrl
-        ? { openai: { baseUrl: params.providerBaseUrl, models: params.providerModels ?? [] } }
-        : {},
+      providers:
+        params.providers ??
+        (params.providerBaseUrl
+          ? { openai: { baseUrl: params.providerBaseUrl, models: params.providerModels ?? [] } }
+          : {}),
     },
   });
   mocks.store.profiles = params.profiles ?? {};
@@ -893,5 +898,110 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.writeStdout).toHaveBeenCalledOnce();
     expect(localRuntime.log).not.toHaveBeenCalled();
     expect(localRuntime.exit).toHaveBeenCalledWith(1);
+  });
+
+  const configureNativeCodex = (
+    baseUrl = "https://openrouter.ai/api/v1",
+    extra?: {
+      fallbacks?: string[];
+      providers?: NonNullable<OpenClawConfig["models"]>["providers"];
+    },
+  ) => {
+    configureStatus({
+      primary: "openrouter-codex/openai/gpt-6.2-sol",
+      fallbacks: extra?.fallbacks,
+      plugins: { entries: { codex: { enabled: true } } },
+      providers: {
+        "openrouter-codex": {
+          baseUrl,
+          api: "openai-responses",
+          auth: "native-command",
+          agentRuntime: { id: "codex" },
+          models: [createModel("openai/gpt-6.2-sol", "GPT-6.2 Sol", { reasoning: true })],
+        },
+        ...extra?.providers,
+      },
+    });
+    mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+  };
+
+  it("accepts a documented native-command custom provider running on Codex", async () => {
+    configureNativeCodex();
+    const { runtime: localRuntime, payload } = await jsonStatus({ check: true });
+    const { text } = await textStatus();
+    expect(localRuntime.exit).not.toHaveBeenCalledWith(1);
+    expect(payload.auth).toMatchObject({
+      modelRouteIssues: [],
+      missingProvidersInUse: [],
+      runtimeAuthRoutes: [
+        {
+          provider: "openrouter-codex",
+          runtime: "codex",
+          authProvider: "codex",
+          status: "usable",
+          effective: { kind: "synthetic", detail: "native-command" },
+        },
+      ],
+    });
+    expect(mocks.resolveProviderSyntheticAuthWithPlugin).not.toHaveBeenCalled();
+    expectText(text, "openrouter-codex via codex uses codex", "native-command", "status=usable");
+    expect(text).not.toContain("unsupported-codex-runtime-provider");
+  });
+
+  it("rejects invalid native-command and non-native custom Codex providers", async () => {
+    configureNativeCodex("http://openrouter.ai/api/v1", {
+      fallbacks: ["custom-api/gpt-custom"],
+      providers: {
+        "custom-api": {
+          baseUrl: "https://api.example.com/v1",
+          api: "openai-responses",
+          auth: "api-key",
+          apiKey: "sk-test",
+          agentRuntime: { id: "codex" },
+          models: [createModel("gpt-custom", "GPT Custom")],
+        },
+      },
+    });
+    const { payload } = await failingStatus();
+    expect(payload.auth.runtimeAuthRoutes).toEqual([]);
+    expect(payload.auth.modelRouteIssues).toEqual([
+      {
+        kind: "incompatible",
+        provider: "openrouter-codex",
+        model: "openai/gpt-6.2-sol",
+        code: "unsupported-codex-runtime-provider",
+        message: "Native command auth requires the configured HTTPS Responses endpoint and model",
+      },
+      {
+        kind: "incompatible",
+        provider: "custom-api",
+        model: "gpt-custom",
+        code: "unsupported-codex-runtime-provider",
+        message: "The Codex runtime does not support provider custom-api.",
+      },
+    ]);
+  });
+
+  it("reports unavailable Codex harness for an eligible native-command custom provider", async () => {
+    mocks.resolveAgentHarnessRuntimeAvailability.mockReturnValue({
+      status: "unavailable",
+      ownerPluginIds: [],
+      reason: "owner-plugin-not-activatable",
+      detail: 'No enabled plugin owns agent harness "codex".',
+    });
+    configureNativeCodex();
+    const { payload } = await failingStatus();
+    expect(payload.auth).toMatchObject({
+      modelRouteIssues: [],
+      runtimeAuthRoutes: [
+        {
+          provider: "openrouter-codex",
+          runtime: "codex",
+          authProvider: "codex",
+          status: "unavailable",
+          runtimeReason: "owner-plugin-not-activatable",
+        },
+      ],
+    });
   });
 });
