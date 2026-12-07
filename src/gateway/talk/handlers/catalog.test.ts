@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import { assertSecretInputResolved } from "../../../config/types.secrets.js";
 import { validateConfigObject } from "../../../config/validation-core.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
@@ -207,6 +208,45 @@ describe("talk.catalog handler", () => {
     expect(mocks.canonicalizeSpeechProviderId).not.toHaveBeenCalled();
     expect(mocks.listRealtimeTranscriptionProviders).not.toHaveBeenCalled();
     expect(mocks.listRealtimeVoiceProviders).not.toHaveBeenCalled();
+  });
+
+  it("keeps the active realtime provider ready when an inactive provider has an unresolved SecretRef", async () => {
+    const active = { id: "openai", label: "OpenAI", createBridge: vi.fn() };
+    const inactive = {
+      id: "google",
+      label: "Google",
+      resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+        assertSecretInputResolved({
+          value: rawConfig.apiKey,
+          path: "talk.realtime.providers.google.apiKey",
+        });
+        return rawConfig;
+      },
+    };
+    mocks.listRealtimeVoiceProviders.mockReturnValue([active, inactive] as never);
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      provider: active,
+      providerConfig: {},
+    });
+    const respond = await invokeTalkHandler("talk.catalog", {
+      client: readClient(),
+      config: realtimeConfig({
+        provider: "openai",
+        providers: {
+          google: { apiKey: { source: "store", provider: "default", id: "GEMINI_API_KEY" } },
+        },
+      }),
+    });
+    expect(expectRespondOk(respond)).toMatchObject({
+      realtime: {
+        activeProvider: "openai",
+        ready: true,
+        providers: [
+          { id: "openai", configured: true },
+          { id: "google", configured: false },
+        ],
+      },
+    });
   });
 
   it.each([
