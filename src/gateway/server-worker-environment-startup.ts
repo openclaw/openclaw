@@ -264,8 +264,8 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   const bootstrapProducers = new Map<
     `${WorkerExecutionMode}:${"bundle" | "npm"}`,
     {
-      registry: ReturnType<typeof params.getPluginRegistry>;
-      metadata: ReturnType<typeof getGatewayPluginMetadataSnapshot>;
+      registry?: ReturnType<typeof params.getPluginRegistry>;
+      metadata?: ReturnType<typeof getGatewayPluginMetadataSnapshot>;
       producer: ReturnType<typeof createNodeBootstrapArtifactProvider>;
     }
   >();
@@ -371,7 +371,13 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     let registry = params.getPluginRegistry();
     let metadata = getGatewayPluginMetadataSnapshot();
     let generation = bootstrapProducers.get(artifactKey);
-    if (!generation || generation.registry !== registry || generation.metadata !== metadata) {
+    // Only remote-exec node runtimes contain plugins. Core worker-turn bytes
+    // belong to this running build, independent of plugin registry refreshes.
+    if (
+      !generation ||
+      (mode === "remote-exec" &&
+        (generation.registry !== registry || generation.metadata !== metadata))
+    ) {
       const [{ createNodeBootstrapArtifactProvider }, { resolveNodeBootstrapPlugins }] =
         await Promise.all([
           import("./worker-environments/node-bootstrap-artifact.js"),
@@ -381,7 +387,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       registry = params.getPluginRegistry();
       metadata = getGatewayPluginMetadataSnapshot();
       generation = bootstrapProducers.get(artifactKey);
-      if (!generation || generation.registry !== registry || generation.metadata !== metadata) {
+      if (
+        !generation ||
+        (mode === "remote-exec" &&
+          (generation.registry !== registry || generation.metadata !== metadata))
+      ) {
         const packageRoot = resolveOpenClawPackageRootSync({
           moduleUrl: import.meta.url,
           argv1: process.argv[1],
@@ -403,11 +413,14 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
             executionMode: mode,
           }),
         });
-        // Reload selects a new producer; overlapping enrollment may retry after retirement.
+        // Plugin-bearing runtimes refresh on reload; overlapping enrollment may retry after retirement.
         if (generation) {
           retireBootstrapProducer(generation.producer);
         }
-        generation = { registry, metadata, producer };
+        generation = {
+          ...(mode === "remote-exec" ? { registry, metadata } : {}),
+          producer,
+        };
         bootstrapProducers.set(artifactKey, generation);
       }
     }

@@ -9,6 +9,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
@@ -84,6 +85,7 @@ export function projectChatTranscript(
   const actionProps = merge(props, actions);
   const recordedStopNames = indexRecordedSubagentStopNames(props.messages);
   const recordedStopNamesKey = JSON.stringify([...recordedStopNames]);
+  const contextGrowth = indexContextGrowth(props.messages);
   const subagentActions = merge(actionProps, {
     recordedStopNames,
     onOpenSession: actions.onOpenSessionLink
@@ -323,6 +325,7 @@ export function projectChatTranscript(
       mediaPolicyKey,
       showAssistantAvatar: avatarPlacement === "gutter",
       bubbleMode: props.chatBubbleMode === true && !searchFiltering,
+      contextGrowth,
     },
   );
   // Actionable waits take precedence over the active tool bubble.
@@ -580,6 +583,17 @@ export function projectChatTranscript(
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
+        hasTools
+          ? groups
+              .flatMap((group) =>
+                group.messages.flatMap(({ message }) =>
+                  extractToolCardsCached(message).map(
+                    (card) => contextGrowth.get(card.callId ?? "")?.tokens,
+                  ),
+                ),
+              )
+              .join(",")
+          : undefined,
       ];
     },
   );
