@@ -45,17 +45,13 @@ function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
-  math: {
-    rendered: number;
-    text: VisibleTextOptions["mathText"];
-    pending?: () => void;
-    replacements: [number, string][];
-  },
+  math: [number, string][],
+  mathText: VisibleTextOptions["mathText"],
 ): void {
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, math);
+        collectVisibleText(token.children ?? [], parts, trees, math, mathText);
         break;
       case "text":
       case "skill_reference":
@@ -66,15 +62,11 @@ function collectVisibleText(
         break;
       case "math_inline":
       case "math_block": {
-        if (math.rendered++ < MAX_MATH_EXPRESSIONS) {
-          if (math.text) {
-            const text = math.text(token.content, token.markup !== "\\)");
-            if (text !== token.content) {
-              math.replacements.push([parts.length, text]);
-            }
-          } else {
-            math.pending?.();
-          }
+        if (math.length < MAX_MATH_EXPRESSIONS) {
+          math.push([
+            parts.length,
+            mathText?.(token.content, token.markup !== "\\)") ?? token.content,
+          ]);
         }
         parts.push(token.content);
         if (token.block) {
@@ -144,24 +136,15 @@ export function markdownVisibleTexts(
   ) {
     return cached.texts;
   }
-  let raw = markdown;
-  let tree: string | undefined;
-  let rendered: string | undefined;
-  let renderedTree: string | undefined;
+  let texts = [markdown];
   const replacements: [number, string][] = [];
-  const math = {
-    rendered: 0,
-    text: options.mathText,
-    pending: options.onMathPending,
-    replacements,
-  };
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
     (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
   const json = formatted ? parseMarkdownJson(markdown) : null;
   if (json?.root && assistant) {
-    tree = renderMarkdownJsonTree(json, "text");
+    texts.push(renderMarkdownJsonTree(json, "text"));
   } else if (formatted && !json) {
     const parts: string[] = [];
     try {
@@ -185,37 +168,39 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees, math);
-      raw = parts.join("");
-      const renderedParts = replacements.length ? [...parts] : undefined;
-      if (renderedParts) {
+      collectVisibleText(
+        parser.parse(source, environment),
+        parts,
+        trees,
+        replacements,
+        options.mathText,
+      );
+      const views = [parts];
+      if (replacements.length) {
+        const renderedParts = [...parts];
         for (const [index, text] of replacements) {
           renderedParts[index] = text;
         }
-        rendered = renderedParts.join("");
+        views.push(renderedParts);
       }
-      if (trees?.length) {
-        for (const [index, text] of trees) {
-          parts[index] = text;
-          if (renderedParts) {
-            renderedParts[index] = text;
+      texts = [];
+      for (const view of views) {
+        texts.push(view.join(""));
+        if (trees?.length) {
+          for (const [index, text] of trees) {
+            view[index] = text;
           }
+          texts.push(view.join(""));
         }
-        tree = parts.join("");
-        renderedTree = renderedParts?.join("");
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
     }
   }
-  const texts = [
-    ...new Set(
-      [raw, tree, rendered, renderedTree]
-        .filter((text) => text !== undefined)
-        .map((text) => text.normalize("NFC")),
-    ),
-  ];
-  if (cacheOwner && (!math.rendered || options.mathText)) {
+  texts = [...new Set(texts.map((text) => text.normalize("NFC")))];
+  if (replacements.length && !options.mathText) {
+    options.onMathPending?.();
+  } else if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,

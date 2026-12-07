@@ -163,7 +163,13 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+function matchText(
+  content: BlockText,
+  pattern: RegExp,
+  reveal?: Range,
+  matched = new Map<SearchTarget, NodeMatches>(),
+): NodeMatches[] {
+  const merging = matched.size > 0;
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -193,7 +199,6 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
     }
     return segment.index + (offset === normalizedPart.length || end ? segment.segment.length : 0);
   };
-  const matched = new Map<SearchTarget, NodeMatches>();
   let first = 0;
   for (const match of normalized.matchAll(pattern)) {
     const start = sourceOffset(match.index, false);
@@ -221,7 +226,9 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
         matched.set(node, entry);
       }
       if (node instanceof Text) {
-        entry.matches.push({ from, to });
+        if (!merging || !entry.matches.some((part) => part.from === from && part.to === to)) {
+          entry.matches.push({ from, to });
+        }
       } else if (!entry.matches.length) {
         entry.matches.push({ from: 0, to: node.childNodes.length });
       }
@@ -238,7 +245,9 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
       matched.clear();
     }
   }
-  return [...matched.values()];
+  return content.source && !reveal
+    ? matchText(content.source, pattern, undefined, matched)
+    : [...matched.values()];
 }
 
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
@@ -295,29 +304,6 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
       const nodes = matchesFor(content, pattern);
-      if (content.source) {
-        const byNode = new Map(nodes.map((entry) => [entry.node, entry]));
-        for (const entry of matchesFor(content.source, pattern)) {
-          if (
-            entry.node instanceof HTMLElement &&
-            nodes.some((rendered) => entry.node.contains(rendered.node))
-          ) {
-            continue;
-          }
-          const existing = byNode.get(entry.node);
-          if (existing) {
-            for (const match of entry.matches) {
-              if (
-                !existing.matches.some((part) => part.from === match.from && part.to === match.to)
-              ) {
-                existing.matches.push(match);
-              }
-            }
-          } else {
-            nodes.push(entry);
-          }
-        }
-      }
       if (nodes.length && pendingMatch) {
         const notify = pendingMatch;
         pendingMatch = undefined;
