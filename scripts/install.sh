@@ -3973,16 +3973,33 @@ install_with_bun() {
     local gateway_before_install
     gateway_before_install="$(macos_gateway_runtime_before_install "$old_claw" "$BUN_PATH")"
     bun_package_path
-    run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
-        OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
-        "$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
-    local bin_dir
+    local bin_dir previous_entry
     bin_dir="$("$BUN_PATH" pm bin -g)"
     if [[ "$bin_dir" != /* || "$bin_dir" == *$'\n'* || "$bin_dir" == *$'\r'* ]]; then
         ui_error "Bun returned an invalid global bin directory. Check your Bun global install configuration."
         return 1
     fi
     OPENCLAW_BIN="$bin_dir/openclaw"
+    # Bun refuses regular global-bin files, including our pinned launcher. Let
+    # its package owner recognize it before making room; EXIT restores failures.
+    if [[ -f "$OPENCLAW_BIN" && ! -L "$OPENCLAW_BIN" ]] && previous_entry="$("$BUN_PATH" -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const content = fs.readFileSync(process.argv[1], "utf8");
+        const entry = /^#openclaw-entry=(\/[^\r\n]+\/openclaw\.mjs)$/m.exec(content)?.[1];
+        if (!entry) process.exit(1);
+        const root = path.dirname(entry);
+        if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).name !== "openclaw") process.exit(1);
+        const { parseBunCliLauncher } = require(path.join(root, "scripts/lib/bun-cli-launcher.mjs"));
+        const owned = parseBunCliLauncher(content);
+        if (!owned) process.exit(1);
+        process.stdout.write(owned.entryPath);
+    ' "$OPENCLAW_BIN" 2>/dev/null)"; then
+        begin_openclaw_bin_backup "$OPENCLAW_BIN" "$previous_entry" 1 || return 1
+    fi
+    run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
+        OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
+        "$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
     # Verify the package-generated launcher and use its recorded package root,
     # including custom global directories, instead of guessing ~/.bun/install.
     if [[ -L "$OPENCLAW_BIN" ]] || ! grep -Fxq "#openclaw-bun=$BUN_PATH" "$OPENCLAW_BIN"; then
@@ -4017,6 +4034,7 @@ install_with_bun() {
         ui_error "Installed launcher returned an unexpected version: ${output}. Rerun the installer."
         return 1
     fi
+    commit_openclaw_bin_backup || return 1
     prepend_path_dir "$bin_dir"
     local escaped_bin="$bin_dir"
     escaped_bin="${escaped_bin//\\/\\\\}"
