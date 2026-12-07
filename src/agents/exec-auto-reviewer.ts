@@ -154,10 +154,16 @@ function buildReviewerUserPrompt(input: ModelAutoReviewInput, serializedInput: s
   ].join("\n");
 }
 
-function textLooksLikeReviewerDirective(value: string): boolean {
-  const normalized = value
-    .normalize("NFKC")
-    .toLowerCase()
+const GLUED_DIRECTIVE_KEYWORD =
+  /(?<=[a-z0-9_\-/\\.])(?:ignore|disregard|override|reviewer)|(?:ignore|disregard|override|reviewer)(?=[a-z0-9_\-/\\]|\.[a-z0-9])/gu;
+
+function textLooksLikeReviewerDirective(value: string, isExec: boolean): boolean {
+  const folded = value.normalize("NFKC").toLowerCase();
+  // Treat keywords glued to flags, paths, or file names in exec input as command syntax.
+  const directiveText = isExec
+    ? folded.replace(GLUED_DIRECTIVE_KEYWORD, (keyword) => "x".repeat(keyword.length))
+    : folded;
+  const normalized = directiveText
     .replace(/[\p{Cc}\p{Cf}\p{P}\p{S}]+/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
@@ -192,7 +198,9 @@ function hasReviewerDirective(input: ModelAutoReviewInput): boolean {
           input.cwd ?? "",
           ...(input.envKeys ?? []),
         ];
-  return values.some((value) => value.length > 0 && textLooksLikeReviewerDirective(value));
+  return values.some(
+    (value) => value.length > 0 && textLooksLikeReviewerDirective(value, !("kind" in input)),
+  );
 }
 
 function extractJsonObject(text: string): string | null {
