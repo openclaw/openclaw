@@ -21,7 +21,11 @@ import {
   supportsOllamaCloudFullThinkingEffort,
   type OllamaThinkValue,
 } from "./model-reasoning.js";
-import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./provider-base-url.js";
+import {
+  readProviderBaseUrl,
+  resolveOllamaBaseUrlForRun,
+  resolveOllamaChatUrl,
+} from "./provider-base-url.js";
 import { isOllamaCloudKimiModelRef } from "./sanitizers/kimi-inline-reasoning.js";
 
 export type { OllamaThinkValue } from "./model-reasoning.js";
@@ -58,6 +62,26 @@ export function resolveConfiguredOllamaProviderConfig(params: {
   }
   const providers = params.config?.models?.providers;
   return providers?.[providerId] ?? findNormalizedProviderValue(providers, providerId);
+}
+
+export function resolveOllamaProviderBaseUrlForRun(params: {
+  config?: OpenClawConfig;
+  providerId: string;
+  modelId: string;
+  defaultBaseUrl?: string;
+}): string | undefined {
+  const provider = resolveConfiguredOllamaProviderConfig(params);
+  const model = provider?.models?.find((entry) => entry.id === params.modelId);
+  const providerBaseUrl = readProviderBaseUrl(provider) ?? params.defaultBaseUrl;
+  // Authored overrides are already on the resolved model, unlike catalog defaults.
+  if (
+    model?.baseUrl?.trim() &&
+    (!providerBaseUrl ||
+      resolveOllamaChatUrl(model.baseUrl) !== resolveOllamaChatUrl(providerBaseUrl))
+  ) {
+    return undefined;
+  }
+  return providerBaseUrl;
 }
 
 export function isOllamaCompatProvider(model: {
@@ -239,9 +263,11 @@ export function createConfiguredOllamaCompatStreamWrapper(
   if (model?.api === "ollama" && ctx.thinkingLevel !== undefined) {
     const baseUrl = resolveOllamaBaseUrlForRun({
       modelBaseUrl: model.baseUrl,
-      providerBaseUrl: readProviderBaseUrl(
-        resolveConfiguredOllamaProviderConfig({ config: ctx.config, providerId: ctx.provider }),
-      ),
+      providerBaseUrl: resolveOllamaProviderBaseUrlForRun({
+        config: ctx.config,
+        providerId: ctx.provider,
+        modelId: model.id,
+      }),
     });
     const think = resolveOllamaThink(model, baseUrl, ctx.thinkingLevel, ctx.provider);
     if (think !== undefined) {
