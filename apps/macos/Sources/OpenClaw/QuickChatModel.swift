@@ -140,8 +140,8 @@ private final class QuickChatDraft {
     var text = ""
     var dirty = false
     var loaded = false
-    var loading = false
-    var saving = false
+    var load: Task<Void, Never>?
+    var writesInFlight = 0
     var sending = false
 
     init(_ address: QuickChatDraftAddress? = nil) {
@@ -195,8 +195,8 @@ final class QuickChatModel {
     }
 
     @ObservationIgnored private let gatewayIDProvider: @MainActor () -> String?
-    @ObservationIgnored private let draftContextProvider: @MainActor (String) -> MacChatTranscriptCache.Context?
-    @ObservationIgnored private var draftContext: MacChatTranscriptCache.Context?
+    @ObservationIgnored private let draftStoreProvider: @MainActor (String) -> OpenClawChatSQLiteTranscriptCache?
+    @ObservationIgnored private var draftStore: OpenClawChatSQLiteTranscriptCache?
     @ObservationIgnored private var presentationGatewayID: String?
     /// Parked editors stay in memory until their write or in-flight send settles.
     @ObservationIgnored private var pendingDraftWrites: [QuickChatDraftAddress: QuickChatDraft] = [:]
@@ -299,7 +299,7 @@ final class QuickChatModel {
 
     init(
         gatewayID: @escaping @MainActor () -> String? = { nil },
-        draftContext: @escaping @MainActor (String) -> MacChatTranscriptCache.Context? = { _ in nil },
+        draftStore: @escaping @MainActor (String) -> OpenClawChatSQLiteTranscriptCache? = { _ in nil },
         sessionKeyProvider: @escaping SessionKeyProvider = {
             await GatewayConnection.shared.mainSessionKey()
         },
@@ -367,7 +367,7 @@ final class QuickChatModel {
         })
     {
         self.gatewayIDProvider = gatewayID
-        self.draftContextProvider = draftContext
+        self.draftStoreProvider = draftStore
         self.sessionKeyProvider = sessionKeyProvider
         self.agentsProvider = agentsProvider
         self.agentIdentityProvider = agentIdentityProvider
@@ -417,7 +417,7 @@ final class QuickChatModel {
         let hasPendingOverrideState = self.selectedModelSelectionID != nil || self.selectedThinkingLevel != nil
         return (!self.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             self.textContext != nil || self.failedSend != nil) &&
-            !self.sessionKey.isEmpty && !self.draft.loading &&
+            !self.sessionKey.isEmpty && self.draft.load == nil &&
             self.connectionGate == .available &&
             !self.isCapturingTextContext &&
             !self.isStartingDictation &&
@@ -428,7 +428,7 @@ final class QuickChatModel {
     }
 
     var canCaptureWindow: Bool {
-        self.canUseControls && !self.draft.loading && !self.isDictating
+        self.canUseControls && self.draft.load == nil && !self.isDictating
     }
 
     private var canUseControls: Bool {
@@ -449,7 +449,7 @@ final class QuickChatModel {
         self.presentationID = UUID()
         self.isPresentationActive = true
         self.presentationGatewayID = self.gatewayIDProvider()
-        self.draftContext = self.presentationGatewayID.flatMap(self.draftContextProvider)
+        self.draftStore = self.presentationGatewayID.flatMap(self.draftStoreProvider)
         self.setRoutingTarget(nil)
         self.frontmostAppName = self.frontmostAppNameProvider()
         self.clearTextContext()
@@ -831,16 +831,7 @@ final class QuickChatModel {
     private func refreshFallbackIdentity(id: UUID) async {
         let resolvedSessionKey = await self.sessionKeyProvider()
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
-        let target: OpenClawChatSessionTarget = if ["main", "global"].contains(resolvedSessionKey.lowercased()),
-                                                   let cached = self.draftContext?.routingIdentity
-        {
-            Self.routingTarget(
-                scope: cached.scope,
-                selectedAgentID: cached.defaultAgentID,
-                mainKey: cached.mainSessionKey)
-        } else {
-            OpenClawChatSessionTarget(sessionKey: resolvedSessionKey, agentID: nil)
-        }
+        let target = OpenClawChatSessionTarget(sessionKey: resolvedSessionKey, agentID: nil)
         await self.awaitControlPatchSettlement(for: target)
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
         self.baseRoutingTarget = target
@@ -853,7 +844,7 @@ final class QuickChatModel {
         self.agentDisplay = .placeholder
 
         do {
-            let display = try await self.agentIdentityProvider(target.sessionKey)
+            let display = try await self.agentIdentityProvider(resolvedSessionKey)
             guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
             self.agentDisplay = display
             self.agents = [display]
@@ -896,11 +887,6 @@ final class QuickChatModel {
         {
             owner = nil
         }
-        if let global = owner, global.sessionKey == "global", let agentID = global.agentID,
-           let mainKey = self.agentsMainKey ?? self.draftContext?.routingIdentity?.mainSessionKey
-        {
-            owner = Self.routingTarget(scope: nil, selectedAgentID: agentID, mainKey: mainKey)
-        }
         let next = self.isPresentationActive
             ? QuickChatDraftAddress(gatewayID: self.presentationGatewayID, target: owner) : nil
         let editing = self.draft
@@ -911,7 +897,7 @@ final class QuickChatModel {
             return
         }
         let draft = self.pendingDraftWrites[next] ?? QuickChatDraft(next)
-        draft.store = self.draftContext?.store
+        draft.store = self.draftStore
         if let prior = editing.address, prior.target == nil, prior.gatewayID == next.gatewayID,
            self.targetSessionOverride == nil, editing.dirty
         {
@@ -920,11 +906,10 @@ final class QuickChatModel {
             self.pendingDraftWrites.removeValue(forKey: prior)
         }
         self.draft = draft
-        guard let store = self.draftContext?.store, let owner, !draft.loaded, !draft.loading else { return }
-        draft.loading = true
-        Task {
+        guard let store = self.draftStore, let owner, !draft.loaded, draft.load == nil else { return }
+        draft.load = Task {
             let stored = await store.quickChatDraft(for: owner)
-            draft.loading = false
+            draft.load = nil
             guard let stored else { return }
             draft.text = OpenClawChatComposerDraft.appending(draft.text, to: stored)
             draft.loaded = true
@@ -941,21 +926,25 @@ final class QuickChatModel {
             return
         }
         self.pendingDraftWrites[address] = draft
-        guard !draft.sending, let store = draft.store, let target = address.target, draft.loaded,
-              !draft.saving else { return }
+        guard !draft.sending, let store = draft.store, let target = address.target, draft.loaded else { return }
         let text = draft.text
-        draft.saving = true
+        draft.writesInFlight += 1
         store.saveQuickChatDraft(text, for: target) { saved in
-            draft.saving = false
-            guard saved else { return }
-            if draft.text == text {
-                draft.dirty = false
-                if !draft.sending, self.pendingDraftWrites[address] === draft {
-                    self.pendingDraftWrites.removeValue(forKey: address)
-                }
-            } else if self.draft !== draft {
-                self.parkDraft(draft)
+            draft.writesInFlight -= 1
+            guard saved, draft.writesInFlight == 0, draft.text == text else { return }
+            draft.dirty = false
+            if !draft.sending, self.pendingDraftWrites[address] === draft {
+                self.pendingDraftWrites.removeValue(forKey: address)
             }
+        }
+    }
+
+    func persistDrafts() async {
+        let drafts = [self.draft] + self.pendingDraftWrites.values.filter { $0 !== self.draft }
+        for draft in drafts {
+            await draft.load?.value
+            self.parkDraft(draft)
+            await draft.store?.flushComposerDraftWrites()
         }
     }
 
@@ -986,7 +975,7 @@ final class QuickChatModel {
         textContextOverride: QuickChatTextContext? = nil,
         continuesCapturePipeline: Bool = false) async -> Bool
     {
-        guard let presentationID = self.activePresentationID, !self.draft.loading else { return false }
+        guard let presentationID = self.activePresentationID, self.draft.load == nil else { return false }
         let editor = self.draft
         let sendProvider = self.sendProvider ?? Self.gatewaySendProvider(
             gateway: .shared, gatewayID: self.presentationGatewayID)

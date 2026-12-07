@@ -83,8 +83,12 @@ extension OpenClawChatSQLiteTranscriptCache {
         "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
     }
 
-    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget) async -> String? {
+    public nonisolated func flushComposerDraftWrites() async {
         await self.databases.composerDraftWrites.tail?.value
+    }
+
+    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget) async -> String? {
+        await self.flushComposerDraftWrites()
         return await self.loadComposerDraft(key: Self.quickChatDraftKey(target))?.text
     }
 

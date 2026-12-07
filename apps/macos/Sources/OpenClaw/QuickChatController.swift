@@ -93,7 +93,7 @@ final class QuickChatController: NSObject {
         self.enableUI = enableUI
         self.model = model ?? QuickChatModel(
             gatewayID: MacChatTranscriptCache.currentGatewayID,
-            draftContext: MacChatTranscriptCache.makeContext(gatewayID:))
+            draftStore: { MacChatTranscriptCache.makeContext(gatewayID: $0)?.store })
         self.dictation = dictation
         self.replyBinding = QuickChatReplyBinding(viewModelFactory: replyViewModelFactory)
         self.monitoringEnabled = monitoringEnabled ?? (enableUI && !ProcessInfo.processInfo.isRunningTests)

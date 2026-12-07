@@ -76,6 +76,10 @@ struct QuickChatModelTests {
         model.endPresentation()
         await self.prepare(model)
         if retryInRecent { model.selectSessionOverride(recent) }
+        if sentToRecent != retryInRecent {
+            #expect(model.text.isEmpty)
+            model.text = "hello"
+        }
         #expect(await model.send())
         try #require(keys.count == 2)
         #expect((keys[0] == keys[1]) == (sentToRecent == retryInRecent))
@@ -360,6 +364,8 @@ struct QuickChatModelTests {
         let recent = QuickChatSessionTargetOverride(key: "agent:main:notes", displayName: "Notes")
         await self.prepare(model)
         model.text = "Main draft"
+        await model.persistDrafts()
+        #expect(await store.quickChatDraft(for: .init(sessionKey: "agent:main:main", agentID: nil)) == "Main draft")
         model.selectSessionOverride(recent)
         model.text = "Notes reply"
         #expect(!model.canSend) // The stored reply has not finished loading.
@@ -373,7 +379,8 @@ struct QuickChatModelTests {
         try await TestWait.observed("reply is ready") { model.canCaptureWindow }
         #expect(await model.send())
         #expect(sent == ["agent:main:main: Main draft", "agent:main:notes: Notes reply"])
-        #expect(await store.quickChatDraft(for: .init(sessionKey: recent.key, agentID: nil)) == "")
+        let parkedReply = await store.quickChatDraft(for: .init(sessionKey: recent.key, agentID: nil))
+        #expect(parkedReply == "")
     }
 
     @Test func `offline main draft follows the resolved default conversation`() async {
@@ -678,6 +685,9 @@ struct QuickChatModelTests {
         if action == "edit" { model.text = "Replacement" }
         if action == "target" {
             model.selectSessionOverride(.init(key: "agent:main:other", displayName: "Other"))
+            #expect(!model.canSend)
+            model.selectSessionOverride(nil)
+            #expect(model.text == draft)
         }
         #expect(model.canSend)
         #expect(await model.send())
@@ -685,7 +695,7 @@ struct QuickChatModelTests {
         #expect((sentKeys[0] == sentKeys[1]) == (action == "retry"))
         #expect(sentMessages[1] == (action == "edit" ? "Replacement" : sentMessages[0]))
         #expect(sentAttachments[1] == (action == "retry" || action == "cancelled" ? [attachment] : []))
-        #expect(sentSessions[1] == (action == "target" ? "agent:main:other" : "agent:main:main"))
+        #expect(sentSessions[1] == "agent:main:main")
     }
 
     @Test func `message assembly appends context block`() {
@@ -772,7 +782,7 @@ struct QuickChatModelTests {
     {
         QuickChatModel(
             gatewayID: { draftStore?.gatewayID },
-            draftContext: { _ in draftStore.map { .init(store: $0, routingIdentity: nil) } },
+            draftStore: { _ in draftStore },
             sessionKeyProvider: { fallbackKey },
             agentsProvider: agentsProvider ?? {
                 Self.agentsResult(defaultID: "main", agentIDs: ["main"], names: ["Molty"])
