@@ -1,9 +1,21 @@
-import { type Mock, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { expect, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../../test/helpers/promise.js";
 
-export function createPendingResponse(params: { prefix?: string; status?: number } = {}) {
+export async function expectPendingResponseAbort(params: {
+  prefix?: string;
+  status?: number;
+  reason: Error;
+  notStartedMessage: string;
+  testSignal: AbortSignal;
+  start: (response: Response, signal: AbortSignal) => Promise<unknown>;
+  afterUnlock?: (signal: AbortSignal) => void;
+}) {
   const readStarted = createDeferred();
-  const cancel: Mock<(reason?: unknown) => void> = vi.fn();
+  const cancel = vi.fn<(reason?: unknown) => void>();
   let prefix = params.prefix;
   let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
   const response = new Response(
@@ -27,10 +39,28 @@ export function createPendingResponse(params: { prefix?: string; status?: number
     ),
     { status: params.status ?? 200 },
   );
-  return {
-    response,
-    readStarted: readStarted.promise,
-    cancel,
-    dispose: () => bodyController?.error(new Error("response fixture disposed")),
-  };
+  const caller = new AbortController();
+  let settled: Promise<unknown> | undefined;
+  try {
+    const operation = params.start(response, caller.signal);
+    settled = operation.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await withinTest(
+      awaitGateBeforeSettlement(readStarted.promise, operation, params.notStartedMessage),
+      params.testSignal,
+    );
+    expect(response.body?.locked).toBe(true);
+    caller.abort(params.reason);
+
+    await expect(withinTest(settled, params.testSignal)).resolves.toBe(params.reason);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+    params.afterUnlock?.(caller.signal);
+  } finally {
+    caller.abort(params.reason);
+    bodyController?.error(new Error("response fixture disposed"));
+    await settled;
+  }
 }

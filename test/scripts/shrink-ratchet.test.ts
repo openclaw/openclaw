@@ -30,13 +30,6 @@ describe("shrink-ratchet", () => {
     );
   });
 
-  it("parses commented path baselines without sorting them", () => {
-    expect([...ratchet.parseRatchetPaths("# baseline\nsrc/b.ts\nsrc/a.ts\n")]).toEqual([
-      "src/b.ts",
-      "src/a.ts",
-    ]);
-  });
-
   it("parses commented count baselines without sorting them", () => {
     expect([...ratchet.parseRatchetCounts("# baseline\nb\t2\na\t1\n", "counts.txt")]).toEqual([
       ["b", 2],

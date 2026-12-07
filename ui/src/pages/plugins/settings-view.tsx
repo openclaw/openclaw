@@ -3,6 +3,7 @@ import { Errored, Loading, Show, createMemo, isPending } from "solid-js";
 import { isKnownCoreToolId } from "../../../../src/agents/tool-catalog.js";
 import { createToolPolicyMatcher } from "../../../../src/agents/tool-policy-match.js";
 import { normalizeToolPolicyName } from "../../../../src/agents/tool-policy-shared.js";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { flattenConfigLeafFields } from "../../components/config-form.leaf-fields.ts";
 import { resolveConfigObjectFields } from "../../components/config-form.node.collection.ts";
@@ -22,7 +23,10 @@ import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginDiscoveryDetailResult, PluginsInspectResult } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginReadme } from "./catalog-detail.tsx";
-import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx";
+import {
+  renderPluginDetailBreadcrumb,
+  renderPluginDetailShell as PluginDetailShell,
+} from "./detail-shell.tsx";
 import "./custom-elements.ts";
 import type { InstalledPluginDetailTab } from "./detail-tabs.ts";
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
@@ -114,7 +118,7 @@ export type DetailProps = SharedProps &
       saving: boolean;
       set: (name: string, blocked: boolean) => void;
     };
-    onOpenTool?: (name: string) => void;
+    onOpenTool?: (tool: PluginToolPreview) => void;
     settingsHref?: string;
     inspection: PluginsInspectResult | null;
     inspectionRead: PluginDetailRead;
@@ -293,17 +297,37 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
       ) : props.tab === "configuration" ? (
         <SettingsPage wide={true} carapace={true}>
           <PluginNotices {...props} />
-          <PluginSettingsEditor
-            model={model()}
-            onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
-            resolveCredential={props.resolveCredential}
-            onAskSetting={props.onAskSetting}
-            permissions={permissionSettings(
-              props,
-              model(),
-              pluginHostControlsSchema(analysis().schema, props.pluginId),
+          {/* config.get sends plugin config only to operator.admin; a form here would show defaults. */}
+          <Show
+            when={hasOperatorAdminAccess(
+              props.settingsContext.gateway.snapshot.hello?.auth ?? null,
             )}
-          />
+            fallback={
+              <>
+                {renderPluginDetailBreadcrumb({
+                  name: t("pluginsPage.detailSettings"),
+                  backHref: props.backHref,
+                  backLabel: plugin()?.name ?? props.pluginId,
+                  onBack: props.onBack,
+                })}
+                <SettingsSection carapace={true}>
+                  <SettingsUnavailable message={t("configView.readRestricted")} />
+                </SettingsSection>
+              </>
+            }
+          >
+            <PluginSettingsEditor
+              model={model()}
+              onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
+              resolveCredential={props.resolveCredential}
+              onAskSetting={props.onAskSetting}
+              permissions={permissionSettings(
+                props,
+                model(),
+                pluginHostControlsSchema(analysis().schema, props.pluginId),
+              )}
+            />
+          </Show>
         </SettingsPage>
       ) : (
         <PluginOverview {...props} />
@@ -361,19 +385,24 @@ function PluginOverview(props: DetailProps): JSX.Element {
   const tools = createMemo<PluginToolPreview[]>(
     () =>
       props.tools ??
-      (props.inspection?.declared.tools ?? catalog()?.detail.contracts?.tools ?? []).map(
-        (name) => ({ name }),
-      ),
+      (props.inspection?.declared.tools ?? catalog()?.detail.contracts?.tools ?? []).map((id) => ({
+        id,
+        label: id,
+      })),
   );
-  function toolRow({ name, description, parameters }: PluginToolPreview) {
+  const toolsByLabel = createMemo(() => Map.groupBy(tools(), (tool) => tool.label));
+  function toolRow(tool: PluginToolPreview) {
+    const { label, description, parameters } = tool;
+    const disambiguate = label !== tool.id && toolsByLabel().get(label)!.length > 1;
+    const name = disambiguate ? `${label} (${tool.id})` : label;
     const openTool = props.onOpenTool;
     const onOpen =
-      openTool && (description?.trim() || parameters?.length) ? () => openTool(name) : undefined;
-    const id = normalizeToolPolicyName(name);
+      openTool && (description?.trim() || parameters?.length) ? () => openTool(tool) : undefined;
+    const id = normalizeToolPolicyName(tool.id);
     // A plugin id is a group selector. Never let one row edit a wildcard, core alias or plugin-wide block.
     if (
       !props.toolBlocks ||
-      !/^[a-z0-9_-]+$/iu.test(name) ||
+      !/^[a-z0-9_-]+$/iu.test(tool.id) ||
       isKnownCoreToolId(id) ||
       props.result?.plugins.some((p) => p.id.toLowerCase() === id)
     ) {
@@ -489,7 +518,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
                 settingsHref={props.settingsHref ?? "#configuration"}
                 onSettings={() => props.onTabChange("configuration")}
                 plugin={plugin()}
-                enabled={props.presentedEnabled?.(plugin().id) ?? plugin().enabled}
               />
             }
           >

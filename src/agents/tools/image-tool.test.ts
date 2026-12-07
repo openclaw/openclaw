@@ -667,7 +667,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("honors a per-call model override when no imageModel is configured", async () => {
+  it("uses a per-call model override and its exact auth profiles", async () => {
     await withTempAgentDir(async (agentDir) => {
       const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
         text: `ok ${params.provider}/${params.model}`,
@@ -678,8 +678,21 @@ describe("image tool implicit imageModel config", () => {
         capabilities: ["image"],
         describeImage,
       });
+      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
       const cfg: OpenClawConfig = {
         agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
+        tools: {
+          media: {
+            models: [
+              {
+                provider: "opencode-go",
+                profile: "opencode-go:chat",
+                baseUrl: "https://vision.example",
+              },
+              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
+            ],
+          },
+        },
       };
       const tool = createRequiredImageTool({
         config: cfg,
@@ -692,9 +705,12 @@ describe("image tool implicit imageModel config", () => {
         model: "opencode-go/mimo-v2.5",
       });
 
-      const request = firstImageRequest(describeImage);
-      expect(request.provider).toBe("opencode-go");
-      expect(request.model).toBe("mimo-v2.5");
+      expect(firstImageRequest(describeImage)).toMatchObject({
+        provider: "opencode-go",
+        model: "mimo-v2.5",
+        requestEndpoint: { baseUrl: "https://vision.example" },
+        ...profiles,
+      });
       expectToolText(result, "ok opencode-go/mimo-v2.5");
     });
   });
@@ -784,10 +800,43 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  const visionModel = "gemma4:26b-a4b-it-q4_K_M";
+  const providerEntry = {
+    provider: "ollama",
+    baseUrl: "https://provider.example",
+    timeoutSeconds: 90,
+  };
+  const modelEntry = { provider: "ollama", model: visionModel, timeoutSeconds: 300 };
   it.each([
-    { name: "capability timeout", modelTimeout: undefined, expected: 180_000 },
-    { name: "matching model timeout", modelTimeout: 300, expected: 300_000 },
-  ])("uses $name for provider calls", async ({ modelTimeout, expected }) => {
+    {
+      name: "image defaults",
+      models: [],
+      imageUrl: "https://vision.example",
+      timeoutMs: 180_000,
+      baseUrl: "https://vision.example",
+    },
+    {
+      name: "model URL after a provider URL",
+      models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://model.example",
+    },
+    {
+      name: "provider URL after a model timeout",
+      models: [modelEntry, providerEntry],
+      imageUrl: undefined,
+      timeoutMs: 300_000,
+      baseUrl: providerEntry.baseUrl,
+    },
+    {
+      name: "image defaults when a duplicate model entry supplies a URL",
+      models: [modelEntry, { ...modelEntry, baseUrl: "https://duplicate.example" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+    },
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl }) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -796,30 +845,21 @@ describe("image tool implicit imageModel config", () => {
           capabilities: ["image"],
           describeImage,
         });
-        const model = "gemma4:26b-a4b-it-q4_K_M";
         const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
+          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
           tools: {
             media: {
-              image: { timeoutSeconds: 180 },
-              ...(modelTimeout === undefined
-                ? {}
-                : {
-                    models: [
-                      {
-                        provider: "ollama",
-                        model,
-                        timeoutSeconds: modelTimeout,
-                        capabilities: ["image"],
-                      },
-                    ],
-                  }),
+              image: { baseUrl: imageUrl, timeoutSeconds: 180 },
+              models,
             },
           },
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(firstImageRequest(describeImage).timeoutMs).toBe(expected);
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          timeoutMs,
+          requestEndpoint: { baseUrl },
+        });
       });
     });
   });
@@ -858,7 +898,7 @@ describe("image tool implicit imageModel config", () => {
             [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
           }),
         });
-        expect(requests).toEqual([`${provider}/${model}`]);
+        expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
         if (checkTool) {
           // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
@@ -1728,6 +1768,10 @@ describe("image compression policy", () => {
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
           }),
         );
+        expect(result.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining(`${provider}/${expected}`),
+        });
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))
@@ -1774,5 +1818,3 @@ describe("image compression policy", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

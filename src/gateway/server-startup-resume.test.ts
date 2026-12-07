@@ -1,6 +1,7 @@
 // Compile the real Gateway and model runtime before the startup ordering deadline begins.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
+import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -14,7 +15,14 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "./operator-run-recovery.test-support.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   createProductState,
   productModelConfig,
@@ -24,6 +32,28 @@ import * as restartResume from "./session-restart-resume.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
+
+async function recordedStartupRequester(
+  stateDir: string,
+  cfg: OpenClawConfig,
+  profileId: string,
+  agentId: string,
+) {
+  const requester = await createOperatorRecoveryFixture({
+    stateDir,
+    config: cfg,
+    context: createContext([], () => cfg),
+    profileId,
+    agentId,
+    device: pairedOperator(),
+  });
+  const source = expectDefined(
+    captureQueuedOperatorRecoverySource(requester.sourceAuthority),
+    "recorded startup requester",
+  );
+  expect(source.kind).toBe("gateway");
+  return source;
+}
 
 it(
   "recovers retained sessions before a competing event claims their FIFO",
@@ -93,6 +123,12 @@ it(
     } satisfies OpenClawConfig;
     await state.writeConfig(cfg);
     const person = ensureProfileForEmail("restart-states@example.test");
+    const operatorSource = await recordedStartupRequester(
+      state.stateDir,
+      cfg,
+      person.id,
+      "roboclaw",
+    );
     const targets = (["killed", "killed", "done", undefined, "done"] as const).map(
       (status, index) => {
         const target = {
@@ -107,7 +143,7 @@ it(
         });
         replaceSessionEntrySync(target, {
           ...loadExactSessionEntry(target)!.entry,
-          resumeAfterRestart: {},
+          resumeAfterRestart: { operatorSource },
         });
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
         return target;
@@ -232,6 +268,8 @@ it("serves startup reads and unrelated turns while a resumed session retains inp
   await using cleanup = new AsyncDisposableStack();
   cleanup.defer(() => state.cleanup());
   cleanup.defer(() => closeProvider(providerServer));
+  const runExecution = await observeGatewayRunExecution();
+  cleanup.defer(() => runExecution.restore());
   cleanup.defer(async () => {
     release.resolve();
     if (gateway) {
@@ -255,6 +293,8 @@ it("serves startup reads and unrelated turns while a resumed session retains inp
     gateway: { auth: { mode: "token", token: "synthetic-startup-token" } },
   } satisfies OpenClawConfig;
   await state.writeConfig(cfg);
+  const person = ensureProfileForEmail("restart-ordering@example.test");
+  const operatorSource = await recordedStartupRequester(state.stateDir, cfg, person.id, "main");
   for (const sessionKey of [resumeKey, healthyKey]) {
     replaceSessionEntrySync(
       { agentId: "main", sessionKey },
@@ -267,7 +307,7 @@ it("serves startup reads and unrelated turns while a resumed session retains inp
   const target = { agentId: "main", sessionKey: resumeKey };
   replaceSessionEntrySync(target, {
     ...loadExactSessionEntry(target)!.entry,
-    resumeAfterRestart: {},
+    resumeAfterRestart: { operatorSource },
   });
   expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
   stage = "gateway startup";
@@ -304,9 +344,6 @@ it("serves startup reads and unrelated turns while a resumed session retains inp
   stage = "unrelated acceptance";
   const healthy = await send(healthyKey, "HEALTHY_DURING_RESUME");
   stage = "unrelated model input";
-  const waitForRun = (runId: string) =>
-    gateway!.client.request("agent.wait", { runId, timeoutMs: 10_000 });
-  const healthyRun = waitForRun(healthy.runId);
   await withinTest(observed.healthy.promise, signal);
   expect(calls).toEqual(["healthy"]);
   const transcript = { agentId: "main", sessionKey: resumeKey, sessionId: "resuming-session" };
@@ -319,8 +356,11 @@ it("serves startup reads and unrelated turns while a resumed session retains inp
   stage = "fresh model input";
   await withinTest(observed.fresh.promise, signal);
   expect(calls).toEqual(["healthy", "resume", "fresh"]);
-  for (const result of [healthyRun, waitForRun(resumed.runId)]) {
-    expect(await result).toMatchObject({
+  stage = "run completion";
+  for (const { runId } of [healthy, resumed]) {
+    // Join the source's actual completion; this test asserts ordering, not RPC wait latency.
+    await withinTest(runExecution.waitForCompletion(runId), signal);
+    expect(await gateway.client.request("agent.wait", { runId, timeoutMs: 0 })).toMatchObject({
       status: "ok",
     });
   }

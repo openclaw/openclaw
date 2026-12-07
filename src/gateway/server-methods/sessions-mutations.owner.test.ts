@@ -315,68 +315,73 @@ describe("sessions.patch", () => {
       }),
   );
 
-  it.each([
-    { kind: "failed", message: "Permissions were saved" },
-    { kind: "unsupported", message: "Stop the run" },
-  ] as const)(
-    "preserves the correct saved mode after a $kind live permission update",
-    ({ kind, message }) =>
-      withSessionMutationState(async (state) => {
-        const failed = kind === "failed";
-        const sessionId = failed ? "failed-permission-update" : "unsupported-permissions";
-        const sessionKey = `agent:main:${sessionId}`;
-        await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "guarded" });
-        const abort = vi.fn();
-        const handle = failed
-          ? {
-              ...createEmbeddedRunHandle({ abort }),
-              applyPermissionMode: async () => {
-                throw new Error("Runtime update failed");
-              },
-            }
-          : createEmbeddedRunHandle();
-        const patched = vi.fn(async () => {});
-        if (failed) {
-          registerInternalHook("session:patch", patched);
-        }
-        setActiveEmbeddedRun(sessionId, handle, sessionKey);
-        try {
-          const respond = await mutate("sessions.patch", {
-            key: sessionKey,
-            permissionMode: "read-only",
-            ...(failed ? { label: "Updated session" } : {}),
-          });
-          expect(respond).toHaveBeenCalledWith(
-            false,
-            undefined,
-            expect.objectContaining({ message: expect.stringContaining(message) }),
-          );
-          if (failed) {
-            expect(abort).toHaveBeenCalledOnce();
-            expect(readEntry(state.env, sessionKey)).toMatchObject({
-              permissionMode: "read-only",
-              label: "Updated session",
-            });
-            expect(patched).toHaveBeenCalledWith(
-              expect.objectContaining({
-                sessionKey,
-                context: expect.objectContaining({
-                  sessionEntry: expect.objectContaining({ permissionMode: "read-only" }),
-                }),
-              }),
-            );
-          } else {
-            expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("guarded");
-          }
-          expect(isSessionPermissionChangePending(sessionId)).toBe(false);
-        } finally {
-          if (failed) {
-            unregisterInternalHook("session:patch", patched);
-          }
-          clearActiveEmbeddedRun(sessionId, handle, sessionKey);
-        }
-      }),
-  );
+  it("preserves the saved mode after a failed live permission update", () =>
+    withSessionMutationState(async (state) => {
+      const sessionId = "failed-permission-update";
+      const sessionKey = `agent:main:${sessionId}`;
+      await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "guarded" });
+      const abort = vi.fn();
+      const handle = {
+        ...createEmbeddedRunHandle({ abort }),
+        applyPermissionMode: async () => {
+          throw new Error("Runtime update failed");
+        },
+      };
+      const patched = vi.fn(async () => {});
+      registerInternalHook("session:patch", patched);
+      setActiveEmbeddedRun(sessionId, handle, sessionKey);
+      try {
+        const respond = await mutate("sessions.patch", {
+          key: sessionKey,
+          permissionMode: "read-only",
+          label: "Updated session",
+        });
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("Permissions were saved") }),
+        );
+        expect(abort).toHaveBeenCalledOnce();
+        expect(readEntry(state.env, sessionKey)).toMatchObject({
+          permissionMode: "read-only",
+          label: "Updated session",
+        });
+        expect(patched).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionKey,
+            context: expect.objectContaining({
+              sessionEntry: expect.objectContaining({ permissionMode: "read-only" }),
+            }),
+          }),
+        );
+        expect(isSessionPermissionChangePending(sessionId)).toBe(false);
+      } finally {
+        unregisterInternalHook("session:patch", patched);
+        clearActiveEmbeddedRun(sessionId, handle, sessionKey);
+      }
+    }));
+
+  it("saves the mode beside a run that cannot apply it and leaves the run alone", () =>
+    withSessionMutationState(async (state) => {
+      const sessionId = "next-turn-permissions";
+      const sessionKey = `agent:main:${sessionId}`;
+      await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "guarded" });
+      const abort = vi.fn();
+      const handle = createEmbeddedRunHandle({ abort });
+      setActiveEmbeddedRun(sessionId, handle, sessionKey);
+      try {
+        const respond = await mutate("sessions.patch", {
+          key: sessionKey,
+          permissionMode: "read-only",
+        });
+        expectSuccess(respond, expect.any(Object));
+        expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("read-only");
+        expect(abort).not.toHaveBeenCalled();
+        expect(isSessionPermissionChangePending(sessionId)).toBe(false);
+      } finally {
+        clearActiveEmbeddedRun(sessionId, handle, sessionKey);
+      }
+    }));
 
   it.each([false, true])(
     "serializes permission changes through live-runtime acknowledgement (catalog preparation=%s)",
@@ -699,6 +704,29 @@ describe("sessions.assignOwner", () => {
         }
       }),
   );
+
+  it("keeps the assignment time when the current owner is assigned again", () =>
+    withSessionMutationState(async (state) => {
+      const sessionKey = "agent:main:same-owner";
+      await seedEntry(state.env, sessionKey, {
+        sessionId: "session-same-owner",
+        visibility: "shared",
+        createdActor: creator,
+      });
+      await invoke({ key: sessionKey, owner: researchAgent() });
+      const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
+      expect(assignedAt).toEqual(expect.any(Number));
+      // Hold the clock past the first assignment so a refreshed time would differ.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(assignedAt! + 60_000);
+        const again = await invoke({ key: sessionKey, owner: researchAgent() });
+        expectOwnerResponse(again.responses, { actor: researchAgent(), assignedAt });
+        expect(readEntry(state.env, sessionKey)?.owner?.assignedAt).toBe(assignedAt);
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
 
   it("assigns an agent-created session to a human without changing its provenance", () =>
     withSessionMutationState(async (state) => {

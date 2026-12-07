@@ -1,3 +1,4 @@
+import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
 // Plugin integration tests retain Gateway runtime setup outside core source.
@@ -31,6 +32,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/call-device-auth.worker.test.ts",
   "src/gateway/chat-auth-readiness.integration.test.ts",
   "src/gateway/chat-display-projection.cron.test.ts",
+  "src/gateway/chat-send-goal-first-turn.test.ts",
   "src/gateway/config-reload.activation.integration.test.ts",
   "src/gateway/config-reload.lease-retry.test.ts",
   "src/gateway/config-reload.test.ts",
@@ -53,12 +55,14 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/control-ui.response-authority.test.ts",
   "src/gateway/conversation-send.test.ts",
   "src/gateway/conversation-turn.test.ts",
+  "src/gateway/credential-issuance.http.test.ts",
   "src/gateway/cron-command-source.test.ts",
   "src/gateway/cron-stream-sandbox-authority.test.ts",
   "src/gateway/cron-stream-source-authority.test.ts",
   "src/gateway/dashboard-session-title.incognito.test.ts",
   "src/gateway/desktop/node-observe.integration.test.ts",
   "src/gateway/device-pair-setup-completion.test.ts",
+  "src/gateway/device-pairing-command.test.ts",
   "src/gateway/device-pairing-prune.test.ts",
   "src/gateway/event-web-push.id-policy.test.ts",
   "src/gateway/event-web-push.test.ts",
@@ -163,6 +167,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/node-invoke-system-run-approval.test.ts",
   "src/gateway/node-reapproval-coordinator.test.ts",
   "src/gateway/openai-compatible-agent-run.test.ts",
+  "src/gateway/openclaw-id/account-link.persistence.test.ts",
   "src/gateway/openclaw-id/claw-store.persistence.test.ts",
   "src/gateway/openclaw-id/member-profiles.persistence.test.ts",
   "src/gateway/openclaw-id/member-source-role-upgrade.test.ts",
@@ -304,6 +309,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-history-worker.integration.test.ts",
   "src/gateway/session-involvement.test.ts",
   "src/gateway/session-lifecycle-incognito.test.ts",
+  "src/gateway/session-lifecycle-run-failure-policy.test.ts",
   "src/gateway/session-lifecycle-run-failure.test.ts",
   "src/gateway/session-lifecycle-source-authority.test.ts",
   "src/gateway/session-lifecycle-state.persistence.test.ts",
@@ -323,6 +329,8 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-restart-resume.admission.test.ts",
   "src/gateway/session-restart-resume.scope.test.ts",
   "src/gateway/session-restart-resume.test.ts",
+  "src/gateway/session-restart-resume.upgrade.test.ts",
+  "src/gateway/session-restart-shell-admission.test.ts",
   "src/gateway/session-row-event-ancestor-placement.test.ts",
   "src/gateway/session-row-event-trees.test.ts",
   "src/gateway/session-row-projection.accepted-facts.test.ts",
@@ -394,8 +402,10 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/talk/relay-audio-base64.test.ts",
   "src/gateway/talk/relay/agent-consult.registration.test.ts",
   "src/gateway/talk/relay/continuous-output.test.ts",
+  "src/gateway/talk/relay/google-live-unannounced-response.test.ts",
   "src/gateway/talk/relay/index.test.ts",
   "src/gateway/talk/relay/transcript-readiness.test.ts",
+  "src/gateway/talk/relay/unannounced-response.test.ts",
   "src/gateway/test-helpers.acquisition.test.ts",
   "src/gateway/tool-resolution.cron-capture.test.ts",
   "src/gateway/tool-resolution.swarm-collector.test.ts",
@@ -441,18 +451,22 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-abandon-lifecycle.test.ts",
   "src/gateway/worker-environments/placement-change-snapshot.test.ts",
   "src/gateway/worker-environments/placement-disk-gateway-move.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-adoption.test.ts",
   "src/gateway/worker-environments/placement-dispatch-authority.test.ts",
   "src/gateway/worker-environments/placement-dispatch-cleanup.test.ts",
   "src/gateway/worker-environments/placement-dispatch-conflict-lookup.test.ts",
   "src/gateway/worker-environments/placement-dispatch-continuity.test.ts",
   "src/gateway/worker-environments/placement-dispatch-device.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-initial-owner.test.ts",
   "src/gateway/worker-environments/placement-dispatch-move-recovery.test.ts",
   "src/gateway/worker-environments/placement-dispatch-prepared.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-presence.test.ts",
   "src/gateway/worker-environments/placement-dispatch-reclaim.test.ts",
   "src/gateway/worker-environments/placement-dispatch-recovery-admission.test.ts",
   "src/gateway/worker-environments/placement-dispatch-recovery.test.ts",
   "src/gateway/worker-environments/placement-dispatch-reserve-refresh.test.ts",
   "src/gateway/worker-environments/placement-dispatch-shutdown.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-source-reuse.test.ts",
   "src/gateway/worker-environments/placement-dispatch-staged-results.test.ts",
   "src/gateway/worker-environments/placement-dispatch-transport-authority.test.ts",
   "src/gateway/worker-environments/placement-empty-reserve.test.ts",
@@ -497,6 +511,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/prepared-pool-local-project.test.ts",
   "src/gateway/worker-environments/prepared-pool-maintenance.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence-activation.test.ts",
+  "src/gateway/worker-environments/prepared-pool-presence-authority.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence-effects.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence-store.test.ts",
   "src/gateway/worker-environments/prepared-pool-presence.test.ts",
@@ -555,7 +570,6 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/store-revocation-notify.test.ts",
   "src/gateway/worker-environments/store-runtime-refresh.test.ts",
   "src/gateway/worker-environments/store-worker.test.ts",
-  "src/gateway/worker-environments/store.benchmark.test.ts",
   "src/gateway/worker-environments/store.test.ts",
   "src/gateway/worker-environments/transcript-commit-store.test.ts",
   "src/gateway/worker-environments/transcript-commit.delivery-mirror.test.ts",
@@ -573,6 +587,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/worker-turn-detached-context.test.ts",
   "src/gateway/worker-environments/worker-turn-early-final.test.ts",
   "src/gateway/worker-environments/worker-turn-execution.test.ts",
+  "src/gateway/worker-environments/worker-turn-execution.web-search-allowance.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-build-recovery.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-claim-admission.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-computer.test.ts",
@@ -631,6 +646,7 @@ export const gatewayClientTestInclude = [
   "src/gateway/**/*gateway-cli-backend*.test.ts",
 ];
 export const gatewayClientTestExclude = [
+  ...databaseWorkerCoreTestFiles,
   ...gatewayDatabaseWorkerTestFiles,
   "src/gateway/**/*server*.test.ts",
   "src/gateway/server-methods/**/*.test.ts",
@@ -685,6 +701,7 @@ export const gatewayMethodsTestInclude = [
 export const gatewayServerIsolatedTestFiles = [
   // Real Gateway startup requires the host-owned shared-state broker.
   "src/gateway/operator-admission.table.test.ts",
+  "src/gateway/cli-context-usage.gateway.integration.test.ts",
   // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
@@ -764,7 +781,10 @@ export const gatewayCoreTestExclude = [
   "src/gateway/sessions-history-http.test.ts",
 ];
 
-export const gatewayServerExcludedTestFiles = ["src/gateway/gateway.test.ts"];
+export const gatewayServerExcludedTestFiles = [
+  "src/gateway/gateway.test.ts",
+  ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);
 const gatewayServerExcludedTestFileSet = new Set(gatewayServerExcludedTestFiles);

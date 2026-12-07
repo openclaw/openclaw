@@ -266,7 +266,7 @@ export async function runCronSessionTurn(
             assertCurrent,
           });
           assertCurrent();
-          const { commandBody } = await buildCronCommandBody({
+          const { commandBody } = buildCronCommandBody({
             job,
             cfg,
             message,
@@ -324,6 +324,7 @@ export async function runCronSessionTurn(
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
                 ...candidate,
+                execution: "conversation",
                 deliveryRequested: delivery.deliveryRequested,
                 resolvedDelivery: delivery.resolvedDelivery,
                 sourceDelivery: delivery.sourceDelivery,
@@ -346,6 +347,7 @@ export async function runCronSessionTurn(
           });
         },
         onExecutionPhase: params.onExecutionPhase,
+        onReplyCommitted: params.onReplyCommitted,
       },
       deliver: delivery
         ? Boolean(requestedChat && !deliveryError && !deliverySuppressionReason)
@@ -367,8 +369,12 @@ export async function runCronSessionTurn(
       errorClassification:
         operatorAdmissionFailure ??
         (result.terminalOutcome
-          ? resolveCronAgentErrorClassification(result.terminalOutcome, result.errorReason)
-          : undefined),
+          ? resolveCronAgentErrorClassification(
+              result.terminalOutcome,
+              result.errorReason,
+              result.automationResult?.errorClassification,
+            )
+          : result.automationResult?.errorClassification),
       error:
         result.error ??
         (result.status === "cancelled" ? "Automation session turn was cancelled" : undefined),

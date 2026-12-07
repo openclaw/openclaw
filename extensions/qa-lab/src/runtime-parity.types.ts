@@ -1,5 +1,6 @@
 import type { GatewayLogSentinelFinding } from "./gateway-log-sentinel.js";
-import type { RuntimeId } from "./runtime-id.js";
+import type { QaRestartTrace } from "./report.js";
+import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
 import type { RuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import type { RuntimeParityUsage } from "./runtime-parity-usage.js";
 
@@ -17,7 +18,10 @@ export type RuntimeParityUsagePolicy =
   | { expectation: "not-applicable"; reason: string };
 
 export type RuntimeParityCell = {
+  restartTrace?: QaRestartTrace;
   runtime: RuntimeId;
+  runtimeSelection?: QaRuntimeSelection;
+  usageRuntimes?: RuntimeId[];
   transcriptBytes: string;
   toolCalls: RuntimeParityToolCall[];
   providerPlanToolCalls?: RuntimeParityToolCall[];

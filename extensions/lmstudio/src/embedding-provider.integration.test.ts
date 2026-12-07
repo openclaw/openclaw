@@ -1,11 +1,25 @@
 import type { IncomingHttpHeaders, RequestListener, ServerResponse } from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
+import plugin from "../index.js";
 import { createLmstudioEmbeddingProvider } from "./embedding-provider.js";
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/logging-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/logging-core")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (...args: Parameters<typeof actual.createSubsystemLogger>) => ({
+      ...actual.createSubsystemLogger(...args),
+      warn,
+    }),
+  };
+});
 
 const MODEL = "embedding-model";
 const serverModel = { key: MODEL, type: "embedding", max_context_length: 2048 };
@@ -13,6 +27,7 @@ const requireRecord = createRequireRecord("record", "expected-label-object");
 const instance = (id: string, context_length: number) => ({ id, config: { context_length } });
 
 beforeEach(() => {
+  warn.mockClear();
   vi.stubEnv("NO_PROXY", "127.0.0.1");
   vi.stubEnv("no_proxy", "127.0.0.1");
 });
@@ -77,6 +92,7 @@ it.each([
       },
     );
 
+    expect(provider.maxInputTokens).toBeUndefined();
     const result = provider.embed("hello", { inputType: "query" });
     await expect(result).resolves.toEqual([0.25, 0.5, 0.75]);
     expect(acquireLocalService).not.toHaveBeenCalled();
@@ -97,6 +113,46 @@ it.each([
     }
   });
 });
+
+it.each([true, false])(
+  "reports the failed native preload context only if JIT inference also fails (JIT success: %s)",
+  async (jitSucceeds) => {
+    const requests: string[] = [];
+    const handler: RequestListener = (request, response) => {
+      request.resume();
+      request.once("end", () => {
+        requests.push(request.url ?? "");
+        if (request.url === "/api/v1/models") {
+          json(response, {
+            models: [{ ...serverModel, max_context_length: 32768, loaded_instances: [] }],
+          });
+        } else if (request.url === "/api/v1/models/load") {
+          json(response, { error: "fixture load refused" }, 503);
+        } else if (request.url === "/v1/embeddings" && jitSucceeds) {
+          json(response, { data: [{ index: 0, embedding: [1, 0] }] });
+        } else {
+          json(response, { error: "Model is unloaded" }, 400);
+        }
+      });
+    };
+    await withServer(handler, async (origin) => {
+      const { provider } = await createProvider(
+        { baseUrl: `${origin}/v1`, models: [] },
+        { remote: { apiKey: "fixture" } },
+      );
+      expect(provider.maxInputTokens).toBeUndefined();
+      const result = provider.embedBatch(["synthetic note"]);
+      if (jitSucceeds) {
+        await expect(result).resolves.toEqual([[1, 0]]);
+      } else {
+        await expect(result).rejects.toThrow(
+          /preload requested 32768 context tokens.*400.*Model is unloaded/s,
+        );
+      }
+      expect(requests.slice(-2)).toEqual(["/api/v1/models/load", "/v1/embeddings"]);
+    });
+  },
+);
 
 it.each(["documents", "queries", "cancelled"] as const)(
   "routes %s embeddings to sufficient-context instances across eviction while holding the service lease",
@@ -153,7 +209,7 @@ it.each(["documents", "queries", "cancelled"] as const)(
               input: ["text"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               maxTokens: 0,
-              contextTokens: 2048,
+              contextTokens: 4096,
             },
           ],
         },
@@ -170,6 +226,7 @@ it.each(["documents", "queries", "cancelled"] as const)(
         },
       );
       expect(leases).toBe(0);
+      expect(provider.maxInputTokens).toBe(2044);
       await expect(provider.embed("first")).resolves.toEqual([1, 0]);
       expect(requests).not.toContain("/api/v1/models/load");
       loaded = false;
@@ -212,6 +269,63 @@ it.each(["documents", "queries", "cancelled"] as const)(
       );
       expect(requests).toEqual([]);
       expect(leases).toBe(0);
+    });
+  },
+);
+
+it.each([undefined, 256, 512])(
+  "keeps native requests and identity, warning once for unsupported dimensions (%s)",
+  async (dimensions) => {
+    const requests: Array<{ url?: string; body: unknown }> = [];
+    const nativeVector = Array.from({ length: 768 }, () => 0.5);
+    const handler: RequestListener = (request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.once("end", () => {
+        requests.push({ url: request.url, body: JSON.parse(body) });
+        json(response, { data: [{ index: 0, embedding: nativeVector }] });
+      });
+    };
+    await withServer(handler, async (origin) => {
+      const adapter = capturePluginRegistration(plugin).embeddingProviders[0];
+      if (!adapter) {
+        throw new Error("LM Studio did not register its embedding provider");
+      }
+      const { provider, runtime } = await adapter.create({
+        config: createModelProviderConfig({
+          lmstudio: { baseUrl: `${origin}/v1`, params: { preload: false }, models: [] },
+        }),
+        provider: "lmstudio",
+        model: MODEL,
+        dimensions,
+      });
+      if (!provider) {
+        throw new Error("expected LM Studio embedding provider");
+      }
+      await expect(provider.embed("query", { inputType: "query" })).resolves.toEqual(nativeVector);
+      await expect(provider.embedBatch(["first document"])).resolves.toEqual([nativeVector]);
+      await expect(provider.embedBatch(["second document"])).resolves.toEqual([nativeVector]);
+      expect(requests).toEqual([
+        { url: "/v1/embeddings", body: { model: MODEL, input: ["query"] } },
+        { url: "/v1/embeddings", body: { model: MODEL, input: ["first document"] } },
+        { url: "/v1/embeddings", body: { model: MODEL, input: ["second document"] } },
+      ]);
+      expect(runtime?.cacheKeyData).toEqual({
+        provider: "lmstudio",
+        baseUrl: `${origin}/v1`,
+        model: MODEL,
+        headers: [["Content-Type", "application/json"]],
+      });
+      if (dimensions === undefined) {
+        expect(warn).not.toHaveBeenCalled();
+      } else {
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          "memory.search.outputDimensionality is not supported by the lmstudio provider; using the model's native dimensions. Remove outputDimensionality to silence this warning.",
+        );
+      }
     });
   },
 );

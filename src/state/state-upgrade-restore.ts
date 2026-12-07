@@ -3,12 +3,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readBackupEngine } from "../infra/database-engine/physical-store.js";
+import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { copySqliteFile } from "../infra/sqlite-file-copy.js";
 import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -27,7 +29,9 @@ export type StateUpgradeRestore = {
   generation: string;
   existing: RestoreManifest | undefined;
 };
+export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>;
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
+const log = createSubsystemLogger("state/upgrade");
 
 function invalid(file: string, cause?: unknown): Error {
   return new Error(
@@ -86,7 +90,7 @@ function readManifest(file: string): RestoreManifest | undefined {
 export async function beginStateUpgradeRestore(
   env: NodeJS.ProcessEnv,
   knownTrial?: Trial | null,
-): Promise<StateUpgradeRestore | undefined> {
+): Promise<(StateUpgradeRestore & { file: string }) | undefined> {
   const prefix = resolvePrefix(env);
   const trial = knownTrial === undefined ? await readTrial(prefix) : knownTrial;
   if (trial?.phase !== "trial") {
@@ -131,16 +135,84 @@ function checkpointOriginal(file: string): void {
   }
 }
 
-/** Publish the final raised-floor set before any live schema step. */
+function writeRestoreManifest(restore: StateUpgradeRestore, manifest: RestoreManifest): void {
+  const temporary = `${restore.file}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(manifest), { mode: 0o600 });
+  fsyncPath(temporary);
+  fs.renameSync(temporary, restore.file);
+  fsyncPath(path.dirname(restore.file), true);
+  restore.existing = manifest;
+}
+
+function writeLegacyAdditions(restore: StateUpgradeRestore, files: readonly RestoreFile[]): void {
+  const ops: Array<{ kind: "add"; live: string }> = [];
+  for (const file of files) {
+    if (file.preimage === null) {
+      ops.push({ kind: "add", live: file.live });
+    }
+  }
+  const applied = path.join(restore.stateDir, `.upgraded-${restore.generation}.json`);
+  const temporary = `${applied}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify({ appVersion: restore.generation, ops }), {
+    mode: 0o600,
+  });
+  fsyncPath(temporary);
+  fs.renameSync(temporary, applied);
+  fsyncPath(restore.stateDir, true);
+}
+
+function completeProspectiveFiles(
+  restore: StateUpgradeRestore,
+  manifest: RestoreManifest,
+  prospective: ReadonlyMap<string, readonly string[]>,
+): (() => void) | undefined {
+  if (prospective.size === 0) {
+    return undefined;
+  }
+  return () => {
+    const unused = new Set<string>();
+    for (const family of prospective.values()) {
+      if (!family.some((file) => fs.existsSync(file))) {
+        for (const file of family) {
+          unused.add(file);
+        }
+      }
+    }
+    if (unused.size === 0) {
+      return;
+    }
+    const narrowed = {
+      ...manifest,
+      files: manifest.files.filter((file) => !unused.has(file.live)),
+    };
+    // Complete while boot still owns custody. Later runtime creations are not trial additions.
+    writeLegacyAdditions(restore, narrowed.files);
+    writeRestoreManifest(restore, narrowed);
+  };
+}
+
+/** Publish before mutation; complete before normal runtime can create prospective stores. */
 export async function publishStateUpgradeRestore(
   restore: StateUpgradeRestore | undefined,
   plan: {
     targets: readonly { path: string; engine: DatabaseTarget["engine"] | "file" }[];
     config: OpenClawConfig;
   },
-): Promise<void> {
+): Promise<(() => void) | undefined> {
   if (!restore) {
-    return;
+    return undefined;
+  }
+  const prospective = new Map<string, readonly string[]>();
+  for (const target of plan.targets) {
+    if (!fs.existsSync(target.path)) {
+      const family = [target.path];
+      if (target.engine !== "file") {
+        for (const suffix of COMPANIONS) {
+          family.push(`${target.path}${suffix}`);
+        }
+      }
+      prospective.set(target.path, family);
+    }
   }
   if (restore.existing) {
     const files = new Map(restore.existing.files.map((entry) => [entry.live, entry]));
@@ -153,36 +225,45 @@ export async function publishStateUpgradeRestore(
         );
       }
     }
-    if (
-      plan.targets.some(
-        ({ path: live, engine }) =>
-          !files.has(live) ||
-          (engine !== "file" &&
-            COMPANIONS.some((suffix) => files.get(`${live}${suffix}`)?.preimage !== null)),
-      )
-    ) {
-      throw new Error(
-        "The update's immutable restore manifest does not cover this migration plan. Run openclaw triage before retrying.",
-      );
+    for (const target of plan.targets) {
+      const family = prospective.get(target.path);
+      if (!files.has(target.path) && family) {
+        // A successful boot narrowed unused additions; refresh only still-absent families.
+        for (const live of family) {
+          files.set(live, { live, preimage: null });
+        }
+      }
+      if (
+        !files.has(target.path) ||
+        (target.engine !== "file" &&
+          COMPANIONS.some((suffix) => files.get(`${target.path}${suffix}`)?.preimage !== null))
+      ) {
+        throw new Error(
+          "The update's immutable restore manifest does not cover this migration plan. Run openclaw triage before retrying.",
+        );
+      }
     }
-    // A resumed boot may already see current versions. Never replace its full
-    // original receipt with an empty plan or image the migrated live database.
-    return;
+    if (files.size !== restore.existing.files.length) {
+      const refreshed = { ...restore.existing, files: [...files.values()] };
+      writeLegacyAdditions(restore, refreshed.files);
+      writeRestoreManifest(restore, refreshed);
+    }
+    // Images stay immutable. An interrupted import retains its conservative original receipt.
+    return completeProspectiveFiles(restore, restore.existing, prospective);
   }
   const files: RestoreFile[] = [];
-  const additions: Array<{ kind: "add"; live: string }> = [];
   for (const target of plan.targets) {
     const live = target.path;
-    if (!fs.existsSync(live)) {
-      for (const suffix of target.engine === "file" ? [""] : ["", ...COMPANIONS]) {
-        const entry = { live: `${live}${suffix}`, preimage: null };
-        files.push(entry);
-        additions.push({ kind: "add", live: entry.live });
+    const family = prospective.get(live);
+    if (family) {
+      for (const file of family) {
+        files.push({ live: file, preimage: null });
       }
       continue;
     }
     const preimage = `${live}.pre-${restore.generation}`;
     const temporary = `${preimage}.tmp-${process.pid}`;
+    const startedAt = performance.now();
     if (target.engine === "postgres") {
       // The image anchor selects the preserved namespace. The live anchor and
       // namespace stay where they are and migrate through the existing engine.
@@ -200,7 +281,7 @@ export async function publishStateUpgradeRestore(
       }
       fs.rmSync(temporary, { force: true });
       try {
-        // Reuse #201716's native CoW/byte-copy primitive. A hard link cannot
+        // Reuse the native CoW/byte-copy primitive. A hard link cannot
         // protect an inode that the migration will write in place.
         await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
       } catch (error) {
@@ -212,6 +293,10 @@ export async function publishStateUpgradeRestore(
     fs.renameSync(temporary, preimage);
     fsyncPath(path.dirname(preimage), true);
     files.push({ live, preimage });
+    const size = fs.statSync(preimage).size;
+    log.info(
+      `Recovery image copied: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
+    );
     if (target.engine !== "file") {
       for (const suffix of COMPANIONS) {
         files.push({ live: `${live}${suffix}`, preimage: null });
@@ -219,24 +304,11 @@ export async function publishStateUpgradeRestore(
     }
   }
   const manifest: RestoreManifest = { v: 1, runId: restore.runId, files };
-  // Frozen launchers consume this shipped receipt to remove stores the trial
-  // creates. No copied paths, replacements or forward swap operations remain.
-  if (additions.length > 0) {
-    const applied = path.join(restore.stateDir, `.upgraded-${restore.generation}.json`);
-    const pending = `${applied}.tmp`;
-    fs.writeFileSync(pending, JSON.stringify({ appVersion: restore.generation, ops: additions }), {
-      mode: 0o600,
-    });
-    fsyncPath(pending);
-    fs.renameSync(pending, applied);
-    fsyncPath(restore.stateDir, true);
+  if (prospective.size > 0) {
+    writeLegacyAdditions(restore, files);
   }
-  const temporary = `${restore.file}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(manifest), { mode: 0o600 });
-  fsyncPath(temporary);
-  fs.renameSync(temporary, restore.file);
-  fsyncPath(path.dirname(restore.file), true);
-  restore.existing = manifest;
+  writeRestoreManifest(restore, manifest);
+  return completeProspectiveFiles(restore, manifest, prospective);
 }
 
 function fsyncPath(pathname: string, directory = false): void {
@@ -262,15 +334,33 @@ function fsyncPath(pathname: string, directory = false): void {
 export async function pruneGenerations(
   root: string,
   keepVersion: string,
-  pinnedVersions: ReadonlySet<string>,
+  pinnedVersions: () => readonly string[],
   ownedFiles: ReadonlySet<string>,
-  postgres: { config: OpenClawConfig; activeAnchors: string[]; warn: (message: string) => void },
+  options: {
+    config: OpenClawConfig;
+    activeAnchors: string[];
+    warn: (message: string) => void;
+    defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
+    deferOnly?: boolean;
+  },
 ): Promise<string[]> {
-  const removed: string[] = [];
-  const keep = new Set([keepVersion, ...pinnedVersions]);
-  const databases = new Set(postgres.activeAnchors);
-  const generations: Array<{ absolute: string; retained: boolean; database: boolean }> = [];
+  const databases = new Set(options.activeAnchors);
+  if (options.deferOnly && databases.size > 0) {
+    return [];
+  }
+  let keep: Set<string> | undefined;
+  // Old manifests have no engine. Only known PostgreSQL stores need anchor reads;
+  // untyped images are SQLite files and can be removed without opening them.
+  const generations: Array<{
+    absolute: string;
+    retained: boolean;
+    database: boolean;
+    identity: fs.Stats;
+  }> = [];
   for (const directory of new Set([...ownedFiles].map((file) => path.dirname(file)))) {
+    if (!fs.existsSync(directory)) {
+      continue;
+    }
     for (const name of fs.readdirSync(directory)) {
       const match = /^(.*)\.pre-([^/]+)$/u.exec(name);
       if (
@@ -283,44 +373,86 @@ export async function pruneGenerations(
       }
       const [, original, generation] = match;
       const absolute = path.join(directory, name);
-      if (ownedFiles.has(path.join(directory, original!)) && fs.lstatSync(absolute).isFile()) {
+      const live = path.join(directory, original!);
+      if (!ownedFiles.has(live)) {
+        continue;
+      }
+      const identity = fs.lstatSync(absolute);
+      if (identity.isFile()) {
+        keep ??= new Set([keepVersion, ...pinnedVersions()]);
         generations.push({
           absolute,
-          retained: keep.has(generation!),
-          database: databases.has(path.join(directory, original!)),
+          retained: keep.has(generation!) || keep.has(absolute),
+          database: databases.has(live) && !/\.tmp-\d+$/u.test(generation!),
+          identity,
         });
       }
     }
   }
   const retainedAnchors = [
-    ...postgres.activeAnchors,
+    ...options.activeAnchors,
     ...generations
       .filter((entry) => entry.retained && entry.database)
       .map((entry) => entry.absolute),
   ].filter((file) => fs.existsSync(file));
   const protectedNamespaces = new Set(
     retainedAnchors.flatMap((file) => {
-      const engine = readBackupEngine(file);
+      const engine = readBackupEngineImage(file, file);
       return engine.engine === "postgres" ? [engine.namespace] : [];
     }),
   );
-  for (const { absolute, retained, database } of generations) {
-    if (retained) {
-      continue;
-    }
-    const engine = database ? readBackupEngine(absolute) : undefined;
-    if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
-      try {
-        await retirePostgresUpgrade(absolute, postgres.config, retainedAnchors);
-      } catch (error) {
-        postgres.warn(
-          `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
-        );
-        continue;
+  const obsolete = generations.filter((entry) => !entry.retained);
+  const remove = async (signal?: AbortSignal) => {
+    const removed: string[] = [];
+    let freedBytes = 0;
+    for (const { absolute, database, identity } of obsolete) {
+      signal?.throwIfAborted();
+      const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
+      if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
+        try {
+          await retirePostgresUpgrade(absolute, options.config, retainedAnchors);
+        } catch (error) {
+          options.warn(
+            `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
+          );
+          continue;
+        }
       }
+      if (signal) {
+        try {
+          const current = await fs.promises.lstat(absolute);
+          // The serving owner can outlive the inventory's offline custody.
+          if (current.dev !== identity.dev || current.ino !== identity.ino) {
+            continue;
+          }
+          signal.throwIfAborted();
+          await fs.promises.unlink(absolute);
+        } catch (error) {
+          if (hasErrnoCode(error, "ENOENT")) {
+            continue;
+          }
+          throw error;
+        }
+      } else {
+        fs.rmSync(absolute);
+      }
+      freedBytes += identity.size;
+      removed.push(path.relative(root, absolute));
     }
-    fs.rmSync(absolute);
-    removed.push(path.relative(root, absolute));
+    if (removed.length > 0) {
+      log.info(`Recovery images removed: ${removed.length} files, ${freedBytes} bytes freed`);
+    }
+    return removed;
+  };
+  // PostgreSQL retirement inspects live anchors and changes server namespaces.
+  if (
+    obsolete.length > 0 &&
+    databases.size === 0 &&
+    options.defer?.(async (signal) => {
+      await remove(signal);
+    })
+  ) {
+    return [];
   }
-  return removed;
+  return options.deferOnly ? [] : await remove();
 }

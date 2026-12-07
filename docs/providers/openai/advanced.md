@@ -10,23 +10,16 @@ sidebarTitle: "Advanced configuration"
 
 ## GPT-5 prompt contribution
 
-OpenClaw adds a shared GPT-5 prompt contribution to matching GPT-5 and GPT-6
-OpenClaw-assembled prompts (`gpt-5*` and `gpt-6*`, such as the default
-`gpt-6-astra`). The OpenAI plugin setting below controls the friendly style on
-OpenAI-family routes. Older GPT-4.x, `gpt-oss`, o-series, and `codex-mini` model
-ids do not match.
+OpenClaw adds the legacy behavior contract and optional friendly style only to
+GPT-5 prompts. GPT-6 models, including Astra and Sol, receive the shared
+OpenClaw instructions without either addition. The same rule applies to bare
+and provider-qualified model IDs. The OpenAI plugin setting below controls
+the friendly style on OpenAI-family GPT-5 routes.
 
-The native Codex app-server harness does not receive the persona/tool-
-discipline behavior contract or the friendly interaction-style overlay through
-developer instructions; native Codex keeps Codex-owned base, model, and
-project-doc behavior, and OpenClaw disables Codex's built-in personality for
-native threads so agent workspace personality files stay authoritative.
-OpenClaw contributes only runtime context to native Codex threads: channel
-delivery, OpenClaw dynamic tools, ACP delegation, workspace context, and
-OpenClaw skills. The heartbeat-guidance text from this same contribution is the
-one exception: native Codex heartbeat turns do get it, injected as dedicated
-collaboration instructions rather than through the shared prompt-contribution
-hook.
+Ordinary native Codex threads also use OpenClaw's assembled base instructions.
+If you supply your own Codex base instructions, OpenClaw keeps them and sends
+its policy in developer instructions instead. Neither placement changes which
+models receive the GPT-5 contribution.
 
 The GPT-5 contribution adds a tagged behavior contract for persona
 persistence, execution safety, tool discipline, output shape, completion
@@ -166,13 +159,10 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     `service_tier = "priority"`. Explicit `/fast ultrafast` or
     `params.fastMode: "ultrafast"` sends `service_tier = "ultrafast"` instead.
     While Ultrafast is requested, OpenClaw caps the embedded runtime's context
-    budget and Responses server-compaction threshold at **260,000 tokens**. This
-    leaves headroom below the tier's serving boundary for output and tool rounds.
-    Smaller configured budgets or `responsesCompactThreshold` values still win;
-    larger thresholds are capped for Ultrafast. Fast, Standard, and other explicit
-    service tiers keep their configured budgets. Client-side compaction uses the
-    same capped budget even when `responsesServerCompaction: false`; its reserve
-    can make it run earlier. This helps long conversations stay on Ultrafast,
+    budget at **260,000 tokens**. This leaves headroom below the tier's serving
+    boundary for output and tool rounds. Smaller configured budgets still win.
+    Fast, Standard, and other explicit service tiers keep their configured
+    budgets. Compaction uses the capped budget. This helps long conversations stay on Ultrafast,
     though the provider still chooses the served tier.
 
     The selected account and model must support that tier; the provider can
@@ -300,52 +290,12 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
 
   </Accordion>
 
-  <Accordion title="Server-side compaction (Responses API)">
-    With the built-in `legacy` context engine, the OpenAI plugin's OpenClaw
-    stream wrapper auto-enables server-side compaction for store-capable direct
-    OpenAI Responses models (`openai/*` resolved to `api.openai.com`):
-
-    - Uses `store: true` until input contains a compaction checkpoint, then uses
-      `store: false` for replay (unless model compat sets `supportsStore: false`)
-    - Injects `context_management: [{ type: "compaction", compact_threshold: ... }]`
-    - Default `compact_threshold`: 85% of `contextWindow` (or `80000` when
-      unavailable), the same fraction as client compaction
-
-    The same resolved route and effective threshold gate the client preflight,
-    so OpenClaw does not delay local compaction unless the transport will inject
-    `context_management`. This automatic-inline policy excludes ChatGPT OAuth,
-    custom proxies, and routes with `compat.supportsStore: false`. It applies to
-    the built-in OpenClaw runtime and embedded OpenAI provider hooks. The native
-    Codex app-server harness continues to own its own compaction.
-
-    On direct API-key `openai-responses` routes, defaults, explicit opt-in, and
-    stored checkpoint replay follow
-    [context-engine compaction ownership](/concepts/context-engine#provider-compaction-ownership).
-
-    Checkpoint replay is stateless: OpenAI can reject repeated stored checkpoint
-    input with `item_conflict`, even when item IDs are removed. OpenClaw preserves
-    the checkpoint and retained context and sends `store: false`, without a stored
-    `previous_response_id`. This also lets an already-affected session recover on
-    its next turn without editing its history. Requests without checkpoints retain
-    stored continuation. The transport enforces stateless checkpoint replay after
-    payload hooks, so a hook cannot re-enable storage or retain a stale
-    `previous_response_id` for that input. This prevents a conflict without
-    replaying a request after output or tool work has started. Azure and custom
-    endpoint storage policies are unchanged.
-
-    On the native OpenAI endpoint, replayed reasoning that carries encrypted
-    content is sent without its item ID, and the message and tool-call IDs that
-    depend on it are omitted too. A turn
-    sent with `store: false` (for example, one that carries a compaction
-    checkpoint) returns item IDs that name no stored record. A later stored
-    request records that reasoning under its ID, and the next stored request fails
-    with `item_conflict` after output has started. Prompt caching is unchanged.
-
+  <Accordion title="Saved item conflicts (Responses API)">
     If the server rejects saved items with `item_conflict` before output starts,
     OpenClaw automatically retries once using saved conversation text and tool
-    results, without the rejected item IDs, reasoning, or compaction checkpoint.
-    Opening a stream, reporting compaction progress, or receiving an un-emitted
-    text/reasoning snapshot inside a failed response does not count as output.
+    results, without the rejected item IDs or reasoning.
+    Opening a stream or receiving an un-emitted text/reasoning snapshot inside a
+    failed response does not count as output.
     Tool calls and results receive matching replacement IDs. The recovery is
     recorded in the transcript so later turns and reloads retain the repair.
     Completed tool calls retain their original argument JSON for exact replay after
@@ -362,141 +312,11 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     request, including a new run or an internal session-effects fork of that history.
     Successful requests that apply a saved repair also log `recovered`. Subagent completion deliveries with a
     deferred repair retry automatically, up to three delivery attempts, without
-    waiting for another user message. Encrypted checkpoints remain bound to their
-    original session.
+    waiting for another user message.
 
-    On the native ChatGPT sign-in route, the built-in runtime instead uses
-    **Codex V2 compaction** by default for context-budget pressure before a model
-    request, including between completed tool rounds. It sends the normal
-    request with a trailing `compaction_trigger`, using the same instructions,
-    tools, payload hooks, and cache key, with `store: false`. Only a successfully
-    completed stream with one opaque checkpoint can replace the covered context.
-    Retained human messages remain eligible across subsequent compactions.
-    The saved checkpoint remains active on later tool rounds and user turns,
-    including after the session is restored.
-
-    V2 starts when the known or projected request occupancy reaches
-    `min(context window - effective reserve, floor(0.85 × context window))`,
-    the same trigger as client maintenance on every other route.
-    With a 500,000-token window and 20,000-token reserve, this is 425,000 tokens.
-    It uses completed-request usage when available and prices pending content at
-    the next normal request boundary. This earlier trigger leaves room for tool
-    output and the compaction request; it does not lower the model's physical
-    context limit or change the public API-key route's 85% inline threshold.
-
-    The entire outgoing request must still fit that physical window. If one
-    pending message or tool result crosses it before V2 can run, OpenClaw falls
-    back to client compaction. It does not checkpoint only the old prefix and
-    silently discard the pending suffix.
-
-    `params.responsesServerCompaction: false` or
-    `params.responsesCompactEndpoint: false` disables this V2 path. Disabling
-    automatic compaction also disables V2. On this route, manual `/compact`
-    (with or without focus instructions) and provider-confirmed overflow use
-    client-side compaction, not V2. If V2 is unavailable or fails before
-    persistence while the request still fits the reserve-based budget, OpenClaw
-    sends the normal request without compacting and does not retry a failed V2
-    attempt in the same run. Once that budget is exceeded, the existing client
-    compactor handles the fallback and logs its reason; explicit compact-endpoint
-    opt-ins still apply there. Cancellation
-    does not start a fallback, and a committed checkpoint is not compacted again
-    because a later observer fails. Context engines that own compaction retain
-    their existing behavior, as do explicitly configured compaction models or
-    summarization providers.
-
-    OpenAI emits the compacted state as an encrypted `compaction` output item.
-    Keep that item opaque. For stateless continuation, carry the newest item
-    forward and drop the earlier input prefix it replaces. OpenClaw does this
-    automatically: it persists and replays the item only for the matching
-    route, session, and auth identity, preserves it across worker transcript
-    commits, and filters it from user-visible history and diagnostics. Never
-    display or log the encrypted content.
-
-    For API-key requests to `/responses/compact`, OpenClaw saves the complete
-    returned window: retained user, developer, system, or assistant messages
-    followed by one encrypted checkpoint. The endpoint may retain fewer user
-    messages than it received. Retained content, including assistant
-    `output_text`, is replayed after a restart without pruning messages or
-    rewriting content. Retained assistant item IDs are omitted on replay because
-    their original reasoning items have been absorbed by the checkpoint.
-    Invalid windows, windows that require transcript redaction, and windows
-    that exceed the next request's
-    budget fall back to client-side compaction.
-
-    The next foreground turn waits for any pending local transcript projection
-    rebuild before reading the checkpoint. Request token counts need not fall
-    below the compaction threshold: instructions and tools are sent again, and
-    tool results or reasoning produced after the checkpoint remain in context.
-    To check replay, inspect item types rather than token totals: the newest
-    `compaction` item replaces the covered prefix, followed only by later items.
-
-    <Tabs>
-      <Tab title="Enable explicitly">
-        Useful for store-capable endpoints like Azure OpenAI Responses. Setting
-        this to `true` does not override endpoint or `supportsStore` capability:
-
-        ```json5
-        {
-          agents: {
-            defaults: {
-              models: {
-                "azure-openai-responses/gpt-5.5": {
-                  params: { responsesServerCompaction: true },
-                },
-              },
-            },
-          },
-        }
-        ```
-      </Tab>
-      <Tab title="Custom threshold">
-        ```json5
-        {
-          agents: {
-            defaults: {
-              models: {
-                "openai/gpt-5.5": {
-                  params: {
-                    responsesServerCompaction: true,
-                    responsesCompactThreshold: 120000,
-                  },
-                },
-              },
-            },
-          },
-        }
-        ```
-      </Tab>
-      <Tab title="Disable">
-        ```json5
-        {
-          agents: {
-            defaults: {
-              models: {
-                "openai/gpt-5.5": {
-                  params: { responsesServerCompaction: false },
-                },
-              },
-            },
-          },
-        }
-        ```
-      </Tab>
-    </Tabs>
-
-    <Note>
-    On the public OpenAI Responses route, `responsesServerCompaction` only
-    controls `context_management` injection; on the native ChatGPT sign-in route,
-    setting it to `false` also disables V2 compaction as described above.
-    The public OpenAI Responses API also uses `/responses/compact` by default
-    for budget-triggered compaction and for `/compact` without focus
-    instructions. Set `params.responsesCompactEndpoint: false` to disable this
-    separate endpoint. `/compact <focus>`, provider-confirmed overflow, and
-    endpoint failures use client-side summarization.
-
-    Direct OpenAI Responses models use `store: false` when replaying a compaction
-    checkpoint, as described above.
-    </Note>
+    OpenAI Responses sessions on the embedded runtime compact with OpenClaw's own
+    [checkpoint](/concepts/compaction), on every route. Older transcripts that
+    stored an OpenAI compaction item still load; that item is no longer sent.
 
   </Accordion>
 

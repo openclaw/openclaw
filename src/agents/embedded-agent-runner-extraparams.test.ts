@@ -172,7 +172,7 @@ describe("applyExtraParamsToAgent", () => {
       capturedOptions = options;
       return createAssistantMessageEventStream();
     };
-    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn, undefined);
+    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn);
 
     void streamFn(params.model, { messages: [] }, params.options);
 
@@ -383,7 +383,6 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload).toStrictEqual({
-      context_management: [{ type: "compaction", compact_threshold: 80000 }],
       parallel_tool_calls: true,
       store: true,
       text: { verbosity: "low" },
@@ -497,34 +496,56 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload).not.toHaveProperty("store");
   });
 
-  it("applies extra_body tuning-key overrides without warning", () => {
-    const warnSpy = vi.spyOn(log, "warn").mockImplementation(() => {});
-    try {
-      const payload = runResponsesPayloadMutationCase({
-        extraParamsOverride: {
-          extra_body: {
-            thinking: { type: "disabled" },
-          },
-        },
-        model: {
-          api: "openai-completions",
-          provider: "deepseek",
-          id: "deepseek-chat",
-          baseUrl: "https://api.deepseek.com/v1",
-        } as Model<"openai-completions">,
-        payload: {
-          messages: [],
-          model: "deepseek-chat",
-          thinking: { type: "enabled" },
-        },
+  it.each([
+    {
+      name: "absent tools",
+      payload: {},
+      extraBody: { tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "empty tools",
+      payload: { tools: [] },
+      extraBody: { tool_choice: "required" },
+      expected: undefined,
+    },
+    {
+      name: "tools with the default choice",
+      payload: { tools: [{ type: "function", function: { name: "read" } }], tool_choice: "auto" },
+      extraBody: { tool_choice: "required" },
+      expected: "required",
+    },
+    {
+      name: "tools supplied by extra_body",
+      payload: {},
+      extraBody: {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+      },
+      expected: "required",
+    },
+    {
+      name: "a caller choice without an extra_body choice",
+      payload: { tool_choice: "none" },
+      extraBody: { temperature: 0 },
+      expected: "none",
+    },
+  ])(
+    "scopes extra_body tool_choice to the final tools: $name",
+    ({ payload, extraBody, expected }) => {
+      const result = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", { extra_body: extraBody }),
+        model: createGoogleCompletionsModel(),
+        payload,
       });
 
-      expect(payload.thinking).toEqual({ type: "disabled" });
-      expect(warnSpy).not.toHaveBeenCalled();
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("tool_choice");
+      } else {
+        expect(result.tool_choice).toBe(expected);
+      }
+    },
+  );
 
   it.each<[string, unknown]>([["messages", [{ role: "user", content: "configured message" }]]])(
     "warns when extra_body overrides framework-managed %s",
@@ -720,21 +741,18 @@ describe("applyExtraParamsToAgent", () => {
   });
 
   it("preserves Gemma 4 thinking off instead of rewriting thinkingBudget=0 to MINIMAL", () => {
-    const payloads = [
-      runResponsesPayloadMutationCase({
-        thinkingLevel: "off",
-        model: {
-          api: "google-generative-ai",
-          provider: "google",
-          id: "gemma-4-26b-a4b-it",
-          reasoning: true,
-        } as Model<"google-generative-ai">,
-        payload: { config: { thinkingConfig: { thinkingBudget: 0 } } },
-      }),
-    ];
+    const payload = runResponsesPayloadMutationCase({
+      thinkingLevel: "off",
+      model: {
+        api: "google-generative-ai",
+        provider: "google",
+        id: "gemma-4-26b-a4b-it",
+        reasoning: true,
+      } as Model<"google-generative-ai">,
+      payload: { config: { thinkingConfig: { thinkingBudget: 0 } } },
+    });
 
-    expect(payloads).toHaveLength(1);
-    expect(payloads[0]?.config).toStrictEqual({});
+    expect(payload.config).toStrictEqual({});
   });
   it.each([
     {
@@ -1168,4 +1186,3 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.context_management).toEqual([{ type: "compaction", compact_threshold: 12_345 }]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

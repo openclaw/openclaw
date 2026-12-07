@@ -3,14 +3,15 @@
  * Kept separate from the facade so implementation modules do not import back
  * through the barrel that re-exports them.
  */
+import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type {
   PluginApprovalResolution,
   PluginHookBeforeToolCallResult,
-  PluginHookToolRequesterContext,
-} from "../plugins/types.js";
+} from "../plugins/hook-before-tool-call-result.js";
+import type { PluginHookToolRequesterContext } from "../plugins/hook-tool-context.types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
 import type { SkillSnapshot, SkillTelemetrySource, SkillUsagePath } from "../skills/types.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
@@ -48,6 +49,8 @@ export type HookContext = {
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
   onToolOutcome?: ToolOutcomeObserver;
+  /** Worker-local tools report attempt observations through the admitted live turn. */
+  reportToolAttempt?: (event: WorkerToolAttempt) => void;
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
   skillsSnapshot?: SkillSnapshot;
   skillUsagePaths?: SkillUsagePath[];

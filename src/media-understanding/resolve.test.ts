@@ -48,10 +48,26 @@ describe("resolveModelEntries", () => {
       expect(pinned([])).toEqual(requested);
       expect(pinned([other])).toEqual(requested);
       expect(pinned([other, exact])).toEqual([
-        { entry: exact, secretOwnerId: "media-model:shared:1" },
+        { entry: exact, configuredModelIndex: 1, secretOwnerId: "media-model:shared:1" },
       ]);
     },
   );
+
+  it("uses the implicit audio default's endpoint only for that pin", () => {
+    const implicit = { provider: "groq", baseUrl: "https://proxy.test" };
+    const exact = { ...implicit, model: "default", baseUrl: "https://explicit.test" };
+    const endpoint = (model: string, models: MediaUnderstandingModelConfig[] = [implicit]) =>
+      resolveModelEntries({
+        cfg: { tools: { media: { models } } },
+        capability: "audio",
+        providerRegistry,
+        modelOverride: { provider: "groq", model },
+        defaultAudioModel: "default",
+      })[0]?.entry.baseUrl;
+    expect(endpoint("default")).toBe(implicit.baseUrl);
+    expect(endpoint("different")).toBeUndefined();
+    expect(endpoint("default", [implicit, exact])).toBe(exact.baseUrl);
+  });
 
   it("uses provider capabilities for shared entries without explicit caps", () => {
     const models = [{ provider: "openai", model: "gpt-5.4" }];

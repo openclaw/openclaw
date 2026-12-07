@@ -358,13 +358,27 @@ it("reveals a final catalog page even when its cursor is exhausted", async () =>
   expect(scrollToOffset).not.toHaveBeenCalled();
 });
 
-it("keeps a failed older load blocked across a layout-induced scroll", async () => {
-  const { pane, thread, request } = historyPane(Promise.reject(new Error("history unavailable")));
+it("keeps a failed older load blocked across layout and retry-boundary scrolling", async () => {
+  const { pane, thread, request, scrollToOffset } = historyPane(
+    Promise.reject(new Error("history unavailable")),
+  );
   pane.transcriptScrollTop = 500;
+  const event = new Event("scroll");
+  Object.defineProperty(event, "target", { value: thread });
 
   await pane.loadOlderMessages();
-  pane.handleTranscriptScroll({ currentTarget: thread, target: thread } as unknown as Event);
+  pane.handleTranscriptScroll(event);
+  expect(pane.historyAutoLoadBlocked).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
 
+  thread.scrollTop = 500;
+  pane.handleTranscriptScroll(event);
+  scrollToOffset.mockImplementation((offset, onSettled) => {
+    thread.scrollTop = offset;
+    onSettled?.({ scrollTop: thread.scrollTop, anchorToEnd: false });
+  });
+  pane.revealHistoryRetry();
+  pane.handleTranscriptScroll(event);
   expect(pane.historyAutoLoadBlocked).toBe(true);
   expect(request).toHaveBeenCalledOnce();
 });
@@ -410,7 +424,7 @@ it("keeps a retry outcome when a tail refresh retires an earlier-history action"
   await tail;
   held.resolve(historyPage());
   await older;
-  expect(pane.history.olderError).toContain("refreshed");
+  expect(pane.history.olderError?.message).toContain("refreshed");
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
 });
 
@@ -462,6 +476,12 @@ function scrollTo(pane: { handleTranscriptScroll: (event: Event) => void }, thre
     pane.handleTranscriptScroll(event);
   };
 }
+
+it("loads earlier messages with Shift+Space when already at the top", async () => {
+  const { pane, state } = historyPane();
+  pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: " ", shiftKey: true }));
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+});
 
 it("starts exactly one load per upward reader intent on a short page", () => {
   const { pane, state } = historyPane();
@@ -826,13 +846,19 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
   expect(pane.historyAutoLoadBlocked).toBe(true);
-  expect(pane.history.olderError).toBe("History refreshed before this page loaded. Try again.");
+  expect(pane.history.olderError?.message).toBe(
+    "History refreshed before this page loaded. Try again.",
+  );
   await loadChatHistory(state);
 
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
   expect(request).toHaveBeenCalledTimes(3);
   expect(request.mock.calls[1]?.[1]).not.toHaveProperty("cursor");
   expect(request.mock.calls[2]?.[1]).not.toHaveProperty("cursor");
+  expect(request.mock.calls.slice(1).map(([, params]) => params)).toMatchObject([
+    { limit: 80 },
+    { limit: 80 },
+  ]);
 });
 
 it.each([

@@ -14,6 +14,11 @@ import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { getSafeSessionStorage } from "../local-storage.ts";
+import {
+  getPendingBrowserAuthCheck,
+  reportBrowserAccessDenied,
+  subscribeBrowserAuthRestored,
+} from "./browser-http.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
@@ -126,11 +131,22 @@ function probeControlUiDocument(): Promise<{ sameBuild: boolean } | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), DOCUMENT_PROBE_TIMEOUT_MS);
     try {
+      // This canonical document never redirects; manual mode exposes proxy login
+      // redirects without following them into a cross-origin CORS failure.
       const response = await fetch(controlUiDocumentUrl(), {
         cache: "no-store",
         headers: { "X-OpenClaw-Reachability-Probe": "1" },
+        redirect: "manual",
         signal: controller.signal,
       });
+      if (
+        response.type === "opaqueredirect" ||
+        response.status === 401 ||
+        response.status === 403
+      ) {
+        reportBrowserAccessDenied();
+        return null;
+      }
       if (!response.ok) {
         return null;
       }
@@ -176,6 +192,12 @@ function persistGuardBuildId(
  * app webviews) instead of the recoverable panel error.
  */
 export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}): Promise<boolean> {
+  // A rejected handshake will not retry. Let an already-running HTTP check classify
+  // its failure before evaluating the usual auth, connection, and unsaved-work guards.
+  const pendingAuth = deps.reloadOnce ? getPendingBrowserAuthCheck() : undefined;
+  if (pendingAuth) {
+    await pendingAuth;
+  }
   if (deps.canReload?.() === false || !canReloadControlUiDocument()) {
     return false;
   }
@@ -374,6 +396,7 @@ function waitForRecoverySignal(delayMs: number, signal?: AbortSignal): Promise<v
       clearTimeout(timer);
       stopOnline();
       stopVisibility();
+      stopAuthRestored();
       stopAbort?.();
       resolve();
     };
@@ -385,6 +408,7 @@ function waitForRecoverySignal(delayMs: number, signal?: AbortSignal): Promise<v
     const timer = setTimeout(finish, delayMs);
     const stopOnline = listen(window, "online", finish);
     const stopVisibility = listen(document, "visibilitychange", onVisibility);
+    const stopAuthRestored = subscribeBrowserAuthRestored(finish);
     const stopAbort = signal && listen(signal, "abort", finish, { once: true });
     if (signal?.aborted) {
       finish();

@@ -15,6 +15,8 @@ import {
   type SupportedGatewaySecretInputPath,
 } from "../gateway/secret-input-paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
 import {
   analyzeCommandSecretAssignmentsFromSnapshot,
@@ -24,7 +26,6 @@ import { getPath, setPathExistingStrict } from "../secrets/path-utils.js";
 import { resolveSecretRefValue } from "../secrets/resolve.js";
 import { collectConfigAssignments } from "../secrets/runtime-config-collectors.js";
 import { createResolverContext } from "../secrets/runtime-shared.js";
-import { resolveRuntimeWebTools } from "../secrets/runtime-web-tools.js";
 import { assertExpectedResolvedSecretValue } from "../secrets/secret-value.js";
 import { discoverConfigSecretTargetsByIds } from "../secrets/target-registry.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -162,6 +163,8 @@ async function resolveCommandSecretRefsLocally(
       /^plugins\.entries\.[^.]+\.config\.(webSearch|webFetch)\.apiKey$/.test(target.path),
     )
   ) {
+    // Model-only commands do not need web-provider discovery or its runtime helpers.
+    const { resolveRuntimeWebTools } = await import("../secrets/runtime-web-tools.js");
     try {
       await resolveRuntimeWebTools({
         sourceConfig,
@@ -274,7 +277,7 @@ async function resolveCommandSecretRefsLocally(
     allowedPaths: params.allowedPaths,
     optionalActivePaths: params.optionalActivePaths,
   });
-  const targetStatesByPath = buildTargetStatesByPath({
+  const targetStatesByPath = recordCommandSecretTargetStates({
     analyzed,
     resolvedState: "resolved_local",
   });
@@ -322,13 +325,19 @@ function analyzeCommandSecretTargets(
   return analyzeCommandSecretAssignmentsFromSnapshot(snapshot);
 }
 
-function buildTargetStatesByPath(params: {
+function recordCommandSecretTargetStates(params: {
   analyzed: ReturnType<typeof analyzeCommandSecretAssignmentsFromSnapshot>;
   resolvedState: Extract<CommandSecretTargetState, "resolved_gateway" | "resolved_local">;
 }): Record<string, CommandSecretTargetState> {
   const states: Record<string, CommandSecretTargetState> = {};
-  for (const assignment of params.analyzed.assignments) {
-    states[assignment.path] = params.resolvedState;
+  for (const { path, pathSegments, value } of params.analyzed.assignments) {
+    const header = pathSegments.at(-1);
+    if (pathSegments.at(-2) === "headers" && header && typeof value === "string") {
+      for (const secret of collectRequestHeaderSecretValues([[header, value]])) {
+        registerSecretValueForRedaction(secret);
+      }
+    }
+    states[path] = params.resolvedState;
   }
   for (const entry of params.analyzed.inactive) {
     states[entry.path] = "inactive_surface";
@@ -627,7 +636,7 @@ export async function resolveCommandSecretRefsViaGateway(
     optionalActivePaths: params.optionalActivePaths,
   });
   let diagnostics = normalizeUniqueStringEntries(gatewayDiagnostics);
-  const targetStatesByPath = buildTargetStatesByPath({
+  const targetStatesByPath = recordCommandSecretTargetStates({
     analyzed,
     resolvedState: "resolved_gateway",
   });

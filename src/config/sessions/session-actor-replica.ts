@@ -496,19 +496,19 @@ function readCurrentEntryCellForPath(
 }
 
 /** Only the complete actor postimage covers pending-input absence for its current window. */
-export function hasSessionActorEmptyPendingInputHistory(
+export function readSessionActorEmptyPendingInputHistory(
   admitted: DatabasePathIdentity,
   sessionKey: string,
   sessionId: string,
-): boolean {
+) {
   const snapshot = readCurrentEntryCellForPath(
     { path: admitted.canonicalPath, sessionKey },
     admitted,
   )?.cell.snapshot;
-  return (
-    snapshot?.entry?.sessionId === sessionId &&
+  return snapshot?.entry?.sessionId === sessionId &&
     snapshot.pendingInputs.every((row) => row.consumed_event_id !== null)
-  );
+    ? { status: snapshot.entry.status, lastRunId: snapshot.entry.lastRunId }
+    : undefined;
 }
 
 /** Borrow current physical facts; the admitted reader retains disclosure authority. */
@@ -595,7 +595,11 @@ export function readSessionActorRowFacts(params: {
     entry: attachSessionEntrySnapshots({ ...state.entry }, {}, "list"),
     hasBoard: projection.hasBoard,
     transcriptHasMessages,
-    transcriptAssistantMessage: "unknown",
+    // An empty actor transcript settles its row facts; history needs the page's exact read.
+    ...(transcriptHasMessages === false
+      ? { transcriptPreview: null, transcriptTerminalModel: null, fallbackTitle: null }
+      : {}),
+    transcriptAssistantMessage: transcriptHasMessages === false ? null : "unknown",
     ...(summary ? { activitySummaryWatermark: projection.activitySummaryWatermark } : {}),
   };
 }

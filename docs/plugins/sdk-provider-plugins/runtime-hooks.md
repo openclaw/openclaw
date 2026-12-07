@@ -91,6 +91,8 @@ as an optional second argument. Use that captured config for checks such as
 regional endpoint compatibility instead of reloading global runtime config.
 Existing one-argument hooks remain compatible, and direct callers can omit config.
 
+Providers with profile-specific refresh requirements can implement `isOAuthRefreshConfigured(profile, config)` alongside `refreshOAuth`. Return false if the saved token endpoint and effective config rule out refresh. Status and Doctor then keep the sign-in guidance. This check must not refresh or probe the provider; omitting it preserves the existing provider capability check.
+
 ## Hook examples
 
 Use `prepareRuntimeAuthV2` for credential exchange. Its context includes
@@ -225,6 +227,12 @@ OAuth refresh settlement remains owned by the OAuth manager.
     auth but has no usable usage token, and OpenClaw must skip generic
     API-key/OAuth fallback. Return `null` or `undefined` when the provider did
     not handle the request and OpenClaw should continue with generic fallback.
+    `ctx.configuredCliBackends` lists the plugin's CLI backends that config routes
+    agent turns through; a configured backend also admits the hook without an
+    OpenClaw credential, so read a backend's own login only when it is listed.
+    When `ctx.requiredAuthProfileId` is set, the caller wants quota for that saved
+    account. `resolveOAuthToken` considers only that profile. Neither hook should
+    substitute a host-wide credential; return no usage if the account cannot report it.
 
     Declare the provider id in `contracts.usageProviders`. When that manifest
     contract and **both** hooks are present, OpenClaw automatically includes
@@ -324,6 +332,7 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `buildAuthDoctorHint`             | Auth repair guidance                                                                        |
 | `matchesContextOverflowError`     | Provider-owned overflow detection                                                           |
 | `classifyFailoverReason`          | Provider-owned rate-limit/overload classification                                           |
+| `formatUserFacingError`           | Safe display text for a recognized provider error                                           |
 | `isCacheTtlEligible`              | Prompt cache TTL gating                                                                     |
 | `buildMissingAuthMessage`         | Custom missing-auth hint                                                                    |
 | `augmentModelCatalog`             | Synthetic forward-compat rows (deprecated - prefer `registerModelCatalogProvider`)          |
@@ -357,10 +366,11 @@ Runtime fallback notes:
 
 - `isCacheTtlEligible(ctx)` receives `provider`, `modelId`, optional `modelApi`, and the resolved route facts `baseUrl` and `supportsPromptCacheKey`. The same bounded context is used when installing cache-TTL pruning and recording cache touches; it does not include the full model, headers, or extra request parameters. OpenAI defaults to eligible on official Platform and Codex endpoints, honors an explicit `supportsPromptCacheKey: false`, and requires explicit opt-in for custom proxy routes. This controls client-side idle pruning, not a guarantee of a provider cache hit.
 - Error classification uses the prepared provider owner or already loaded provider hooks. `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery while handling an error; provider preparation owns loading those hooks.
+- `formatUserFacingError(ctx)` runs on the prepared provider for embedded assistant errors, regardless of failover reason. Return only safe text intended for users, or return `undefined` to keep the default copy. The hook affects display copy and leaves retry and failover decisions to the classifiers.
 - Config assembly calls `normalizeConfig` only through the owning bundled provider's lightweight policy surface, without loading provider runtime or scanning other providers. Google's own hook normalizes `google` / `google-vertex` / `google-antigravity` config entries through that surface.
 - Config assembly likewise uses the lightweight policy surface for `resolveConfigApiKey`. Amazon Bedrock keeps AWS env-marker resolution in its provider plugin; runtime auth itself still uses the AWS SDK default chain when configured with `auth: "aws-sdk"`.
 - `resolveThinkingProfile(ctx)` receives the selected `provider`, `modelId`, optional catalog route facts `api` and `baseUrl`, optional merged `reasoning` catalog hint, and optional merged model `compat` facts. Use `compat` only to select the provider's thinking UI/profile. Without this hook, the ladder is the base levels plus any `xhigh` or `max` declared in catalog `compat.supportedReasoningEfforts` or `thinkingLevelMap`; `supportedReasoningEfforts` alone never removes base levels, while a `thinkingLevelMap` entry set to `null` does. To expose exactly the advertised efforts, return `resolveEffortThinkingProfile(ctx.compat?.supportedReasoningEfforts)` from `openclaw/plugin-sdk/provider-thinking-runtime` instead of a hard-coded level list.
-- `normalizeResolvedModel(ctx)` can set `compactionThinkingDefault` on the returned `ProviderRuntimeModel` when the provider has a preferred embedded-summary effort. This is prepared runtime metadata, not an operator setting or catalog field. Explicit `agents.defaults.compaction.thinkingLevel` takes precedence; otherwise the host uses this preference and then `low`. The chosen effort is still clamped to the actual compaction candidate.
+- `normalizeResolvedModel(ctx)` can set `compactionThinkingDefault` on the returned `ProviderRuntimeModel` when the provider has a preferred embedded-summary effort. This is prepared runtime metadata, not an operator setting or catalog field. The host uses this preference, otherwise `low`. The chosen effort is still clamped to the actual compaction candidate.
 - `resolveSystemPromptContribution` lets a provider inject cache-aware system-prompt guidance for a model family. Prefer it over the legacy plugin-wide `before_prompt_build` hook when the behavior belongs to one provider/model family and should preserve the stable/dynamic cache split.
 
 Bundled HTTP adapters can preserve numeric response status with

@@ -1,3 +1,5 @@
+@import "./channels.css";
+
 /* One structural pattern for every settings surface:
  *   .settings-page > .settings-section > .settings-group > .settings-row
  *
@@ -367,6 +369,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
 .content-header--settings {
   flex-wrap: wrap;
   max-height: none;
+}
+
+/* A wrapped subtitle link starts at the inset-free phone header's edge. */
+@media (max-width: 640px) {
+  main.content .content-header--settings:has(.page-subtitle .learn-more-link:focus-visible) {
+    overflow: visible;
+  }
 }
 
 .content-header--settings .page-header-actions {
@@ -1229,94 +1238,6 @@ textarea.settings-input {
   grid-column: 2;
 }
 
-.updates-status-control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  min-width: 0;
-
-  .settings-status {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
-
-/* Narrow screens stack the Recovery row, so its actions get the full width.
-   Whole buttons wrap and grow to fill each line; the primary retry leads on
-   its own line. Wide screens keep the single right-aligned row. */
-@media (max-width: 640px) {
-  .updates-recovery-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-
-    > .btn {
-      flex: 1 1 auto;
-      min-height: 40px;
-    }
-
-    > .btn.primary {
-      flex-basis: 100%;
-      order: -1;
-    }
-  }
-}
-
-.updates-status-check-failed .settings-status {
-  color: var(--warn);
-}
-
-.updates-attempt-details {
-  width: 100%;
-}
-
-.updates-attempt-details summary {
-  cursor: var(--cursor-action);
-  font-weight: 600;
-}
-
-.updates-attempt-details pre {
-  margin: var(--space-2) 0 0;
-  padding: var(--space-3);
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.updates-commit-list {
-  width: 100%;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.updates-commit-list__row {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  color: var(--text);
-  font-size: var(--control-ui-text-xs);
-}
-
-.updates-commit-list__row + .updates-commit-list__row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-
-.updates-commit-list__row code {
-  color: var(--muted);
-  font-family: var(--mono);
-}
-
-.updates-commit-list__row span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .settings-empty {
   padding: var(--space-5) var(--space-4);
   font-size: var(--control-ui-text-sm);
@@ -2063,8 +1984,9 @@ openclaw-approvals-page .data-table-pagination__info {
 /* In the header the picker is the agent's avatar alone; the trigger keeps the name
    in its accessible label and the menu lists every agent by name. */
 .settings-sidebar__agent--header .agent-select__trigger {
+  justify-content: flex-end;
   gap: 4px;
-  width: auto;
+  width: 54px;
   height: 32px;
   min-height: 32px;
   padding: 0 6px 0 4px;
@@ -2423,10 +2345,30 @@ openclaw-settings-save-indicator:empty {
 }
 
 .settings-sidebar__footer .sidebar-footer-build {
+  /* Keep each ASCII advance at the bundled mono face’s 0.6em while its font loads. */
+  letter-spacing: calc(0.6em - 1ch);
   margin-left: auto;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+.sidebar-footer-build__symbol {
+  display: inline-block;
+  min-inline-size: 0.6em;
+  letter-spacing: normal;
+}
+
+/* A local-font copy reserves the width of punctuation, wide glyphs and joined emoji. */
+.sidebar-footer-build__symbol::after {
+  visibility: hidden;
+  content: attr(data-symbol);
+  font-family: ui-monospace, monospace;
+}
+
+.sidebar-footer-build__symbol > span {
+  display: inline-block;
+  inline-size: 0;
 }
 
 /* Schema forms share the workspace stylesheet on every route, including cold Channels
@@ -2616,4 +2558,40 @@ openclaw-settings-save-indicator:empty {
 /* A closed group on a curated page is one line; its help arrives with its settings. */
 .cfg-object--quiet:not([open]) > .cfg-object__summary .settings-row__desc {
   display: none;
+}
+
+/* Keep the distinctive end of the worktree name beside its actions. */
+.settings-row:has(.worktree-row__name) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+
+  > .settings-row__control {
+    width: auto;
+  }
+}
+
+.worktree-row__reason {
+  display: block;
+}
+
+.worktree-row__line {
+  display: flex;
+
+  > :last-child {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+
+.worktree-row__line > :first-child,
+.worktree-row__details summary,
+.worktree-row__line > a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktrees-details {
+  align-items: baseline;
+  gap: 0.35em;
 }

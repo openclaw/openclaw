@@ -1,12 +1,14 @@
 import {
   normalizeSortedUniqueTrimmedStringList,
-  normalizeTrimmedStringList,
+  normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
-import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
-import { getCronRunsViewState } from "../../lib/cron/runs.ts";
+import { getCronFeedback, isCronMutationBlocked } from "../../lib/cron/index.ts";
+import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
+import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
+import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveTimezoneSuggestions } from "../../lib/timezone-suggestions.ts";
@@ -23,6 +25,8 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   page.inventories.runtimeConfig.read();
   const cron = page.cron();
   const agentsList = page.inventories.agents.read().agentsList;
+  let modelAgentId: string | undefined;
+  let canLinkReport = false;
   let models: CronModelSource = { catalog: undefined, agent: undefined };
   let timezoneSuggestions: string[] = [];
   let accountSuggestions: string[] = [];
@@ -42,7 +46,8 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
         )
       : [];
     const channel = cron.cronForm.deliveryChannel.trim() || "last";
-    const modelAgentId = page.resolveModelAgentId(cron);
+    modelAgentId = page.resolveModelAgentId(cron);
+    canLinkReport = cron.cronCreateOpen && page.deliveryDirectory.canLinkReport(modelAgentId);
     models = {
       catalog: page.cronModelCatalog(),
       agent: agentsList?.agents.find((entry) => entry.id === modelAgentId),
@@ -54,7 +59,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
       ...savedDeliveryTargets,
       ...(cron.cronForm.deliveryMode === "announce" ? conversationTargets : []),
     ]);
-    const accountTargets = normalizeTrimmedStringList(
+    accountSuggestions = normalizeUniqueTrimmedStringList(
       (channel === "last"
         ? Object.values(channels.channelsSnapshot?.channelAccounts ?? {}).flat()
         : (channels.channelsSnapshot?.channelAccounts?.[channel] ?? [])
@@ -67,7 +72,6 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     timezoneSuggestions = resolveTimezoneSuggestions(
       cron.cronJobs.map((job) => (job.schedule.kind === "cron" ? (job.schedule.tz ?? "") : "")),
     );
-    accountSuggestions = accountTargets;
     failureAlertToSuggestions = forDeliveryMode(savedDeliveryTargets);
     deliveryToSuggestions = forDeliveryMode(deliveryTargets);
   }
@@ -80,9 +84,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
   const ownerOptions = profiles.map((profile) => ({
     value: profile.id,
-    label:
-      userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
-      profile.id,
+    label: presenceViewerLabel(profilePresenceViewer(profile)),
   }));
   if (!selectedOwner || !profiles.some((profile) => profile.id === selectedOwner)) {
     ownerOptions.unshift({
@@ -91,13 +93,24 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     });
   }
   const eventSource = page.eventSource.view;
+  const persistedPayload = cron.cronEditingJob?.payload;
   const fieldErrors = {
     ...page.cron().cronFieldErrors,
     ...validateCronEventSelection(page.cron().cronForm, eventSource),
+    ...validateCronModelThinkingSelection(
+      page.cron().cronForm,
+      models.catalog,
+      persistedPayload?.kind === "agentTurn"
+        ? { model: persistedPayload.model, thinking: persistedPayload.thinking }
+        : undefined,
+    ),
   };
   return {
     ...page.actions,
     gateway: page.context().gateway,
+    sessions: page.context().sessions,
+    conversationAgentId: modelAgentId,
+    canLinkReport,
     getActionRetired: page.getActionRetired,
     onRunMount: page.registerRun,
     listError: page.cron().cronJobsError,
@@ -113,21 +126,27 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
+    unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
-    error: page.cron().cronError ?? page.deliveryDirectory.error,
-    notice: page.cron().cronNotice,
-    busy: page.cron().cronBusy,
+    error: getCronFeedback(cron, "cronError") ?? page.deliveryDirectory.error,
+    notice: getCronFeedback(cron, "cronNotice"),
+    busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
+    toggleSavingJobId:
+      cron.cronEditingJob && cron.cronMutations.get(cron.cronEditingJob.id) === "toggle"
+        ? cron.cronEditingJob.id
+        : null,
     form: page.cron().cronForm,
     channels: channels.channelsSnapshot?.channelMeta?.length
       ? channels.channelsSnapshot.channelMeta.map((entry) => entry.id)
       : (channels.channelsSnapshot?.channelOrder ?? []),
     channelLabels: channels.channelsSnapshot?.channelLabels ?? {},
     channelMeta: channels.channelsSnapshot?.channelMeta ?? [],
-    runs: page.cron().cronRuns,
+    runs: getCronRunsForDisplay(cron),
     runsState: getCronRunsViewState(page.cron()),
     runsError: page.cron().cronRunsError,
     highlightedRunId: page.cron().cronRunsRunId,
     runsHasMore: page.cron().cronRunsHasMore,
+    scriptOffer: page.cron().cronRunsScriptOffer,
     runsLoadingMore: page.cron().cronRunsLoadingMore,
     runsStatuses: page.cron().cronRunsStatuses,
     runsDeliveryStatuses: page.cron().cronRunsDeliveryStatuses,
@@ -135,7 +154,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsSortDir: page.cron().cronRunsSortDir,
     eventSource,
     fieldErrors,
-    canSubmit: page.cron().connected && !hasCronFormErrors(fieldErrors),
+    canSubmit: page.cron().connected && !eventSource.loading && !hasCronFormErrors(fieldErrors),
     agentsList,
     models,
     timezoneSuggestions,

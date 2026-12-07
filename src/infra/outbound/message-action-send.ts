@@ -84,10 +84,19 @@ const loadMessageActionTtsRuntime = createLazyRuntimeModule(
   () => import("../../tts/tts.runtime.js"),
 );
 
+function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
+}
+
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
   resolvedChannelData?: ReplyPayload["channelData"];
+  appendedReplyText?: string;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -136,10 +145,13 @@ export async function buildMessagePayload(params: {
   const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
   let message =
     readToolStringParam(actionParams, "message", {
-      required: needsText && !params.resolvedChannelData,
+      required: needsText && !params.resolvedChannelData && !params.appendedReplyText,
       allowEmpty: true,
       trim: false,
     }) ?? "";
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, caption);
+  }
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   message = message.replace(/\\n/g, (match, offset: number) =>
     isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
@@ -204,6 +216,10 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
+  // Append verified text after processing authored directives, never as another directive.
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, params.appendedReplyText);
+  }
   const updateActionMessage = () => {
     if (message || !hasPresentation) {
       actionParams.message = message;
@@ -443,10 +459,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sessionKey,
+          currentSessionKey: input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
   if (outboundRoute) {
@@ -475,14 +492,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       channel,
       accountId,
       route: outboundRoute,
-      sourceSessionKey: input.sessionKey,
+      sourceSessionKey: input.sourceReplySessionKey,
     });
   };
   throwIfAborted(abortSignal);
 
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
-    const sessionKey = input.sessionKey?.trim();
+    const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
       try {
@@ -707,7 +724,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         accountId,
         agentId,
         currentAccountId: input.messageActionAuthorization?.requesterAccountId,
-        sessionKey: input.sourceReplySessionKey ?? input.sessionKey,
+        sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         toolContext: input.messageActionAuthorization?.toolContext,
         idempotencyKey: ctx.idempotencyKey,

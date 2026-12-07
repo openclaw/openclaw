@@ -68,7 +68,11 @@ import {
   buildTelegramModelsProviderChannelData,
 } from "./command-ui.js";
 import { resolveTelegramConfigAccessorAccount, telegramConfigAdapter } from "./config-adapter.js";
-import { prepareTelegramConversationRouteOwnersAsync } from "./conversation-route-owner.js";
+import {
+  captureTelegramBoundConversationPermissions,
+  prepareTelegramConversationRouteOwnersAsync,
+  prepareTelegramOutboundConversationPermissionKeys,
+} from "./conversation-route-owner.js";
 import { resolveTelegramOutboundDirectBaseSessionKey } from "./conversation-route.js";
 import {
   listTelegramDirectoryGroupsFromConfig,
@@ -101,7 +105,11 @@ import { createTelegramSetupPluginBase } from "./setup-plugin.js";
 import { telegramSetupWizard } from "./setup-surface.js";
 import { withTelegramStartupProbeSlot } from "./startup-probe-limiter.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
-import { normalizeTelegramChatId, parseTelegramTarget } from "./targets.js";
+import {
+  normalizeTelegramChatId,
+  parseTelegramTarget,
+  telegramDirectMessaging,
+} from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
 import {
   buildTelegramThreadingToolContext,
@@ -111,7 +119,9 @@ import { resolveTelegramToken } from "./token.js";
 import {
   parseTelegramTopicConversation,
   buildTelegramConversationId,
+  formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
+  resolveTelegramDeliveryTarget,
   resolveTelegramTargetThread,
 } from "./topic-conversation.js";
 
@@ -370,22 +380,13 @@ export const telegramPlugin = createChatChannelPlugin({
       defaultMarkdownTableMode: "block",
       targetPrefixes: ["telegram", "tg"],
       prepareConversationRouteOwnersAsync: prepareTelegramConversationRouteOwnersAsync,
+      captureBoundConversationPermissions: captureTelegramBoundConversationPermissions,
+      prepareOutboundConversationPermissionKeys: prepareTelegramOutboundConversationPermissionKeys,
       normalizeTarget: normalizeTelegramMessagingTarget,
+      ...telegramDirectMessaging,
       resolveInboundConversation: ({ to, conversationId, threadId }) =>
         resolveTelegramInboundConversation({ to, conversationId, threadId }),
-      resolveDeliveryTarget: ({ conversationId, parentConversationId }) => {
-        const ref = resolveTelegramConversationRef({
-          to: conversationId.trim() || undefined,
-          conversationId,
-          parentConversationId,
-        });
-        if (!ref) {
-          return null;
-        }
-        return ref.thread.id == null
-          ? { to: ref.chatId }
-          : { to: ref.conversationId, threadId: String(ref.thread.id) };
-      },
+      resolveDeliveryTarget: resolveTelegramDeliveryTarget,
       // Same function as the public session-key artifact so the pre-registry
       // fast path cannot drift from plugin behavior (pinned by contract test).
       resolveSessionConversation: resolveTelegramSessionConversation,
@@ -395,12 +396,15 @@ export const telegramPlugin = createChatChannelPlugin({
         return chatType === "unknown" ? undefined : chatType;
       },
       preserveHeartbeatThreadIdForGroupRoute: true,
-      formatTargetDisplay: ({ target, display, kind }) => {
+      formatTargetDisplay: ({ target, display, kind, threadId }) => {
         const formatted = display?.trim();
         if (formatted) {
           return formatted;
         }
-        const trimmedTarget = target.trim();
+        const trimmedTarget =
+          threadId === undefined
+            ? target.trim()
+            : formatTelegramDeliveryTarget(target.trim(), parseTelegramThreadId(threadId));
         if (!trimmedTarget) {
           return trimmedTarget;
         }
@@ -864,4 +868,3 @@ export const telegramPlugin = createChatChannelPlugin({
   },
   outbound: telegramChannelOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -10,11 +10,15 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
+import * as processRole from "../../infra/database-engine/admission-scope.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import * as sqliteWorkerStore from "../../infra/sqlite-worker-store.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
+import { retainCachedOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-scope.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
@@ -43,6 +47,10 @@ import {
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import {
+  closeIdleHistoryDatabaseScopes,
+  withHistoryDatabase,
+} from "./session-transcript-worker-scopes.js";
 import { timedMessageEvent } from "./transcript-message.test-support.js";
 
 function transcriptMessage(id: string, content: string, timestamp = 1) {
@@ -533,6 +541,219 @@ describe("search reader concurrency", () => {
         }),
       ),
   );
+});
+
+it("keeps a one-shot CLI search open while its sibling endpoint retires", async ({ signal }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database, request } = await searchFixture(state, "shared", "match", "Shared needle");
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    using _ = vi
+      .spyOn(processRole, "getDatabaseProcessRole")
+      .mockReturnValue(resolveCliDatabaseProcessRole(["node", "openclaw", "agent", "--local"]));
+    const reading = createSessionTranscriptHistoryPool(1);
+    const sibling = createSessionTranscriptHistoryPool(1);
+    const entered = createDeferred();
+    const release = createDeferred();
+    try {
+      const warm = {
+        kind: "projection-status" as const,
+        database,
+        env: state.env,
+        sessionId: "shared",
+      };
+      await reading.run(warm, {});
+      await sibling.run(warm, {});
+      expect(workerCpu.getTrackedWorkerPoolSnapshot().workerCensus).toContainEqual(
+        expect.objectContaining({
+          kind: "shared-worker-host.worker.js",
+          count: 1,
+          hostedEndpoints: 2,
+        }),
+      );
+      const search = reading.run(
+        { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
+        {
+          onRequest: async (value: unknown) => {
+            if (!Array.isArray(value)) {
+              return { input: false, timeoutMs: 20_000 };
+            }
+            entered.resolve();
+            await release.promise;
+            return { input: value.map(() => true), timeoutMs: 20_000 };
+          },
+        },
+      );
+      // Retirement must overlap the native database claim held across the host exchange.
+      await withinTest(
+        awaitGateBeforeSettlement(entered.promise, search, "Search ended before its host exchange"),
+        signal,
+      );
+      await sibling.rotate();
+      release.resolve();
+      expect(await withinTest(search, signal)).toMatchObject({
+        ok: true,
+        value: { result: { hits: [{ messageId: "match" }] } },
+      });
+    } finally {
+      release.resolve();
+      await Promise.all([reading.close(), sibling.close()]);
+    }
+  });
+});
+
+it.each(["cache pressure", "a sibling error"])(
+  "retains a transcript claim through %s",
+  async (cause) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { database } = await searchFixture(state, "oldest", "match", "Retained needle");
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+      const borrow = async (store = database) => {
+        const result = await withHistoryDatabase(store, "borrow", () => {
+          const opened = retainCachedOpenClawAgentDatabaseReadOnly(store);
+          if (!opened.found) {
+            throw new Error("Expected a readable transcript database");
+          }
+          return opened;
+        });
+        return result.value;
+      };
+      const held = await borrow();
+      try {
+        if (cause === "a sibling error") {
+          await expect(
+            withHistoryDatabase(database, "fail", () => {
+              throw new Error("failed sibling");
+            }),
+          ).rejects.toThrow("failed sibling");
+        } else {
+          // Fill the 64-entry history cache while its oldest scope has an outstanding claim.
+          let oldestIdle: typeof held.database | undefined;
+          for (let index = 0; index < 64; index++) {
+            const peerPath = state.statePath(`reader-${index}.sqlite`);
+            fs.copyFileSync(database.path, peerPath, fs.constants.COPYFILE_FICLONE);
+            const next = await borrow({ ...database, path: peerPath });
+            oldestIdle ??= next.database;
+            next.claim.release();
+          }
+          expect(oldestIdle?.db.isOpen).toBe(false);
+        }
+        held.claim.assertCurrent();
+      } finally {
+        held.claim.release();
+        closeIdleHistoryDatabaseScopes();
+      }
+      expect(held.database.db.isOpen).toBe(false);
+    });
+  },
+);
+
+it.for([false, true])(
+  "keeps both cold operations in cache custody (delayed read: %s)",
+  async (read, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { database } = await searchFixture(state, "overlap", "match", "Concurrent needle");
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+      const borrow = () => {
+        const opened = retainCachedOpenClawAgentDatabaseReadOnly(database);
+        if (!opened.found) {
+          throw new Error("Expected a readable transcript database");
+        }
+        return opened;
+      };
+      const entered = createDeferred();
+      const release = createDeferred();
+      const delayed = withHistoryDatabase(database, "delayed", async () => {
+        entered.resolve();
+        await release.promise;
+        return read ? borrow() : undefined;
+      });
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(entered.promise, delayed, "First read ended early"),
+          signal,
+        );
+        const { value: sibling } = await withHistoryDatabase(database, "sibling", borrow);
+        release.resolve();
+        const completed = await withinTest(delayed, signal);
+        try {
+          sibling.claim.assertCurrent();
+          expect(completed).not.toHaveProperty("closedHistoryDatabase");
+        } finally {
+          sibling.claim.release();
+          completed.value?.claim.release();
+          closeIdleHistoryDatabaseScopes();
+        }
+        expect(sibling.database.db.isOpen).toBe(false);
+        if (completed.value) {
+          expect(completed.value.database.db.isOpen).toBe(false);
+        }
+      } finally {
+        release.resolve();
+        await delayed;
+      }
+    });
+  },
+);
+
+it("keeps a lean lane's read open while an idle sibling lane of the shared host retires", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database, request } = await searchFixture(
+      state,
+      "hosted-lanes",
+      "hosted-needle",
+      "Hosted lane needle",
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, "main");
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const reading = createSessionTranscriptHistoryPool(1);
+    const sibling = createSessionTranscriptHistoryPool(1);
+    const entered = createDeferred();
+    const release = createDeferred();
+    try {
+      const warm = {
+        kind: "projection-status" as const,
+        database,
+        env: state.env,
+        sessionId: "hosted-lanes",
+      };
+      await reading.run(warm, {});
+      await sibling.run(warm, {});
+      expect(
+        workerCpu
+          .getTrackedWorkerPoolSnapshot()
+          .workerCensus.find((row) => row.kind === "shared-worker-host.worker.js"),
+      ).toMatchObject({ count: 1, hostedEndpoints: 2 });
+      // The search holds its database scope across the host's candidate filter.
+      const search = reading.run(
+        { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
+        {
+          timeoutMs: 20_000,
+          onRequest: async (value: unknown) => {
+            if (!Array.isArray(value)) {
+              return { input: false, timeoutMs: 20_000 };
+            }
+            entered.resolve();
+            await release.promise;
+            return { input: value.map(() => true), timeoutMs: 20_000 };
+          },
+        },
+      );
+      search.catch(() => undefined);
+      await withinTest(entered.promise, signal);
+      await sibling.rotate();
+      release.resolve();
+      await expect(withinTest(search, signal)).resolves.toMatchObject({
+        ok: true,
+        value: { result: { hits: [{ messageId: "hosted-needle" }] } },
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reading.close(), sibling.close()]);
+      initializeGatewayResourceProfile({ profile: "standard" });
+    }
+  });
 });
 
 it("releases a projection status execution when canceled during async capture", async (test) => {

@@ -14,6 +14,7 @@ import { convertResponsesMessages } from "../../../../packages/ai/src/transports
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import {
   freezeJsonSnapshot,
   isDeeplyFrozenPlainData,
@@ -21,6 +22,7 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { buildInitialContext } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
@@ -31,6 +33,7 @@ import { createPromptCacheRequestObserver } from "../prompt-cache-request-observ
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
+import { boundForkWorkingContext } from "./fork-working-context.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
@@ -146,6 +149,76 @@ function createFixture() {
 beforeEach(() => {
   vi.resetAllMocks();
 });
+
+it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
+  "budgets only a copied prefix in a %s child without rewriting its transcript",
+  async (via) => {
+    const fixture = createFixture();
+    fixture.input.attempt.sessionKey =
+      via === "channel" ? "agent:main:fork:channel" : "agent:main:dashboard:child";
+    const reply = createAssistantOutput(model);
+    reply.content = [{ type: "text", text: "Blue was chosen." }];
+    const original = [
+      { role: "user" as const, content: "Archived ledger. ".repeat(2_000), timestamp: 1 },
+      { role: "user" as const, content: "Choose blue.", timestamp: 2 },
+      reply,
+      { role: "user" as const, content: "Child-only follow-up", timestamp: 2 },
+    ];
+    const id = fixture.entry.sessionId;
+    const manager = SessionManager.fromEntries([
+      {
+        type: "session",
+        version: 3,
+        id,
+        parentSession: "parent",
+        inheritedThrough: ["r2"],
+        cwd: "/synthetic",
+      },
+      ...original.map((message, index) => ({
+        type: "message",
+        id: "r" + index,
+        parentId: index ? "r" + (index - 1) : null,
+        message,
+      })),
+    ]);
+    if (via === "reset") {
+      await manager.appendResetBoundaryAsync("reset", "r3");
+    }
+    const before = JSON.stringify(manager.getPersistedEntries());
+    fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+    Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
+    mocks.readEntry.mockResolvedValue({
+      sessionId: id,
+      updatedAt: 1,
+      forkSource: {
+        sessionId: "p",
+        sessionKey: "parent",
+        ...(via === "rewind" ? { entryId: "cut" } : {}),
+      },
+      createdVia: via === "reset" || via === "rewind" ? "operator" : via,
+    });
+    const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const budget = createCompactionRequestBudget({
+      contextWindow: 2_048,
+      reserveTokens: 0,
+      systemPrompt: "Instructions",
+      pendingPrompt: "Continue",
+      tools: [{ name: "read", description: "Read", parameters: {} }],
+    });
+    const history = prepared.explicitChatFork
+      ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
+      : fixture.agent.state.messages;
+    if (via === "spawn" || via === "rewind") {
+      expect(history).toHaveLength(4);
+    } else if (via === "reset") {
+      expect(prepared.explicitChatFork).toBeUndefined();
+      expect(history).toMatchObject([original[3]]);
+    } else {
+      expect(history).toMatchObject(original.slice(1));
+    }
+    expect(JSON.stringify(manager.getPersistedEntries())).toBe(before);
+  },
+);
 
 it("publishes restored assistant history without rehashing it on later model requests", async () => {
   const fixture = createFixture();
@@ -312,6 +385,71 @@ it.each(["appended", "hydrated"])(
     expect(Reflect.set(prefix.content[0]!, "name", "changed")).toBe(false);
     expect(() => tail.content.push({ type: "text", text: "changed" })).toThrow(TypeError);
     expect(Reflect.set(tail.content[0]!, "text", "changed")).toBe(false);
+  },
+);
+
+it.each(["cohort", "detached read"])(
+  "does not re-inspect tool history from a %s",
+  async (source) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const result = {
+      role: "toolResult" as const,
+      toolCallId: "call_read",
+      toolName: "read",
+      content: [{ type: "text" as const, text: "original" }],
+      details: { path: "private.txt" },
+      isError: false,
+      timestamp: 1,
+    };
+    const events = [
+      {
+        type: "message" as const,
+        id: "tool-result",
+        parentId: null,
+        timestamp: new Date(0).toISOString(),
+        message: result,
+      },
+    ];
+    const { messages } =
+      source === "cohort"
+        ? buildInitialContext(
+            freezeTranscriptSnapshot({
+              events,
+              version: { generation: "hydrated", rawSeq: 1, updatedAt: 1 },
+            }).events,
+          )
+        : buildInitialContext(events, new Map());
+    fixture.agent.state.messages = messages;
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const published = fixture.agent.state.messages[0]!;
+
+    // Unrelated histories can rotate the generic memo between attempts.
+    freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
+    fixture.agent.state.messages = messages;
+    const ownKeys = vi.spyOn(Reflect, "ownKeys");
+    try {
+      await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+      const sealed = new Set<unknown>([
+        result,
+        messages[0],
+        published,
+        result.content,
+        result.content[0],
+      ]);
+      expect(ownKeys.mock.calls.filter(([value]) => sealed.has(value))).toHaveLength(0);
+    } finally {
+      ownKeys.mockRestore();
+    }
+    expect(fixture.agent.state.messages[0]).toBe(published);
+    expect(published).not.toHaveProperty("details");
+    assert(published.role === "toolResult");
+    expect(published.content).toBe(result.content);
+    expect(Reflect.set(published.content[0]!, "text", "changed")).toBe(false);
+    expect(result).toMatchObject({
+      content: [{ text: "original" }],
+      details: { path: "private.txt" },
+    });
   },
 );
 
@@ -482,3 +620,27 @@ it.each([
     );
   },
 );
+
+it("gives embedded pre-turn assembly the runtime context without transcript rewrites", async () => {
+  const fixture = createFixture();
+  const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
+    messages,
+    estimatedTokens: 0,
+  }));
+  Object.assign(fixture.input, {
+    activeContextEngine: { info: { id: "probe", name: "probe" }, assemble },
+    agentDir: "/tmp/s11-hierarchy/agent",
+    resolveActiveContextEnginePluginId: () => "probe-plugin",
+  });
+  Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  Object.assign(fixture.input.attempt, { contextTokenBudget: 64_000 });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
+  expect(runtimeContext).toMatchObject({
+    cwd: "/tmp/s11-hierarchy/task",
+    tokenBudget: 64_000,
+    transcriptStorage: { kind: "sqlite" },
+    llm: { complete: expect.any(Function) },
+  });
+  expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
+});
