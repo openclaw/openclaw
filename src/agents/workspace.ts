@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { Minimatch } from "minimatch";
 import type { ChatType } from "../channels/chat-type.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
@@ -68,9 +67,9 @@ import {
 import type { WorkspaceStateGuard } from "./workspace-state-store.worker-contract.js";
 import {
   fileDiffersFromTemplate,
-  isGeneratedTemplateContent,
+  hashWorkspaceBootstrapEvidence,
+  isGeneratedTemplateHash,
   loadWorkspaceTemplate,
-  readWorkspaceBootstrapEvidence,
 } from "./workspace-template-load.js";
 export {
   DEFAULT_AGENTS_FILENAME,
@@ -222,10 +221,10 @@ async function workspaceRequiredBootstrapLooksCustomized(
   const generatedHashes = opts?.generatedHashes;
   if (generatedHashes && generatedHashes.size > 0) {
     try {
-      const content = await readWorkspaceBootstrapEvidence(path.join(dir, DEFAULT_AGENTS_FILENAME));
+      const hash = await hashWorkspaceBootstrapEvidence(path.join(dir, DEFAULT_AGENTS_FILENAME));
       return (
-        sha256Hex(content) !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
-        !(await isGeneratedTemplateContent(DEFAULT_AGENTS_FILENAME, content))
+        hash !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
+        !(await isGeneratedTemplateHash(DEFAULT_AGENTS_FILENAME, hash))
       );
     } catch {
       // Missing generated files are not customization evidence.
@@ -249,8 +248,7 @@ async function workspaceAttestedGeneratedFilesIntact(
       continue;
     }
     try {
-      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
-      if (sha256Hex(content) !== generatedHash) {
+      if ((await hashWorkspaceBootstrapEvidence(path.join(dir, fileName))) !== generatedHash) {
         return false;
       }
     } catch {
@@ -336,11 +334,10 @@ async function collectGeneratedBootstrapHashes(
   }
   for (const fileName of GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES) {
     try {
-      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
-      const contentHash = sha256Hex(content);
+      const contentHash = await hashWorkspaceBootstrapEvidence(path.join(dir, fileName));
       if (
         contentHash === previousHashes?.get(fileName) ||
-        (await isGeneratedTemplateContent(fileName, content))
+        (await isGeneratedTemplateHash(fileName, contentHash))
       ) {
         hashes.set(fileName, contentHash);
       }
