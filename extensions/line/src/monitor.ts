@@ -23,6 +23,7 @@ import {
 import { resolveDefaultLineAccountId, resolveLineAccount } from "./accounts.js";
 import { deliverLineAutoReply } from "./auto-reply-delivery.js";
 import { createLineBot } from "./bot.js";
+import { openLineReplyTokenSlot } from "./reply-token-slots.js";
 import { prepareLineReplyPayload } from "./rich-messages.js";
 import { getLineRuntime } from "./runtime.js";
 import { showLoadingAnimation } from "./send.js";
@@ -101,7 +102,14 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
           }
         : {};
 
-      let replyTokenUsed = false;
+      // The agent's message tool can answer this event too, so the token is lent to
+      // the turn's session instead of living only in this delivery closure.
+      const { slot: replyTokenSlot, close: closeReplyTokenSlot } = openLineReplyTokenSlot({
+        accountId: ctx.accountId,
+        sessionKey: route.sessionKey,
+        chatId: ctxPayload.From,
+        replyToken,
+      });
       let turnAdopted = false;
       const ingressLifecycle = deliveryControl.turnAdoptionLifecycle;
       const turnAbortSignal = ingressLifecycle?.abortSignal;
@@ -173,7 +181,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                   if (info.kind !== "final") {
                     return false;
                   }
-                  if (replyToken && !replyTokenUsed) {
+                  if (replyTokenSlot && !replyTokenSlot.used) {
                     return false;
                   }
                   const lineData = payload.channelData?.line;
@@ -194,7 +202,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                     lineData,
                     to: ctxPayload.From,
                     replyToken,
-                    replyTokenUsed,
+                    replyTokenUsed: replyTokenSlot?.used ?? false,
                     accountId: ctx.accountId,
                     cfg: turnConfig,
                     textLimit,
@@ -204,7 +212,9 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                       );
                     },
                   });
-                  replyTokenUsed = deliveryResult.replyTokenUsed;
+                  if (replyTokenSlot && deliveryResult.replyTokenUsed) {
+                    replyTokenSlot.used = true;
+                  }
 
                   if (deliveryResult.status === "partial") {
                     // Text reached the user but a rich/media bubble did not.
@@ -229,13 +239,15 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
         }
       } catch (err) {
         runtime.error?.(danger(`line: auto-reply failed: ${String(err)}`));
-        if (turnAdopted || replyTokenUsed) {
+        if (turnAdopted || replyTokenSlot?.used) {
           throw new LineWebhookTerminalDeliveryError(
             "LINE delivery failed after consuming the event reply token.",
             { cause: err },
           );
         }
         throw err;
+      } finally {
+        closeReplyTokenSlot();
       }
     },
   });

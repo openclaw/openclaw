@@ -61,6 +61,8 @@ interface LineSendOpts {
   durationMs?: number;
   trackingId?: string;
   quoteToken?: string;
+  /** Takes the reply token of the event this send answers, if one is still unspent. */
+  claimReplyToken?: () => string | undefined;
   /** Revalidate immediately before every provider attempt, including retries. */
   authorize?: () => boolean | Promise<boolean>;
   assertDirectAdapterHandoff?: () => void;
@@ -73,6 +75,7 @@ type LinePushOpts = Pick<
   | "channelAccessToken"
   | "accountId"
   | "quoteToken"
+  | "claimReplyToken"
   | "authorize"
   | "assertDirectAdapterHandoff"
 >;
@@ -292,11 +295,38 @@ async function pushLineMessages(
   const normalizedMessages = applyLineQuoteToken(messages, opts.quoteToken).map(
     normalizeLineMessage,
   );
+
+  // A reply token carries up to five messages for free, where a push is billed.
+  const replyToken = normalizedMessages.length <= 5 ? opts.claimReplyToken?.() : undefined;
+  let operation: "push" | "reply" = "push";
+  let response: LineProviderResponse | undefined;
+  if (replyToken) {
+    try {
+      response = await sendLineProviderMessages(
+        "reply",
+        token,
+        { replyToken, messages: normalizedMessages },
+        undefined,
+        opts.authorize,
+        opts.assertDirectAdapterHandoff,
+      );
+      operation = "reply";
+    } catch (error) {
+      // Only LINE refusing the request proves the reply was not delivered. Any
+      // other failure, including an accepted reply whose receipt cannot be read,
+      // may already be in the chat, and a push would repeat it.
+      const status = findLineHttpError(error)?.status;
+      if (!status || status < 400 || status >= 500 || status === 408) {
+        throw error;
+      }
+      logVerbose(`line: reply token refused (${status}), falling back to push`);
+    }
+  }
+
   // One retry key per logical push: every attempt reuses it so LINE deduplicates
   // an attempt that was accepted before its outcome reached us.
   const retryKey = randomUUID();
-
-  const response = await runLinePushWithRetries(
+  response ??= await runLinePushWithRetries(
     () =>
       sendLineProviderMessages(
         "push",
@@ -308,7 +338,7 @@ async function pushLineMessages(
       ),
     "line:push",
   );
-  const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
+  const { messageId, messageIds } = resolveLineProviderMessageIds(response, operation);
   const result: LineSendResult = {
     messageId,
     chatId,

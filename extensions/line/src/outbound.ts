@@ -14,6 +14,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveDefaultLineAccountId } from "./accounts.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import {
@@ -21,6 +22,7 @@ import {
   reportLineQuoteCarrierMissing,
   resolveLineQuoteToken,
 } from "./quote-tokens.js";
+import { claimLineReplyToken } from "./reply-token-slots.js";
 import {
   createLineQuickReply,
   LINE_PRESENTATION_CAPABILITIES,
@@ -37,6 +39,30 @@ function quotedOption(quoteToken: string | undefined): { quoteToken?: string } {
   return quoteToken ? { quoteToken } : {};
 }
 
+/**
+ * Lets a send from the session answering a LINE event spend that event's reply
+ * token. Only a send that names its producing session can match a lent token.
+ */
+function replyTokenClaim(params: {
+  cfg: OpenClawConfig;
+  accountId: string | null | undefined;
+  sessionKey: string | undefined;
+  to: string;
+}): { claimReplyToken?: () => string | undefined } {
+  const { sessionKey } = params;
+  if (!sessionKey) {
+    return {};
+  }
+  return {
+    claimReplyToken: () =>
+      claimLineReplyToken({
+        accountId: params.accountId ?? resolveDefaultLineAccountId(params.cfg),
+        sessionKey,
+        chatId: params.to,
+      }),
+  };
+}
+
 export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>["outbound"]> = {
   deliveryMode: "direct",
   chunker: (text, limit) => getLineRuntime().channel.text.chunkMarkdownText(text, limit),
@@ -51,6 +77,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     accountId,
     cfg,
     replyToId,
+    sessionKey,
     onDeliveryResult,
     assertDirectAdapterHandoff,
   }) => {
@@ -81,6 +108,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     const sendOptions = {
       cfg,
       accountId: accountId ?? undefined,
+      ...replyTokenClaim({ cfg, accountId, sessionKey, to }),
       authorize,
       assertDirectAdapterHandoff,
     };
@@ -347,6 +375,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       mediaUrl,
       accountId,
       replyToId,
+      sessionKey,
       assertDirectAdapterHandoff,
     }) =>
       await (
@@ -355,6 +384,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         mediaUrl,
         cfg,
         accountId: accountId ?? undefined,
+        ...replyTokenClaim({ cfg, accountId, sessionKey, to }),
         assertDirectAdapterHandoff,
         authorize: assertDirectAdapterHandoff
           ? () => {

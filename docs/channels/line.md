@@ -274,6 +274,12 @@ as untrusted.
   animation runs only in one-to-one chats — LINE's loading API accepts a user id
   and rejects group and room ids — so a group reply arrives without one. Heartbeat
   turns also show the loading animation while the reply is generated.
+- The first request that answers an event uses the event's reply token, which
+  does not count against the monthly message allowance. This holds whether the
+  agent's reply is delivered directly or sent through the `message` tool, as the
+  Codex harness does, as long as the send comes from the session answering the
+  event while its turn runs. Later requests in the same turn, and a reply whose
+  token LINE has expired, go out as pushes.
 - Media downloads are capped by `channels.line.mediaMaxMb` (default 10).
 - Inbound media is saved under `~/.openclaw/media/inbound/` before it is passed
   to the agent, matching the shared media store used by other channel plugins.
