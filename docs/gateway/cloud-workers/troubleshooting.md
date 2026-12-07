@@ -7,6 +7,28 @@ read_when: "A cloud dispatch, move, stop, or publication failed and you need the
 
 Symptoms you may see when dispatching to or running on a cloud worker, and the check that resolves each one.
 
+## Slow launch or admission frames
+
+Enable Gateway debug logging and match `Worker launch phase` lines by `invokeId`
+or `launchId`. Match `Worker hello phase` lines to `worker hello-ok sent` by
+`connId` and `runId`. The `frame-written` phase records the local send callback:
+
+- `elapsedMs`: time from the encoded frame entering the transport to write completion.
+- `socketBytesWritten`: physical socket counter delta, including WebSocket framing
+  and compressed payload bytes. Other writes on the same connection can contribute.
+- `bufferedAmountAtSend`: bytes already queued when the send began.
+- `eventLoopDelayMs`: largest timer drift above a 10 ms sampling interval.
+  `eventLoopSampledMs` gives the observed window; sampling stops after 10 seconds.
+- `outcome`: `written` or `error`. A successful write is not a peer acknowledgement.
+
+Large callback time with large timer drift points to Gateway event-loop work.
+Large callback time with little drift leaves queued writes, compression fallback,
+and socket backpressure to investigate. A fast callback followed by a late device
+receipt moves the investigation to transport, proxy forwarding, or the receiving
+process. Compare receipts with calibrated clocks before interpreting cross-host gaps.
+
+## Other symptoms
+
 If Linux resume reports `kill EPERM` or a missing `/proc` file, update the Gateway and retry.
 OpenClaw confirms that the saved process is gone before restarting it.
 If OpenClaw cannot verify process ownership, release and reprovision the worker.

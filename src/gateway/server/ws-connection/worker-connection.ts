@@ -52,6 +52,7 @@ import {
 } from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
+import { createWorkerFrameWriteObserver } from "../worker-frame-write.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
 import type { GatewayWsClient, WsHandshakePhase } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
@@ -104,7 +105,7 @@ type WorkerWsMessageHandlerParams = {
   advanceHandshakePhase(phase: WsHandshakePhase): void;
   setCloseCause(cause: string): void;
   setLastFrameMeta(meta: { type?: string; method?: string }): void;
-  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug">;
+  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug" | "isEnabled">;
   logWsControl: WorkerLogger;
   publicAdmission?: PublicWorkerIngressContext;
 };
@@ -352,7 +353,14 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     params.setHandshakeState("connected");
     params.advanceHandshakePhase("session_attached");
     params.advanceHandshakePhase("hello_payload_prepared");
-    const sent = params.send(response);
+    const sent = params.send(
+      response,
+      createWorkerFrameWriteObserver(params.transport, params.logGateway, "Worker hello phase", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+      }),
+    );
     if (sent.kind === "sent") {
       params.logGateway.debug("worker hello-ok sent", {
         connId: params.connId,
