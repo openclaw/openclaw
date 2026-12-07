@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { resolveOptionalIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import type { InferResult } from "kysely";
 import {
@@ -19,7 +20,6 @@ import {
   type MeetingTranscriptSessionRow,
   readStoredTranscriptSummaryRevision,
   sessionFromRow,
-  summaryFromRow,
   transcriptSummaryInputRevisionFromRow,
   utteranceFromRow,
 } from "./store-sqlite.js";
@@ -336,21 +336,22 @@ export function readTranscriptUtterances(
 export function readStoredTranscriptSummary(
   database: EngineConnection,
   session: TranscriptSessionIdentity,
-): { summary?: TranscriptsSummary; markdown?: string } {
+): { summary?: TranscriptsSummary; markdown?: string; unreadableSummaryJson?: true } {
   const row = executeSqliteQueryTakeFirstSync(
     database,
     meetingTranscriptDb(database)
       .selectFrom("meeting_transcript_summaries")
-      .selectAll()
+      .select(["summary_json", "markdown"])
       .where("session_id", "=", session.sessionId)
       .where("session_started_at", "=", session.startedAt),
   );
   if (!row) {
     return {};
   }
-  const summary = summaryFromRow(row);
+  const summary = safeParseJsonRecord(row.summary_json ?? "") as TranscriptsSummary | undefined;
   return {
     ...(summary ? { summary } : {}),
+    ...(row.summary_json !== null && !summary ? { unreadableSummaryJson: true } : {}),
     ...(row.markdown !== null ? { markdown: row.markdown } : {}),
   };
 }
