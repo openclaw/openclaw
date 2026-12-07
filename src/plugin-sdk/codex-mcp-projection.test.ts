@@ -70,7 +70,10 @@ describe("codex MCP projection", () => {
       nativeToolSurfaceEnabled: true,
     });
 
-    expect(tools).toEqual([{ name: "read" }, { name: "exec", execOrigin: "native" }]);
+    expect(tools).toEqual([
+      { name: "read" },
+      { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+    ]);
   });
 
   it("captures apply_patch and process only when the bridged tool surface carries them", async () => {
@@ -95,6 +98,49 @@ describe("codex MCP projection", () => {
 
     const names = tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
     expect(names).toEqual(["apply_patch", "process", "read", "exec"]);
+  });
+
+  it("records the Codex spelling only for natively projected MCP tools it keeps verbatim", async () => {
+    const tools: Array<string | { name: string; pluginId?: string; aliasName?: string }> = [];
+    const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
+    const mcpTool = (name: string, serverName: string, toolName: string) => {
+      const tool = {
+        name,
+        label: name,
+        description: `${toolName} from ${serverName}`,
+        parameters: Type.Object({}),
+        execute: async () => ({ content: [], details: {} }),
+      } satisfies AnyAgentTool;
+      setPluginToolMeta(tool, {
+        pluginId: "bundle-mcp",
+        optional: false,
+        mcp: { serverName, safeServerName: serverName, toolName, operation: "tool" },
+      });
+      return tool;
+    };
+
+    await projection.captureFinalCodexCronCreatorToolAllowlist(
+      tools,
+      captureRef,
+      [
+        mcpTool("farmio__orders_query", "farmio", "orders_query"),
+        mcpTool("wispr-flow__search", "wispr-flow", "search"),
+        mcpTool("dynamic__lookup", "dynamic", "lookup"),
+      ],
+      { nativeToolSurfaceEnabled: true, nativeMcpServerNames: ["farmio", "wispr-flow"] },
+    );
+
+    expect(tools).toEqual([
+      {
+        name: "farmio__orders_query",
+        pluginId: "bundle-mcp",
+        aliasName: "mcp__farmio__orders_query",
+      },
+      { name: "wispr-flow__search", pluginId: "bundle-mcp" },
+      { name: "dynamic__lookup", pluginId: "bundle-mcp" },
+      { name: "read" },
+      { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+    ]);
   });
 
   it("does not invent native authority when Codex code mode is disabled", async () => {
