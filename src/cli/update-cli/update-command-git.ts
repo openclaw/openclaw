@@ -43,7 +43,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
-import { resolveGitReleaseCheckout } from "../../update/git-wrapper.js";
+import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
 import {
   ensureGitCheckout,
   resolveGitInstallDir,
@@ -368,13 +368,21 @@ export async function updateGitInstall(params: {
     const packageRoots = installTarget?.packageRoot
       ? [installTarget.packageRoot]
       : await findGlobalPackagesLinkedTo(checkoutRoot, effectiveTimeout);
-    const warnings = (
-      await Promise.all(
+    const warnings = [
+      ...(await Promise.all(
         packageRoots.map((packageRoot) =>
           exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, checkoutRoot),
         ),
-      )
-    ).filter((warning): warning is string => Boolean(warning));
+      )),
+      // Historical candidates predate readiness attachment. Retire this caller with that route.
+      (
+        await retireStandaloneGitWrapper({
+          previousRoot: checkoutRoot,
+          replacementRoot: result.root,
+          assertCurrent,
+        })
+      ).error,
+    ].filter((warning): warning is string => Boolean(warning));
     for (const warning of warnings) {
       defaultRuntime.error(`Warning: ${warning}`);
       steps.push({

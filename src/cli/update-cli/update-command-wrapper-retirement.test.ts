@@ -6,10 +6,12 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { gitReleaseSlot, resolveGitReleasePrefix } from "../../infra/git-release-paths.js";
 import { createGitReleaseDirs, publishGitRelease } from "../../infra/git-release.js";
 import { pkgQueryResult } from "../../infra/update-freebsd-pkg-ownership.test-support.js";
+import * as globalInstall from "../../infra/update-global.js";
+import * as gitReleaseRunner from "../../infra/update-runner-git-release.js";
 import * as exec from "../../process/exec.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
-import { exposeGlobalPackageThroughRelease } from "./update-command-git.js";
+import { exposeGlobalPackageThroughRelease, updateGitInstall } from "./update-command-git.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const installerWrapper = (root: string) =>
@@ -28,6 +30,42 @@ async function fixture(platform: NodeJS.Platform = "linux") {
     retireStandaloneGitWrapper({ previousRoot: root, platform, searchDirs, assertCurrent });
   return { base, root, wrapper, original, write, retire };
 }
+
+it("keeps a historical Git update's installer command on the shared release launcher", async () => {
+  const { base, root, wrapper } = await fixture(process.platform);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
+  vi.stubEnv("PATH", base);
+  const slot = gitReleaseSlot(resolveGitReleasePrefix());
+  using _release = vi.spyOn(gitReleaseRunner, "updateGitRelease").mockResolvedValue({
+    status: "ok",
+    mode: "git",
+    root: slot,
+    steps: [],
+    durationMs: 0,
+  });
+  using _global = vi
+    .spyOn(globalInstall, "resolveGlobalInstallTarget")
+    .mockRejectedValue(new Error("No linked global package"));
+  try {
+    await updateGitInstall({
+      root,
+      switchToGit: false,
+      installKind: "git",
+      timeoutMs: 10_000,
+      startedAt: Date.now(),
+      progress: {},
+      channel: "dev",
+      beforeGitMutation: async () => {},
+      validateCandidate: undefined,
+      inspectGitTarget: async () => {},
+    });
+    expect(await fs.readFile(wrapper, "utf8")).toContain(
+      path.join(resolveGitReleasePrefix(), "openclaw-launcher.mjs"),
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe("retireStandaloneGitWrapper", () => {
   it.each([
