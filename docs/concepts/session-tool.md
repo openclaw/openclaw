@@ -341,6 +341,12 @@ Interrupted group rename/delete operations retain groups needed by remaining
 members. A rename can leave both source and destination groups visible; retry
 the operation to finish moving the remaining members.
 
+To archive only conversations with no automation dependency, send `archived: true` and
+`archiveIfNoAutomation: true`. Active and disabled bindings count, including a creating
+conversation whose archive would pause a scheduled occurrence. A linked session or an
+unavailable binding source leaves the session unchanged; the caller does not need to list jobs.
+Do not retry without the condition when a guarded archive fails.
+
 To apply the same patch to several sessions, pass `targets` with 1–100
 `{ sessionKey, expectedSessionId? }` objects instead of top-level `sessionKey`
 and `expectedSessionId`. For example:

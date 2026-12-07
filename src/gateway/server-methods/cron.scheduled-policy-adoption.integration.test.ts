@@ -29,10 +29,14 @@ import {
   getRuntimeConfig,
   setRuntimeConfigSnapshot,
 } from "../../config/config.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveScheduledRequester } from "../../cron/execution-context.js";
+import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
 import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
@@ -45,6 +49,7 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import * as plugins from "../../plugins/runtime.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -59,7 +64,8 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { callCron, createHistoryJob, createReadService } from "./cron-read.test-support.js";
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
-import type { GatewayClient } from "./types.js";
+import { sessionMutationHandlers } from "./sessions-mutations.js";
+import type { RespondFn, GatewayClient } from "./types.js";
 
 const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
@@ -182,6 +188,116 @@ function createFixture() {
   });
   return { storePath, service, context, makeJob };
 }
+
+it("a malformed occurrence parent prevents archive but not disabling the old definition", async () => {
+  const { service, storePath, makeJob } = createFixture();
+  const job = await service.add(makeJob({}));
+  const store = await loadCronStore(storePath);
+  const stored = expectDefined(
+    store.jobs.find(({ id }) => id === job.id),
+    "stored definition",
+  );
+  const source = createTestCronOperatorSource(sessionKey);
+  source.source.sourceRunId = "";
+  stored.operatorSource = source;
+  await saveCronStore(storePath, store);
+  await expect(
+    service.reserveUnlinkedArchives(cfg, [{ agentId: "main", sessionKey }]),
+  ).rejects.toThrow();
+  await service.update(job.id, { enabled: false });
+  expect((await service.readJob(job.id))?.enabled).toBe(false);
+});
+
+it.each(["archive first", "bind first", "stored operator parent"] as const)(
+  "guarded archive and exact parent binding: %s",
+  async (order) => {
+    const { service, context, storePath, makeJob } = createFixture();
+    const job = await service.add(makeJob({ owner: { agentId: "main", sessionKey, accountId } }), {
+      scheduledToolPolicy: accountPolicy,
+    });
+    const archive = async () => {
+      const respond = vi.fn<RespondFn>();
+      const method = "sessions.patch";
+      const params = {
+        key: sessionKey,
+        expectedSessionId: sessionId,
+        archived: true,
+        archiveIfNoAutomation: true,
+      };
+      await sessionMutationHandlers[method]!({
+        req: { type: "req", id: method, method, params },
+        params,
+        respond,
+        context,
+        client: createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] }),
+        isWebchatConnect: () => false,
+      });
+      return expectDefined(respond.mock.calls[0], "archive response");
+    };
+    const bind = () =>
+      withAgentManagement(async (identity, management) => {
+        const client = createSyntheticPluginRuntimeClient();
+        client.internal = {
+          ...client.internal,
+          agentRuntimeIdentity: { ...identity, cronManagementGrant: management.mint("cron.bind") },
+        };
+        const respond = await callCron(context, "cron.bind", { id: job.id }, { client });
+        return expectDefined(respond.mock.calls[0], "bind response");
+      });
+    if (order === "archive first") {
+      // Pause after the real archive handler has selected its rows, not inside the cron lock.
+      const selected = createDeferredCore();
+      const resume = createDeferredCore();
+      const reserve = service.reserveUnlinkedArchives.bind(service);
+      vi.spyOn(service, "reserveUnlinkedArchives").mockImplementationOnce(async (...args) => {
+        const guard = await reserve(...args);
+        selected.resolve();
+        await resume.promise;
+        return guard;
+      });
+      const pending = archive();
+      try {
+        await Promise.race([
+          selected.promise,
+          pending.then((response) => {
+            const error = response[2];
+            throw new Error(error?.message ?? "archive completed before reservation");
+          }),
+        ]);
+        const [ok, , error] = await bind();
+        expect(ok).toBe(false);
+        expect(error?.message).toContain("being archived");
+      } finally {
+        resume.resolve();
+      }
+      const [ok, , error] = await pending;
+      expect(ok, error?.message).toBe(true);
+      expect(loadSessionEntry({ sessionKey })?.archivedAt).toEqual(expect.any(Number));
+      expect((await service.readJob(job.id))?.sourceConversation).toBeUndefined();
+    } else {
+      if (order === "bind first") {
+        const [ok, , error] = await bind();
+        expect(ok, error?.message).toBe(true);
+        expect((await service.readJob(job.id))?.sourceConversation?.sessionKey).toBe(sessionKey);
+      } else {
+        // Persisted app-created definitions can name their only exact parent in operatorSource.
+        const store = await loadCronStore(storePath);
+        const definition = expectDefined(
+          store.jobs.find(({ id }) => id === job.id),
+          "stored job",
+        );
+        expect(definition.sourceConversation).toBeUndefined();
+        definition.operatorSource = createTestCronOperatorSource(sessionKey);
+        await saveCronStore(storePath, store);
+      }
+      const [ok, , error] = await archive();
+      expect(ok).toBe(false);
+      expect(error?.message).toContain("automation depends");
+      expect(loadSessionEntry({ sessionKey })?.archivedAt).toBeUndefined();
+    }
+    expect((await service.readJob(job.id))?.enabled).toBe(true);
+  },
+);
 
 it.each([
   "owner",

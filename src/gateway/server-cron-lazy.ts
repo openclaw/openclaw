@@ -181,6 +181,13 @@ export function createLazyGatewayCronState(
         current.cron.removeAgentJobsTransactional(agentId, commit),
       );
     },
+    reserveUnlinkedArchives: bindCron((state) => {
+      const reserve = state.cron.reserveUnlinkedArchives;
+      if (!reserve) {
+        throw new Error("Automation store unavailable");
+      }
+      return reserve.bind(state.cron);
+    }),
     quiesceJobs: bindCron((state) => state.cron.quiesceJobs.bind(state.cron)),
     run: bindStartedCron((state) => state.cron.run.bind(state.cron)),
     enqueueRun: bindStartedCron((state) => state.cron.enqueueRun.bind(state.cron)),

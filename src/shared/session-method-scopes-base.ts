@@ -165,6 +165,7 @@ const SESSIONS_PATCH_WRITE_SCOPE_MUTATIONS: ReadonlySet<string> = new Set([
   "pinned",
   "sidebarRoot",
   "archived",
+  "archiveIfNoAutomation",
   "requestArchiveUndo",
   "snoozedUntil",
   "unread",

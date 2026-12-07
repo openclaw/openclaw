@@ -95,6 +95,14 @@ function createSessionPatchHandler(
         request = { many: false, params };
       }
       const inputPatch = request.many ? request.params.patch : request.params;
+      if (inputPatch.archiveIfNoAutomation && inputPatch.archived !== true) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "archiveIfNoAutomation requires archived: true"),
+        );
+        return;
+      }
       diagnostics.describeRequest(request.many ? request.params.targets.length : 1, inputPatch);
       const scopes = client?.connect.scopes ?? [];
       if (

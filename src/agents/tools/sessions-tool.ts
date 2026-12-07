@@ -558,12 +558,13 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
             }
             const expectedSessionIdentity = lifecycleIdentity;
             const {
+              archiveIfNoAutomation,
               archived: _archived,
               expectedSessionId: _expectedSessionId,
               ...immediatePatch
             } = patch;
             let immediateResult: SessionsPatchResult | undefined;
-            if (Object.keys(immediatePatch).length > 1) {
+            if (!archiveIfNoAutomation && Object.keys(immediatePatch).length > 1) {
               immediateResult = await callSessionPatch({
                 ...immediatePatch,
                 ...agentScope,
@@ -588,6 +589,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
                       agentId,
                     });
                     const archivePatch = {
+                      ...(archiveIfNoAutomation ? patch : {}),
                       key,
                       ...agentScope,
                       archived: true,

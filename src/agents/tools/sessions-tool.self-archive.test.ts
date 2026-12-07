@@ -441,6 +441,26 @@ describe("sessions tool self-archive", () => {
     });
   });
 
+  it("defers the entire guarded archive until the current turn finishes", async () => {
+    const session = await createArchiveSession("guarded-archive");
+    const call = vi.fn(async () => ({ ok: true }));
+    const patch = { label: "Finished", archiveIfNoAutomation: true };
+    await withAdmission(await session.beginAdmission(), async () => {
+      const result = await archive(session.createTool(call as never), "guarded", patch);
+      expect(result.details).toMatchObject({ status: "scheduled" });
+      expect(call).not.toHaveBeenCalled();
+    });
+    await vi.waitFor(() =>
+      expect(call).toHaveBeenCalledExactlyOnceWith(
+        patchRequest(session.sessionKey, {
+          ...patch,
+          archived: true,
+          expectedSessionId: session.sessionId,
+        }),
+      ),
+    );
+  });
+
   it("does not apply a deferred archive to a replacement session", async () => {
     const { createTool, beginAdmission, update, load } = await createArchiveSession(
       "archive-replacement",

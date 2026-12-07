@@ -103,8 +103,13 @@ export async function loadCronJobsStoreWithConfigJobsReadOnly(
 export async function loadCronJobsStoreWithConfigJobsReadOnlyByKey(
   storeKey: string,
   env: NodeJS.ProcessEnv = process.env,
+  opts?: { required: true },
 ): Promise<LoadedCronStore> {
-  return (await readCronState({ storeKey, env })).loaded ?? emptyLoadedCronStore();
+  const result = await readCronState({ storeKey, env });
+  if (opts?.required && !result.loaded) {
+    throw new Error("Automation store unavailable");
+  }
+  return result.loaded ?? emptyLoadedCronStore();
 }
 
 /** PostgreSQL state is read in the cron worker, never on the Gateway thread. */

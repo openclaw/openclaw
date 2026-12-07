@@ -14,6 +14,14 @@ export type GatewayCronServiceContract = CronServiceContract & {
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
   /** Selected opaque partition after a list/job read prepares the serving cron owner. */
   getStoreKey?(): string;
+  reserveUnlinkedArchives?(
+    cfg: OpenClawConfig,
+    targets: readonly { agentId: string; sessionKey: string }[],
+  ): Promise<{
+    isFree(target: { agentId: string; sessionKey: string }): boolean;
+    assertCurrent(): void;
+    release(): void;
+  }>;
   /** Cancel exact current definitions under the serving scheduler's operation lock. */
   quiesceJobs(
     jobs: readonly { id: string; revision: string }[],

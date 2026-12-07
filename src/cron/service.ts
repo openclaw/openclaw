@@ -5,6 +5,7 @@ import type {
   CronServiceRunOptions,
   CronServiceRunResult,
 } from "./service-contract.js";
+import { reserveUnlinkedArchives } from "./service/archive-bindings.js";
 import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import * as eventOps from "./service/ops-event.js";
@@ -164,6 +165,13 @@ export class CronService implements CronServiceContract {
 
   async removeAgentJobsTransactional<T>(agentId: string, commit: () => Promise<T>): Promise<T> {
     return await mutationOps.removeAgentJobsTransactional(this.state, agentId, commit);
+  }
+
+  reserveUnlinkedArchives(
+    cfg: Parameters<typeof reserveUnlinkedArchives>[1],
+    targets: Parameters<typeof reserveUnlinkedArchives>[2],
+  ) {
+    return reserveUnlinkedArchives(this.state, cfg, targets);
   }
 
   async quiesceJobs(

@@ -20,6 +20,7 @@ import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
+import { assertCronArchiveBindingsAvailable } from "./archive-bindings.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -182,6 +183,7 @@ export async function add(
         explicitlyMutatesToolsAllow: normalizedInput.payload.toolsAllow !== undefined,
       });
     }
+    await assertCronArchiveBindingsAvailable(state, source, job, existing);
     plan.updated =
       existing !== undefined &&
       !isDeepStrictEqual(
@@ -332,6 +334,7 @@ async function updateLoadedJob(params: {
     });
   }
   source.assertCurrent();
+  await assertCronArchiveBindingsAvailable(state, source, nextJob, previousJob);
   return await persistUpdatedJob({
     state,
     previousJob,

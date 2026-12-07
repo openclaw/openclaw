@@ -72,6 +72,12 @@ export function readSessionsToolPatch(params: Record<string, unknown>): Sessions
       patch[field] = value;
     }
   }
+  if (params.archiveIfNoAutomation !== undefined) {
+    if (params.archiveIfNoAutomation !== true || patch.archived !== true) {
+      throw new ToolInputError("archiveIfNoAutomation requires archived: true");
+    }
+    patch.archiveIfNoAutomation = true;
+  }
   if (params.snoozedUntil !== undefined) {
     const until = params.snoozedUntil;
     if (until !== null && (typeof until !== "number" || !Number.isInteger(until) || until < 1)) {

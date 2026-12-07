@@ -182,6 +182,13 @@ describe("method scope resolution and authorization", () => {
     ["node.pair.approve", undefined, PAIRING, WRITE],
     ["approval.resolve", undefined, APPROVALS, WRITE],
     ["sessions.patch", guarded, WRITE],
+    ["sessions.patch", { ...ownKey, archived: true, archiveIfNoAutomation: true }, WRITE, READ],
+    [
+      "sessions.patchMany",
+      { targets: [ownKey], patch: { archived: true, archiveIfNoAutomation: true } },
+      WRITE,
+      READ,
+    ],
     ["sessions.patch", { ...guarded, permissionMode: "full" }, ADMIN, WRITE],
     ["sessions.dispatch", { ...ownKey, deviceId: "device-1" }, WRITE],
     ["sessions.dispatch", { ...ownKey, profileId: "development" }, WRITE, READ],

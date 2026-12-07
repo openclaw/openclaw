@@ -123,6 +123,12 @@ const SessionsToolSchema = Type.Object(
           "Set the requesting person’s sidebar pin. Send separately from shared session settings. Only roots and Home-linked conversations can be pinned; rail-only shortcuts are independent.",
       }),
     ),
+    archiveIfNoAutomation: Type.Optional(
+      Type.Literal(true, {
+        description:
+          "With archived: true, leave the session unchanged if an automation depends on it or its bindings cannot be checked.",
+      }),
+    ),
     archived: Type.Optional(
       Type.Boolean({ description: "True archives without deleting; false restores the session." }),
     ),
@@ -175,6 +181,7 @@ export const SessionControlToolSchema = Type.Object(
           "patch archive/restore: true archives without deleting, false restores. Omit when renaming.",
       }),
     ),
+    archiveIfNoAutomation: SessionsToolSchema.properties.archiveIfNoAutomation,
     snoozedUntil: SessionsToolSchema.properties.snoozedUntil,
     runId: SessionsToolSchema.properties.runId,
     clearQueued: SessionsToolSchema.properties.clearQueued,

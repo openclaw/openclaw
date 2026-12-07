@@ -125,6 +125,17 @@ describe("sessions tool batch patch", () => {
       expect(values("category")).toEqual(["Done", "Replacement", undefined]);
     }));
 
+  it("does not archive any batch target when the Gateway cannot verify automation bindings", () =>
+    withStoredTool(async (tool) => {
+      const targets = targetKeys.map((sessionKey, index) => ({
+        sessionKey,
+        expectedSessionId: `target-${index + 1}`,
+      }));
+      const result = await tool.patch({ targets, archived: true, archiveIfNoAutomation: true });
+      expect(result.details).toMatchObject({ succeeded: [], failed: [0, 1] });
+      expect(values("archivedAt")).toEqual([undefined, undefined, undefined]);
+    }));
+
   it("continues valid archives after missing identity and current-session targets", () =>
     withStoredTool(async (tool) => {
       const result = await tool.patch({

@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import type {
-  ErrorShape,
-  SessionsPatchParams,
+import {
+  errorShape,
+  ErrorCodes,
+  type ErrorShape,
+  type SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -103,8 +105,13 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     number,
     Awaited<ReturnType<typeof prepareSessionWorkerPlacementPatchValidation>>
   >();
+  const cron = params.context.cron;
+  let bindingGuard:
+    | Awaited<ReturnType<NonNullable<typeof cron.reserveUnlinkedArchives>>>
+    | undefined;
   using _ = {
     [Symbol.dispose]: () => {
+      bindingGuard?.release();
       for (const validation of placementChecks.values()) {
         validation.release();
       }
@@ -218,8 +225,64 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     mutationTargets,
     originalCommitGuards,
     operatorAuthority,
-    prepared: activePrepared,
+    prepared: admittedTargets,
   } = preparation;
+  let activePrepared = admittedTargets;
+  if (params.patch.archiveIfNoAutomation && admittedTargets.length) {
+    const eligible = admittedTargets.filter((target) => {
+      const failure =
+        mutationTargets[target.index]!.commitGuard() ??
+        sessionPatchExpectations.resolveSessionPatchTargetError(target.initialEntry, target);
+      if (!failure) {
+        return true;
+      }
+      outcomes[target.index] = { ok: false, error: failure };
+      return false;
+    });
+    const selected = (target: PreparedPatchTarget) => ({
+      agentId: target.targetAgentId,
+      sessionKey: target.canonicalKey,
+    });
+    try {
+      if (eligible.length) {
+        bindingGuard = await cron?.reserveUnlinkedArchives?.(cfg, eligible.map(selected));
+      }
+    } catch {
+      // Do not disclose private automation definitions or mistake a failed lookup for absence.
+    }
+    activePrepared = eligible.filter((target) => {
+      if (bindingGuard?.isFree(selected(target))) {
+        const mutation = mutationTargets[target.index]!;
+        const original = mutation.commitGuard;
+        mutation.commitGuard = () => {
+          try {
+            bindingGuard!.assertCurrent();
+          } catch {
+            return errorShape(
+              ErrorCodes.UNAVAILABLE,
+              "Automation bindings changed. Retry the archive.",
+            );
+          }
+          return original();
+        };
+        return true;
+      }
+      outcomes[target.index] = {
+        ok: false,
+        error: bindingGuard
+          ? errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              "An automation depends on this session. It was not archived.",
+            )
+          : errorShape(
+              ErrorCodes.UNAVAILABLE,
+              "Automation bindings could not be checked. Retry the archive.",
+              { retryable: true },
+            ),
+      };
+      return false;
+    });
+  }
 
   const catalogWait = createSessionModelCatalogWait(
     [

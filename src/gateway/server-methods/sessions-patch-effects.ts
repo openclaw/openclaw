@@ -67,7 +67,7 @@ export async function publishSessionPatchEffects(params: {
         reason: target.fullPatch.archived ? "archive" : "unarchive",
       });
     }
-    if (target.fullPatch.archived === true) {
+    if (target.fullPatch.archived === true && !target.fullPatch.archiveIfNoAutomation) {
       archivedSessionKeys.add(target.canonicalKey);
     }
   }
