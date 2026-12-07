@@ -161,6 +161,14 @@ export function connectWorkerConnectionAttempt(
       if (!isActive()) {
         return;
       }
+      if (admission === "pending") {
+        logWorkerStartupPhase(
+          "hello-frame-received",
+          Array.isArray(data)
+            ? data.reduce((total, part) => total + part.byteLength, 0)
+            : data.byteLength,
+        );
+      }
       const parsed = parseFrame(data);
       if (!parsed.ok) {
         closeInvalidWorkerFrame(socket);
