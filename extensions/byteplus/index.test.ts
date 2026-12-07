@@ -81,6 +81,26 @@ describe("byteplus plugin", () => {
     });
   });
 
+  it("lists current ModelArk models with their standard prices", () => {
+    const rowOf = (id: string) => BYTEPLUS_MODEL_CATALOG.find((entry) => entry.id === id);
+
+    expect(rowOf("glm-5-4-261123")).toMatchObject({
+      input: ["text", "image"],
+      contextWindow: 1024000,
+      cost: { input: 1.4, output: 4.4, cacheRead: 0.26 },
+    });
+    expect(rowOf("deepseek-v4-flash-ga-260731")?.cost).toMatchObject({
+      input: 0.44,
+      output: 1.32,
+      cacheRead: 0.014,
+    });
+    // Seed 2.0 bills prompts above 128K tokens at a second, higher tier.
+    expect(rowOf("seed-2-0-pro-260328")?.cost?.tieredPricing).toEqual([
+      { input: 0.5, output: 3, cacheRead: 0.1, cacheWrite: 0, range: [0, 128001] },
+      { input: 1, output: 6, cacheRead: 0.2, cacheWrite: 0, range: [128001] },
+    ]);
+  });
+
   it("keeps Kimi catalog metadata aligned with provider capabilities", () => {
     const planKimi = BYTEPLUS_CODING_MODEL_CATALOG.find((entry) => entry.id === "kimi-k2.5");
 

@@ -203,6 +203,13 @@ In onboarding/configure model pickers, the BytePlus auth choice prefers both `by
     - `byteplus/glm-5-2-260617` (GLM 5.2)
     - `byteplus/deepseek-v4-pro-260425` (DeepSeek V4 Pro)
     - `byteplus/deepseek-v4-flash-260425` (DeepSeek V4 Flash)
+    - `byteplus/glm-5-4-261123` (GLM 5.4)
+    - `byteplus/glm-5-3-flash-260828` (GLM 5.3 Flash)
+    - `byteplus/seed-2-0-pro-260328` (Seed 2.0 Pro)
+    - `byteplus/seed-2-0-lite-260428` (Seed 2.0 Lite)
+    - `byteplus/seed-2-0-mini-260428` (Seed 2.0 Mini)
+    - `byteplus/deepseek-v4-pro-ga-260813` (DeepSeek V4 Pro GA)
+    - `byteplus/deepseek-v4-flash-ga-260731` (DeepSeek V4 Flash GA)
 
   </Tab>
   <Tab title="Coding models (byteplus-plan)">
