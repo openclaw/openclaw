@@ -15,6 +15,7 @@ import {
   normalizeToolList,
   normalizeToolPolicyName,
 } from "../tool-policy.js";
+import { resolveCodexPresentedCronToolName } from "./cron-runtime-tool-names.js";
 import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./cron-tool.types.js";
 
 type NormalizedCronCreatorTool = Exclude<CronCreatorToolAllowlistEntry, string>;
@@ -282,7 +283,7 @@ function explicitFiniteToolsNeedResolution(
   );
   return expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => !creatorNames.has(name));
+  ).some((name) => !creatorNames.has(resolveCodexPresentedCronToolName(name)));
 }
 
 /** Resolve the requested selection before deciding which creator authority is needed. */
@@ -379,14 +380,23 @@ function capCronJobToolsAllow(params: {
         ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
         : undefined,
   });
+  const matchRequestedName = (name: string) => {
+    const matches = createToolPolicyMatcher(
+      expandPolicyWithPluginGroups({ allow: [name] }, pluginGroups),
+    );
+    return creatorToolsAllow.filter(
+      (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+    );
+  };
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {
-      const matches = createToolPolicyMatcher(
-        expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
-      );
-      const tools = creatorToolsAllow.filter(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
-      );
+      // Codex shows its native shell and configured MCP tools under runtime
+      // spellings. Try the canonical spelling only when the literal one matched
+      // nothing, so an existing grant keeps its current meaning and nothing is
+      // granted unless the creator turn actually captured that canonical tool.
+      const literal = matchRequestedName(entry);
+      const tools =
+        literal.length > 0 ? literal : matchRequestedName(resolveCodexPresentedCronToolName(entry));
       if (tools.length === 0) {
         throw new Error(
           `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,

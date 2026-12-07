@@ -9,6 +9,7 @@ import {
 import type { CronPayloadPatch } from "../../cron/types.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "./common.js";
+import { resolveCodexPresentedCronToolName } from "./cron-runtime-tool-names.js";
 import {
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
@@ -297,5 +298,54 @@ describe("cron tool creator cap", () => {
         creator,
       ),
     ).toBe(true);
+  });
+
+  it("maps Codex-presented tool names to the captured canonical grant", () => {
+    const creator: CronCreatorToolAllowlistEntry[] = [
+      { name: "exec", execOrigin: "native" },
+      { name: "farmio__orders_query" },
+    ];
+    const job = {
+      trigger: { script: "return { fire: false }" },
+      payload: {
+        kind: "systemEvent" as const,
+        text: "wake",
+        toolsAllow: ["exec_command", "mcp__farmio__orders_query"],
+      },
+    };
+
+    expect(cronCreateRequiresCreatorAuthority(job, creator)).toBe(false);
+    capCronJobToolsAllowOnCreate(job, creator);
+    expect(job.payload.toolsAllow).toEqual(["exec", "farmio__orders_query"]);
+  });
+
+  it("does not grant a canonical tool the creator turn did not capture", () => {
+    const creator: CronCreatorToolAllowlistEntry[] = [{ name: "farmio__orders_query" }];
+    const job = {
+      trigger: { script: "return { fire: false }" },
+      payload: {
+        kind: "systemEvent" as const,
+        text: "wake",
+        toolsAllow: ["exec_command"],
+      },
+    };
+    expect(() => capCronJobToolsAllowOnCreate(job, creator)).toThrow(
+      'Requested automation tool "exec_command" cannot be carried',
+    );
+  });
+
+  it("folds only the two documented Codex spellings", () => {
+    const cases: Array<[string, string]> = [
+      ["exec_command", "exec"],
+      ["mcp__farmio__orders_query", "farmio__orders_query"],
+      ["exec", "exec"],
+      ["gateway_exec", "gateway_exec"],
+      ["mcp__farmio", "mcp__farmio"],
+      ["mcp__farmio__", "mcp__farmio__"],
+      ["Bash", "Bash"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(resolveCodexPresentedCronToolName(input)).toBe(expected);
+    }
   });
 });
