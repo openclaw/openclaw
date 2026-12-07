@@ -90,12 +90,14 @@ describe("generated SQLite schema catalogs", () => {
     }
   });
 
+  // Continuation (karmaterminal): these layouts also carry the continuation custody block; without
+  // it each is upstream's pinned layout byte for byte (full df594c58…).
   it.each([
-    ["full", "df594c58841a6f289f32aab3f0ff5c0d20f3be8f600a21271f08e7ed21e0cce2"],
-    ["runtime 0/0", "42740e063461d52643265d479219da2387ab3fa5e5cc81b4d6246f9aa0d635db"],
-    ["runtime 0/1", "5b971c4a36389f5654e0ef2b717fa98d2021f93c0d83871c3a8473a98ac80eb4"],
-    ["runtime 1/0", "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242"],
-    ["runtime 1/1", "df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1"],
+    ["full", "918e87a3f3d7238aaa7648da8003238a8143c488bcfb573da9b61902c043d02c"],
+    ["runtime 0/0", "801336312c38a9d7f4a0ab2f4288f43bf342b0fab705ebc9346e2152ad7b5e16"],
+    ["runtime 0/1", "720f7c8632b80f864fb79d2251eec62b02d883ea1c819d04a342800a7e0ad9a1"],
+    ["runtime 1/0", "9d396aded6e2fa35a95a0afc99d378753bd0098f3469947f6394bf7862fadf3b"],
+    ["runtime 1/1", "d6f0f60fb24c0863aec9905f93c397c6e7a6bbf4d0dfb1f451ec13ceb7ae8dbf"],
   ])("serves the pre-Workshop-activity %s catalog after a build swap", (_layout, hash) => {
     // An installed reader supplies the hash of its original SQL to the replacement assets.
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
@@ -106,8 +108,10 @@ describe("generated SQLite schema catalogs", () => {
     // A state schema edit without a matching predecessor transform retires every
     // derived hash, stranding real databases on the previous layout.
     const predecessor41 = getOpenClawStatePredecessorSchema(41);
+    // Continuation (karmaterminal): the v41 schema of the preceding build (a329243b), which also
+    // carries the continuation tables; upstream's own v41 hashes to f410ba90….
     expect(createHash("sha256").update(predecessor41).digest("hex")).toBe(
-      "f410ba904b7af3414751f66fa320d9263f708b0eedeecb4cf1f49fa73ef67022",
+      "a4fc61e3b76f699587decb5ecb41e8995fb4e4b06a4a7854d50698160d854b0f",
     );
     expect(readGeneratedSqliteCatalog(predecessor41)).toBeDefined();
     const predecessor40 = getOpenClawStatePredecessorSchema(40);

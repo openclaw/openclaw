@@ -1,5 +1,5 @@
 // Continuation (karmaterminal): Doctor's exact pre-migration PostgreSQL export of upstream's agent
-// schemas 39 and 40, the migration to recipient authority (42), and its exact restore.
+// schemas 39 and 40, the migration to recipient authority (46), and its exact restore.
 import "./backup-worker.test-support.js";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -121,7 +121,7 @@ const historical = (from: Predecessor, version: number): StoreSchema => ({
   version,
   postgresMigrations: [],
 });
-// Upstream's 40 is the predecessor of its own step 41; authority (42) follows that step.
+// Upstream's 40 is the predecessor of its own step 41; authority (46) follows upstream's 41-45.
 const upstream40 = step(AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION).fromSchema;
 
 describe.skipIf(!connection)("Doctor PostgreSQL export of agent schemas 39 and 40", () => {
@@ -414,7 +414,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL export of agent schemas 39 and 4
     await admin.end();
   });
 
-  it("exports upstream's 40 losslessly, restores it exactly, and migrates it to 42", async () => {
+  it("exports upstream's 40 losslessly, restores it exactly, and migrates it to 46", async () => {
     const { agentPath, namespace } = await agentStore("upstream40", upstream40, 40);
     const before = await snapshot(namespace);
     expect(before.tables.session_recipient_authority).toBeUndefined();

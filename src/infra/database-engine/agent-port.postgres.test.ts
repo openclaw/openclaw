@@ -357,7 +357,7 @@ describe.skipIf(!connection)("agent database port", () => {
       const storeId = randomUUID();
       namespaces.add(namespace);
       await port(sqlite(source), pg(namespace), descriptor, storeId);
-      // Continuation: a historical source sits below the schema-44 authority step, so its port
+      // Continuation: a historical source sits below the schema-46 authority step, so its port
       // must not create the authority table; the port's exact catalog check covers the store.
       expect(descriptor.preData).not.toContain('CREATE TABLE "session_recipient_authority"');
       const trajectoryColumns =

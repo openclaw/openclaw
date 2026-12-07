@@ -25,12 +25,13 @@ Test support reconstructs agent v14, v16, v19, v22, v24, v25, v27, and shared
 state v24 from frozen agent v21/v26 and shared state v35 SQL. SHA-256 checks
 pin each output. The published-driver Docker proof reads the raw v26 fixture.
 
-`openclaw-agent-schema-v39.sql` through `openclaw-agent-schema-v43.sql` are the exact agent
-DDL of upstream's schemas 39 to 43: Git blobs `2e1c9fa973` (commit `b8b054c13a`),
+`openclaw-agent-schema-v39.sql` through `openclaw-agent-schema-v45.sql` are the exact agent
+DDL of upstream's schemas 39 to 45: Git blobs `2e1c9fa973` (commit `b8b054c13a`),
 `94ea951a61` (commit `480d503053`), `99031ffc21` (commit `401a1de38b`), `43b1886c29`
-(commit `6691acaed5`, the last schema-42 commit) and `2a6bb4587c` (commit `703c82d20c`) of
-`src/state/openclaw-agent-schema.sql`. They are the pre-44 inputs to the recipient-authority
-migration tests.
+(commit `6691acaed5`, the last schema-42 commit), `2a6bb4587c` (commit `703c82d20c`),
+`53c336a2a9` (commit `9959708b7d`, the last schema-44 commit) and `2cc5b2898c` (commit
+`3fa253a2dc`, unchanged through `d31aefeac1`) of `src/state/openclaw-agent-schema.sql`. They are
+the pre-46 inputs to the recipient-authority migration tests.
 
 `openclaw-state-v2026.7.1-2.sqlite.gz` is a deterministic fixture for the
 shared state database created by OpenClaw tag `v2026.7.1-2` at commit
