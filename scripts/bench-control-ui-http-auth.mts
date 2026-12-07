@@ -263,6 +263,7 @@ const browser: HttpAuthBenchBrowser =
       );
 const rows: unknown[] = [];
 const failures: string[] = [];
+let driverInputQualified = false;
 try {
   for (let sample = 0; sample < Number(values.samples); sample++) {
     const order =
@@ -312,6 +313,36 @@ try {
         }
         const page = await context.newPage();
         await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+        if (values.browser === "firefox" && !driverInputQualified) {
+          await page.evaluate(() => {
+            const input = document.createElement("input");
+            input.id = "http-auth-driver-input";
+            input.value = "before";
+            let value = input.value;
+            input.addEventListener("input", () => {
+              value = input.value;
+            });
+            input.addEventListener("change", () => {
+              input.value = value;
+            });
+            document.body.append(input);
+          }, undefined);
+          for (const value of ["after", "final"]) {
+            await page.fill("#http-auth-driver-input", value);
+            const actual = await page.evaluate(
+              () => document.querySelector<HTMLInputElement>("#http-auth-driver-input")?.value,
+              undefined,
+            );
+            if (actual !== value) {
+              throw new Error("Firefox WebDriver did not replace the controlled input");
+            }
+          }
+          await page.evaluate(
+            () => document.querySelector("#http-auth-driver-input")?.remove(),
+            undefined,
+          );
+          driverInputQualified = true;
+        }
         if (scenario.startsWith("redirect-")) {
           // DevTools installs the real owner; its fetches still obey the
           // Gateway's production connect-src policy served above.

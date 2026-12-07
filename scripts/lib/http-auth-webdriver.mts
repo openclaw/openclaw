@@ -69,7 +69,10 @@ export async function createHttpAuthWebDriverBrowser(
               : {}),
           },
         },
-      })) as { sessionId: string; capabilities: { webSocketUrl?: string } };
+      })) as {
+        sessionId: string;
+        capabilities: { webSocketUrl?: string; platformName?: string };
+      };
       const id = created.sessionId;
       sessions.add(id);
       const call = (method: string, path: string, body?: unknown) =>
@@ -190,7 +193,30 @@ export async function createHttpAuthWebDriverBrowser(
           },
           fill: async (selector: string, value: string) => {
             const elementId = await element(selector);
-            await call("POST", `/element/${elementId}/clear`, {});
+            // Element Clear can leave a controlled input's state unchanged in
+            // Firefox. Select and replace through real keyboard input instead.
+            const modifier = /mac|darwin/i.test(
+              created.capabilities.platformName ?? process.platform,
+            )
+              ? "\uE03D"
+              : "\uE009";
+            await call("POST", `/element/${elementId}/click`, {});
+            await call("POST", "/actions", {
+              actions: [
+                {
+                  type: "key",
+                  id: "http-auth-input",
+                  actions: [
+                    { type: "keyDown", value: modifier },
+                    { type: "keyDown", value: "a" },
+                    { type: "keyUp", value: "a" },
+                    { type: "keyUp", value: modifier },
+                    { type: "keyDown", value: "\uE003" },
+                    { type: "keyUp", value: "\uE003" },
+                  ],
+                },
+              ],
+            });
             await call("POST", `/element/${elementId}/value`, {
               text: value,
               value: Array.from(value),
