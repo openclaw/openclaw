@@ -322,8 +322,10 @@ Gateway checks compatibility before running prompt hooks so a worker refresh
 does not repeat those hooks. An older worker can therefore need an update even
 if a later prompt restriction would have removed the matching tool.
 
-This check relies on the worker to request and honor the decision. Keep worker
-hosts inside the trusted execution boundary.
+This check includes inner placement tool calls invoked from Code Mode. The
+outer Code Mode control tools and placement `after_tool_call` behavior remain
+unchanged. This check relies on the worker to request and honor the decision;
+keep worker hosts inside the trusted execution boundary.
 
 ### Tool call observation
 

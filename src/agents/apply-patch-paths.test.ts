@@ -70,7 +70,11 @@ describe("extractApplyPatchTargetPaths", () => {
   ] as const)(
     "derives remote hints without the Gateway filesystem or cwd (%s)",
     async (cwd, expected) => {
-      const patch = envelope("*** Update File: @notes/new.md", "*** Move to: D:other");
+      const patch = envelope(
+        "*** Update File: @notes/new.md",
+        "*** Move to: D:other",
+        "*** Add File: ~\\secret.txt",
+      );
       const remote = { cwd, remoteCwd: true };
       expect(extractApplyPatchTargetPaths(patch, remote)).toEqual(expected);
       await expect(extractResolvedApplyPatchTargetPaths(patch, remote)).resolves.toEqual(expected);

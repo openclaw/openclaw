@@ -188,7 +188,12 @@ function remotePatchTargetPaths(input: unknown, cwd: string): string[] {
     const referenced = normalizeFileReferencePrefix(raw);
     const literal = literalAtPathCandidate(raw);
     for (const candidate of [referenced, literal]) {
-      if (!candidate || candidate === "~" || candidate.startsWith("~/")) {
+      if (
+        !candidate ||
+        candidate === "~" ||
+        candidate.startsWith("~/") ||
+        candidate.startsWith("~\\")
+      ) {
         continue;
       }
       // A drive-relative path can make win32.resolve consult the Gateway's per-drive cwd.
