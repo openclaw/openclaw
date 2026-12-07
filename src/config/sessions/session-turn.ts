@@ -38,10 +38,7 @@ import {
   type PreparedSessionSourceAuthority,
   type SessionSourceValidation,
 } from "./session-source-authority.js";
-import {
-  isSessionTranscriptColdError,
-  SessionTranscriptColdError,
-} from "./session-transcript-cold-error.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { restoreSessionTurnColdTranscript } from "./session-turn-cold.js";
 import {
   acceptSessionTurnFreshAuthority,
@@ -601,7 +598,12 @@ export async function appendSessionTurnInWorker(
       try {
         result = await run();
       } catch (error) {
-        if (!restoreOnCold || !isSessionTranscriptColdError(error)) {
+        if (
+          !restoreOnCold ||
+          !isRecord(error) ||
+          error.name !== "SessionTranscriptColdError" ||
+          error.code !== "TRANSCRIPT_COLD"
+        ) {
           throw error;
         }
         result = { kind: "restore-cold-transcript" };

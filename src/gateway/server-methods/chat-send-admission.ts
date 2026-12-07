@@ -10,7 +10,6 @@ import {
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
-import { isSessionTranscriptColdError } from "../../config/sessions/session-transcript-cold-error.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -447,59 +446,25 @@ export async function admitChatSend(
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
-    const assertAllowed = () => {
-      params.assertCurrent?.();
-      assertSessionTargetCurrent();
-      assertChatSendExclusiveAdmission(request, session);
-    };
-    const acquire = () =>
-      beginSessionEffect({
-        agentId,
-        sourceInput: admittedRunAbort.entry?.input,
-        isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
-        target: sessionTarget,
-        storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
-        assertAllowed,
-        revalidateAllowed: async () => {
-          admissionPhase?.finish();
-          using _ = diagnostics?.scope("detail.admission.revalidate");
-          return await commitChatWorkAdmission(acp);
-        },
-        onInterrupt: (reason) => {
-          admittedRunAbort.controller.abort(reason);
-        },
-      });
-    gatewayWorkAdmission = await acquire().catch(async (error: unknown) => {
-      if (
-        p.queueMode === "steer" ||
-        expectedLeafEntryId === undefined ||
-        !isSessionTranscriptColdError(error)
-      ) {
-        throw error;
-      }
-      // The failed effect released its writer before restoration takes its own reservation.
-      const { restoreQualifiedSessionColdTranscript } =
-        await import("../../config/sessions/session-cold-storage.js");
-      const restored = await restoreQualifiedSessionColdTranscript(
-        session.sessionTarget,
-        session.storePath,
-        () => {
-          assertAllowed();
-          const closed = readSessionControllerAdmissionError({ target: sessionTarget });
-          if (closed) {
-            throw closed;
-          }
-          if (!isPendingReservationCurrent()) {
-            admittedRunAbort.controller.signal.throwIfAborted();
-            throw error;
-          }
-        },
-        admittedRunAbort.controller.signal,
-      );
-      if (!restored) {
-        throw error;
-      }
-      return acquire();
+    gatewayWorkAdmission = await beginSessionEffect({
+      agentId,
+      sourceInput: admittedRunAbort.entry?.input,
+      isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
+      target: sessionTarget,
+      storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
+      assertAllowed: () => {
+        params.assertCurrent?.();
+        assertSessionTargetCurrent();
+        assertChatSendExclusiveAdmission(request, session);
+      },
+      revalidateAllowed: async () => {
+        admissionPhase?.finish();
+        using _ = diagnostics?.scope("detail.admission.revalidate");
+        return await commitChatWorkAdmission(acp);
+      },
+      onInterrupt: (reason) => {
+        admittedRunAbort.controller.abort(reason);
+      },
     });
     if ((runtimeGoal || request.activeSteer) && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");

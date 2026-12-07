@@ -26,7 +26,6 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
-import type { QualifiedSessionEntryAccessTarget } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { runColdMutation } from "./session-cold-storage-mutation.js";
@@ -39,7 +38,6 @@ import type {
   SessionColdMutationResult,
   SessionColdSource,
 } from "./session-cold-storage.types.js";
-import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { reconcileSessionTranscriptIndexes } from "./session-transcript-reconcile.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -264,48 +262,6 @@ export class SessionColdSourceReboundError extends Error {
     super("Session source changed before cold transcript restoration");
     this.name = "SessionColdSourceReboundError";
   }
-}
-
-/** Restore the selected physical transcript. A target without a durable entry has no archive. */
-export async function restoreQualifiedSessionColdTranscript(
-  target: QualifiedSessionEntryAccessTarget,
-  logicalStorePath: string,
-  assertCurrent: () => void,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const { agentId, storeKey: sessionKey, readSource, entry, keyFormat } = target;
-  if (!entry || !readSource) {
-    return false;
-  }
-  const scope = { agentId, sessionKey, sessionId: entry.sessionId, storePath: logicalStorePath };
-  await restoreSessionColdTranscript(
-    scope,
-    () => {
-      assertCurrent();
-      assertCapturedSessionEntryReadSource(readSource);
-    },
-    {
-      target: {
-        ...scope,
-        path: readSource.path,
-        databaseAgentId: readSource.agentId,
-        ownerStorePath: logicalStorePath,
-      },
-    },
-    {
-      kind: "turn",
-      agentId,
-      sessionKey,
-      options: {
-        keyFormat,
-        expectedSessionId: entry.sessionId,
-        selectedSessionId: entry.sessionId,
-        selectedLifecycleRevision: entry.lifecycleRevision ?? null,
-      },
-    },
-    signal,
-  );
-  return true;
 }
 
 export async function restoreSessionColdTranscript(
