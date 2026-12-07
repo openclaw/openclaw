@@ -279,6 +279,49 @@ describe("cron tool creator cap", () => {
     );
   });
 
+  it("carries runtime-presented shell and MCP names to the creator's canonical tools", () => {
+    const creator: CronCreatorToolAllowlistEntry[] = [];
+    replaceWithEffectiveCronCreatorToolAllowlist(
+      creator,
+      [testTool("crm__orders_query"), testTool("automations")],
+      (tool) =>
+        tool.name === "crm__orders_query"
+          ? { pluginId: "bundle-mcp", aliasName: "mcp__crm__orders_query" }
+          : undefined,
+      { canonicalToolNames: ["read", "exec"], canonicalToolAliases: { exec: "exec_command" } },
+    );
+    const job = (toolsAllow: string[]) => ({ payload: { ...agentPayload, toolsAllow } });
+
+    const cases: Array<[requested: string[], expected: string[]]> = [
+      [
+        ["exec_command", "mcp__crm__orders_query"],
+        ["crm__orders_query", "exec"],
+      ],
+      [["mcp__crm__*"], ["crm__orders_query"]],
+      [
+        ["crm__orders_query", "exec"],
+        ["crm__orders_query", "exec"],
+      ],
+    ];
+    for (const [requested, expected] of cases) {
+      // A glob is never proven covered without complete authority, whatever its spelling.
+      expect(cronCreateRequiresCreatorAuthority(job(requested), creator)).toBe(
+        requested.some((entry) => entry.includes("*")),
+      );
+      const created = job(requested);
+      capCronJobToolsAllowOnCreate(created, creator);
+      expect(created.payload.toolsAllow).toEqual(expected);
+    }
+
+    // Only spellings the creator's runtime recorded are carried; nothing is rewritten.
+    for (const unavailable of ["mcp__automations", "mcp__other__orders_query", "shell"]) {
+      expect(cronCreateRequiresCreatorAuthority(job([unavailable]), creator)).toBe(true);
+      expect(() => capCronJobToolsAllowOnCreate(job([unavailable]), creator)).toThrow(
+        `Requested automation tool ${JSON.stringify(unavailable)} cannot be carried`,
+      );
+    }
+  });
+
   it("treats an alias-name finite request as already covered by creator authority", () => {
     const alias = gatewayExecAlias(testTool("exec"));
     const creator = capture([alias]);

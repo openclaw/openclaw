@@ -70,7 +70,10 @@ describe("codex MCP projection", () => {
       nativeToolSurfaceEnabled: true,
     });
 
-    expect(tools).toEqual([{ name: "read" }, { name: "exec", execOrigin: "native" }]);
+    expect(tools).toEqual([
+      { name: "read" },
+      { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+    ]);
   });
 
   it("captures apply_patch and process only when the bridged tool surface carries them", async () => {
@@ -95,6 +98,58 @@ describe("codex MCP projection", () => {
 
     const names = tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
     expect(names).toEqual(["apply_patch", "process", "read", "exec"]);
+  });
+
+  it("records the Codex spelling only for native MCP servers whose tool names it keeps verbatim", async () => {
+    const tools: Array<string | { name: string; pluginId?: string; aliasName?: string }> = [];
+    const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
+    const mcpTool = (name: string, serverName: string, toolName: string) => {
+      const tool = {
+        name,
+        label: name,
+        description: `${toolName} from ${serverName}`,
+        parameters: Type.Object({}),
+        execute: async () => ({ content: [], details: {} }),
+      } satisfies AnyAgentTool;
+      setPluginToolMeta(tool, {
+        pluginId: "bundle-mcp",
+        optional: false,
+        mcp: { serverName, safeServerName: serverName, toolName, operation: "tool" },
+      });
+      return tool;
+    };
+
+    await projection.captureFinalCodexCronCreatorToolAllowlist(
+      tools,
+      captureRef,
+      [
+        mcpTool("crm__orders_query", "crm", "orders_query"),
+        mcpTool("wispr-flow__search", "wispr-flow", "search"),
+        mcpTool("dynamic__lookup", "dynamic", "lookup"),
+        // Codex rewrites `orders-query`, so neither billing tool gets an alias: a
+        // `mcp__billing__*` selector must not silently cover only `status`.
+        mcpTool("billing__status", "billing", "status"),
+        mcpTool("billing__orders-query", "billing", "orders-query"),
+      ],
+      {
+        nativeToolSurfaceEnabled: true,
+        nativeMcpServerNames: ["crm", "wispr-flow", "billing"],
+      },
+    );
+
+    expect(tools).toEqual([
+      {
+        name: "crm__orders_query",
+        pluginId: "bundle-mcp",
+        aliasName: "mcp__crm__orders_query",
+      },
+      { name: "wispr-flow__search", pluginId: "bundle-mcp" },
+      { name: "dynamic__lookup", pluginId: "bundle-mcp" },
+      { name: "billing__status", pluginId: "bundle-mcp" },
+      { name: "billing__orders-query", pluginId: "bundle-mcp" },
+      { name: "read" },
+      { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+    ]);
   });
 
   it("does not invent native authority when Codex code mode is disabled", async () => {

@@ -724,7 +724,10 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             authorityTools,
             captureRef,
             [...toolBridge.availableTools, ...configuredTools],
-            { nativeToolSurfaceEnabled },
+            {
+              nativeToolSurfaceEnabled,
+              nativeMcpServerNames: bundleMcpThreadConfig.staticServerNames,
+            },
           );
           if (!captureRef.value) {
             throw new Error("cron creator authority snapshot did not produce provenance");
