@@ -120,8 +120,6 @@ export type SessionEventOptions = {
     // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
   contextKey?: string;
-  /** Host-namespaced plugin occurrence; receipt reads stay in the admitted transcript. */
-  producerEventId?: string;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */

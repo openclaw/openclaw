@@ -100,7 +100,7 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
 ): Promise<T> {
   const scope = getPluginRuntimeGatewayRequestScope();
   const pluginId = scope?.pluginId?.trim();
-  if (!canTrustedOfficialPluginRequestScopes(scope ?? {})) {
+  if (!scope || !pluginId || !canTrustedOfficialPluginRequestScopes(scope)) {
     throw new Error(
       `Gateway requests are only available to bundled or trusted official plugins. ${
         pluginId ? `Plugin "${pluginId}" is neither.` : "This call carries no plugin identity."
@@ -172,46 +172,26 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
           }
         : {}),
     });
-  if (options?.completionOwner === undefined) {
+  if (
+    options?.completionOwner !== "caller" ||
+    method !== "tools.invoke" ||
+    params.name !== "sessions_send"
+  ) {
     return await dispatch();
   }
-  const args = asOptionalRecord(params.args);
-  if (
-    options.completionOwner !== "caller" ||
-    method !== "tools.invoke" ||
-    params.name !== "sessions_send" ||
-    !pluginId ||
-    !scope ||
-    typeof params.sessionKey !== "string" ||
-    typeof args?.sessionKey !== "string"
-  ) {
-    throw new Error(
-      "Caller-owned completion requires a plugin sessions_send request with explicit requester and child keys",
-    );
-  }
-  let claimedRunId: string | null | undefined;
-  try {
-    return await withPluginRuntimeGatewayRequestScope(
-      {
-        ...scope,
-        sessionSendCompletionOwner: {
-          pluginId,
-          requesterSessionKey: params.sessionKey,
-          childSessionKey: args.sessionKey,
-          claim(runId) {
-            if (claimedRunId === null) {
-              return false;
-            }
-            claimedRunId ??= runId;
-            return claimedRunId === runId;
-          },
-        },
+  requestParams = { ...requestParams };
+  return await withPluginRuntimeGatewayRequestScope(
+    {
+      ...scope,
+      sessionSendCompletionOwner: {
+        request: requestParams,
+        pluginId,
+        requesterSessionKey: params.sessionKey,
+        childSessionKey: asOptionalRecord(params.args)?.sessionKey,
       },
-      dispatch,
-    );
-  } finally {
-    claimedRunId = null;
-  }
+    },
+    dispatch,
+  );
 }
 
 /** Narrow requester-only presentation capability; unlike arbitrary RPC it grants no plugin scopes. */

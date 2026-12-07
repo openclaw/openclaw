@@ -453,7 +453,7 @@ export function enqueueSessionEventForHost(
     // A host readmission retains the original execution obligation, not a new producer retry.
     if (
       options.source === "plugin" &&
-      options.producerEventId &&
+      options.sourceTurnId &&
       !options.occurrences &&
       target.sessionId
     ) {

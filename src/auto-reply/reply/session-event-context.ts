@@ -183,9 +183,9 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
-          occurrenceId: options.source === "plugin" ? options.producerEventId : undefined,
+          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
           allowDuplicate:
-            (options.source === "plugin" && Boolean(options.producerEventId)) ||
+            (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
             !options.contextKey?.trim(),
         },
@@ -233,12 +233,7 @@ export function buildSessionEventContext(params: {
   text: string;
   options: Pick<
     SessionEventOptions,
-    | "source"
-    | "sourceTurnId"
-    | "sourceRunId"
-    | "completedToolCall"
-    | "scheduledAutomation"
-    | "producerEventId"
+    "source" | "sourceTurnId" | "sourceRunId" | "completedToolCall" | "scheduledAutomation"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -400,10 +395,6 @@ export function buildSessionEventContext(params: {
       }
     }
   }
-  setChannelSourceTurnId(
-    ctx,
-    options.sourceTurnId ??
-      (options.source === "plugin" && options.producerEventId ? occurrenceId : undefined),
-  );
+  setChannelSourceTurnId(ctx, options.sourceTurnId);
   return ctx;
 }

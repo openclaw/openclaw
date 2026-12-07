@@ -371,100 +371,92 @@ describe("sessions_list gating", () => {
 });
 
 describe("plugin-owned child followup", () => {
-  it.each([
-    "native",
-    "owned",
-    "wrong-plugin",
-    "wrong-child",
-    "wrong-requester",
-    "declined",
-  ] as const)("delivers one completion with %s ownership", async (ownership) => {
-    const storePath = path.join(sessionDirs.make(), "sessions.json");
-    const child = "agent:main:subagent:plugin-child";
-    const runId = `plugin-followup-${ownership}`;
-    await seedMainSession(MAIN_AGENT_SESSION_KEY, "requester-incarnation", storePath);
-    await seedMainSession(child, "child-incarnation", storePath, {
-      spawnedBy: MAIN_AGENT_SESSION_KEY,
-    });
-    let completion: SessionFollowupCompletion | undefined;
-    const notices: string[] = [];
-    const pluginOwnedRuns = new Set(ownership === "owned" ? [runId] : []);
-    const completePluginFollowup = (completedRunId: string) => {
-      if (pluginOwnedRuns.delete(completedRunId)) {
-        notices.push("plugin:finished");
-      }
-    };
-    runSessionsSendA2AFlow.mockImplementation(async () => {
-      notices.push("native:finished");
-    });
-    const scope = {
-      pluginId: "fixture-owner",
-      isWebchatConnect: () => false,
-      sessionSendCompletionOwner:
-        ownership === "native"
-          ? undefined
-          : {
-              pluginId: ownership === "wrong-plugin" ? "unrelated" : "fixture-owner",
-              requesterSessionKey:
-                ownership === "wrong-requester" ? "agent:main:other" : MAIN_AGENT_SESSION_KEY,
-              childSessionKey: ownership === "wrong-child" ? "agent:main:subagent:other" : child,
-              claim: (candidate: string) => ownership !== "declined" && candidate === runId,
-            },
-    };
-    callGatewayMock.mockImplementation(
-      async (request: { method: string; params?: Record<string, unknown> }) => {
-        if (request.method === "agent") {
-          const retained = readFollowupRequest(runId, child);
-          if (retained) {
-            completion = SessionFollowupCompletion.bind(retained);
-            retained.completion = completion;
-            completion.markAccepted(runId);
-          }
-          return { runId, acceptedAt: 123 };
-        }
-        return {};
-      },
-    );
-    retainedFollowup.enabled = true;
-    try {
-      const result = await withPluginRuntimeGatewayRequestScope(scope, () =>
-        createSessionsSendTool({
-          agentSessionKey: MAIN_AGENT_SESSION_KEY,
-          idempotencyKey: runId,
-          callGateway: callGatewayMock,
-          config: { ...createAllSessionsConfig(), session: { store: storePath } },
-        }).execute("plugin-followup", {
-          sessionKey: child,
-          message: "finish this",
-          timeoutSeconds: 0,
-          mode: "followup",
-        }),
-      );
-      const owned = ownership === "owned";
-      if (completion) {
-        await completion.settle(runId, {
-          status: "ok",
-          replyText: "finished",
-          terminalReply: { disposition: "visible", text: "finished" },
-        });
-        completion.finishExecution(runId);
-        await vi.waitFor(() => expect(runSessionsSendA2AFlow).toHaveBeenCalledTimes(1));
-      }
-      completePluginFollowup(runId);
-      expect(notices).toEqual([owned ? "plugin:finished" : "native:finished"]);
-      expect(requireDetails(result)).toMatchObject({
-        status: "accepted",
-        targetDisposition: "queued",
-        delivery: { status: owned ? "skipped" : "pending" },
+  it.each(["native", "owned", "wrong-plugin", "wrong-child", "wrong-requester"] as const)(
+    "delivers one completion with %s ownership",
+    async (ownership) => {
+      const storePath = path.join(sessionDirs.make(), "sessions.json");
+      const child = "agent:main:subagent:plugin-child";
+      const runId = `plugin-followup-${ownership}`;
+      await seedMainSession(MAIN_AGENT_SESSION_KEY, "requester-incarnation", storePath);
+      await seedMainSession(child, "child-incarnation", storePath, {
+        spawnedBy: MAIN_AGENT_SESSION_KEY,
       });
-      if (owned) {
-        expect(completion).toBeUndefined();
+      let completion: SessionFollowupCompletion | undefined;
+      const notices: string[] = [];
+      runSessionsSendA2AFlow.mockImplementation(async () => {
+        notices.push("native:finished");
+      });
+      const scope = {
+        pluginId: "fixture-owner",
+        isWebchatConnect: () => false,
+        sessionSendCompletionOwner:
+          ownership === "native"
+            ? undefined
+            : {
+                request: {},
+                pluginId: ownership === "wrong-plugin" ? "other-plugin" : "fixture-owner",
+                requesterSessionKey:
+                  ownership === "wrong-requester" ? "agent:main:other" : MAIN_AGENT_SESSION_KEY,
+                childSessionKey: ownership === "wrong-child" ? "agent:main:subagent:other" : child,
+              },
+      };
+      callGatewayMock.mockImplementation(
+        async (request: { method: string; params?: Record<string, unknown> }) => {
+          if (request.method === "agent") {
+            const retained = readFollowupRequest(runId, child);
+            if (retained) {
+              completion = SessionFollowupCompletion.bind(retained);
+              retained.completion = completion;
+              completion.markAccepted(runId);
+            }
+            return { runId, acceptedAt: 123 };
+          }
+          return {};
+        },
+      );
+      retainedFollowup.enabled = true;
+      try {
+        const result = await withPluginRuntimeGatewayRequestScope(scope, () =>
+          createSessionsSendTool({
+            agentSessionKey: MAIN_AGENT_SESSION_KEY,
+            idempotencyKey: runId,
+            callGateway: callGatewayMock,
+            config: { ...createAllSessionsConfig(), session: { store: storePath } },
+          }).execute("plugin-followup", {
+            sessionKey: child,
+            message: "finish this",
+            timeoutSeconds: 0,
+            mode: "followup",
+          }),
+        );
+        const owned = ownership === "owned";
+        if (completion) {
+          await completion.settle(runId, {
+            status: "ok",
+            replyText: "finished",
+            terminalReply: { disposition: "visible", text: "finished" },
+          });
+          completion.finishExecution(runId);
+          await vi.waitFor(() => expect(runSessionsSendA2AFlow).toHaveBeenCalledTimes(1));
+        }
+        if (owned) {
+          notices.push("plugin:finished");
+        }
+        expect(notices).toEqual([owned ? "plugin:finished" : "native:finished"]);
+        expect(requireDetails(result)).toMatchObject({
+          status: "accepted",
+          targetDisposition: "queued",
+          delivery: { status: owned ? "skipped" : "pending" },
+        });
+        if (owned) {
+          expect(completion).toBeUndefined();
+        }
+      } finally {
+        completion?.close();
+        retainedFollowup.enabled = false;
       }
-    } finally {
-      completion?.close();
-      retainedFollowup.enabled = false;
-    }
-  });
+    },
+  );
 });
 
 describe("sessions_send gating", () => {

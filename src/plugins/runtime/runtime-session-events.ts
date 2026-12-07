@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SessionEventTarget as HostTarget } from "../../auto-reply/reply/session-event-contract.js";
 import type { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -63,7 +63,7 @@ function enqueueSessionEvent(
       "Session event target was not captured by this runtime; capture it before asynchronous work",
     );
   }
-  let producerEventId: string | undefined;
+  let sourceTurnId: string | undefined;
   if (options.idempotencyKey !== undefined) {
     const pluginId = scope?.pluginId;
     if (
@@ -76,15 +76,13 @@ function enqueueSessionEvent(
         "A stable plugin event requires its plugin identity, captured session, and nonempty key",
       );
     }
-    producerEventId = `plugin-event:${createHash("sha256")
-      .update(JSON.stringify([pluginId, options.idempotencyKey]))
-      .digest("hex")}`;
+    sourceTurnId = `plugin-event:${sha256Hex(JSON.stringify([pluginId, options.idempotencyKey]))}`;
   }
   return enqueueForHost(text, {
     agentId: options.agentId,
     sessionKey: options.sessionKey,
     source: "plugin",
-    ...(producerEventId ? { producerEventId } : {}),
+    ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,
     abortSignal: options.abortSignal,

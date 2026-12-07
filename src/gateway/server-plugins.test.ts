@@ -1450,11 +1450,10 @@ describe("loadGatewayPlugins", () => {
     },
   );
 
-  test("binds caller-owned child completion to only its plugin request", async () => {
-    const context = createTestContext("plugin-owned-followup");
+  test("carries completion ownership through only its real request envelope", async () => {
     const runtime = await loadPluginRuntimeForTest(
       addLoadedPlugin(createRegistry([]), { id: "workboard", origin: "bundled" }),
-      context,
+      createTestContext("plugin-owned-followup"),
       false,
     );
     const params = {
@@ -1462,28 +1461,53 @@ describe("loadGatewayPlugins", () => {
       sessionKey: "agent:main:requester",
       args: { sessionKey: "agent:main:subagent:child", message: "continue", timeoutSeconds: 0 },
     };
-    let bound: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
+    const actual =
+      await vi.importActual<typeof import("./server-methods.js")>("./server-methods.js");
     handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-      bound =
-        gatewayRequestScopeModule.getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
-      expect(bound?.claim("run-1")).toBe(true);
-      expect(bound?.claim("run-2")).toBe(false);
-      opts.respond(true, { ok: true });
+      const envelope = {
+        context: opts.context,
+        isWebchatConnect: () => false,
+        methodRegistry: actual.createRequestGatewayMethodRegistry(),
+        requestParams: opts.req.params,
+        reject: (error: unknown) => {
+          throw error;
+        },
+      };
+      await actual.runWithGatewayRequestEnvelope(
+        "tools.invoke",
+        opts.client,
+        async () => {
+          expect(
+            gatewayRequestScopeModule.getPluginRuntimeGatewayRequestScope()
+              ?.sessionSendCompletionOwner,
+          ).toMatchObject({
+            pluginId: "workboard",
+            requesterSessionKey: params.sessionKey,
+            childSessionKey: params.args.sessionKey,
+          });
+          await actual.runWithGatewayRequestEnvelope(
+            "tools.invoke",
+            opts.client,
+            () => {
+              expect(
+                gatewayRequestScopeModule.getPluginRuntimeGatewayRequestScope()
+                  ?.sessionSendCompletionOwner,
+              ).toBeUndefined();
+            },
+            { ...envelope, requestParams: params },
+          );
+          opts.respond(true, { ok: true });
+        },
+        envelope,
+      );
     });
     await gatewayRequestScopeModule.withPluginRuntimePluginScope(
       { pluginId: "workboard", pluginOrigin: "bundled" },
       () => runtime.gateway.request("tools.invoke", params, { completionOwner: "caller" }),
     );
-    expect(bound).toMatchObject({
-      pluginId: "workboard",
-      requesterSessionKey: params.sessionKey,
-      childSessionKey: params.args.sessionKey,
-    });
-    expect(bound?.claim("run-1")).toBe(false);
     expect(
       gatewayRequestScopeModule.getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner,
     ).toBeUndefined();
-    expect(getLastDispatchedParams()).toEqual(params);
   });
 
   test("returns resolved runtime metadata for an owner-tagged least-privilege subagent run", async () => {

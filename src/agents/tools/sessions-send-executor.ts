@@ -657,20 +657,20 @@ export async function executeSessionsSend(
         };
         const pluginScope = getPluginRuntimeGatewayRequestScope();
         const pluginOwner = pluginScope?.sessionSendCompletionOwner;
-        const completionOwner =
-          opts?.completionOwner ??
-          (ownChild &&
-          pluginOwner &&
-          pluginOwner.pluginId === pluginScope?.pluginId &&
-          pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
-          pluginOwner.childSessionKey === resolvedKey &&
-          pluginOwner.claim(runId)
-            ? "caller"
-            : undefined);
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
-          callerOwnsCompletion: completionOwner === "caller" || access.basis === "scoped-grant",
+          callerOwnsCompletion:
+            opts?.completionOwner === "caller" ||
+            access.basis === "scoped-grant" ||
+            Boolean(
+              ownChild &&
+              pluginOwner &&
+              pluginOwner.pluginId ===
+                (pluginScope?.pluginId ?? pluginScope?.client?.internal?.pluginRuntimeOwnerId) &&
+              pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
+              pluginOwner.childSessionKey === resolvedKey,
+            ),
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,

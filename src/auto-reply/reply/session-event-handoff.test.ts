@@ -213,7 +213,7 @@ describe("session event target custody", () => {
     const options = {
       ...eventScope,
       source: "plugin" as const,
-      producerEventId: "pending-plugin-input",
+      sourceTurnId: "pending-plugin-input",
       expectedTarget: target,
     };
     const first = enqueueEvent("Pending notice", options);
@@ -225,11 +225,11 @@ describe("session event target custody", () => {
     }
   });
 
-  it.for(["plugin", "unrelated", "replaced", "cancelled", "readmission"] as const)(
+  it.for(["unrelated", "replaced", "readmission"] as const)(
     "acknowledges only committed plugin input in the admitted transcript (%s)",
     async (kind, { receiptState: { env, storePath } }) => {
       const target = await captureTarget("main", sessionKey, { env });
-      const producerEventId = "plugin-event:committed-fixture";
+      const sourceTurnId = "plugin-event:committed-fixture";
       await persistUserTurnTranscript({
         ...eventScope,
         storePath,
@@ -237,7 +237,7 @@ describe("session event target custody", () => {
         sessionEntry: undefined,
         input: {
           text: "Committed notice",
-          idempotencyKey: producerEventId,
+          idempotencyKey: sourceTurnId,
           provenance:
             kind === "unrelated"
               ? { kind: "external_user" }
@@ -249,20 +249,6 @@ describe("session event target custody", () => {
           { ...eventScope, storePath },
           { sessionId: "replacement", lifecycleRevision: "new", updatedAt: Date.now() },
         );
-      }
-      if (kind === "cancelled") {
-        const cancelled = new AbortController();
-        cancelled.abort(new Error("requester cancelled"));
-        expect(() =>
-          enqueueEvent("Committed notice", {
-            ...eventScope,
-            source: "plugin",
-            producerEventId,
-            expectedTarget: target,
-            abortSignal: cancelled.signal,
-          }),
-        ).toThrow("requester cancelled");
-        return;
       }
       const forwards = kind === "replaced" || kind === "readmission";
       if (forwards) {
@@ -276,7 +262,7 @@ describe("session event target custody", () => {
           ? enqueueRequiredSystemEventEntry(
               "Committed notice",
               { sessionKey, sessionStorePath: storePath },
-              { occurrenceId: producerEventId },
+              { occurrenceId: sourceTurnId },
             )
           : undefined;
       if (kind === "readmission") {
@@ -285,21 +271,13 @@ describe("session event target custody", () => {
       const receipt = enqueueEvent("Committed notice", {
         ...eventScope,
         source: "plugin",
-        producerEventId,
+        sourceTurnId,
         expectedTarget: target,
         ...(occurrence ? { occurrences: [occurrence] } : {}),
       });
       const outcome = await receipt.settled;
-      if (kind === "plugin") {
-        expect(outcome).toMatchObject({
-          status: "completed",
-          previouslyCommitted: true,
-          executionStarted: false,
-        });
-      } else {
-        expect(outcome.status).not.toBe("completed");
-        expect(outcome.previouslyCommitted).toBeUndefined();
-      }
+      expect(outcome.status).not.toBe("completed");
+      expect(outcome.previouslyCommitted).toBeUndefined();
       if (forwards) {
         expect(dispatch).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
