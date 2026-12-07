@@ -12,6 +12,7 @@ import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/a
 import { createAssistantOutput } from "../../../../packages/ai/src/transports/assistant-output.js";
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import * as engineRegistry from "../../../context-engine/registry.js";
@@ -635,14 +636,7 @@ it("assembles committed history with the read-only runtime context and preserves
   const call = createAssistantOutput(model);
   call.content = [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }];
   call.stopReason = "toolUse";
-  const result: AgentMessage = {
-    role: "toolResult",
-    toolCallId: "read-1",
-    toolName: "read",
-    content: [{ type: "text", text: "file contents" }],
-    isError: false,
-    timestamp: 2,
-  };
+  const result = makeTextToolResult("read-1", "read", "file contents", false, 2);
   messages.push(user, call, result);
   const summary = { role: "user" as const, content: "Recent history. ".repeat(100), timestamp: 0 };
   using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");

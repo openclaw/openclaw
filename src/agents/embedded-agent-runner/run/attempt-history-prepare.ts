@@ -18,8 +18,6 @@ import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { findPersistedUserMessageIndex } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
-import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
-import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -272,7 +270,6 @@ export async function prepareEmbeddedAttemptHistory(
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
   const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
-  const restored = activeSession.messages;
   // A retry can restore the uncommitted turn from the transcript before the engine assembles.
   const admittedKey =
     (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) &&
@@ -281,21 +278,13 @@ export async function prepareEmbeddedAttemptHistory(
       "before-current-turn-entry-v1"
       ? admission?.idempotencyKey
       : undefined;
-  const turnStart = findPersistedUserMessageIndex(restored, admittedKey);
-  let pending = turnStart >= 0 ? restored.slice(turnStart) : undefined;
-  if (pending && transcriptPolicy.repairToolUseResultPairing) {
-    pending = sanitizeToolUseResultPairingForModel(pending, isOpenAIResponsesApi);
-  }
-  const {
-    messages: assembled,
-    systemPrompt,
-    ...prepared
-  } = await prepareHarnessContextEnginePrompt({
+  const turnStart = findPersistedUserMessageIndex(activeSession.messages, admittedKey);
+  const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     ...attempt,
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
-    messages: pending ? restored.slice(0, turnStart) : restored,
-    retainedUserIdempotencyKey: pending ? admittedKey : undefined,
+    messages: activeSession.messages,
+    retainedTurnStart: turnStart,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
@@ -306,8 +295,7 @@ export async function prepareEmbeddedAttemptHistory(
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
       // In-place replay already carries the original prompt in the pending exchange.
-      prompt: pending && attempt.replayCurrentTranscript ? "" : prompt,
-      inputTokens: pending ? estimateVariableRequestTokens(pending, "") : undefined,
+      prompt: turnStart >= 0 && attempt.replayCurrentTranscript ? "" : prompt,
     },
     ...(activeContextEngine
       ? {
@@ -330,11 +318,6 @@ export async function prepareEmbeddedAttemptHistory(
     isOpenAIResponsesApi,
     warn: (message) => log.warn(message),
   });
-  const messages = pending ? assembled.concat(pending) : assembled;
-  if (pending && prepared.unwindowedContextEngineMessagesForPrecheck) {
-    prepared.unwindowedContextEngineMessagesForPrecheck =
-      prepared.unwindowedContextEngineMessagesForPrecheck.concat(pending);
-  }
   input.setup.prepStages.mark("context-engine");
   // Seal restored model history once; transcript admission already seals retained messages.
   for (const message of messages) {

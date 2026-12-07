@@ -41,6 +41,7 @@ import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
   createFixedRequestTokenEstimator,
+  estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../sessions/context-token-pressure.js";
 import {
@@ -247,6 +248,7 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
 function resolveAssemblyHistoryTokenBudget(
   params: HarnessContextEngineAssemblyParams,
   fixedTokenPressure?: FixedRequestTokenPressure,
+  pendingTokens = 0,
 ) {
   const explicitBudget = params.runtimeSettings?.limits.promptTokenBudget ?? params.tokenBudget;
   const tokenBudget =
@@ -270,6 +272,7 @@ function resolveAssemblyHistoryTokenBudget(
     1,
     Math.max(1, budget - Math.max(0, Math.floor(reserveTokens))) -
       Math.max(0, Math.floor(inputTokens)) -
+      pendingTokens -
       estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt, fixedTokenPressure }),
   );
   return tokenBudget === undefined ? historyBudget : Math.min(tokenBudget, historyBudget);
@@ -342,8 +345,8 @@ type PreparedHarnessContextEnginePrompt = {
 
 export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
-    /** The caller retains this keyed turn outside the engine's history allowance. */
-    retainedUserIdempotencyKey?: string;
+    /** Index of the host-owned turn in messages on retry, or -1 when absent. */
+    retainedTurnStart?: number;
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
@@ -357,43 +360,35 @@ export async function prepareHarnessContextEnginePrompt(
     systemPrompt: params.promptBudget.systemPrompt,
     contextEnginePromptAuthority: "assembled",
   };
+  const repair = (messages: AgentMessage[]) =>
+    params.repairToolUseResultPairing
+      ? sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi)
+      : messages;
   const contextEngine = params.contextEngine;
   if (!contextEngine) {
-    return {
-      ...initial,
-      messages: params.repairToolUseResultPairing
-        ? sanitizeToolUseResultPairingForModel(initial.messages, params.isOpenAIResponsesApi)
-        : initial.messages,
-    };
+    return { ...initial, messages: repair(initial.messages) };
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
   const prepared = await runWithHarnessSourceFence(params, async () => {
+    const start = params.retainedTurnStart ?? -1;
+    const pending = start < 0 ? undefined : repair(params.messages.slice(start));
+    const pipelineMessages = repair(pending ? params.messages.slice(0, start) : params.messages);
+    const preassemblyMessages = pipelineMessages.concat(pending ?? []);
     const tokenBudget = resolveAssemblyHistoryTokenBudget(
       params,
       initial.estimateFixedRequest({ systemPrompt: params.promptBudget.systemPrompt }),
+      pending && estimateVariableRequestTokens(pending, ""),
     );
-    // Windowing and replay hooks can leave orphaned results before assembly.
-    const pipelineMessages = params.repairToolUseResultPairing
-      ? sanitizeToolUseResultPairingForModel(params.messages, params.isOpenAIResponsesApi)
-      : params.messages;
-    const preassemblyMessages = pipelineMessages.slice();
-    // Remove an imported pending turn and repair tool pairing before sizing historical rows.
-    const prepareAssembly = (assembled: AssembleResult) => {
-      const history = historyBeforePersistedUser(
-        assembled.messages,
-        params.retainedUserIdempotencyKey,
-      );
-      return boundContextEngineAssembly(
+    const retainedKey = pending && params.transcriptReadFence?.idempotencyKey;
+    const prepareAssembly = (assembled: AssembleResult) =>
+      boundContextEngineAssembly(
         {
           ...assembled,
-          messages: params.repairToolUseResultPairing
-            ? sanitizeToolUseResultPairingForModel(history, params.isOpenAIResponsesApi)
-            : history,
+          messages: repair(historyBeforePersistedUser(assembled.messages, retainedKey)),
         },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
-    };
     let bounded: AssembleResult;
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
@@ -411,7 +406,7 @@ export async function prepareHarnessContextEnginePrompt(
     const authority = bounded.promptAuthority ?? "assembled";
     return {
       estimateFixedRequest: initial.estimateFixedRequest,
-      messages: bounded.messages,
+      messages: pending ? bounded.messages.concat(pending) : bounded.messages,
       systemPrompt: bounded.systemPromptAddition
         ? prependSystemPromptAdditionAfterCacheBoundary({
             systemPrompt: initial.systemPrompt,

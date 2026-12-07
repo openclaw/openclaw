@@ -15,6 +15,7 @@ import { convertToLlm } from "../sessions/messages.js";
 import {
   castAgentMessage,
   makeAgentAssistantMessage,
+  makeAgentUserMessage,
 } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
@@ -329,7 +330,7 @@ describe("installContextEngineLoopHook", () => {
 
   it("lets a projecting engine fold active-turn tool output and nothing else", async () => {
     const engine = makeEngine();
-    const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
+    const user = { ...makeAgentUserMessage({ content: "inspect" }), idempotencyKey: "run:user" };
     // Host-only symbol keys do not survive the copy the engine receives.
     const call = {
       ...makeAgentAssistantMessage({
@@ -349,7 +350,7 @@ describe("installContextEngineLoopHook", () => {
           deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
           // On an in-place retry the completed exchange is already in the initial history.
           getPrePromptMessageCount: () => 4,
-          getCurrentUserIdempotencyKey: () => "run:user",
+          userTurnTranscriptRecorder: { message: user, getAdmissionReceipt: () => undefined },
         },
       );
     const { run } = retry();
@@ -471,7 +472,10 @@ describe("installContextEngineLoopHook", () => {
     const stored = makeUser("stored history");
     engine.assemble.mockResolvedValue({ messages: [stored], estimatedTokens: 0 });
     const history = makeUser("earlier turn");
-    const user = castAgentMessage({ ...makeUser("please answer"), idempotencyKey: "run:user" });
+    const user = {
+      ...makeAgentUserMessage({ content: "please answer" }),
+      idempotencyKey: "run:user",
+    };
     const carrier = castAgentMessage({
       role: "custom",
       customType: "openclaw.runtime-context",
@@ -482,7 +486,7 @@ describe("installContextEngineLoopHook", () => {
     const { run } = hook(engine, {
       deferredTurn: { prompt: "please answer", availableTools: new Set<string>() },
       getPrePromptMessageCount: () => 2,
-      getCurrentUserIdempotencyKey: () => "run:user",
+      userTurnTranscriptRecorder: { message: user, getAdmissionReceipt: () => undefined },
     });
 
     expect(await run([history, user, carrier])).toEqual([stored, user, carrier]);

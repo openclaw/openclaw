@@ -162,11 +162,12 @@ describe("context engine transcript cursor contract", () => {
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 10 });
       const first = await appendTurnMessage(target, "user", "first", 1_000);
       await appendTurnMessage(target, "assistant", "second", 2_000, first?.messageId);
-      const admitted = await createUserTurnTranscriptRecorder({
+      const recorder = createUserTurnTranscriptRecorder({
         message: { role: "user", content: "third", timestamp: 3_000, idempotencyKey: "third:user" },
         target,
         updateMode: "none",
-      }).persistApproved();
+      });
+      const admitted = await recorder.persistApproved();
       if (!admitted) {
         throw new Error("expected admitted user message with transcript admission");
       }
@@ -188,8 +189,7 @@ describe("context engine transcript cursor contract", () => {
         sessionId: target.sessionId,
         modelId: "test",
         deferredTurn: { prompt: "third", availableTools: new Set() },
-        transcriptReadFence: admission,
-        getCurrentUserIdempotencyKey: () => admitted.message.idempotencyKey,
+        userTurnTranscriptRecorder: recorder,
         getPrePromptMessageCount: () => 1,
       });
       await agent.transformContext?.([admitted.message], new AbortController().signal);

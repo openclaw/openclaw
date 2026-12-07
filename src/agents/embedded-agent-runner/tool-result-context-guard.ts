@@ -12,7 +12,7 @@ import type {
 } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
-import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
 import {
@@ -248,8 +248,10 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
-  getCurrentUserIdempotencyKey?: () => string | undefined;
-  readonly transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
+  userTurnTranscriptRecorder?: Pick<
+    UserTurnTranscriptRecorder,
+    "message" | "getPersistedMessage" | "getAdmissionReceipt"
+  >;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
   deferredTurn?: { prompt: string; readonly availableTools: Set<string> };
   getRuntimeContext?: (params: {
@@ -310,17 +312,12 @@ export function installContextEngineLoopHook(params: {
 
     // A restored admitted turn can already be part of the pre-prompt count on the first
     // request. It still belongs to the host and is eligible for tool-result projection.
-    let historyLength = providerMessages.length;
-    let restoredKey: string | undefined;
-    if (params.deferredTurn) {
-      historyLength = initialCount ?? 0;
-      const key = params.getCurrentUserIdempotencyKey?.();
-      const userIndex = findPersistedUserMessageIndex(providerMessages, key);
-      if (userIndex >= 0 && userIndex < historyLength) {
-        historyLength = userIndex;
-        restoredKey = key;
-      }
-    }
+    const recorder = params.deferredTurn && params.userTurnTranscriptRecorder;
+    const key = (recorder?.getPersistedMessage?.() ?? recorder?.message)?.idempotencyKey;
+    const userIndex = findPersistedUserMessageIndex(providerMessages, key);
+    const countedHistory = params.deferredTurn ? (initialCount ?? 0) : providerMessages.length;
+    const restoredKey = userIndex >= 0 && userIndex < countedHistory ? key : undefined;
+    const historyLength = restoredKey ? userIndex : countedHistory;
     const firstRestoredView = lastSeenLength === null && restoredKey !== undefined;
     if (
       transcriptMessages.length <= prePromptMessageCount &&
@@ -404,7 +401,7 @@ export function installContextEngineLoopHook(params: {
         budget,
       };
       const assembled = await runWithSessionTranscriptReadFence(
-        params.deferredTurn ? params.transcriptReadFence : undefined,
+        recorder?.getAdmissionReceipt(),
         () => contextEngine.assemble(assemblyInput),
       );
       signal?.throwIfAborted();
