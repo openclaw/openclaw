@@ -461,16 +461,23 @@ describe("board snapshots and refreshes", () => {
       expect(f.p.loadError$.value).toBeNull();
     },
   );
-  it.each(["UNAVAILABLE", "INVALID_REQUEST"] as const)(
-    "keeps the last board and retries a retryable %s without another event",
-    async (code) => {
+  it.each([
+    { code: "UNAVAILABLE", retryable: true },
+    { code: "INVALID_REQUEST", retryable: true },
+    {
+      code: "INVALID_REQUEST",
+      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method: "board.get" },
+    },
+  ] as const)(
+    "keeps the last board and retries a recoverable read without another event (%j)",
+    async (error) => {
       vi.useFakeTimers();
       const f = fixture();
       await vi.advanceTimersByTimeAsync(0);
       const recovered = snapshot(2);
       f.request
         .mockRejectedValueOnce(
-          new GatewayProtocolRequestError({ code, message: "Retry the read", retryable: true }),
+          new GatewayProtocolRequestError({ ...error, message: "Retry the read" }),
         )
         .mockResolvedValue(recovered);
       f.changed(2);
