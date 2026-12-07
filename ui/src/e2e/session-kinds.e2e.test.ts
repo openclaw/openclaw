@@ -168,7 +168,7 @@ suite.define(() => {
           context.font = style.font;
           return (
             field.getBoundingClientRect().left +
-            parseFloat(style.paddingLeft) +
+            Number.parseFloat(style.paddingLeft) +
             context.measureText(field.placeholder).width
           );
         });
