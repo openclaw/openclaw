@@ -200,7 +200,9 @@ export function projectSessionTree(params: {
       ownAttention: projected.attention,
       ownWorkspaceConflictCount: projected.workspaceConflictCount,
       subagentSummary,
-      attention,
+      // Row stores keep one node per object, so the folded attention must not be the own
+      // attention object: otherwise a child's attention merges into it and the own value wins.
+      attention: attention === projected.attention ? { ...attention } : attention,
       childSessionKeys: navigationChildKeys,
       // Hidden runs still need reads to discover their persistent descendants.
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
