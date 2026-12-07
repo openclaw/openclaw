@@ -1,13 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok } from "@openclaw/normalization-core/result";
-import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
 import { readSessionRowTranscriptFieldsInDatabase } from "../../gateway/session-row-transcript-backfill.worker.js";
 import {
   EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
   needsSessionRowFallbackTitle,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
-import { readSessionTitleFieldsFromTranscript } from "../../gateway/session-transcript-title-reader.worker.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -52,6 +50,7 @@ import { readSessionEntryReplacementState } from "./session-accessor.sqlite-repl
 import { readTranscriptHeaderFromDatabase } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import { readSessionWorktreeOwnerFactsInDatabase } from "./session-accessor.sqlite-worktree-owner.js";
+import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
 import {
   assertCanonicalSqliteSessionKeysCurrent,
   canonicalSessionKeyMigrationRequiredError,
@@ -647,6 +646,8 @@ export function readExactSessionEntriesWithLifecycle(
 /** Entry, board presence, and summary validity describe one committed snapshot. */
 export function readSessionRowDatabaseFacts(
   request: SessionRowFactsWorkerInput,
+  /** Display reads load the title reader lazily; selection reads never need it. */
+  readFirstUserMessage?: (scope: SessionTranscriptReadScope) => string | null,
 ): SessionRowFactsWorkerResult {
   if (request.sessionKeys.length > MAX_SESSION_ROW_FACTS_KEYS) {
     throw new Error(`Session row facts support at most ${MAX_SESSION_ROW_FACTS_KEYS} keys`);
@@ -688,7 +689,9 @@ export function readSessionRowDatabaseFacts(
               // A legacy or append-only cache misses facts; a display row's exact read owns them.
               const transcript =
                 !request.transcript ||
-                (storedTranscript && storedTranscript.lastAssistantMessage !== "unknown")
+                (storedTranscript &&
+                  storedTranscript.lastAssistantMessage !== "unknown" &&
+                  storedTranscript.hasMessages !== undefined)
                   ? storedTranscript
                   : (readSessionRowTranscriptFieldsInDatabase(database, {
                       ...transcriptScope,
@@ -719,18 +722,16 @@ export function readSessionRowDatabaseFacts(
                 transcriptTerminalModel: transcript?.terminalModel,
               };
               // Only a settled failed title shows the first message, never as a saved name.
-              if (request.transcript && needsSessionRowFallbackTitle(entry)) {
+              if (readFirstUserMessage && needsSessionRowFallbackTitle(entry)) {
                 facts.fallbackTitle = !transcript?.hasMessages
                   ? null
-                  : (deriveGoalSessionTitle(
-                      readSessionTitleFieldsFromTranscript({
-                        ...transcriptScope,
-                        env,
-                        sessionKey,
-                        sessionId: entry.sessionId,
-                        sessionEntry: { sessionId: entry.sessionId },
-                      }).firstUserMessage,
-                    ) ?? null);
+                  : readFirstUserMessage({
+                      ...transcriptScope,
+                      env,
+                      sessionKey,
+                      sessionId: entry.sessionId,
+                      sessionEntry: { sessionId: entry.sessionId },
+                    });
               }
               if (readSessionActivitySummary(entry)) {
                 facts.activitySummaryWatermark = readSessionTranscriptWatermarkInDatabase(

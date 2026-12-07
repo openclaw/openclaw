@@ -24,11 +24,13 @@ export function needsSessionRowFallbackTitle(
 export function owesSessionRowTranscriptFacts(facts: {
   entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">;
   transcriptPreview?: unknown;
+  transcriptHasMessages?: boolean;
   transcriptAssistantMessage?: SessionRowAssistantMessageFact;
   fallbackTitle?: string | null;
 }) {
   return (
     facts.transcriptPreview === undefined ||
+    facts.transcriptHasMessages === undefined ||
     facts.transcriptAssistantMessage === "unknown" ||
     (facts.fallbackTitle === undefined && needsSessionRowFallbackTitle(facts.entry))
   );
