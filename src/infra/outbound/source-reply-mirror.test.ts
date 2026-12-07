@@ -113,7 +113,15 @@ it.each([
   if (mirror === direct) {
     await expect(
       mirrorDeliveredSourceReplyToTranscript({ ...mirror, deliveredPayload: payload }),
-    ).resolves.toBe(false);
+    ).resolves.toMatchObject({
+      mirrored: false,
+      reason:
+        outcome === "not-delivered"
+          ? "delivery-unsettled"
+          : outcome === "not-source"
+            ? "target-mismatch"
+            : "partial-delivery",
+    });
     expect(transcriptMocks.append).not.toHaveBeenCalled();
   }
 });
@@ -168,8 +176,36 @@ it("keeps a non-send action outside transcript ownership", async () => {
     deliveredPayload: { ok: true },
   });
   expect(isDeliveredCurrentSourceReply(params)).toBe(false);
-  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toMatchObject({
+    mirrored: false,
+    reason: "not-source-conversation",
+  });
   expect(transcriptMocks.append).not.toHaveBeenCalled();
+});
+
+it("reports a cross-chat send as a target mismatch without writing", async () => {
+  const params = source("discord", "user-1", {
+    deliveredPayload: { ok: true, messageId: "sent-elsewhere", channelId: "other-chat" },
+  });
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toEqual({
+    mirrored: false,
+    reason: "target-mismatch",
+  });
+  expect(transcriptMocks.append).not.toHaveBeenCalled();
+});
+
+it("keeps the transcript rejection reason for genuine write failures", async () => {
+  transcriptMocks.append.mockResolvedValueOnce({
+    ok: false,
+    reason: "transcript write rejected",
+    code: "blocked",
+  });
+  await expect(mirrorDeliveredSourceReplyToTranscript(direct)).resolves.toEqual({
+    mirrored: false,
+    reason: "transcript-rejected",
+    detail: "transcript write rejected",
+    code: "blocked",
+  });
 });
 
 it.each([
@@ -194,7 +230,7 @@ it.each([
   if (params.channel === "telegram") {
     installTelegramTopicPlugin();
   }
-  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(true);
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toEqual({ mirrored: true });
   expect(transcriptMocks.append).toHaveBeenCalledWith(
     expect.objectContaining({ sessionKey: params.sessionKey, text }),
   );
@@ -214,7 +250,7 @@ it.each([
         deliveredPayloads: [{ mediaUrl: report }],
         mediaAccess: { localRoots: [workspaceDir] },
       }),
-    ).resolves.toBe(true);
+    ).resolves.toEqual({ mirrored: true });
 
     const prepareDisplayContent = transcriptMocks.append.mock.lastCall?.[0]?.prepareDisplayContent;
     await expect(prepareDisplayContent?.()).resolves.toMatchObject([
