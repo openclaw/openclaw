@@ -445,7 +445,8 @@ that is cut short.
    - A notice that says no results matched is what Notion adds to every
      window without pages. It is not a stop.
    - Problem `temporary`: wait (`retry_after_seconds` when given, otherwise
-     a few seconds) and search that window again, up to twice. If it is
+     a minute: Notion's rate limits are counted per minute) and search that
+     window again, up to twice. If it is
      still `temporary`, stop with
      `Scribe status: failed — Notion asked to retry later and was still busy after two retries; nothing was lost: run the scribe again later (Run now, or Start again… for a once scribe)`.
    - Problem `notion-error` or `bad-result`: search the window it names once
@@ -506,7 +507,7 @@ that is cut short.
    - Problem `gone`: write `gone`. The page was deleted or is no longer
      shared with the owner. Never treat it as deleted: leave Knowledge as it
      is.
-   - Problem `temporary`: wait and fetch again, up to twice.
+   - Problem `temporary`: wait as in step 3 and fetch again, up to twice.
    - Problem `incomplete-copy` or `bad-result`: call `notion-fetch` once
      more, save the new result (never the earlier copy again) and run `page`
      on it. That fetch counts toward the run's fetches; a copy that fails is
