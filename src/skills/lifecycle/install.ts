@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveBrewExecutable } from "../../infra/brew.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveDefaultNpmInstallPrefix } from "../../infra/path-env.js";
 import { canAccess } from "../../infra/path-existence.js";
 import {
   evaluateSkillInstallPolicy,
@@ -590,11 +591,7 @@ export async function installSkillDependencies(
   const envOverrides: NodeJS.ProcessEnv = {};
   let installedGoBin: string | undefined;
   if (spec.kind === "node" && prefs.nodeManager === "npm") {
-    const stateDir =
-      process.platform !== "win32" && process.getuid?.() === 0
-        ? path.join(path.parse(process.cwd()).root, "var", "lib", "openclaw")
-        : path.join(os.homedir(), ".openclaw");
-    const prefix = path.join(stateDir, "tools", "node", "npm");
+    const prefix = resolveDefaultNpmInstallPrefix();
     await fs.mkdir(prefix, { recursive: true, mode: 0o700 });
     envOverrides.NPM_CONFIG_PREFIX = prefix;
     envOverrides.npm_config_prefix = prefix;
