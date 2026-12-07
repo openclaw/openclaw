@@ -180,10 +180,10 @@ export function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated 
   }
 }
 
-export async function readResponseText(
+export async function readResponseBytes(
   res: Response,
   options?: { maxBytes?: number },
-): Promise<ReadResponseTextResult> {
+): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number }> {
   const maxBytesRaw = asPositiveFiniteNumber(options?.maxBytes);
   const maxBytes = maxBytesRaw === undefined ? undefined : Math.floor(maxBytesRaw);
 
@@ -227,17 +227,25 @@ export async function readResponseText(
       parts.length === 1 && parts[0]?.byteLength === bytesRead
         ? parts[0]
         : Buffer.concat(parts, bytesRead);
-    return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
+    return { bytes, truncated, bytesRead };
   }
 
   if (maxBytes) {
-    return { text: "", truncated: false, bytesRead: 0 };
+    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0 };
   }
 
   const bytes = new Uint8Array(await res.arrayBuffer());
   return {
-    text: decodeResponseBytes(res, bytes),
+    bytes,
     truncated: false,
     bytesRead: bytes.byteLength,
   };
+}
+
+export async function readResponseText(
+  res: Response,
+  options?: { maxBytes?: number },
+): Promise<ReadResponseTextResult> {
+  const { bytes, truncated, bytesRead } = await readResponseBytes(res, options);
+  return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
 }

@@ -102,7 +102,7 @@ export async function revealOriginalMessage(
         waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
         if (waitingForHistoryRetry) {
           // The inline retry lives at the start of the retained history, not at the tail.
-          pane.transcript.scrollToOffset(0);
+          pane.revealHistoryRetry();
         } else if (route && !state.lastError) {
           state.lastError = t("chat.messages.originalUnavailable");
         }
