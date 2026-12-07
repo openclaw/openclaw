@@ -172,6 +172,7 @@ internal data class WearChatEvent(
   val streamText: String?,
   val streamTextComplete: Boolean,
   val message: WearChatMessage?,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSendAttempt(
@@ -602,6 +603,7 @@ internal fun parseWearChatEvent(payload: JsonElement?): WearChatEvent? {
     streamText = source.string("streamText"),
     streamTextComplete = source.boolean("streamTextComplete") ?: false,
     message = parseChatMessage(source["message"]),
+    gatewayRoute = source.string("gatewayRoute"),
   )
 }
 
