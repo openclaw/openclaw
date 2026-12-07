@@ -288,6 +288,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                       filePath: resolvedPath,
                       ...(isRemoteUrl ? { mediaUrl: resolvedPath } : {}),
                       cfg,
+                      modelOverride: activeModel,
                       timeoutMs,
                     },
                     execution,

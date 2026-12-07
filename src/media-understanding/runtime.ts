@@ -245,6 +245,20 @@ export async function describeImageFile(
   );
 }
 
+function resolvePinnedImageEntry(
+  cfg: OpenClawConfig,
+  modelOverride: ProviderModelRef,
+  providerRegistry = buildProviderRegistry(undefined, cfg),
+) {
+  const [selected] = resolveModelEntries({
+    cfg,
+    capability: "image",
+    providerRegistry,
+    modelOverride,
+  });
+  return selected?.entry;
+}
+
 /** Reads and normalizes image input once before explicit-model fallback attempts. */
 export async function prepareImageDescriptionInput(
   params: PrepareImageDescriptionInputParams,
@@ -253,6 +267,10 @@ export async function prepareImageDescriptionInput(
   assertMediaExecutionCurrent(execution);
   const timeoutMs = resolveMediaRuntimeTimeoutMs(params.timeoutMs);
   const input = { ...params, timeoutMs };
+  const entry = params.modelOverride
+    ? resolvePinnedImageEntry(params.cfg, params.modelOverride)
+    : undefined;
+  const maxBytes = resolveMaxBytes({ cfg: params.cfg, capability: "image", entry: entry ?? {} });
   const attachments = normalizeMediaAttachments(
     buildFileContext({ ...input, capability: "image" }),
   );
@@ -264,7 +282,7 @@ export async function prepareImageDescriptionInput(
   try {
     const media = await cache.getBuffer({
       attachmentIndex: 0,
-      maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+      maxBytes,
       timeoutMs,
       signal: execution?.signal,
     });
@@ -281,7 +299,7 @@ export async function prepareImageDescriptionInput(
     buffer: image.buffer,
     fileName: image.fileName,
     mime: image.mime,
-    maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+    maxBytes,
   });
   return {
     buffer: normalizedImage.buffer,
@@ -299,12 +317,7 @@ export async function describePreparedImageWithModel(
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
-  const [selected] = resolveModelEntries({
-    cfg: params.cfg,
-    capability: "image",
-    providerRegistry,
-    modelOverride: params,
-  });
+  const entry = resolvePinnedImageEntry(params.cfg, params, providerRegistry);
   const agentDir =
     params.agentDir ??
     (params.agentId
@@ -312,7 +325,7 @@ export async function describePreparedImageWithModel(
       : resolveDefaultAgentDir(params.cfg));
   const image = await optimizeImageDescriptionInput({
     ...params.image,
-    maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+    maxBytes: resolveMaxBytes({ cfg: params.cfg, capability: "image", entry: entry ?? {} }),
     modelPolicy: await resolveImageCompressionModelPolicy({
       cfg: params.cfg,
       provider: params.provider,
@@ -323,14 +336,14 @@ export async function describePreparedImageWithModel(
   });
   const requestEndpoint = await resolveImageRequestEndpoint(
     params.cfg.tools?.media?.image,
-    selected?.entry,
+    entry,
     params.resolveModelHeaders,
   );
   assertMediaExecutionCurrent(execution);
   return await describeImage({
     requestEndpoint,
-    profile: selected?.entry.profile,
-    preferredProfile: selected?.entry.preferredProfile,
+    profile: entry?.profile,
+    preferredProfile: entry?.preferredProfile,
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,
@@ -349,7 +362,7 @@ export async function describePreparedImageWithModel(
 
 /** Describes one image with an explicit provider/model, bypassing configured media model selection. */
 export async function describeImageFileWithModel(params: DescribeImageFileWithModelParams) {
-  const image = await prepareImageDescriptionInput(params);
+  const image = await prepareImageDescriptionInput({ ...params, modelOverride: params });
   return await describePreparedImageWithModel({
     ...params,
     image,

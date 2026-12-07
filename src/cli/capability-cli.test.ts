@@ -1116,6 +1116,9 @@ describe("capability cli", () => {
       }),
     );
     expect(mocks.prepareImageDescriptionInput).toHaveBeenCalledTimes(1);
+    expect(firstImagePrepareCall()).toMatchObject({
+      modelOverride: { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
+    });
     const calls = mocks.describePreparedImageWithModel.mock.calls;
     expect(calls.map(([call]) => `${call.provider}/${call.model}`)).toEqual([
       "openrouter/google/gemma-4-31b-it:free",

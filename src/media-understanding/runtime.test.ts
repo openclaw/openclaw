@@ -428,6 +428,36 @@ describe("media-understanding runtime", () => {
     );
   });
 
+  it("applies the pinned image entry's byte cap before reading and describing the image", async () => {
+    const mib = 1024 * 1024;
+    const buffer = Buffer.alloc(12 * mib);
+    mocks.getBuffer.mockResolvedValue({
+      buffer,
+      fileName: "large.png",
+      mime: "image/png",
+      size: buffer.length,
+    });
+
+    await describeImageFileWithModel({
+      ...IMAGE_MODEL_DEFAULTS,
+      filePath: "/tmp/large.png",
+      cfg: {
+        tools: {
+          media: {
+            image: { maxBytes: 10 * mib },
+            models: [
+              { provider: "zai", model: "other", capabilities: ["image"], maxBytes: 8 * mib },
+              { provider: "zai", model: "glm-4.6v", capabilities: ["image"], maxBytes: 20 * mib },
+            ],
+          },
+        },
+      },
+    });
+
+    expect(mocks.getBuffer).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 20 * mib }));
+    expect(mocks.describeImageWithModel.mock.calls[0]?.[0].buffer).toBe(buffer);
+  });
+
   it("caps explicit image description timeouts before fetch and provider execution", async () => {
     mocks.normalizeMediaAttachments.mockReturnValue([
       { index: 0, url: "https://example.com/photo.png", mime: "image/png" },

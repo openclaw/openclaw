@@ -1,3 +1,4 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
 import type {
   ImageDescriptionResult,
@@ -44,7 +45,7 @@ export type DescribeImageFileWithModelParams = Omit<
 export type PrepareImageDescriptionInputParams = Pick<
   DescribeImageFileWithModelParams,
   "filePath" | "mediaUrl" | "mime" | "cfg" | "timeoutMs"
->;
+> & { modelOverride?: ProviderModelRef };
 
 export type DescribePreparedImageWithModelParams = Omit<
   DescribeImageFileWithModelParams,
