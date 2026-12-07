@@ -70,7 +70,7 @@ function seedCleanSession(db: DatabaseSync, sessionId: string) {
   db.prepare(`INSERT INTO session_transcript_active_events
     (session_id, active_position, event_seq, context_eligible) VALUES (?, 0, 0, 1)`).run(sessionId);
   db.prepare(`INSERT INTO session_transcript_index_state
-    (session_id, indexed_seq, updated_at) VALUES (?, 0, 1)`).run(sessionId);
+    (session_id, indexed_seq, active_event_count, updated_at) VALUES (?, 0, 1, 1)`).run(sessionId);
 }
 
 function expectStatus(
@@ -186,12 +186,12 @@ it("does not reconcile an empty transcript because of orphaned or another sessio
   expect(sessionTranscriptIndexNeedsReconcile(db, "other")).toBe(true);
 });
 
-it("queues leading projection loss while leaving healthy, empty, and cold sessions alone", () => {
+it("queues invalid projection positions while leaving healthy, empty, and cold sessions alone", () => {
   const db = createDatabase();
-  for (const sessionId of ["gap", "healthy", "empty", "cold"]) {
+  for (const sessionId of ["gap", "overflow", "healthy", "empty", "cold"]) {
     seedCleanSession(db, sessionId);
   }
-  db.exec(`UPDATE session_transcript_index_state SET active_event_count = 1;
+  db.exec(`UPDATE session_transcript_index_state SET active_event_count = 0 WHERE session_id = 'overflow';
     DELETE FROM session_transcript_active_events WHERE session_id IN ('gap', 'cold');
     DELETE FROM transcript_events WHERE session_id = 'empty';`);
   db.prepare(`INSERT INTO session_transcript_cold_archives
@@ -200,7 +200,7 @@ it("queues leading projection loss while leaving healthy, empty, and cold sessio
     VALUES ('cold', 'g', 'cold.zst', ?, 1, 0, 0, 0, 0, 'file')`).run("0".repeat(64));
 
   expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
-  expect(maintain(db).sessionIds).toEqual(["gap"]);
+  expect(maintain(db).sessionIds).toEqual(["gap", "overflow"]);
 });
 
 it("bounds admission and detects writes behind its cursor without starving later sessions", () => {

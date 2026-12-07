@@ -23,10 +23,8 @@ import {
 } from "./session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptEvent } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import {
-  listSessionsNeedingTranscriptIndexReconcile,
-  sessionTranscriptIndexNeedsReconcile as needsReconcile,
-} from "./session-transcript-index.js";
+import { listSessionsNeedingTranscriptIndexReconcile } from "./session-transcript-index-maintenance.js";
+import { sessionTranscriptIndexNeedsReconcile as needsReconcile } from "./session-transcript-index.js";
 import { SessionTranscriptProjectionUnavailableError as ProjectionUnavailable } from "./session-transcript-projection-error.js";
 import {
   prepareSessionTranscriptProjection as prepareStreamingProjection,
@@ -162,6 +160,35 @@ it("repairs historical leading projection loss without rewriting durable events 
     expect(healthyRows()).toEqual(healthy);
     expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
     expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
+  }));
+
+it("saves the next message in a legacy reset window after repairing its projection", () =>
+  withState({ label: "transcript-message-position" }, async ({ env }) => {
+    const { scope, db, write } = projectionFixture(env);
+    write((database) => appendEvents(database, scope, entries));
+    await appendTranscriptEvent(scope, {
+      type: "reset",
+      id: "reset",
+      parentId: "answer",
+      reason: "reset",
+      firstKeptEntryId: "user",
+      timestamp: "2026-11-01T00:00:00.000Z",
+    });
+    const durable = rawRows(db());
+    const { changes } = db()
+      .prepare(
+        "UPDATE session_transcript_active_events SET message_position = 3 WHERE session_id = ? AND message_position = 2",
+      )
+      .run(sessionId);
+    expect(changes).toBe(1);
+    await reconcileSessionTranscriptIndexes(scope);
+    expect(rawRows(db())).toEqual(durable);
+    const turn = await persistSessionTranscriptTurn(scope, {
+      messages: [
+        { eventId: "next", parentId: "reset", message: { role: "user", content: "next" } },
+      ],
+    });
+    expect(turn.messages[0]?.appended).toBe(true);
   }));
 
 async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {

@@ -6,7 +6,7 @@
 // same transaction, anything ambiguous (leaf controls, branch switches)
 // marks the session dirty for its write or maintenance owner to rebuild from
 // the canonical visible-path resolver.
-import { expressionBuilder, sql, type Expression } from "kysely";
+import { sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -29,6 +29,7 @@ import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
 } from "./session-transcript-fts.js";
+import { hasInvalidProjectionPositions } from "./session-transcript-index-maintenance.js";
 import {
   createPostgresProjectionFlusher,
   type TranscriptWindowPostimage,
@@ -50,7 +51,6 @@ type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
   | "session_transcript_active_events"
-  | "session_transcript_cold_archives"
   | "session_transcript_fts_rows"
   | "session_transcript_index_state"
   | "transcript_events"
@@ -176,44 +176,11 @@ function readSessionTranscriptProjectionState(
   };
 }
 
-/** Maintenance detects historical prefix loss with key seeks; reads keep their watermark check. */
-function selectLeadingRowsMissing(db: EngineConnection, sessionId: string | Expression<string>) {
-  const kysely = getIndexKysely(db);
-  const eb = expressionBuilder<TranscriptIndexDatabase>();
-  return eb.and([
-    eb.exists(
-      kysely
-        .selectFrom("session_transcript_index_state")
-        .select("session_id")
-        .where("session_id", "=", sessionId)
-        .where("active_event_count", ">", 0),
-    ),
-    // Cold bodies cannot serve a hot rebuild. Restore owns making them available again.
-    eb.not(
-      eb.exists(
-        kysely
-          .selectFrom("session_transcript_cold_archives")
-          .select("session_id")
-          .where("session_id", "=", sessionId),
-      ),
-    ),
-    eb.not(
-      eb.exists(
-        kysely
-          .selectFrom("session_transcript_active_events")
-          .select("session_id")
-          .where("session_id", "=", sessionId)
-          .where("active_position", "=", 0),
-      ),
-    ),
-  ]);
-}
-
 /** The projection owner supplies the same readiness predicate to compound readers. */
 export function selectSessionTranscriptIndexStatus(
   db: EngineConnection,
   sessionId: string | Expression<string>,
-  options: { leadingGap?: boolean } = {},
+  options: { checkPositions?: boolean } = {},
 ) {
   const kysely = getIndexKysely(db);
   const postgres = isPostgresSqlConnection(db);
@@ -238,7 +205,16 @@ export function selectSessionTranscriptIndexStatus(
           eb("state.needs_rebuild", distinct, 0),
           eb("state.indexed_seq", distinct, eb.ref("latest.seq")),
           eb("state.has_unclassified", "=", postgres ? sql.lit(true) : 1),
-          ...(options.leadingGap ? [selectLeadingRowsMissing(db, sessionId)] : []),
+          ...(options.checkPositions
+            ? [
+                hasInvalidProjectionPositions(
+                  db,
+                  sessionId,
+                  eb.ref("state.active_event_count"),
+                  eb.ref("state.active_message_count"),
+                ),
+              ]
+            : []),
         ])
         .as("needs_reconcile"),
     );
@@ -698,79 +674,6 @@ export function reconcileSessionTranscriptIndexInTransaction(
   }
   rebuildSessionTranscriptIndexInTransaction(db, sessionId);
   return true;
-}
-
-// Native synchronous SDK callbacks and operator maintenance retain their owning connection.
-// Runtime disk reconciliation consumes the publication worker's maintained facts.
-function selectSessionsNeedingTranscriptIndexReconcile(db: EngineConnection) {
-  const kysely = getIndexKysely(db);
-  return (
-    kysely
-      .selectFrom("session_windows")
-      .innerJoin("transcript_events as latest", (join) =>
-        join
-          .onRef("latest.session_id", "=", "session_windows.session_id")
-          .on((eb) =>
-            eb(
-              "latest.seq",
-              "=",
-              eb
-                .selectFrom("transcript_events as candidate")
-                .select("candidate.seq")
-                .whereRef("candidate.session_id", "=", "session_windows.session_id")
-                .orderBy("candidate.seq", "desc")
-                .limit(1),
-            ),
-          ),
-      )
-      .leftJoin(
-        "session_transcript_index_state as st",
-        "st.session_id",
-        "session_windows.session_id",
-      )
-      .select("session_windows.session_id")
-      .where((eb) =>
-        eb.or([
-          eb(eb.fn.coalesce("st.needs_rebuild", eb.val(1)), "!=", 0),
-          eb("latest.seq", ">", eb.fn.coalesce("st.indexed_seq", eb.val(-1))),
-          eb.and([
-            // A clean store has no pending rows; check once before per-session probes.
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_active_events as any_pending")
-                .select("any_pending.session_id")
-                .where("any_pending.context_eligible", "is", null)
-                .limit(1),
-            ),
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_active_events as pending")
-                .select("pending.session_id")
-                .whereRef("pending.session_id", "=", "session_windows.session_id")
-                .where("pending.context_eligible", "is", null),
-            ),
-          ]),
-          selectLeadingRowsMissing(db, eb.ref("session_windows.session_id")),
-        ]),
-      )
-      // Ordering keeps the session-window scan and one latest-row index seek per session.
-      // Without it, SQLite can scan every transcript row even for an existence check.
-      .orderBy("session_windows.session_id")
-  );
-}
-
-/**
- * Sessions whose index needs reconcile work: flagged rebuilds, transcripts
- * that gained rows without index state (doctor imports), and watermarks
- * behind the newest row. Ordered for deterministic reconcile passes.
- */
-export function listSessionsNeedingTranscriptIndexReconcile(
-  db: EngineConnection,
-  limit?: number,
-): string[] {
-  const query = selectSessionsNeedingTranscriptIndexReconcile(db);
-  const rows = executeSqliteQuerySync(db, limit === undefined ? query : query.limit(limit)).rows;
-  return rows.flatMap((row) => (typeof row.session_id === "string" ? [row.session_id] : []));
 }
 
 const transcriptIndexTables = [

@@ -31,10 +31,8 @@ import {
   runSessionColdStorageMaintenance,
 } from "./session-cold-storage.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
-import {
-  listSessionsNeedingTranscriptIndexReconcile,
-  SYNC_REBUILD_MAX_BYTES,
-} from "./session-transcript-index.js";
+import { listSessionsNeedingTranscriptIndexReconcile } from "./session-transcript-index-maintenance.js";
+import { SYNC_REBUILD_MAX_BYTES } from "./session-transcript-index.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   reconcileSessionTranscriptIndexes,

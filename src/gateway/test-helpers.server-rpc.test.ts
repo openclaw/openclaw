@@ -15,7 +15,7 @@ import {
   recordSessionParticipant,
   updateSessionEntry,
 } from "../config/sessions/session-accessor.js";
-import { listSessionsNeedingTranscriptIndexReconcile } from "../config/sessions/session-transcript-index.js";
+import { listSessionsNeedingTranscriptIndexReconcile } from "../config/sessions/session-transcript-index-maintenance.js";
 import {
   startSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcile,

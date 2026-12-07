@@ -39,10 +39,12 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readFinalSessionTranscriptProjection } from "./session-transcript-authority.js";
-import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
+import {
+  drainTranscriptIndexStatus,
+  listSessionsNeedingTranscriptIndexReconcile,
+} from "./session-transcript-index-maintenance.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
-  listSessionsNeedingTranscriptIndexReconcile,
   markSessionTranscriptIndexDirtyInTransaction,
   reconcileSessionTranscriptIndexInTransaction,
 } from "./session-transcript-index.js";

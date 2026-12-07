@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, test } from "vitest";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { createSessionTranscriptFtsInserter } from "../config/sessions/session-transcript-fts.js";
-import { listSessionsNeedingTranscriptIndexReconcile } from "../config/sessions/session-transcript-index.js";
+import { listSessionsNeedingTranscriptIndexReconcile } from "../config/sessions/session-transcript-index-maintenance.js";
 import { createTranscriptEventInserter } from "../config/sessions/transcript-payload.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";

@@ -30,12 +30,12 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   publishUnchangedSessionTranscriptReceipts,
 } from "./session-transcript-authority.js";
-import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
-import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
 import {
-  deleteOrphanedTranscriptIndexRowsInTransaction,
+  drainTranscriptIndexStatus,
   listSessionsNeedingTranscriptIndexReconcile,
-} from "./session-transcript-index.js";
+} from "./session-transcript-index-maintenance.js";
+import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
+import { deleteOrphanedTranscriptIndexRowsInTransaction } from "./session-transcript-index.js";
 import type {
   TranscriptProjectionPublicationOperations,
   ProjectionPublisher,

@@ -22,9 +22,9 @@ import {
   installSqliteTempTrackingSchema,
 } from "../../infra/sqlite-schema-facts.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { listSessionsNeedingTranscriptIndexReconcile } from "./session-transcript-index-maintenance.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
-  listSessionsNeedingTranscriptIndexReconcile,
   selectSessionTranscriptIndexStatus,
 } from "./session-transcript-index.js";
 
@@ -233,7 +233,7 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
               kysely
                 .selectFrom(
                   selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull(), {
-                    leadingGap: true,
+                    checkPositions: true,
                   }).as("status"),
                 )
                 .select("needs_reconcile")
