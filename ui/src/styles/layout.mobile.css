@@ -212,7 +212,7 @@
     border-radius: 0;
   }
 
-  .sidebar-rail .sidebar-brand__desktop-control {
+  .sidebar-rail .sidebar-brand__desktop-control:not(.sidebar-brand__search) {
     display: none;
   }
 
