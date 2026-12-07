@@ -18,33 +18,53 @@ export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly 
     isRecord(scope) && scope.kind === "memory" && Array.isArray(scope.sources)
       ? scope.sources
       : undefined;
-  for (const path of paths) {
-    const source = path.startsWith("memory/")
+  for (const sourcePath of paths) {
+    const source = sourcePath.startsWith("memory/")
       ? "daily-notes"
-      : path === "DREAMS.md"
+      : sourcePath === "DREAMS.md"
         ? "dreams"
         : "memory-md";
-    if (sources ? !sources.includes(source) : path.startsWith("lancedb:")) {
+    if (sources ? !sources.includes(source) : sourcePath.startsWith("lancedb:")) {
       throw new Error("This source was not selected for the Memory import.");
     }
   }
 }
 
-/** A sandbox supplies its own workspace listing, just as it supplies its observed file hashes. */
+/** List the files visible in the importing workspace, including an isolated workspace. */
 export async function listDailyMemoryPaths(
   tool: OpenClawPluginToolContext,
+  signal?: AbortSignal,
 ): Promise<string[] | undefined> {
-  const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
-  if (!workspace || tool.sandboxed || tool.sandbox) {
-    return undefined;
+  let names: string[];
+  if (tool.sandbox) {
+    const { code, stdout } = await tool.sandbox.run({
+      argv: [
+        "sh",
+        "-c",
+        `[ ! -L memory ] || exit 1
+[ -e memory ] || exit 0
+cd memory && exec find . -maxdepth 1 -type f -name "*.md" -print0`,
+      ],
+      signal,
+    });
+    if (code !== 0) {
+      return undefined;
+    }
+    names = stdout.split("\0").map((entry) => path.posix.basename(entry));
+  } else {
+    const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+    if (!workspace || tool.sandboxed) {
+      return undefined;
+    }
+    const directory = await root(workspace);
+    if (!(await directory.exists("memory"))) {
+      return [];
+    }
+    names = (await directory.list("memory", { withFileTypes: true }))
+      .filter((entry) => entry.isFile)
+      .map((entry) => entry.name);
   }
-  const directory = await root(workspace);
-  if (!(await directory.exists("memory"))) {
-    return [];
-  }
-  return (await directory.list("memory", { withFileTypes: true }))
-    .filter((entry) => entry.isFile && datedMemoryNote.test(entry.name))
-    .map((entry) => `memory/${entry.name}`);
+  return names.filter((name) => datedMemoryNote.test(name)).map((name) => `memory/${name}`);
 }
 
 export async function resolveMemoryImportFile(

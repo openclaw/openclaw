@@ -365,7 +365,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Read "Learn from Memory" in references/learning.md from the knowledge-ingest skill with skills_read. Import the selected sources. Check workspace files with knowledge_memory_import_progress. When LanceDB is selected, use its lancedb operation and pass each nextCursor as cursor to the end. If LanceDB is unavailable or fails, finish the workspace files and report what was skipped. Skip completed sources, save progress after each new one, and leave the originals unchanged. Report only this run’s work.',
+    'Read "Learn from Memory" in references/learning.md from the knowledge-ingest skill with skills_read. For Daily notes, list memory/ and include dated reset notes. For Saved memories, check MEMORY.md even if it appears missing, and call knowledge_memory_import_progress with {"operation":"lancedb"}. Follow each nextCursor. Use the check operation for all selected workspace paths. Use the tool results to identify missing and completed sources. Save progress after each new source. If LanceDB is unavailable, finish the workspace files and report what was skipped. Leave the originals unchanged.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };

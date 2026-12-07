@@ -427,7 +427,7 @@ export function createKnowledgeService(
             input.operation === "complete" ? input.file : undefined,
             input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
             requestedPaths,
-            () => listDailyMemoryPaths(tool),
+            () => listDailyMemoryPaths(tool, context.signal),
           );
         }
         return result;

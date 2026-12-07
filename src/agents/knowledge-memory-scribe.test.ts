@@ -68,3 +68,14 @@ it("requires each selected workspace source, including missing fixed files and e
   await work.observe(checked, undefined, undefined, ["MEMORY.md", "DREAMS.md", daily[1]!]);
   expect(work.report()).toMatch(/status: done/);
 });
+
+it.each([
+  { inventory: undefined, status: "needs attention" },
+  { inventory: [], status: "done" },
+])("reports $status when checking an empty sandbox file list", async ({ inventory, status }) => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["daily-notes"] })
+    .completionCheck!.memoryScribe!;
+  const check = { files: [], completed: [] };
+  await work.observe(check, undefined, undefined, [], async () => inventory);
+  expect(work.report()).toContain(`Scribe status: ${status}`);
+});

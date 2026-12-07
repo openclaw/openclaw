@@ -87,16 +87,9 @@ export class MemoryScribeWork {
             });
           await this.dailyInventory;
         }
-        this.workspaceChecked ||=
-          requestedPaths === undefined ||
-          paths.length > 0 ||
-          this.sources?.includes("daily-notes") === true;
+        this.workspaceChecked = true;
         for (const path of paths) {
           this.missingWorkspace.delete(path);
-        }
-        // Only an isolated workspace still needs the caller's own directory listing.
-        if (!paths.length || paths.some((path) => path.startsWith("memory/"))) {
-          this.missingWorkspace.delete("memory/");
         }
       }
       const completed = new Set(progress.completed);
