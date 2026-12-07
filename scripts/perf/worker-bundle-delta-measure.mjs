@@ -172,6 +172,17 @@ for (const name of ["artifact-transfer-delta", "artifact-transfer-http"]) {
   );
   beforeHttp["./" + name + ".js"] = destination;
 }
+const beforeDelta = path.join(output, "node-worker-bundle-delta.mts");
+const deltaSource = "src/node-host/node-worker-bundle-delta.ts";
+await fs.writeFile(
+  beforeDelta,
+  relocated(
+    childProcess.execFileSync("git", ["show", values.base + ":" + deltaSource], {
+      encoding: "utf8",
+    }),
+    deltaSource,
+  ),
+);
 const baselineHttp = await import(pathToFileURL(beforeHttp["./artifact-transfer-http.js"]));
 const callbacks = {
   before: baselineHttp.createArtifactTransferHttpCallback(service),
@@ -273,7 +284,14 @@ try {
         '{"name":"openclaw","type":"module"}',
       );
       const module = path.join(packageRoot, "installer.ts");
-      await fs.writeFile(module, relocated(sources[variant]));
+      await fs.writeFile(
+        module,
+        relocated(
+          sources[variant],
+          sourceFile,
+          variant === "before" ? { "./node-worker-bundle-delta.js": beforeDelta } : {},
+        ),
+      );
       const { NodeWorkerBundleInstaller } = await import(pathToFileURL(module));
       const nodeRoot = path.join(home, "fresh-node-state/node-host");
       const installer = new NodeWorkerBundleInstaller({
