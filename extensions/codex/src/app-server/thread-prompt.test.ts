@@ -322,6 +322,26 @@ describe("buildDeveloperInstructions UI presentation guidance", () => {
   });
 });
 
+describe("buildDeveloperInstructions Gateway shell routing", () => {
+  const routing = "Codex's native shell does not receive OpenClaw Secret Store values";
+
+  it("names the deferred gateway_exec route for credentialed commands", () => {
+    const instructions = render(
+      {},
+      { dynamicTools: [namespace([tool("gateway_exec", {}, true)])] },
+    );
+
+    expect(instructions).toContain(routing);
+    expect(instructions).toContain(
+      "Run a command that needs a stored credential with `openclaw.gateway_exec`, and rerun there any command that reports a credential or environment variable missing in native shell.",
+    );
+  });
+
+  it("omits the routing line without gateway_exec", () => {
+    expect(render()).not.toContain(routing);
+  });
+});
+
 describe("buildDeveloperInstructions delivery-mode stability", () => {
   it("keeps thread policy stable with message available", () => {
     const dynamicTools = [tool("message")];

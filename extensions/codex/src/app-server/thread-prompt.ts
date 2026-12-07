@@ -387,6 +387,10 @@ export function buildDeveloperInstructions(
           .join(", ")}.`
       : undefined,
     deferredToolDiscoveryGuidance,
+    // gateway_exec is usually deferred, so its description alone never reaches the model.
+    toolNames.has("gateway_exec")
+      ? `Codex's native shell does not receive OpenClaw Secret Store values or protected egress sentinels. Run a command that needs a stored credential with \`${toolNames.get("gateway_exec")}\`, and rerun there any command that reports a credential or environment variable missing in native shell.`
+      : undefined,
     policyInDeveloperCarrier ? listToolPromptGuidance(toolNames.keys()).join("\n\n") : undefined,
     delegationGuidanceAvailable
       ? buildDelegationGuidanceSection({
