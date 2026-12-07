@@ -19,9 +19,16 @@ import type { CronEvent } from "./types.js";
 const FOUR_HOURS_MS = 4 * 60 * 60_000;
 const text = "Fresh result from this invocation.";
 
-it.each(["force", "due"] as const)(
-  "delivers according to the %s occurrence after the scheduled slot ages",
-  (mode) =>
+it.each([
+  ["force", undefined, FOUR_HOURS_MS, true, false],
+  ["due", undefined, FOUR_HOURS_MS, false, false],
+  ["due", "06:05", 5 * 60_000, true, false],
+  ["due", "06:05", FOUR_HOURS_MS, false, false],
+  ["due", "12:00", 5 * 60_000, false, false],
+  ["due", "06:05", FOUR_HOURS_MS, true, true],
+] as const)(
+  "delivers %s after clear %s and delay %s (delivered: %s, new window: %s)",
+  (mode, clearTime, delayMs, delivered, newWindow) =>
     withOpenClawTestState(
       { layout: "state-only", prefix: "openclaw-cron-manual-delivery-" },
       async (state) => {
@@ -34,17 +41,19 @@ it.each(["force", "due"] as const)(
         setActivePluginRegistry(
           createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
         );
-        let now = Date.now() - FOUR_HOURS_MS;
+        let now = clearTime ? Date.parse("2026-03-18T02:00:00Z") : Date.now() - FOUR_HOURS_MS;
+        let idle = !clearTime;
         const cfg: OpenClawConfig = {
           agents: { entries: { main: { workspace: state.workspaceDir } } },
         };
         await state.writeConfig(cfg);
-        const finished = createDeferred<CronEvent>();
+        let finished = createDeferred<CronEvent>();
         const cron = new CronService({
           ...cronTestDeps({ storePath: state.path("cron", "jobs.json") }),
           cronEnabled: false,
           defaultAgentId: "main",
           nowMs: () => now,
+          isExecutionIdle: () => idle,
           onEvent: (event) => {
             if (event.action === "finished") {
               finished.resolve(event);
@@ -85,9 +94,35 @@ it.each(["force", "due"] as const)(
             ...cronTestInput(),
             wakeMode: "now",
             delivery: { mode: "announce", channel: "telegram", to: "123" },
+            ...(clearTime
+              ? {
+                  schedule: { kind: "at" as const, at: new Date(now + 1_000).toISOString() },
+                  activeHours: { start: "08:00", end: "22:00", timezone: "UTC" },
+                  idleOnly: true,
+                  deleteAfterRun: false,
+                }
+              : {}),
           });
           const scheduledAt = job.state.nextRunAtMs;
-          now += FOUR_HOURS_MS;
+          if (clearTime) {
+            now += 1_000;
+            await cron.run(job.id, "due");
+            expect(cron.getJob(job.id)?.state.admissionDeferred).toBeDefined();
+            expect(sendText).not.toHaveBeenCalled();
+            now = Date.parse(`2026-03-18T${clearTime}:00Z`);
+            await cron.update(job.id, { activeHours: null });
+            await cron.run(job.id, "due");
+            expect(cron.getJob(job.id)?.state.admissionDeferred?.reason).toContain("busy");
+            expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(scheduledAt);
+            if (newWindow) {
+              await cron.update(job.id, {
+                activeHours: { start: "10:00", end: "22:00", timezone: "UTC" },
+              });
+            }
+            idle = true;
+          }
+          now += delayMs;
+          finished = createDeferred<CronEvent>();
           if (mode === "force") {
             await expect(cron.enqueueRun(job.id, mode)).resolves.toMatchObject({
               ok: true,
@@ -98,20 +133,30 @@ it.each(["force", "due"] as const)(
           } else {
             await expect(cron.run(job.id, mode)).resolves.toMatchObject({ ok: true, ran: true });
           }
-          expect(sendText).toHaveBeenCalledTimes(mode === "force" ? 1 : 0);
-          expect(await finished.promise).toMatchObject({
+          const completion = await finished.promise;
+          if (delivered) {
+            expect(cron.getJob(job.id)?.state.lastDeliveryError).toBeUndefined();
+          } else {
+            expect(cron.getJob(job.id)?.state.lastDeliveryError).toContain(
+              "skipping stale delivery",
+            );
+          }
+          expect(sendText).toHaveBeenCalledTimes(delivered ? 1 : 0);
+          expect(completion).toMatchObject({
             jobId: job.id,
             status: "ok",
-            completionStatus: mode === "force" ? "succeeded" : "failed",
-            deliveryStatus: mode === "force" ? "delivered" : "not-delivered",
+            completionStatus: delivered ? "succeeded" : "failed",
+            deliveryStatus: delivered ? "delivered" : "not-delivered",
           });
-          if (mode === "force") {
+          if (delivered) {
             expect(sendText).toHaveBeenCalledWith(expect.objectContaining({ text }));
+          }
+          if (mode === "force") {
             expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(scheduledAt);
-            expect(cron.getJob(job.id)?.state.lastDeliveryError).toBeUndefined();
           }
         } finally {
           cron.stop();
+          await cron.waitForIdle();
           restoreActivePluginRegistrySnapshot(registry);
         }
       },

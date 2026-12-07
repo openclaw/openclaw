@@ -447,6 +447,7 @@ export const CronJobStateSchema = closedObject({
       sinceMs: CronDateTimestampMsSchema,
       attempts: Type.Integer({ minimum: 1 }),
       retryAtMs: CronDateTimestampMsSchema,
+      activeHoursEligibleAtMs: Type.Optional(CronDateTimestampMsSchema),
     }),
   ),
   scheduleActivatedAtMs: Type.Optional(CronDateTimestampMsSchema),
