@@ -182,6 +182,8 @@ export type CreateGatewaySessionParams = {
   worktree?: boolean;
   fork?: boolean;
   forkFrom?: "last-completed";
+  /** The fork takes the source chat's place while its running turn finishes there. */
+  movedTurn?: true;
   /** Trusted requester for an agent's current-transcript fork; never a wire parameter. */
   activeParentFork?: { requesterSessionKey: string; assertCurrent?: () => void };
   /** Trusted spawn-owned selection; public model inputs remain raw. */

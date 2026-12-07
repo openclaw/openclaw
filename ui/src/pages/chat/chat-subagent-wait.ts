@@ -283,7 +283,9 @@ export function hasListedDetailsSubagents(
     session &&
     !session.archived &&
     directChildren(session, input).some(
-      (row) => !isDashboardSessionKey(row.key) && isSubagentsPanelSession(row),
+      (row) =>
+        (!isDashboardSessionKey(row.key) && isSubagentsPanelSession(row)) ||
+        isMovedSkill(session, row),
     ),
   );
 }
@@ -298,7 +300,7 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
     return [];
   }
   return directChildren(session, input)
-    .filter((row) => !isDashboardSessionKey(row.key))
+    .filter((row) => !isDashboardSessionKey(row.key) || isMovedSkill(session, row))
     .toSorted(byLaunch)
     .map((row): ChatSubagentActivity => {
       const status =
@@ -316,9 +318,18 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
           status === "running" && digest?.runId && row.activeRunIds?.includes(digest.runId)
             ? digest.headline.trim() || undefined
             : undefined,
-        listed: isSubagentsPanelSession(row),
+        listed: isSubagentsPanelSession(row) || isMovedSkill(session, row),
       };
     });
+}
+
+/** A skill moved to the background keeps running in the chat this one was copied from. */
+function isMovedSkill(session: GatewaySessionRow, row: GatewaySessionRow) {
+  return Boolean(
+    session.movedTurn &&
+    session.forkSource &&
+    areUiSessionKeysEquivalent(session.forkSource.sessionKey, row.key),
+  );
 }
 
 /**

@@ -577,6 +577,21 @@ metadata:
   Optional emoji shown in the macOS Skills UI.
 </ParamField>
 
+<ParamField path="kind" type='"workflow"'>
+  Declares a bounded, step-by-step task with an outcome. While a chat turn is
+  using a workflow skill, the Control UI shows **Run in background** next to the
+  skill's running step in the transcript: the turn keeps running in its own chat
+  with the tools and approvals it already has, and the conversation continues in a
+  copy of the chat taken at the last finished reply. The copy takes the original
+  chat's name, group and pin at the top level of the sidebar, the original chat is
+  snoozed for a week, and the turn's result comes back to the copy when it ends.
+  The option is not offered on the main chat or on chats connected to or started
+  from a channel, which keep delivering to the original chat. Skills that
+  only change how the agent behaves or replies should not set it; a missing
+  `kind` never qualifies. A Gateway restart before the turn ends drops the
+  hand-back; the result stays in the original chat.
+</ParamField>
+
 <ParamField path="homepage" type="string">
   Optional URL shown as "Website" in the macOS Skills UI.
 </ParamField>

@@ -8,6 +8,7 @@ export function buildForkedGatewaySessionEntry(
   fork: { sessionId: string; sessionFile: string },
   parent: { sessionKey: string; entry: SessionEntry },
   previousEntry?: SessionEntry,
+  movedTurn?: true,
 ): SessionEntry {
   return {
     ...entry,
@@ -19,6 +20,7 @@ export function buildForkedGatewaySessionEntry(
       sessionKey: parent.sessionKey,
       sessionId: parent.entry.sessionId,
     },
+    ...(movedTurn ? { movedTurn } : {}),
     ...(previousEntry?.sessionId && previousEntry.sessionId !== fork.sessionId
       ? { previousSessionId: previousEntry.sessionId }
       : {}),

@@ -972,6 +972,33 @@
   max-width: var(--chat-message-max-width, 100%);
 }
 
+/* A running workflow skill offers to move to the background beside its live step. */
+.chat-activity-group--movable {
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.chat-activity-group--movable > .chat-activity-group__body {
+  grid-column: 1 / -1;
+}
+
+button.chat-activity-group__background {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: color-mix(in srgb, var(--text) 50%, var(--muted));
+  font: inherit;
+  white-space: nowrap;
+  cursor: var(--cursor-action);
+}
+
+button.chat-activity-group__background:is(:hover, :focus-visible) {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 /* Author display rules must preserve the live disclosure's hidden state. */
 .chat-activity-group[hidden] {
   display: none;

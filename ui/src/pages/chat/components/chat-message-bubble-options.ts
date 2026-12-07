@@ -51,6 +51,8 @@ export type MessageRenderOptions = {
   displayFacts?: import("../../../lib/chat/row-display-facts.ts").ChatDisplayFacts;
   agentId?: string;
   runActive?: boolean;
+  /** Moves the running workflow skill to the background; absent when the run cannot move. */
+  onMoveToBackground?: () => void;
   interruptedRunIds?: ReadonlySet<string>;
   asyncQuestions?: AsyncQuestionPresentation;
   mediaOwner?: object;

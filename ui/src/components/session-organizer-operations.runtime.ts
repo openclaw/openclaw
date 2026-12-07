@@ -1,4 +1,5 @@
 import type { WorktreesRemoveResult } from "../../../packages/gateway-protocol/src/index.js";
+import { serializeSidebarEntry } from "../app-navigation.ts";
 import { loadSettings, patchSettings } from "../app/settings.ts";
 import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
@@ -490,11 +491,13 @@ export async function assignSessionCategory(
   );
 }
 
+const BACKGROUND_CHAT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+
 export async function createChildSession(
   deps: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
-  options: { fork: boolean; title?: string },
+  options: { fork: boolean; title?: string; background?: true },
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -502,13 +505,22 @@ export async function createChildSession(
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const createParams = {
     parentSessionKey: session.key,
-    ...(options.title?.trim() ? { label: options.title.trim() } : {}),
+    ...(options.background
+      ? {
+          ...(options.title?.trim() ? { displayName: options.title.trim() } : {}),
+          ...(session.category ? { category: session.category } : {}),
+        }
+      : options.title?.trim()
+        ? { label: options.title.trim() }
+        : {}),
     ...(options.fork
       ? {
           fork: true,
-          ...((session.gatewayHasActiveRun ?? session.hasActiveRun)
-            ? { forkFrom: "last-completed" as const }
-            : {}),
+          ...(options.background
+            ? { forkFrom: "last-completed" as const, backgroundActiveTurn: true as const }
+            : (session.gatewayHasActiveRun ?? session.hasActiveRun)
+              ? { forkFrom: "last-completed" as const }
+              : {}),
         }
       : {}),
     agentId,
@@ -524,9 +536,40 @@ export async function createChildSession(
     return "failed";
   }
   try {
-    const key = await scope.sessions.create(createParams, { signal: scope.signal });
+    const created = options.background
+      ? await scope.sessions.createResult(createParams, { signal: scope.signal }).catch(() => null)
+      : null;
+    const key = options.background
+      ? created?.key
+      : await scope.sessions.create(createParams, { signal: scope.signal });
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return "stale";
+    }
+    if (key && options.background) {
+      await scope.sessions.patch(
+        key,
+        { sidebarRoot: true },
+        {
+          agentId,
+          ...(typeof created?.entry?.sessionId === "string"
+            ? { expectedSessionId: created.entry.sessionId }
+            : {}),
+        },
+      );
+      await patchSession(
+        deps,
+        session,
+        { snoozedUntil: Date.now() + BACKGROUND_CHAT_SNOOZE_MS },
+        scope,
+        { sessionScope: true },
+      );
+      const navigation = scope.context.navigation;
+      const pinned = serializeSidebarEntry({ type: "session", key: session.key });
+      navigation.update({
+        sidebarEntries: navigation.snapshot.sidebarEntries.map((entry) =>
+          entry === pinned ? serializeSidebarEntry({ type: "session", key }) : entry,
+        ),
+      });
     }
     if (key) {
       deps.selectSession(key);

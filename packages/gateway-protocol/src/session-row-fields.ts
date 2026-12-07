@@ -115,6 +115,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "placement",
   "placementMove",
   "forkSource",
+  "movedTurn",
   "parentSessionId",
   "forkedFromParent",
   "spawnDepth",

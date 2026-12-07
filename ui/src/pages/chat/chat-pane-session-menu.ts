@@ -201,7 +201,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     return result.command;
   }
 
-  async forkConversation(title?: string): Promise<ChatCommandDispatchResult> {
+  protected readonly moveToBackground = () => void this.forkConversation(undefined, true);
+
+  async forkConversation(title?: string, background?: true): Promise<ChatCommandDispatchResult> {
     const state = this.state;
     const row = state && selectedChatSessionRow(state);
     if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
@@ -229,7 +231,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
     const result = await runHeaderSessionMutation(
       this,
-      { kind: "fork", title },
+      background
+        ? { kind: "fork", title: this.resolveHeaderSessionTitle(row), background }
+        : { kind: "fork", title },
       { ...row },
       {
         scope,

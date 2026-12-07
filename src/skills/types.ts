@@ -22,6 +22,8 @@ export type SkillInstallSpec = {
 
 export type OpenClawSkillMetadata = {
   always?: boolean;
+  /** Declared by the author; only a workflow skill's running turn can move to the background. */
+  kind?: "workflow";
   skillKey?: string;
   primaryEnv?: string;
   emoji?: string;

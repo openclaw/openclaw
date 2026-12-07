@@ -1,3 +1,4 @@
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -20,7 +21,12 @@ import {
   resolveUiSessionNavigationParentKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
-import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
+import {
+  commitCurrentChatHistorySnapshot,
+  isHistoryCursor,
+  type ChatHistoryResponse,
+} from "./chat-history-snapshot.ts";
+import { loadChatLiveTools } from "./chat-live-tools.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneSessionCreation } from "./chat-pane-session-creation.ts";
 import {
@@ -41,6 +47,10 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import { getChatSessionProjection } from "./history-merge.ts";
 import { replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
+import { prunePersistedToolStreamMessages } from "./stream-segment-pruning.ts";
+import type { AgentEventPayload, ToolStreamHost } from "./tool-stream-contract.ts";
+import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
+import { resetToolStream } from "./tool-stream-state.ts";
 
 function applyObservedChatSessionRow(
   state: ChatPageHost,
@@ -372,6 +382,118 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (previous) {
       this.publishParentRow?.();
     }
+    this.followParentTurn(null);
+  }
+
+  private followed: { key: string; read: () => void; stop: () => void } | undefined;
+
+  private followParentTurn(parent: GatewaySessionRow | null) {
+    if (this.followed && (!parent || !areUiSessionKeysEquivalent(this.followed.key, parent.key))) {
+      this.followed.stop();
+      this.followed = undefined;
+    }
+    const state = this.state;
+    const client = state?.client;
+    if (!state || !client || !parent) {
+      return;
+    }
+    const running = isSessionRunStateActive(parent) && (parent.snoozedUntil ?? 0) > Date.now();
+    if (this.followed) {
+      this.followed.read();
+      if (!running) {
+        this.followed.stop();
+        this.followed = undefined;
+      }
+      return;
+    }
+    if (!running) {
+      return;
+    }
+    const sessionKey = parent.key;
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? resolveChatAgentId(state);
+    let sequence = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let messages: unknown[] = [];
+    let toolMessages: Record<string, unknown>[] = [];
+    const publish = () => {
+      state.followedTurn = { sessionKey, messages, runId: holder.chatRunId, toolMessages };
+    };
+    const holder: ToolStreamHost = {
+      sessionKey,
+      agentsList: state.agentsList,
+      hello: state.hello,
+      chatRunId: null,
+      chatStream: null,
+      chatStreamStartedAt: null,
+      chatStreamSegments: [],
+      toolStreamById: new Map(),
+      toolStreamOrder: [],
+      get chatToolMessages() {
+        return toolMessages;
+      },
+      set chatToolMessages(next) {
+        toolMessages = next;
+        publish();
+      },
+      sessions: state.sessions,
+    };
+    const tools = loadChatLiveTools();
+    const load = async () => {
+      timer = undefined;
+      const current = ++sequence;
+      const history = await client
+        .request<ChatHistoryResponse>("chat.history", { sessionKey, agentId, limit: 100 })
+        .catch(() => null);
+      const { handleAgentEvent } = await tools;
+      if (current !== sequence || this.state !== state || !history || isHistoryCursor(history)) {
+        return;
+      }
+      const all = history.messages ?? [];
+      const start = all.findLastIndex((message) => asRecord(message)?.role === "user");
+      messages = all
+        .slice(Math.max(start, 0))
+        .filter(
+          (message) =>
+            asRecord(message)?.role !== "assistant" || asRecord(message)?.stopReason === "toolUse",
+        );
+      const run = history.inFlightRun;
+      holder.chatRunId = run?.runId ?? null;
+      for (const event of run?.events ?? []) {
+        handleAgentEvent(holder, event, "history");
+      }
+      if (run) {
+        prunePersistedToolStreamMessages(holder, persistedCurrentToolStreamIds(messages, holder));
+      } else {
+        resetToolStream(holder);
+      }
+      publish();
+    };
+    const read = () => {
+      timer ??= setTimeout(() => void load(), 500);
+    };
+    const subscription = this.context.sessions.subscribeMessages(sessionKey, { agentId });
+    const stopEvents = this.context.gateway.subscribeEvents((event) => {
+      const key = asRecord(event.payload)?.sessionKey;
+      if (typeof key !== "string" || !areUiSessionKeysEquivalent(key, sessionKey)) {
+        return;
+      }
+      if (event.event === "agent" || event.event === "session.tool") {
+        const payload = event.payload as AgentEventPayload;
+        void tools.then(({ handleAgentEvent }) => handleAgentEvent(holder, payload));
+      }
+      read();
+    });
+    void load();
+    this.followed = {
+      key: sessionKey,
+      read,
+      stop: () => {
+        stopEvents();
+        void subscription
+          .then((active) => this.context.sessions.unsubscribeMessages(active))
+          .catch(() => undefined);
+      },
+    };
   }
 
   private synchronizeParentSessionObservation() {
@@ -427,6 +549,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         }
         this.cacheSessionState();
         this.publishParentRow?.();
+        this.followParentTurn(this.observedParentSessionRow());
         if (
           !notification?.eventPending &&
           binding.observation &&
@@ -449,6 +572,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     } else {
       this.cacheSessionState();
       this.publishParentRow?.();
+      this.followParentTurn(this.observedParentSessionRow());
       refresh.refresh();
     }
   }

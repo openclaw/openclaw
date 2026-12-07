@@ -1,3 +1,4 @@
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { merge } from "solid-js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
@@ -19,8 +20,13 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
+import { resolveChannelSessionInfo } from "../../lib/session-display.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  canArchiveSessionRow,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
@@ -83,6 +89,25 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const selectionConnectionGeneration = this.connectionGeneration;
     const selectedSession = selectedChatSessionRow(state);
     const providerPaused = Boolean(selectedSession?.providerReview);
+    const workflowRun = state.workflowSkillRun;
+    const onMoveToBackground =
+      workflowRun &&
+      selectedSession &&
+      !selectedSession.channel &&
+      selectedSession.createdVia !== "channel" &&
+      !resolveChannelSessionInfo(selectedSession.key).channelSession &&
+      canArchiveSessionRow(
+        selectedSession,
+        resolveUiConfiguredMainKey({
+          agentsList: this.context.agents.state.agentsList,
+          hello: this.context.gateway.snapshot.hello,
+        }),
+      ) &&
+      areUiSessionKeysEquivalent(workflowRun.sessionKey, state.sessionKey) &&
+      (workflowRun.runId === state.chatRunId ||
+        selectedSession.activeRunIds?.includes(workflowRun.runId))
+        ? this.moveToBackground
+        : undefined;
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const progressPresentation = this.progressCardPresentation;
     const cachedSessionStatePending = Boolean(this.cachedSessionStatePending());
@@ -226,7 +251,25 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           onProviderSettings,
           navigate: this.context.navigate,
         });
-    const messages = catalog ? this.history.catalogMessages : state.chatMessages;
+    const ownMessages = catalog ? this.history.catalogMessages : state.chatMessages;
+    const followed = state.followedTurn;
+    const followedStart = Number(asRecord(followed?.messages[0])?.timestamp ?? 0);
+    const followedAt = ownMessages.findIndex(
+      (message) => Number(asRecord(message)?.timestamp ?? 0) > followedStart,
+    );
+    const following =
+      followed?.messages.length &&
+      selectedSession?.parentSessionKey &&
+      areUiSessionKeysEquivalent(selectedSession.parentSessionKey, followed.sessionKey)
+        ? followed
+        : undefined;
+    const messages = following
+      ? ownMessages.toSpliced(
+          followedAt < 0 ? ownMessages.length : followedAt,
+          0,
+          ...following.messages,
+        )
+      : ownMessages;
     const publicationScope = this.captureConnectionScope();
     const readPublicationRow = () => {
       const row = selectedChatSessionRow(state);
@@ -381,6 +424,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? false
         : Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state)),
       runActive,
+      onMoveToBackground,
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:
@@ -439,7 +483,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : undefined,
       catalogPreviewImage: catalog ? this.history.catalogPreviewImage : undefined,
       messages,
-      toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
+      toolMessages: catalog
+        ? emptyTranscriptItems
+        : following
+          ? [...state.chatToolMessages, ...following.toolMessages]
+          : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
@@ -448,6 +496,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       reasoning: catalog ? null : state.chatReasoning,
       streamStartedAt: catalog ? null : state.chatStreamStartedAt,
       runId: catalog ? null : projectionRunId,
+      followedRunId: following?.runId ?? undefined,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,

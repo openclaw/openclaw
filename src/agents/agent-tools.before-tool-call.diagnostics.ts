@@ -3,6 +3,7 @@ import {
   attachInternalToolResultContentSource,
   type ObservedToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   diagnosticErrorCategory,
   diagnosticHttpStatusCode,
@@ -429,13 +430,22 @@ export function recordSkillUsed(params: {
     return;
   }
   const skillFingerprint = getSkillInstructionFingerprint(params.result);
-  recordRunSkillUsage({
+  const recorded = recordRunSkillUsage({
     runId: params.ctx?.runId,
     name: params.match.skillName,
     source: params.match.skillSource,
     activation: params.match.activation,
     ...(params.match.skillFile ? { skillFile: params.match.skillFile } : {}),
   });
+  if (recorded?.workflow && params.ctx?.runId) {
+    // Lets the chat offer to move this turn to the background.
+    emitAgentEvent({
+      runId: params.ctx.runId,
+      ...(params.ctx.sessionKey ? { sessionKey: params.ctx.sessionKey } : {}),
+      stream: "skill",
+      data: { kind: "workflow" },
+    });
+  }
   const trace = params.ctx?.trace
     ? freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace))
     : undefined;

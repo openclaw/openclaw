@@ -87,7 +87,10 @@ import { closeSlot } from "./sidebar-layout.ts";
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
-  protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
+  protected abstract forkConversation(
+    title?: string,
+    background?: true,
+  ): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
   protected flushPendingPanelToggles(): void {

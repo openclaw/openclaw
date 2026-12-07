@@ -25,7 +25,7 @@ export type ContinueInTerminalDialogState = {
 
 export type HeaderMenuAction =
   | Exclude<SessionManagementAction, { kind: "fork" }>
-  | { kind: "fork"; title?: string }
+  | { kind: "fork"; title?: string; background?: true }
   | { kind: "continue-in-terminal" }
   | { kind: "move-to-project" }
   | { kind: "stop-cloud-worker" }

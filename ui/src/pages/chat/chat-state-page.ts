@@ -233,6 +233,8 @@ export function createPageState(
     compactionStatus: null,
     fallbackStatus: null,
     observerDigest: null,
+    workflowSkillRun: null,
+    followedTurn: null,
     knownAgentRunIds: new Set(),
     waitingApprovalStatuses: new Map(),
     waitingApprovalResolvedIds: new Set(),

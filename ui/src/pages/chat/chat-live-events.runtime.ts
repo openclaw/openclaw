@@ -317,6 +317,16 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      payload?.stream === "skill" &&
+      payload.data.kind === "workflow" &&
+      typeof payload.sessionKey === "string" &&
+      visibleSessionMatches(state, payload.sessionKey, payload.agentId)
+    ) {
+      state.workflowSkillRun = { runId: payload.runId, sessionKey: payload.sessionKey };
+      chatRunPresentation(state).publish();
+      return;
+    }
     const knownToolActivity =
       (payload?.stream === "tool" || payload?.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);

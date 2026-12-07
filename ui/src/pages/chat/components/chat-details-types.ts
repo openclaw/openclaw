@@ -126,6 +126,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     pullRequestsStatus?: ControlUiSessionPullRequestSnapshot["status"];
     onOpenSessionDiff?: () => void;
     onOpenWorkspace?: () => void;
+    onStopSubagent?: (sessionKey: string) => void;
     /** Opens this pane's Processes panel; absent where the pane has none. */
     onOpenProcesses?: (instanceId?: string) => void;
     onCompact?: () => void | Promise<unknown>;

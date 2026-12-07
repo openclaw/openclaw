@@ -6,6 +6,7 @@ const catalog = {
   chat: {
     view: {
       workingDetails: "Agent is working. View details",
+      runInBackground: "Run in background",
     },
     composer: {
       textOnlySuggestions: "Suggestions are text only.",

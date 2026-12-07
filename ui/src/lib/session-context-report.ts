@@ -19,6 +19,8 @@ type SessionContextReportTarget = {
   sessionId?: string;
   model?: string;
   provider?: string;
+  /** The chat this one took the place of; its spend belongs to this conversation too. */
+  movedFrom?: { sessionKey: string; sessionId: string };
   used: number;
 };
 /** Lifetime spend for the bound session instance; the session row only carries the latest run. */
@@ -59,6 +61,8 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.sessionId,
     target.model,
     target.provider,
+    target.movedFrom?.sessionKey,
+    target.movedFrom?.sessionId,
   ]);
 
 function createSessionContextReports(gateway: ApplicationGateway) {
@@ -116,17 +120,20 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
     // One whole-history read serves the context breakdown and the session's total cost.
-    const promise = requestSessionUsage(
-      receipt.client,
-      {
-        range: "all",
-        timeZone: "utc",
-        scope: "instance",
-        agentId: target.agentId,
-      },
-      { key: sessionKey, includeContextWeight: true, signal: controller.signal },
-    )
-      .then((response): SessionContextReportOutcome => {
+    const read = (readKey: string) =>
+      requestSessionUsage(
+        receipt.client,
+        {
+          range: "all",
+          timeZone: "utc",
+          scope: "instance",
+          agentId: target.agentId,
+        },
+        { key: readKey, includeContextWeight: readKey === sessionKey, signal: controller.signal },
+      );
+    const movedFrom = target.movedFrom;
+    const promise = Promise.all([read(sessionKey), movedFrom && read(movedFrom.sessionKey)])
+      .then(([response, moved]): SessionContextReportOutcome => {
         if (!current() || entry.target.used !== target.used) {
           return "retired";
         }
@@ -135,7 +142,28 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           areUiSessionKeysEquivalent(item.key, sessionKey),
         );
         const sameInstance = !target.sessionId || row?.sessionId === target.sessionId;
-        const usage = sameInstance ? row?.usage : undefined;
+        const own = sameInstance ? row?.usage : undefined;
+        const movedRow = moved?.sessions.find(
+          (item) =>
+            movedFrom &&
+            areUiSessionKeysEquivalent(item.key, movedFrom.sessionKey) &&
+            item.sessionId === movedFrom.sessionId,
+        );
+        const extra = movedRow?.usage;
+        const usage =
+          own && extra
+            ? {
+                ...own,
+                totalCost: own.totalCost + extra.totalCost,
+                input: own.input + extra.input,
+                output: own.output + extra.output,
+                cacheRead: own.cacheRead + extra.cacheRead,
+                cacheWrite: own.cacheWrite + extra.cacheWrite,
+                cacheUnmeasuredInput:
+                  (own.cacheUnmeasuredInput ?? 0) + (extra.cacheUnmeasuredInput ?? 0),
+                missingCostEntries: own.missingCostEntries + extra.missingCostEntries,
+              }
+            : own;
         const report = row?.contextWeight;
         const matches =
           report &&
@@ -148,7 +176,14 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           cost: usage
             ? {
                 usd: usage.totalCost,
-                partial: Boolean(response.partial || row?.computing || usage.missingCostEntries),
+                partial: Boolean(
+                  response.partial ||
+                  row?.computing ||
+                  usage.missingCostEntries ||
+                  moved?.partial ||
+                  movedRow?.computing ||
+                  (movedFrom && !movedRow),
+                ),
                 unpriced: usage.totalCost === 0 && usage.missingCostEntries > 0,
                 // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
                 cacheHitRate: response.partial || row?.computing ? null : promptCacheHitRate(usage),

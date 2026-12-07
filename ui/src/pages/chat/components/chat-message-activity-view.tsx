@@ -315,6 +315,8 @@ function ActivityGroupBody(props: {
   const soleStep = () => state().soleStep && !props.options.bubbleMode;
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
+  const moveToBackground = () =>
+    !exposed() && state().activeGroup ? props.options.onMoveToBackground : undefined;
   const liveBubble = () =>
     compact() &&
     (props.liveBubble ??
@@ -330,6 +332,7 @@ function ActivityGroupBody(props: {
           "chat-activity-group--inline": props.inline,
           "chat-activity-group--bubble": compact(),
           "chat-activity-group--working": liveBubble(),
+          "chat-activity-group--movable": Boolean(moveToBackground()),
           "is-open": !soleStep() && state().activityExpanded,
         },
       ]}
@@ -382,6 +385,13 @@ function ActivityGroupBody(props: {
             <Icon name="chevronRight" />
           </span>
         </button>
+      </Show>
+      <Show when={moveToBackground()}>
+        {(move) => (
+          <button class="chat-activity-group__background" type="button" onClick={() => move()()}>
+            {t("chat.view.runInBackground")}
+          </button>
+        )}
       </Show>
       <div
         class="chat-activity-group__body"

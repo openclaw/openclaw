@@ -250,6 +250,7 @@ export function ChatDetailsBackground(
           openCollection();
         }
       },
+      onStopSubagent: snapshot.onStopSubagent,
     };
   });
   const subagentTally = createMemo(() => {
