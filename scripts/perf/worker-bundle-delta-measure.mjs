@@ -172,17 +172,20 @@ for (const name of ["artifact-transfer-delta", "artifact-transfer-http"]) {
   );
   beforeHttp["./" + name + ".js"] = destination;
 }
-const beforeDelta = path.join(output, "node-worker-bundle-delta.mts");
-const deltaSource = "src/node-host/node-worker-bundle-delta.ts";
-await fs.writeFile(
-  beforeDelta,
-  relocated(
-    childProcess.execFileSync("git", ["show", values.base + ":" + deltaSource], {
-      encoding: "utf8",
-    }),
-    deltaSource,
-  ),
-);
+let beforeDelta;
+if (sources.before.includes('"./node-worker-bundle-delta.js"')) {
+  beforeDelta = path.join(output, "node-worker-bundle-delta.mts");
+  const deltaSource = "src/node-host/node-worker-bundle-delta.ts";
+  await fs.writeFile(
+    beforeDelta,
+    relocated(
+      childProcess.execFileSync("git", ["show", values.base + ":" + deltaSource], {
+        encoding: "utf8",
+      }),
+      deltaSource,
+    ),
+  );
+}
 const baselineHttp = await import(pathToFileURL(beforeHttp["./artifact-transfer-http.js"]));
 const callbacks = {
   before: baselineHttp.createArtifactTransferHttpCallback(service),
@@ -289,7 +292,9 @@ try {
         relocated(
           sources[variant],
           sourceFile,
-          variant === "before" ? { "./node-worker-bundle-delta.js": beforeDelta } : {},
+          variant === "before" && beforeDelta
+            ? { "./node-worker-bundle-delta.js": beforeDelta }
+            : {},
         ),
       );
       const { NodeWorkerBundleInstaller } = await import(pathToFileURL(module));
