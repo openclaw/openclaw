@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
@@ -260,7 +261,11 @@ export async function observeLegacyTrialReadiness(
   }
   const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
   if (receipt) {
-    await attachInstallerGitWrapper(trial.previous);
+    const prefix = resolvePrefix();
+    await attachInstallerGitWrapper(
+      path.resolve(path.dirname(servingGitReleaseSlot(prefix)), trial.previous),
+      prefix,
+    );
   }
   return receipt && (() => recoverLegacyTrialRun(receipt));
 }

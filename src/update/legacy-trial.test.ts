@@ -76,10 +76,10 @@ async function fixture(nestedSlot = false) {
   return { root, file, trial, runId: run.runId };
 }
 
-it.skipIf(process.platform === "win32")(
-  "attaches the installer wrapper after legacy readiness without a resident run or outcome",
-  async () => {
-    const f = await fixture();
+it.skipIf(process.platform === "win32").each([false, true])(
+  "attaches the installer wrapper after legacy readiness without a resident run or outcome (nested slot: %s)",
+  async (nestedSlot) => {
+    const f = await fixture(nestedSlot);
     const prefix = resolvePrefix();
     const home = path.dirname(prefix);
     const checkout = path.join(home, "checkout");
@@ -93,7 +93,8 @@ it.skipIf(process.platform === "win32")(
     );
     vi.stubEnv("HOME", home);
     vi.stubEnv("PATH", path.dirname(process.execPath));
-    f.trial.previous = path.relative(prefix, checkout);
+    const slotDirectory = nestedSlot ? path.join(prefix, "lib", "node_modules") : prefix;
+    f.trial.previous = path.relative(slotDirectory, checkout);
     await fs.writeFile(f.file, JSON.stringify(f.trial));
     const captured = await captureLegacyTrial(f.root, f.trial.buildId);
 
