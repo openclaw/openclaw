@@ -4,7 +4,7 @@ import { resolveConversationCapabilityProfile } from "../conversation-capability
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
 import { resolveAgentToolSurfacePlan } from "../tool-surface-plan.js";
 import {
-  createAgentHarnessToolSurfaceRuntime,
+  createAgentHarnessToolSurfaceRuntimeFromPlan,
   prepareAgentHarnessToolSurface,
   type AgentHarnessToolSurfaceRuntimeParams,
 } from "./tool-surface-runtime.js";
@@ -25,7 +25,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           toolsEnabled: params.modelToolsEnabled,
           isRawModelRun: params.isRawModelRun === true,
         });
-  return createAgentHarnessToolSurfaceRuntime(
+  return createAgentHarnessToolSurfaceRuntimeFromPlan(
     params,
     plan,
     pluginExecutionAuthority,

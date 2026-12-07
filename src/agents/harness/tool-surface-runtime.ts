@@ -95,10 +95,10 @@ export function createPreparedAgentHarnessToolSurfaceRuntime(
   },
 ) {
   const { params, plan } = prepareAgentHarnessToolSurface(input, input.presentation);
-  return createAgentHarnessToolSurfaceRuntime(params, plan);
+  return createAgentHarnessToolSurfaceRuntimeFromPlan(params, plan);
 }
 
-export function createAgentHarnessToolSurfaceRuntime(
+export function createAgentHarnessToolSurfaceRuntimeFromPlan(
   params: AgentHarnessToolSurfaceRuntimeParams,
   plan: PreparedPlan,
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority,

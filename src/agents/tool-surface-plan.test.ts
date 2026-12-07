@@ -10,8 +10,8 @@ import {
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "./tool-search.js";
+import { applyAgentToolSurfaceCatalog } from "./tool-surface-catalog.js";
 import {
-  applyAgentToolSurfaceCatalog,
   prepareAgentToolSurfacePresentation,
   resolveAgentToolSurfacePlan,
 } from "./tool-surface-plan.js";

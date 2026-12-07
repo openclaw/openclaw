@@ -18,7 +18,7 @@ import {
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
+import { applyAgentToolSurfaceCatalog } from "./tool-surface-catalog.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 vi.mock("./openclaw-plugin-tools.js", async (importOriginal) => ({

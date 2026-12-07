@@ -161,5 +161,3 @@ export function prepareAgentToolSurfacePresentation(
     forceDirectMessageTool: params.forceDirectMessageTool,
   };
 }
-
-export { applyAgentToolSurfaceCatalog } from "./tool-surface-catalog.js";

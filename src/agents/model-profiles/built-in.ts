@@ -159,6 +159,3 @@ const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "cha
 
 /** Embedded tool presentation can use these defaults even when inference is native-owned. */
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
-
-/** Shared defaults for callers that resolve Tool Search without a selected model. */
-export { BASE_TOOL_SEARCH_DEFAULTS } from "./base.generated.js";

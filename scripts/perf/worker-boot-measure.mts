@@ -3,7 +3,7 @@
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
 // Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -140,7 +140,7 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     const probe = `import {writeFileSync} from 'node:fs';
 const entry=performance.timeOrigin+performance.now();
 process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify({entry,...process.resourceUsage()})));`;
-    const child = spawn(
+    const child: ChildProcessWithoutNullStreams = spawn(
       process.execPath,
       [
         ...(profile && sample >= 0
