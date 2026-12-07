@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
@@ -363,6 +364,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
   }
   consuming.sharing = undefined;
   const targetChanged = (key: string) => sessionMutationTargetChanged(params.method, key);
+  const reportChangedFacts = createAuthorizationFactReporter();
   const assertTalkTargetCurrent = captureSessionSharingTalkAuthority({
     request: params,
     input: talkInput,
@@ -471,6 +473,29 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
           (!(bindsLifecycle || expected.created) ||
             current.entry.lifecycleRevision === expected.lifecycleRevision));
     if (!sameResolvedTarget) {
+      const identityFacts = (
+        target: AuthorizedSessionMutationTarget["resolved"] | undefined,
+        sessionId: unknown,
+        lifecycleRevision: unknown,
+      ) => ({
+        agentId: target?.agentId,
+        canonicalKey: target?.canonicalKey,
+        storeKey: target?.storeKey,
+        storePath: target?.storePath,
+        databaseIdentity: target?.readSource?.databaseIdentity,
+        databaseBirthtime: target?.readSource?.databaseBirthtime,
+        sessionId,
+        lifecycleRevision,
+      });
+      reportChangedFacts("session-target", {
+        publicationState: "committed",
+        before: identityFacts(expectedResolved, expectedSessionId, expected?.lifecycleRevision),
+        after: identityFacts(
+          current ?? undefined,
+          current?.entry.sessionId,
+          current?.entry.lifecycleRevision,
+        ),
+      });
       throw targetChanged(targetRef.sessionKey);
     }
     if (!bindSessionIdentity) {
