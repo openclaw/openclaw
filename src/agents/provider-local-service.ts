@@ -582,8 +582,14 @@ function stopManagedService(
       );
     })
     .catch((error: unknown) => {
-      // Keep retirement ownership; a later call may recheck a delayed process exit.
+      // A failed stop ends this retirement. The next acquisition probes the
+      // retained process: it reuses a healthy one, or replaces one that has
+      // since exited or stopped answering. Leaving `stopping` set would make
+      // every acquisition re-run the same failing stop and throw.
       stopping.promise = undefined;
+      if (managed.stopping === stopping) {
+        managed.stopping = undefined;
+      }
       throw error;
     });
   stopping.promise = pending;

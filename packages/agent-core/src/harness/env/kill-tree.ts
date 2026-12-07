@@ -484,7 +484,13 @@ function signalProcessTreeUnix(
   if (useGroupKill) {
     // A selected group remains the only target after its leader exits. Never
     // fall back to its positive PID, which may already be an unrelated process.
-    signalUnixTarget(-pid, signal);
+    if (!signalUnixGroup(pid, signal)) {
+      // Some sandboxes refuse group and broadcast signals (EPERM) but deliver
+      // signals to single pids. Signal the group's members one by one instead.
+      for (const member of readLinuxProcessGroupMembers(pid)) {
+        signalUnixTarget(member, signal);
+      }
+    }
     return;
   }
 
@@ -503,6 +509,42 @@ function signalUnixTarget(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
   } catch {
     // Already gone or not signalable; remaining exact targets still run.
   }
+}
+
+/** Signal a process group. False only when the kernel or a sandbox denied the group signal. */
+function signalUnixGroup(pgid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    return code !== "EPERM";
+  }
+}
+
+/**
+ * The live members of one process group, for when the group signal itself is denied.
+ * Linux only: each pid must still name `pgid` as its group in /proc, so this reaches
+ * exactly the processes kill(-pgid) would have, never a reused pid outside the group.
+ * Descendants come before the leader; members `ps` finds outside the leader's tree
+ * (reparented after their parent exited) follow.
+ */
+function readLinuxProcessGroupMembers(pgid: number): number[] {
+  if (process.platform !== "linux") {
+    return [];
+  }
+  const candidates = new Set<number>();
+  for (const entry of collectUnixProcessTree(pgid) ?? []) {
+    candidates.add(entry.pid);
+  }
+  for (const member of readUnixProcessGroupMembers(pgid)) {
+    candidates.add(member);
+  }
+  return [...candidates].filter(
+    (member) =>
+      member !== process.pid && parseProcessGroupId(readProcStatFields(member)?.[2]) === pgid,
+  );
 }
 
 function runTaskkill(args: string[], onExit?: (code: number | null) => void): Promise<void> {
