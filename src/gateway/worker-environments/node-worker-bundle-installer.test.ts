@@ -511,6 +511,7 @@ describe("Gateway node worker bundle installer", () => {
           ? await new Promise<typeof nodes>(() => {})
           : nodes;
       const { ensure, transfer } = installerFixture(invoke, nodes, list);
+      const startedAt = performance.now();
       const pending = ensure({ ...installRequest(node), signal: controller.signal });
       const failure = expect(pending).rejects.toThrow(
         scenario === "stops" ? "provisioning stopped" : "DISCONNECTED",
@@ -518,6 +519,9 @@ describe("Gateway node worker bundle installer", () => {
       try {
         await vi.runAllTimersAsync();
         await failure;
+        if (scenario === "never reconnects") {
+          expect(performance.now() - startedAt).toBe(45_000);
+        }
         expect(invoke).toHaveBeenCalledTimes(scenario === "disconnects again" ? 2 : 1);
       } finally {
         transfer.closeAll();

@@ -37,6 +37,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     input: NodeWorkerPreparedWorkspaceInput;
     signal?: AbortSignal;
     assertCurrent: () => void;
+    onDisconnect?: () => Promise<void>;
   }) => {
     const { input, signal } = request;
     const assertCurrent = () => {
@@ -67,6 +68,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
       signal,
       timeoutMs,
       retry: input.action === "register",
+      onDisconnect: request.onDisconnect,
       assertCurrent,
       operation: async (currentNode, attemptSignal, remainingMs) => {
         let attemptInput = input;
@@ -147,6 +149,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
       workspace,
       assertCurrent,
       signal,
+      onDisconnect,
     }) => {
       const enrollment = options.store.get(record.environmentId);
       const assertRegistrationCurrent = () => {
@@ -182,6 +185,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           deviceId,
           assertCurrent: assertRegistrationCurrent,
           signal,
+          onDisconnect,
           input: {
             action: "register",
             gatewayNamespace: options.gatewayNamespace,

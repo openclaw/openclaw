@@ -700,10 +700,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   // The broker sends one request at a time, including module initialization.
   port.on("message", (request: SqliteWorkerRequest) => {
     cancelWorkerIdleGc();
-    void withSqliteReaderOwner(
-      { operation: request.type, ownerKind: "worker", actorId: request.actor },
-      () => receive(request),
-    );
+    const run = () =>
+      withSqliteReaderOwner(
+        { operation: request.type, ownerKind: "worker", actorId: request.actor },
+        () => receive(request),
+      );
+    void (endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run());
   });
 }
 

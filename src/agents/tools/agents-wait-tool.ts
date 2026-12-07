@@ -467,6 +467,7 @@ export function createAgentsWaitTool(opts: {
     name: "agents_wait",
     displaySummary: "Wait for collector children.",
     repeatable: true,
+    interruptible: true,
     description: describeAgentsWaitTool(false),
     parameters: AgentsWaitToolSchema,
     outputSchema: AgentsWaitOutputSchema,

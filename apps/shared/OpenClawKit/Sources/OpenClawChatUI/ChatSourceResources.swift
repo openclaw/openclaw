@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 public struct OpenClawChatSourceContext: Hashable, Sendable {
     public let gatewayURL: URL
@@ -119,28 +120,13 @@ public actor OpenClawChatSourceResources {
         return data
     }
 
-    /// Proxy and Gateway credentials share one HTTP header. Preserve the proxy
-    /// attempt, then retry only an authentication rejection with the Gateway bearer.
+    /// Shared native request composition preserves configured ingress credentials.
     public static func performAuthenticatedRequest(
         _ request: URLRequest,
         bearer: String?,
         send: @Sendable (URLRequest) async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse)
     {
-        var request = request
-        let configuredAuthorization = request.value(forHTTPHeaderField: "Authorization")
-        let gatewayAuthorization = bearer.map { "Bearer " + $0 }
-        if configuredAuthorization == nil {
-            request.setValue(gatewayAuthorization, forHTTPHeaderField: "Authorization")
-        }
-        let result = try await send(request)
-        guard let configuredAuthorization,
-              let gatewayAuthorization, gatewayAuthorization != configuredAuthorization,
-              let response = result.1 as? HTTPURLResponse,
-              response.statusCode == 401 || response.statusCode == 403
-        else { return result }
-        try Task.checkCancellation()
-        request.setValue(gatewayAuthorization, forHTTPHeaderField: "Authorization")
-        return try await send(request)
+        try await GatewayHTTPAuthorization.performRead(request, bearer: bearer, send: send)
     }
 
     private func discoverContext() async -> ContextSnapshot? {
