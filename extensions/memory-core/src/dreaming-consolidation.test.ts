@@ -334,6 +334,26 @@ describe("memory consolidation", () => {
     ).resolves.toBeNull();
   });
 
+  it("accepts a merge whose prior entry matches the raw candidate exactly", async () => {
+    // MEMORY.md also contains agent-written curated entries that never passed
+    // through the promotion formatter, so a full-length prior entry can be an
+    // exact match for the candidate snippet. Comparing only against the
+    // formatted snippet would reject that merge and append a duplicate.
+    const rawSnippet = `${"alpha ".repeat(110)}finish.`;
+    const promoted = candidate("owner", { snippet: rawSnippet });
+    const output = decisionOutput(promoted, "merged", [`- ${rawSnippet}`]);
+    const existingMemory = `# Memory\n\n- ${rawSnippet}\n- Two.\n- Three.\n- Four.\n`;
+
+    const plan = await consolidateMemory({
+      subagent: createSubagent(output),
+      existingMemory,
+      candidates: [promoted],
+      ...consolidationDefaults,
+    });
+    expect(plan).not.toBeNull();
+    expect(plan?.operations[0]?.action).toBe("merged");
+  });
+
   it("accepts a merge whose prior entry carries the formatted snippet", async () => {
     // A promoted snippet reaches MEMORY.md in formatted (truncated) form, so the
     // prior entry can only match the formatted snippet. Comparing against the
