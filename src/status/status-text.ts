@@ -72,8 +72,6 @@ import { createStatusModelResolver } from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
-export { formatStatusTextContinuationLine } from "./status-continuation-line.js";
-
 function buildStatusUptimeValue(): string {
   const format = (ms: number) => formatDurationCompact(ms, { spaced: true }) ?? "0s";
   const gatewayMs = Math.max(0, Math.round(process.uptime() * 1000));
@@ -471,11 +469,7 @@ export async function buildStatusReplyParts(
       verboseEnabled,
     });
   }
-  const continuationLine = resolveStatusTextContinuationLine(
-    cfg,
-    sessionKey,
-    sessionEntry?.continuationChainCount,
-  );
+  const continuationLine = resolveStatusTextContinuationLine(cfg, sessionKey, sessionEntry);
   const groupActivation = isGroup
     ? (normalizeGroupActivation(sessionEntry?.groupActivation) ?? defaultGroupActivation())
     : undefined;

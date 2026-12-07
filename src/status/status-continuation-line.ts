@@ -32,14 +32,14 @@ export function formatStatusTextContinuationLine(params: {
 export function resolveStatusTextContinuationLine(
   cfg: OpenClawConfig,
   sessionKey: string,
-  chainCount = 0,
+  sessionEntry: { continuationChainCount?: number } | undefined,
 ): string | undefined {
   if (!cfg.agents?.defaults?.continuation?.enabled || !sessionKey) {
     return undefined;
   }
   return formatStatusTextContinuationLine({
     maxChainLength: resolveContinuationRuntimeConfig(cfg).maxChainLength,
-    chainCount,
+    chainCount: sessionEntry?.continuationChainCount ?? 0,
     pending: pendingDelegateCount(sessionKey),
     staged: stagedPostCompactionDelegateCount(sessionKey),
     volitional: getVolitionalCompactionCount(sessionKey),
