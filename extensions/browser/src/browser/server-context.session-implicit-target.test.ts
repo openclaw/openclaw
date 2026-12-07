@@ -130,21 +130,24 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       harness.ops.ensureTabAvailable("TAB_A"),
     );
 
-    // Simulate external close of TAB_A on CDP.
+    // Simulate external close of TAB_A on CDP (0 tabs remain).
     harness.tabs.splice(0);
+
+    // Session A's own disappeared sticky target STILL throws BrowserTabNotFoundError
+    // without opening an orphan about:blank tab or overwriting Session A's sticky target.
+    await expect(
+      withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+        harness.ops.ensureTabAvailable(undefined),
+      ),
+    ).rejects.toThrow(/TAB_A/);
+    expect(harness.tabs).toHaveLength(0);
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("TAB_A");
 
     // Session B never opened TAB_A; omitting targetId opens a fresh tab instead of throwing tab not found.
     const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
     expect(chosenB.targetId).toBe("OPENED_1");
-
-    // Session A's own disappeared sticky target STILL throws BrowserTabNotFoundError (identity promise preserved).
-    await expect(
-      withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
-        harness.ops.ensureTabAvailable(undefined),
-      ),
-    ).rejects.toThrow(/TAB_A/);
   });
 
   it("picks an unowned tab for session B without touching session A's tab, and preserves explicit targetId", async () => {
