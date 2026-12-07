@@ -1779,6 +1779,12 @@ describe("tui session actions", () => {
       copies: 1,
     },
     {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
       input: { runId: "other-run", state: "pending", cancelled: true },
       pendingRunId: "local-run",
       pendingUsers: 1,
