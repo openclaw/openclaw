@@ -1212,7 +1212,8 @@ extension QuickChatModel {
     }
 
     var canUseModelControls: Bool {
-        self.canUseControls && !self.isLoadingModelControls
+        if let owner = self.draft.address?.target, owner != self.routingTarget { return false }
+        return self.canUseControls && !self.isLoadingModelControls
     }
 
     var isSelectedThinkingLevelSupported: Bool {

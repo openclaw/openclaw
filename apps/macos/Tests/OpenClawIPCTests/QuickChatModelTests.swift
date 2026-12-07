@@ -446,8 +446,10 @@ struct QuickChatModelTests {
         await reopened.persistDrafts()
         #expect(reopened.text == "Follow-up")
         online = true
+        #expect(!reopened.canUseModelControls)
         #expect(await !reopened.send())
         #expect(reopened.sessionKey == "agent:work:main")
+        #expect(reopened.canUseModelControls)
     }
 
     @Test func `agent switch clears recent override`() async {
