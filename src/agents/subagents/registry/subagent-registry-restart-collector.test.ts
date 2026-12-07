@@ -155,14 +155,8 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         },
       }),
     );
-    // Frozen pre-fix shapes: a self-owned wake on the unqualified global key recorded
-    // the config default agent's identity and store locators when launch resolved it,
-    // and a requester-bound run whose requester is the *same* unqualified key (main
-    // dispatching work under global scope with current-requester delivery legitimately
-    // records both owners on "global"). Key equality alone cannot separate the two, and
-    // neither can the completion flag: inline acknowledgment of a watched sessions_send
-    // run durably writes it false while preserving the requester turn and completion
-    // target. Only that bound evidence lets both bound rows survive restore untouched.
+    // These frozen rows record main as the requester. Even a verified child revision
+    // cannot tell us whether a wake on the shared global key had a requester at launch.
     const globalWakeRows = [
       { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
       { runId: "unverified-global-wake", lifecycleRevision: undefined },
@@ -231,11 +225,7 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
           outcome: { status: "ok" },
         },
       }),
-      // The same watched sessions_send run after its inline result was acknowledged:
-      // the ack owner persists expectsCompletionMessage=false while keeping the requester
-      // turn, completion target, and bound lineage. Key shapes and the completion flag
-      // now match a requesterless wake; only the turn/target evidence separates them, so
-      // restore must leave this acknowledged bound row owned by main.
+      // Inline acknowledgment clears the completion flag on a requester-bound run.
       createSubagentRunRecord({
         runId: "acknowledged-bound-global",
         childAgentId: "work",
@@ -295,22 +285,15 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
           killReconciliation: { killedAt: endedAt, suppressTaskDelivery: true },
         });
       }
-      // The self-owned global wake is repaired to its validated child owner and store
-      // locators; the bound-global row keeps the cross-agent lineage recorded at launch.
-      const workGlobalStore = resolvePhysicalSessionStorePath({
-        sessionKey: "global",
-        agentId: "work",
-      });
       const mainGlobalStore = resolvePhysicalSessionStorePath({
         sessionKey: "global",
         agentId: "main",
       });
       expect(stored.get("legacy-global-wake")).toMatchObject({
-        requesterAgentId: "work",
-        requesterStorePath: workGlobalStore,
-        controllerStorePath: workGlobalStore,
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
       });
-      // Matching wake metadata without the original revision cannot move the recorded owner.
       expect(stored.get("unverified-global-wake")).toMatchObject({
         requesterAgentId: "main",
         requesterStorePath: mainGlobalStore,
@@ -328,8 +311,6 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         controllerStorePath: mainGlobalStore,
         requesterTurnRunId: "turn-acknowledged",
         completionTarget: "parent",
-        // The storage codec rehydrates acknowledged rows with the requesterless
-        // delivery status; the durable acknowledgment receipt is the flag itself.
         delivery: { status: "not_required" },
       });
       // Restoring metadata grants no authority to deliver historical work.
