@@ -344,15 +344,51 @@ struct QuickChatModelTests {
         #expect(model.messagePlaceholder == "Message work")
     }
 
-    @Test func `recent override resets on hide`() async {
-        let model = self.makeModel()
+    @Test func `dismissed reply returns only in its own conversation`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
+        var sent: [String] = []
+        let model = self.makeModel(
+            draftStore: store,
+            sendHandler: { key, _, text, _, _, _ in
+                sent.append("\(key): \(text)")
+                return "ok"
+            })
+        let recent = QuickChatSessionTargetOverride(key: "agent:main:notes", displayName: "Notes")
         await self.prepare(model)
-        model.selectSessionOverride(QuickChatSessionTargetOverride(key: "agent:main:other", displayName: "Other"))
-
+        model.text = "Main draft"
+        model.selectSessionOverride(recent)
+        model.text = "Notes reply"
+        #expect(!model.canSend) // The stored reply has not finished loading.
         model.endPresentation()
+        await self.prepare(model)
 
         #expect(model.targetSessionOverride == nil)
-        #expect(model.sessionKey.isEmpty)
+        try await TestWait.observed("main draft is ready") { model.canCaptureWindow }
+        #expect(await model.send())
+        model.selectSessionOverride(recent)
+        try await TestWait.observed("reply is ready") { model.canCaptureWindow }
+        #expect(await model.send())
+        #expect(sent == ["agent:main:main: Main draft", "agent:main:notes: Notes reply"])
+        #expect(await store.quickChatDraft(for: .init(sessionKey: recent.key, agentID: nil)) == "")
+    }
+
+    @Test func `offline main draft follows the resolved default conversation`() async {
+        var online = false
+        let model = self.makeModel(fallbackKey: "main", agentsProvider: {
+            guard online else { throw FakeSendError.rejected }
+            return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+        })
+        await self.prepare(model)
+        model.text = "Offline draft"
+        model.endPresentation()
+        online = true
+        await self.prepare(model)
+        #expect(model.sessionKey == "agent:work:main")
+        #expect(model.text == "Offline draft")
     }
 
     @Test func `agent switch clears recent override`() async {
@@ -725,6 +761,8 @@ struct QuickChatModelTests {
     }
 
     private func makeModel(
+        fallbackKey: String = "agent:main:main",
+        draftStore: OpenClawChatSQLiteTranscriptCache? = nil,
         gate: QuickChatConnectionGate = .available,
         sendStatus: String = "ok",
         sendError: Error? = nil,
@@ -733,7 +771,9 @@ struct QuickChatModelTests {
         sendHandler: QuickChatModel.SendProvider? = nil) -> QuickChatModel
     {
         QuickChatModel(
-            sessionKeyProvider: { "agent:main:main" },
+            gatewayID: { draftStore?.gatewayID },
+            draftContext: { _ in draftStore.map { .init(store: $0, routingIdentity: nil) } },
+            sessionKeyProvider: { fallbackKey },
             agentsProvider: agentsProvider ?? {
                 Self.agentsResult(defaultID: "main", agentIDs: ["main"], names: ["Molty"])
             },
@@ -751,7 +791,9 @@ struct QuickChatModelTests {
                 Dictionary(uniqueKeysWithValues: capabilities.map { ($0, true) })
             },
             connectionGateProvider: { gate },
+            frontmostAppNameProvider: { "Finder" },
             modelControlsProvider: { _ in .testFixture },
+            modelCatalogEventsProvider: { AsyncStream { $0.finish() } },
             settingsPatchProvider: { _, _ in nil })
     }
 

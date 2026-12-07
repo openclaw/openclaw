@@ -6,7 +6,7 @@ private let draftLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawCh
 
 /// One session's durable composer draft. `revision` is the composer edit
 /// counter at the last text save.
-struct OpenClawChatComposerDraft: Equatable, Sendable {
+public struct OpenClawChatComposerDraft: Equatable, Sendable {
     struct Attachment: Equatable, Sendable {
         let position: Int
         let attachment: OpenClawChatOutboxAttachment
@@ -15,7 +15,7 @@ struct OpenClawChatComposerDraft: Equatable, Sendable {
     static let empty = Self(text: "", revision: 0, attachments: [])
 
     /// Moved or restored text goes below what the composer already holds.
-    static func appending(_ text: String, to draft: String) -> String {
+    public static func appending(_ text: String, to draft: String) -> String {
         text.isEmpty ? draft : draft.isEmpty ? text : draft + "\n\n" + text
     }
 
@@ -76,6 +76,36 @@ final class ComposerDraftWriteChain: @unchecked Sendable {
 
 extension OpenClawChatSQLiteTranscriptCache {
     // MARK: - Client-state composer drafts
+
+    /// Quick Chat edits text independently of the full composer's text and attachments.
+    /// Both use the same gateway-scoped draft table and ordered writes.
+    private nonisolated static func quickChatDraftKey(_ target: OpenClawChatSessionTarget) -> String {
+        "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
+    }
+
+    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget) async -> String? {
+        await self.databases.composerDraftWrites.tail?.value
+        return await self.loadComposerDraft(key: Self.quickChatDraftKey(target))?.text
+    }
+
+    public nonisolated func saveQuickChatDraft(
+        _ text: String,
+        for target: OpenClawChatSessionTarget,
+        completion: @escaping @MainActor @Sendable (Bool) -> Void)
+    {
+        let key = Self.quickChatDraftKey(target)
+        self.databases.composerDraftWrites.append {
+            guard let draft = await self.loadComposerDraft(key: key) else {
+                completion(false)
+                return
+            }
+            if text == draft.text {
+                completion(true)
+            } else {
+                await completion(self.saveComposerDraftText(key: key, text: text, revision: draft.revision &+ 1))
+            }
+        }
+    }
 
     /// A draft holds at most what one queued command may carry.
     static let maxComposerDraftAttachmentBytes = maxAttachmentBytesPerCommand
