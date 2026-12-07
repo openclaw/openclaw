@@ -513,10 +513,7 @@ export function setupPrompt(setup: ScribeSetup) {
     "",
     "Steps:",
     ...numbered([
-      accessStep("Starting the scribe again from the Scribes page fixes it.").replace(
-        "Call knowledge_status.",
-        'Call knowledge_status through the tool runtime, never as a message to the setup helper or a shell command. If it is deferred, use the runtime’s tool discovery. In native Codex JavaScript exec, use: `const status = ALL_TOOLS.find(t => t.name === "openclaw__knowledge_status" || t.name === "knowledge_status"); text(await tools[status.name]({}));` Use the same tool index for the remaining Knowledge calls.',
-      ),
+      accessStep("Starting the scribe again from the Scribes page fixes it."),
       CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),

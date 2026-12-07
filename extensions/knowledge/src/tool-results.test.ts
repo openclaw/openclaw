@@ -16,6 +16,23 @@ import {
 
 const registered = createToolResultsFixture();
 
+it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
+  const t = await registered();
+  const mode = (name: string) =>
+    t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
+  expect(mode("knowledge_status")).toBeUndefined();
+  for (const [scribe, checkpoint] of [
+    ["memory", "knowledge_memory_import_progress"],
+    ["conversations", "knowledge_finish_conversation"],
+  ] as const) {
+    t.context.toolBindings = { knowledge_scribe: scribe };
+    expect(mode("knowledge_status")).toBe("direct-only");
+    expect(mode(checkpoint)).toBe("direct-only");
+  }
+  t.context.toolBindings = {};
+  expect(mode("knowledge_status")).toBeUndefined();
+});
+
 it("reports the resolved scope before a store is provisioned", async () => {
   const { f, context, tool } = await registered();
   f.host.config.agents.list.push({ id: "research" });
