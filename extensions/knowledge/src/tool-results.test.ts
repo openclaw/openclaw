@@ -16,6 +16,31 @@ import {
 
 const registered = createToolResultsFixture();
 
+it("reports the resolved scope before a store is provisioned", async () => {
+  const { f, context, tool } = await registered();
+  f.host.config.agents.list.push({ id: "research" });
+  context.agentId = "research";
+  context.memoryAudience = { kind: "owner-private", agentId: "research" };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "private",
+    writesEnabled: true,
+  });
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "research",
+    sessionKey: "agent:research:discord:channel:test",
+    sessionId: "test-session",
+  };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "conversation:test-session",
+    writesEnabled: true,
+  });
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
@@ -257,6 +282,7 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
     vault: expect.any(String),
     agent: "main",
     store: "ready",
+    scope: "private",
     writesEnabled: true,
     records: expect.any(Number),
     ontologyFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),

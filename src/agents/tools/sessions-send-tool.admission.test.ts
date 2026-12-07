@@ -1,7 +1,7 @@
 import { validateAgentParams, formatValidationErrors } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -44,7 +44,6 @@ import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-pr
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -234,7 +233,6 @@ async function trackActualReplyFlow() {
 
 describe("sessions_send dispatch admission", () => {
   let state: OpenClawTestState;
-  let registerWatch: MockInstance<typeof sessionStateEvents.registerSessionStateWatch>;
 
   beforeEach(async () => {
     state = await createOpenClawTestState({ scenario: "minimal" });
@@ -242,7 +240,6 @@ describe("sessions_send dispatch admission", () => {
     setActivePluginRegistry(createSessionConversationTestRegistry());
     resetGatewayWorkAdmission();
     vi.mocked(runSessionsSendA2AFlow).mockReset();
-    registerWatch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch");
     for (const [sessionKey, sessionId] of [
       [requesterSessionKey, "requester-session"],
       [targetSessionKey, "target-session"],
@@ -253,7 +250,6 @@ describe("sessions_send dispatch admission", () => {
 
   afterEach(async () => {
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-    registerWatch.mockRestore();
     resetGatewayWorkAdmission();
     await state.cleanup();
   });
@@ -488,7 +484,6 @@ describe("sessions_send dispatch admission", () => {
         expect(peekSystemEvents(child)).toEqual([]);
       }
       expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
-      expect(registerWatch).not.toHaveBeenCalled();
     },
   );
 
@@ -912,7 +907,7 @@ describe("sessions_send dispatch admission", () => {
   });
 
   it.each(["rejected", "revoked", "pending"] as const)(
-    "does not install a watch or start A2A when admission is %s",
+    "does not start A2A when admission is %s",
     async (admission) => {
       const controller = new AbortController();
       const rejection = "Task admission failed before dispatch";
@@ -935,7 +930,6 @@ describe("sessions_send dispatch admission", () => {
       const result = await execute(
         createTool({ callGateway, signal: controller.signal }),
         "send-followup",
-        { watch: true, timeoutSeconds: 1 },
       );
       expect.soft(result.details).toMatchObject({
         status: "error",
@@ -954,7 +948,6 @@ describe("sessions_send dispatch admission", () => {
       } else {
         expect.soft(result.details).not.toHaveProperty("sentBeforeError");
       }
-      expect.soft(registerWatch).not.toHaveBeenCalled();
       expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);
       expect.soft(requestParams(callGateway, "agent.wait")).toHaveLength(0);

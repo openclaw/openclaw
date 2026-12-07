@@ -81,14 +81,26 @@ export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
 
 /** Scheduled automations start on the grant that creates them: operator.cron, or write. */
 export async function restoreScheduledAutomationOperator(
-  params: QueuedRecoveryParams & { hostCommand?: boolean },
+  params: QueuedRecoveryParams & {
+    /** Schedule forms can require write even when their payload runs in a sandbox. */
+    requiredStartScope?: "operator.write";
+    /** Set only by an operation that is about to execute on the Gateway host. */
+    executionHost?: "gateway";
+  },
 ) {
-  return admitStart(
+  const admitted = await admitStart(
     params,
-    params.hostCommand ? "operator.write" : "operator.cron",
+    params.executionHost === "gateway"
+      ? "operator.write"
+      : (params.requiredStartScope ?? "operator.cron"),
     "run this automation",
     "operator.cron",
   );
+  if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
+    admitted.release();
+    throw new OperatorRefusalError("sandbox-required");
+  }
+  return admitted;
 }
 
 /** First allocation needs the create grant; an uncertain committed allocation is reconciled. */

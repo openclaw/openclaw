@@ -1192,8 +1192,8 @@ remains the explicit operator override for attempting a different budget.
 
 ## Control UI size budgets
 
-`pnpm ui:build` produces and verifies the bundle, then reports its compressed
-sizes. Budget violations do not prevent artifact generation. The separate
+`pnpm ui:build` produces and verifies the bundle without measuring its budgets,
+so budget violations do not prevent artifact generation. The separate
 `control-ui-performance` job enforces the budgets without blocking other jobs
 from building or testing the same source.
 

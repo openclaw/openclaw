@@ -63,6 +63,7 @@ import {
   shouldBuildWorkerDeployBundle,
   WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
 } from "./scripts/lib/worker-deploy-build-plugin.mts";
+import { createWorkerDeployChunking } from "./scripts/lib/worker-deploy-chunks.mts";
 import { buildPackageDistEntriesFromExports } from "./scripts/lib/workspace-package-entries.mts";
 import {
   runtimeProcessDeployManifest,
@@ -346,6 +347,7 @@ function workerDeployBuildConfig(
   entry: Record<string, string>,
   split: OutputOptions["codeSplitting"] = false,
 ): UserConfig {
+  const chunking = Object.hasOwn(entry, "worker/worker") ? createWorkerDeployChunking() : undefined;
   return {
     name: TSDOWN_UNIFIED_CONFIG_GROUP,
     entry,
@@ -378,7 +380,7 @@ function workerDeployBuildConfig(
     minify: { codegen: true, compress: true, mangle: { keepNames: true } },
     outExtensions: () => ({ js: ".mjs", dts: ".d.ts" }),
     outputOptions: {
-      codeSplitting: split,
+      codeSplitting: chunking?.codeSplitting ?? split,
       strictExecutionOrder: true,
       // SQLite chunks are verified as one sealed inventory, so a changed backend
       // need not rename every importer. Root runtime updater chunk names stay hashed.
@@ -391,7 +393,13 @@ function workerDeployBuildConfig(
                 ? portable.slice(dependency + 1)
                 : path.relative(repoRoot, id).split(path.sep).join("/");
             });
-            return `worker/worker-chunk-${createHash("sha256").update(JSON.stringify(modules.toSorted())).digest("hex")}.mjs`;
+            return `worker/worker-chunk-${createHash("sha256")
+              .update(
+                JSON.stringify(
+                  modules.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+                ),
+              )
+              .digest("hex")}.mjs`;
           }
         : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
@@ -401,12 +409,13 @@ function workerDeployBuildConfig(
       createPublicSessionLocalesPlugin(),
       createSqliteSchemaAssetsPlugin(undefined, undefined, { workerChunks: true }),
       createWorkerDeployBuildPlugin(),
+      ...(chunking ? [chunking.plugin] : []),
     ],
     shims: true,
     sourcemap: OUTPUT_SOURCE_MAPS,
     inputOptions: (options) => ({
       ...(buildInputOptions(options, { bundleAllDependencies: true }) ?? options),
-      ...(split ? { preserveEntrySignatures: "allow-extension" as const } : {}),
+      ...(chunking || split ? { preserveEntrySignatures: "allow-extension" as const } : {}),
     }),
   };
 }
@@ -1081,6 +1090,7 @@ const configs: UserConfig[] = [
         "infra/fs-safe-copy.worker",
         "infra/sqlite-readonly-location.worker",
         "plugins/plugin-generation-preparation.worker",
+        "process/supervisor/service-child-group-anchor",
         "state/openclaw-state-read.worker",
         // Hosts the state reader and must load fs-safe the same way.
         "infra/shared-worker-host.worker",
@@ -1181,54 +1191,31 @@ const configs: UserConfig[] = [
               },
             ],
           }
-        : name === "worker"
+        : name === "sqlite-store.worker"
           ? {
-              // Keep optional imports lazy without resolving thousands of small chunks per turn.
               groups: [
                 {
-                  // Preserve every dynamic target before grouping its static callers.
-                  debugName: "worker-lazy",
+                  // Keep each lazy backend independent, including cron and update dispatch.
+                  debugName: "sqlite-lazy",
                   name: (id, context) =>
                     context.getModuleInfo(id)?.dynamicImporters.length
-                      ? `worker-lazy-${createHash("sha256").update(id).digest("hex")}`
+                      ? `sqlite-lazy-${createHash("sha256").update(id).digest("hex")}`
                       : null,
                   includeDependenciesRecursively: false,
                 },
                 {
-                  name: "worker-bootstrap",
-                  test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
+                  name: "sqlite-schema",
+                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-(?:db|schema)[^\\/]*\.ts$/u,
+                  includeDependenciesRecursively: false,
                 },
                 {
-                  name: "worker-turn",
-                  test: /(?:^|[\\/])src[\\/]worker[\\/](?:embedded-agent|inference-stream)\.runtime\.ts$/u,
+                  name: "sqlite-backend",
+                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state\.worker\.ts$/u,
+                  includeDependenciesRecursively: false,
                 },
               ],
             }
-          : name === "sqlite-store.worker"
-            ? {
-                groups: [
-                  {
-                    // Keep each lazy backend independent, including cron and update dispatch.
-                    debugName: "sqlite-lazy",
-                    name: (id, context) =>
-                      context.getModuleInfo(id)?.dynamicImporters.length
-                        ? `sqlite-lazy-${createHash("sha256").update(id).digest("hex")}`
-                        : null,
-                    includeDependenciesRecursively: false,
-                  },
-                  {
-                    name: "sqlite-schema",
-                    test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-(?:db|schema)[^\\/]*\.ts$/u,
-                    includeDependenciesRecursively: false,
-                  },
-                  {
-                    name: "sqlite-backend",
-                    test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state\.worker\.ts$/u,
-                    includeDependenciesRecursively: false,
-                  },
-                ],
-              }
-            : entry.split,
+          : entry.split,
     ),
   ),
   ...createManagedHandoffBuildConfigs().map((config) =>

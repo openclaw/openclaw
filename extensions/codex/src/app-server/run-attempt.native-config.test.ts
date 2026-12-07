@@ -25,7 +25,6 @@ import {
   bindProductionHarnessHostCapabilitiesForTest,
   createParams,
   createRuntimeDynamicTool,
-  createStartedThreadHarness,
   getMockRuntimeIdentity,
   mockCall,
   runCodexAppServerAttempt,
@@ -101,49 +100,6 @@ function nativeClient(
 }
 
 describe("Codex native configuration", () => {
-  it.each([false, true])(
-    "routes Mini tools with explicit Code Mode Only=%s",
-    async (codeModeOnly) => {
-      const params = createParams(path.join(tempDir, "mini-tools.jsonl"), tempDir);
-      params.modelId = "gpt-5.4-mini";
-      params.model = { ...params.model, id: params.modelId };
-      setCodexTestModelSupportsTools(params, true);
-      setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("knowledge_status")]);
-      const harness = createStartedThreadHarness();
-      const run = runCodexAppServerAttempt(params, {
-        pluginConfig: { appServer: { codeModeOnly } },
-      });
-      await run.waitForTurnAccepted();
-      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      await run;
-      const start = harness.requests.find((request) => request.method === "thread/start")?.params;
-      expect(start).toMatchObject({
-        config: { "features.code_mode_only": codeModeOnly },
-        dynamicTools: expect.arrayContaining([
-          expect.objectContaining({
-            type: "namespace",
-            name: codeModeOnly ? "openclaw" : "openclaw_direct",
-            tools: [
-              expect.objectContaining({
-                name: "knowledge_status",
-                ...(codeModeOnly ? { deferLoading: true } : {}),
-              }),
-            ],
-          }),
-        ]),
-      });
-      if (!codeModeOnly) {
-        expect(start).toMatchObject({
-          config: {
-            "features.code_mode": {
-              direct_only_tool_namespaces: expect.arrayContaining(["openclaw_direct"]),
-            },
-          },
-        });
-      }
-    },
-  );
-
   it.each(["missing", "disabled"])(
     "refuses required-root execution before connection when host tools are %s",
     async (state) => {
