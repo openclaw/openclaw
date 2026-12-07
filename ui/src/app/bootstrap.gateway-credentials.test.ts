@@ -40,7 +40,7 @@ function mockBrowserHandoff() {
     Response.json({ bootstrapToken: "owner-bootstrap", bootstrapProfile: "owner" }),
   );
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-    new URL(String(input), window.location.href).pathname ===
+    new URL(input instanceof Request ? input.url : input, window.location.href).pathname ===
     "/.well-known/openclaw/browser-bootstrap"
       ? fetchMock(input, init)
       : Promise.resolve(

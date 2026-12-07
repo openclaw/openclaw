@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { WebSocket } from "ws";
+import { rawDataToString } from "../packages/gateway-client/src/websocket-data.ts";
 import { buildControlUiCspHeader } from "../src/gateway/control-ui-csp.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.ts";
 import {
@@ -82,7 +83,7 @@ async function readHttpCapability(gateway: string): Promise<boolean> {
     };
     socket.on("error", finish);
     socket.on("message", (data) => {
-      const frame = JSON.parse(String(data));
+      const frame = JSON.parse(rawDataToString(data));
       if (frame.type === "event" && frame.event === "connect.challenge") {
         socket.send(
           JSON.stringify({
