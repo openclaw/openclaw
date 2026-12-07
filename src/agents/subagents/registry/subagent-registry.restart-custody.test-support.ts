@@ -23,6 +23,7 @@ import {
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { deliverSubagentAnnouncement } from "../announce/subagent-announce-delivery.js";
+import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../completion/subagent-completion-instructions.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import {
   removeSubagentSessionEntry,
@@ -75,7 +76,7 @@ export function childOutcomeText(
     "</prompt-data>",
     "",
     "Action:",
-    "A completed subagent task is ready for parent review. This completion ends one child run, not necessarily the original user request. Compare the result with the requested outcome before deciding the task is done. Reviews, failed checks, and other in-scope fixable blockers require continued work or a follow-up in the kept child session; report a blocker only when progress needs new user authority or an unavailable external decision. Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.",
+    `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`,
     "End OpenClaw runtime context.",
   ].join("\n");
 }

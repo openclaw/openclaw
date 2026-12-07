@@ -44,7 +44,7 @@ import {
   loadTranscriptEvents,
 } from "../../../config/sessions/session-accessor.js";
 import { prepareSessionMaintenancePreservation } from "../../../config/sessions/store-maintenance-preserve.js";
-import { GATEWAY_RESTART_RESUME_TEXT } from "../../../gateway/session-restart-resume-prompt.js";
+import { buildGatewayRestartResumeText } from "../../../gateway/session-restart-resume-prompt.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
@@ -90,6 +90,15 @@ function expectInterrupted(row: SubagentRunRecord | undefined) {
   expect(row?.completion).toMatchObject({ required: true, resultText: null });
 }
 
+/**
+ * Upstream #207713's restart-settle error for a plain (non-delegate) child. Its owner,
+ * subagent-registry-sweep-settle.ts, keeps the constant module-private, so upstream's own tests
+ * (subagent-registry-sweep-settle.restart.test.ts, session-restart-resume-custody.test.ts) restate
+ * it verbatim; this does the same.
+ */
+const SWEEPER_RESTART_INTERRUPTED_ERROR =
+  "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
+
 /** Upstream #201544: the shutdown's error outcome, owed to the requester. */
 function expectGracefullyStopped(row: SubagentRunRecord | undefined) {
   expect(row?.execution).toMatchObject({
@@ -118,14 +127,14 @@ it("1: a graceful shutdown stops an accepted delegate with one outcome of its ow
   // The root gets its one generic resume input, which names no child and claims no completion,
   // and the delegate's requester gets that child's one outcome: different facts, no duplicate.
   expect(messages).toEqual([
-    { sessionKey: parent, source: "restart", text: GATEWAY_RESTART_RESUME_TEXT },
+    { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
     {
       sessionKey: parent,
       source: "outcome:graceful-delegate",
       text: childOutcomeText("graceful-delegate", gracefulStopStatus),
     },
   ]);
-  expect(GATEWAY_RESTART_RESUME_TEXT).not.toContain("graceful-delegate");
+  expect(buildGatewayRestartResumeText()).not.toContain("graceful-delegate");
   expect(fixture.announce).toHaveBeenCalledTimes(1);
   const delivered = loadSubagentRegistryFromSqlite().get("graceful-delegate");
   expectGracefullyStopped(delivered);
@@ -154,9 +163,13 @@ it("2: a crash-restored delegate whose requester had asked to stop it settles in
   const settled = loadSubagentRegistryFromSqlite().get("crashed-killing");
   expectInterrupted(settled);
   expect(settled?.killIntent).toBeUndefined();
+  // The requester's stop closes delivery. Upstream #204260 retired the disposition that recorded
+  // it: cleanup consumes suppressCompletionDelivery and, for a row that still expects its
+  // completion, records the closure as a not-required delivery (planAnnounceCleanup).
   expect(settled).toMatchObject({
     cleanupCompletedAt: expect.any(Number),
-    delivery: { status: "not_required", disposition: "intentional_non_delivery" },
+    expectsCompletionMessage: true,
+    delivery: { status: "not_required" },
   });
   expect(messages).toEqual([]);
   expect(fixture.gateway).not.toHaveBeenCalled();
@@ -311,7 +324,7 @@ it("3: the root's resume input is not a child outcome; each accepted delegate ke
   // The root got its one generic resume input, and each delegate its one outcome: the stopped
   // one its graceful stop, the unreached one its interruption...
   expect(messages).toEqual([
-    { sessionKey: parent, source: "restart", text: GATEWAY_RESTART_RESUME_TEXT },
+    { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
     {
       sessionKey: parent,
       source: "outcome:resume-reached",
@@ -397,7 +410,7 @@ it("3: activation settles an earlier process's delegate before the sweeper, so i
   // The sweeper is live here: it failed the plain child and announced that failure...
   expect(durable.get("swept-plain")?.execution.outcome).toMatchObject({
     status: "error",
-    error: expect.stringContaining("did not survive the restart"),
+    error: expect.stringContaining(SWEEPER_RESTART_INTERRUPTED_ERROR),
   });
   expect(noticeRunIds()).toContain("swept-plain");
   // ...but the delegate keeps the receipt activation wrote, and its requester gets exactly that
@@ -421,7 +434,7 @@ it("3: activation settles an earlier process's delegate before the sweeper, so i
     },
   ]);
   expect(messages.filter(({ source }) => source === "restart")).toEqual([
-    { sessionKey: parent, source: "restart", text: GATEWAY_RESTART_RESUME_TEXT },
+    { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
   ]);
   // Every child is accounted for once.
   expect(messages.map(({ source }) => source)).toEqual([
@@ -488,7 +501,7 @@ it.each(RETURN_MODES)(
         : []),
     ];
     expect(messages).toEqual([
-      { sessionKey: parent, source: "restart", text: GATEWAY_RESTART_RESUME_TEXT },
+      { sessionKey: parent, source: "restart", text: buildGatewayRestartResumeText() },
       ...returned(`${mode}-reached`, gracefulStopStatus),
       ...returned(`${mode}-unreached`, restartInterruptedStatus),
     ]);
@@ -597,7 +610,7 @@ it.each([DIRECT_RETURN, ...RETURN_MODES])(
     expect(restartSettles).toEqual([plain]);
     expect(durable.get(plain)?.execution.outcome).toMatchObject({
       status: "error",
-      error: expect.stringContaining("did not survive the restart"),
+      error: expect.stringContaining(SWEEPER_RESTART_INTERRUPTED_ERROR),
     });
     // Never relaunched, and no longer running work its requester waits for.
     expect(fixture.gateway).not.toHaveBeenCalled();
@@ -1046,9 +1059,13 @@ it("7: a requester that elected to stop its delegate still gets intentional non-
   const settled = loadSubagentRegistryFromSqlite().get(delegate.runId);
   expectInterrupted(settled);
   expect(settled?.continuationLineageMissing).toBeUndefined();
+  // The requester's stop closes delivery. Upstream #204260 retired the disposition that recorded
+  // it: cleanup consumes suppressCompletionDelivery and, for a row that still expects its
+  // completion, records the closure as a not-required delivery (planAnnounceCleanup).
   expect(settled).toMatchObject({
     cleanupCompletedAt: expect.any(Number),
-    delivery: { status: "not_required", disposition: "intentional_non_delivery" },
+    expectsCompletionMessage: true,
+    delivery: { status: "not_required" },
   });
   expect(messages).toEqual([]);
   expect(registryWarn).not.toHaveBeenCalledWith(
