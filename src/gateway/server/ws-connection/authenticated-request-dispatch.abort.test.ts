@@ -127,25 +127,28 @@ function createDispatcher(
   return { socket, client, ...harness };
 }
 
-it("gives Usage callers a narrower request to try after a transcript worker OOM", async () => {
-  const { client, dispatcher, awaitResponseFrame } = createDispatcher();
-  handleGatewayRequest.mockRejectedValueOnce(
-    new WorkerTaskError("Worker terminated [task=sessionTranscript.usage-cost]", "unavailable", {
-      cause: Object.assign(new Error("JS heap out of memory"), {
-        code: "ERR_WORKER_OUT_OF_MEMORY",
+it.each(["sessions.usage", "usage.cost"])(
+  "gives %s callers a narrower date range to try after a transcript worker OOM",
+  async (method) => {
+    const { client, dispatcher, awaitResponseFrame } = createDispatcher();
+    handleGatewayRequest.mockRejectedValueOnce(
+      new WorkerTaskError("Worker terminated [task=sessionTranscript.usage-cost]", "unavailable", {
+        cause: Object.assign(new Error("JS heap out of memory"), {
+          code: "ERR_WORKER_OUT_OF_MEMORY",
+        }),
       }),
-    }),
-  );
-  await dispatcher.dispatch(requestFrame("oom", "sessions.usage"), client);
-  expect(await awaitResponseFrame("oom")).toMatchObject({
-    ok: false,
-    error: {
-      code: "UNAVAILABLE",
-      message:
-        "OpenClaw reached its memory limit while reading usage. Narrow the date range or select one session.",
-    },
-  });
-});
+    );
+    await dispatcher.dispatch(requestFrame("oom", method), client);
+    expect(await awaitResponseFrame("oom")).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "OpenClaw reached its memory limit while reading usage. Narrow the date range and try again.",
+      },
+    });
+  },
+);
 
 it.each(["admission", "preparation", "handler", "handler-response", "response"])(
   "reports a policy error at %s without closing or promising a retry after execution",

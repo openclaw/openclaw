@@ -14,8 +14,8 @@ export function workerCapacityErrorShape(error: unknown, method: string): ErrorS
     extractErrorCode(error.cause) === "ERR_WORKER_OUT_OF_MEMORY"
   ) {
     const message =
-      method === "sessions.usage"
-        ? "OpenClaw reached its memory limit while reading usage. Narrow the date range or select one session."
+      method === "sessions.usage" || method === "usage.cost"
+        ? "OpenClaw reached its memory limit while reading usage. Narrow the date range and try again."
         : "OpenClaw reached its memory limit while reading chat history. Try a smaller history window if available.";
     return errorShape(ErrorCodes.UNAVAILABLE, message);
   }
