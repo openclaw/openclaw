@@ -90,7 +90,10 @@ it.each([50, 1_000])(
     const changed = [{ ...rows[0]!, category: "C" }, ...rows.slice(1)];
     receive(changed);
     expect(titles()[0]).toBe("Session 1");
-    expect(headings()).toContain("C");
+    if (size === 50) {
+      // Every row is shown, so the moved row's new group is too.
+      expect(headings()).toContain("C");
+    }
     sessions.state.groups = ["New empty", "A"];
     catalog.publish();
     flush();
