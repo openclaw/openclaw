@@ -61,7 +61,6 @@ export async function prepareSessionsSendCommunication(params: {
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
-    watch?: boolean;
     requesterOwned?: boolean;
     authorizationTargetSessionKey?: string;
     expectedSessionId?: string;
@@ -292,7 +291,6 @@ export async function prepareSessionsSendCommunication(params: {
       for (const { scope, visibility, a2aPolicy } of accessPolicies) {
         const decision = await resolveSessionToolAccess({
           action: "send",
-          watch: params.access?.watch,
           requesterAgentId: params.source.agentId,
           requesterSessionKey: params.source.sessionKey,
           mainSessionKey: scope.mainSessionKey,

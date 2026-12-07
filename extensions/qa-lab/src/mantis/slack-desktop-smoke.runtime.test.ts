@@ -139,10 +139,15 @@ describe("mantis Slack desktop smoke runtime", () => {
     expect(
       commands.every((entry) => entry.env?.OPENCLAW_LIVE_OPENAI_KEY === "openai-runtime-key"),
     ).toBe(true);
-    const remoteScript = expectDefined(
-      remoteCommand(commands)?.args.at(-1),
-      "generated Slack remote script",
-    );
+    const runArgs = remoteCommand(commands)?.args ?? [];
+    expect(runArgs.filter((_, index) => runArgs[index - 1] === "--allow-env")).toEqual([
+      "OPENCLAW_LIVE_OPENAI_KEY",
+      "OPENCLAW_MANTIS_SLACK_BOT_TOKEN",
+      "OPENCLAW_MANTIS_SLACK_APP_TOKEN",
+      "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
+      "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
+    ]);
+    const remoteScript = expectDefined(runArgs.at(-1), "generated Slack remote script");
     const authScript = expectDefined(
       remoteScript.split("<<'MANTIS_SLACK_AUTH'\n")[1]?.split("\nMANTIS_SLACK_AUTH")[0],
       "generated Slack auth script",
@@ -379,6 +384,8 @@ describe("mantis Slack desktop smoke runtime", () => {
       expect(events.indexOf("acquire")).toBeGreaterThan(events.indexOf("/tmp/crabbox:inspect"));
       expect(events.indexOf("acquire")).toBeLessThan(events.indexOf("/tmp/crabbox:run"));
       const runCommand = remoteCommand(commands);
+      expect(runCommand?.args).toContain("OPENCLAW_QA_CONVEX_SECRET_CI");
+      expect(runCommand?.args).not.toContain("OPENCLAW_QA_CONVEX_SECRET_MAINTAINER");
       expect(runCommand?.env).toMatchObject({
         OPENCLAW_MANTIS_SLACK_APP_TOKEN: "xapp-leased",
         OPENCLAW_MANTIS_SLACK_BOT_TOKEN: "xoxb-leased",

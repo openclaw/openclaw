@@ -378,6 +378,18 @@ it.each<
     "reconstruct",
   ],
   [
+    "tool-split tagged reasoning newline",
+    [
+      ...message("Before."),
+      toolStart(),
+      ...message("<reasoning>Thought.</reasoning>\nFinal answer."),
+      result("Final answer."),
+    ],
+    "Before.\n\nFinal answer.",
+    "Final answer.",
+    "reconstruct",
+  ],
+  [
     "toolless closer after tool-using message",
     [...message("Before."), toolStart(), "After.", messageStop, messageStart, ...reply("DONE")],
     "Before.\n\nAfter.\n\nDONE",
@@ -441,6 +453,32 @@ it.each<
     }
   },
 );
+
+it("preserves indentation across streamed and native replies", () => {
+  const answer = "    The file names two colors.";
+  const chunks: string[] = [];
+  const native: string[] = [];
+  const parser = createClaudeParser({
+    onAssistantDelta: ({ delta }) => chunks.push(delta),
+    onNativeReply: ({ text }) => native.push(text),
+  });
+  finishFrames(
+    parser,
+    init("indented-reply"),
+    ...message("Reading the file."),
+    toolStart(),
+    messageStop,
+    ...message(answer),
+    { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
+    result(answer),
+  );
+  expect(chunks.join("")).toBe("Reading the file.\n\n    The file names two colors.");
+  expect(parser.getOutput()).toMatchObject({
+    text: "Reading the file.\n\n    The file names two colors.",
+    rawFinalText: answer,
+  });
+  expect(native).toEqual([answer]);
+});
 
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];
 const finalMessage = [...message("Final answer"), messageStop];

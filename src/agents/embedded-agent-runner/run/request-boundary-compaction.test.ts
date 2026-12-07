@@ -460,6 +460,17 @@ describe("warm text compaction at the request boundary", () => {
     expect(JSON.stringify(appended)).not.toContain("cache_control");
   });
 
+  it("summarizes cold when the warm request cannot carry its output in the window", async () => {
+    // The next request (~10.6k) fits the 12k window on its own, but not with 4k of output.
+    replies = ["summary"];
+    const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    // The cold summary asks for its own output ceiling (80% of the 2k reserve).
+    expect(requests[0]?.max_tokens).toBe(1_600);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
   it("forbids a tool call in the summary where tool_choice is outside the cache key", async () => {
     replies = ["tool-unless-none"];
     const f = await fixture();
