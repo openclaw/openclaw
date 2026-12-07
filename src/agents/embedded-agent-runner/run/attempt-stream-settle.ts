@@ -481,7 +481,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    (messages) => messages,
+    // A cached reply is sent once: its prompt items after the history take no cache checkpoint.
+    attempt.sessionForkRequest?.cachedReply
+      ? (messages) => {
+          const historyEnd = messages.findLastIndex((message) => message.role === "assistant");
+          return messages.map((message, index) =>
+            index > historyEnd && message.role === "user"
+              ? { ...message, cacheCheckpoint: false as const }
+              : message,
+          );
+        }
+      : (messages) => messages,
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
       const prepared = await materializeProviderContext({

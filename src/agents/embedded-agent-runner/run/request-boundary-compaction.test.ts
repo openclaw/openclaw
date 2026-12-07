@@ -8,6 +8,10 @@ import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../../prompt-cache-keep-warm-candidates.js";
+import {
   createAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -337,7 +341,11 @@ async function fixture(
             sessionAgentId: "main",
             workspaceDir: "/tmp/warm-workspace",
           },
-          postCompaction: { sessionKey: "agent:main:main", sessionFile: "warm.sqlite" },
+          postCompaction: {
+            sessionKey: "agent:main:main",
+            agentId: "main",
+            sessionFile: "warm.sqlite",
+          },
         });
   const submit = (prompt = "current request") =>
     submitEmbeddedAttemptPrompt({
@@ -667,6 +675,109 @@ describe("warm text compaction at the request boundary", () => {
     expect(f.events.findLast((event) => event.type === "compaction_end")).toMatchObject({
       outcome: { status: "failed", reason: expect.stringContaining("Compaction timed out") },
     });
+  });
+});
+
+describe("idle summary held by keep-warm", () => {
+  const idleKey = promptCacheKeepWarmCandidateKey("main", "agent:main:main");
+  const heldSummary = "Held summary: the codeword is copper.";
+  afterEach(() => {
+    promptCacheKeepWarmState.held.clear();
+  });
+
+  async function idleSession(options: { endedAt?: number; firstKeptEntryId?: string } = {}) {
+    const manager = SessionManager.inMemory();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    // History above keepRecentTokens and below the threshold: only the held summary compacts.
+    await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(300) }], "stop", 5),
+    );
+    await manager.appendMessageAsync({ role: "user", content: "anything else?", timestamp: 6 });
+    const anchorId = await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10),
+    );
+    if (!anchorId) {
+      throw new Error("Could not append the summarized reply");
+    }
+    promptCacheKeepWarmState.held.set(idleKey, {
+      anchorEntryId: anchorId,
+      route: { provider: model.provider, model: model.id },
+      ttlMs: 5 * 60_000,
+      // The summary response ended six minutes ago: a 5-minute cache is cold.
+      endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
+      result: {
+        summary: heldSummary,
+        firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
+        tokensBefore: 150_000,
+      },
+    });
+    return { manager, ...(await fixture({ history: manager })) };
+  }
+
+  it("commits a held summary on a cold return without a summary request", async () => {
+    const f = await idleSession();
+    await f.submit("what is the codeword?");
+    // No provider request: the commit ends the attempt and the run retries from it.
+    expect(requests).toHaveLength(0);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    expect(hookCalls).toEqual(["hooks:before", "post-compaction", "hooks:after"]);
+    expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
+      summary: heldSummary,
+    });
+    const retried = f.manager.buildSessionContext().messages.map((m) => JSON.stringify(m));
+    expect(retried[0]).toContain(heldSummary);
+    expect(retried.slice(1).join("\n")).not.toContain("remember copper");
+    expect(retried.filter((text) => text.includes("what is the codeword?"))).toHaveLength(1);
+    expect(promptCacheKeepWarmState.held.has(idleKey)).toBe(false);
+  });
+
+  it("discards a held summary while the cache is still warm", async () => {
+    const f = await idleSession({ endedAt: Date.now() - 60_000 });
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(promptCacheKeepWarmState.held.has(idleKey)).toBe(false);
+  });
+
+  it.each([
+    ["a reply after the summarized one", "reply"],
+    ["a model change", "model_change"],
+    ["another route", "route"],
+    ["kept history off the branch", "kept"],
+  ] as const)("discards a held summary after %s", async (_name, change) => {
+    const f = await idleSession(change === "kept" ? { firstKeptEntryId: "missing" } : {});
+    if (change === "reply") {
+      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
+      await f.manager.appendMessageAsync(
+        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
+      );
+    } else if (change === "model_change") {
+      await f.manager.appendModelChange(model.provider, "claude-other");
+    } else if (change === "route") {
+      promptCacheKeepWarmState.held.get(idleKey)!.route.model = "claude-other";
+    }
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(promptCacheKeepWarmState.held.has(idleKey)).toBe(false);
+  });
+
+  it("keeps threshold compaction available when the held commit writes nothing", async () => {
+    const f = await fixture();
+    const anchor = f.sessionManager.getEntries().findLast((entry) => entry.type === "message")!;
+    promptCacheKeepWarmState.held.set(idleKey, {
+      anchorEntryId: anchor.id,
+      route: { provider: model.provider, model: model.id },
+      ttlMs: 5 * 60_000,
+      endedAt: Date.now() - 6 * 60_000,
+      result: { summary: heldSummary, firstKeptEntryId: anchor.id, tokensBefore: 7_000 },
+    });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValueOnce(undefined);
+    replies = ["summary"];
+    await f.submit();
+    // The threshold path still sends its own summary and commits it.
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 });
 

@@ -93,6 +93,12 @@ type SessionForkRunParams = {
    * session's pinned prompt, since a rebuilt prompt would write a new prefix instead.
    */
   cachePrewarm?: true;
+  /**
+   * Answer the prompt in one tool-free request on the session's cached prefix (an idle summary):
+   * the same pin, embedded route and no-compaction rules as a prewarm, but with output. The
+   * prompt takes no cache checkpoint, since no later request reads it.
+   */
+  cachedReply?: true;
   abortSignal?: AbortSignal;
   /** The caller's own liveness, rechecked with the source fences (for example, a feature switch). */
   assertCallerCurrent?: () => void;
@@ -263,7 +269,7 @@ function sessionConversationFacts(entry: SessionEntry | undefined) {
  * The session's last system prompt checkpoint on this model and history. The model view keeps
  * only checkpoint navigation, so the entry is hydrated from the transcript.
  */
-async function readSessionForkPin(
+export async function readSessionForkPin(
   manager: SessionManager,
   scope: TranscriptEntryAnchor,
   model: { provider: string; model: string },
@@ -602,9 +608,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
   const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
-  if (params.cachePrewarm && (live || !pin || params.tools.length > 0)) {
-    // A live run keeps its own cache warm; without the pin the rebuilt prompt is a new prefix.
-    throw new Error("Cache prewarm needs a settled session with its pinned prompt and no tools.");
+  const cacheRead = params.cachePrewarm ?? params.cachedReply;
+  if (cacheRead && (live || !pin || params.tools.length > 0)) {
+    throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
   }
   await markRunningToolCalls(sessionManager);
   // Background runs stay out of the Control UI and never project into a user session.
@@ -662,14 +668,15 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       allowAuthProfileFallback: false,
       authProfileFailurePolicy: "local_transient",
       // A subscription login runs on its own CLI, within plan limits; API keys keep the replay.
-      // A prewarm reads the cache the session's own embedded turns wrote, so it stays embedded.
-      ...(params.cachePrewarm ? {} : { cliBackendDispatch: "subscription-auth" as const }),
+      // A prewarm or cached reply reads the cache the session's own embedded turns wrote, so it
+      // stays embedded.
+      ...(cacheRead ? {} : { cliBackendDispatch: "subscription-auth" as const }),
       requestedRouteResolution: "resolved",
       sessionPersistence: "detached",
       // The source's prewarms count on the cache-TTL clock, so the copy prunes as the source would.
       ...(entry?.promptCacheKeepWarm ? { promptCacheKeepWarm: entry.promptCacheKeepWarm } : {}),
-      // A prewarm is one request; it never compacts the copy it reads.
-      ...(params.cachePrewarm ? { disableCompactionRecovery: true } : {}),
+      // A cache read is one request; it never compacts the copy it reads.
+      ...(cacheRead ? { disableCompactionRecovery: true } : {}),
       // Every session tool stays listed for the provider's cached prefix; the run gates execution.
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
@@ -677,6 +684,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
+        ...(params.cachedReply ? { cachedReply: true as const } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),

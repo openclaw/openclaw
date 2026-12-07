@@ -98,11 +98,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   /**
    * Resolves to the committed compaction, or undefined when nothing was written. Without
    * `summary` (a request over the window) the checkpoint comes from the cold variant. Each
-   * summary request, warm or cold, runs under `timeoutMs`.
+   * summary request, warm or cold, runs under `timeoutMs`. `precomputed` (an idle summary
+   * generated while the cache was warm) replaces generation only; everything else runs.
    */
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
-    options: { timeoutMs: number; hooksHandled?: boolean },
+    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: CompactionResult },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     return await this.completeAutoCompaction({ summary, ...options });
   }
@@ -231,6 +232,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     onSummaryReady?: () => void;
     /** Warm variant: the session's next request plus the instruction; absent runs cold only. */
     warmSummary?: WarmCheckpointSummary;
+    /** An idle summary generated earlier from this branch; generation is skipped. */
+    precomputed?: CompactionResult;
     /** Deadline for each summary request; a timed-out request fails like any other reply. */
     summaryTimeoutMs?: number;
   }): Promise<CompactionWorkOutcome> {
@@ -339,6 +342,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
+    compactionResult ??= options.precomputed;
     if (!compactionResult) {
       const { systemPrompt, tools } = this.agent.state;
       const fixedTokens = createCompactionRequestBudget({
@@ -410,6 +414,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     // complete result before commit, without modifying an already audited artifact.
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+    // An idle summary was generated earlier; the history it keeps must still be on this branch.
+    if (completedCompaction === options.precomputed && firstKeptIndex < 0) {
+      throw new Error("The idle summary's kept history is no longer on the current branch.");
+    }
     if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
       throw new Error("Compaction must retain the unprocessed pending user request.");
     }
@@ -501,6 +509,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
     hooksHandled?: boolean;
+    precomputed?: CompactionResult;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
@@ -519,6 +528,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: warm.timeoutMs,
         ...(warm.summary ? { warmSummary: warm.summary } : {}),
+        ...(warm.precomputed ? { precomputed: warm.precomputed } : {}),
       });
       if (outcome.status !== "completed") {
         this.emit({
