@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -86,6 +87,7 @@ it("delivers compact Unicode resources through nested launch JSON without changi
   const request: { paramsJSON: string } = JSON.parse(wire);
   const received: SkillResourceDelivery = JSON.parse(request.paramsJSON);
   const skill = received.skills[0];
+  assert(skill);
   const bundle = prepareSkillBundle(skill.files);
   expect(bundle.revision).toBe(skill.revision);
   for (const [name, bytes] of inputs) {
