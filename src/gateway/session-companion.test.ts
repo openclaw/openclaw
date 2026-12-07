@@ -180,9 +180,11 @@ it("keeps hostile transcript delimiters and instructions out of system priority"
     "do not perform first-run or identity flows",
     "Answer only the operator's current question",
     "must not attempt any mutation",
+    "language the operator's current question is written in",
   ]) {
     expect(call?.extraSystemPrompt).toContain(instruction);
   }
+  expect(call?.extraSystemPrompt).not.toContain("American English");
   expect(call?.extraSystemPrompt).not.toContain(hostile);
   expect(call?.extraSystemPrompt).not.toContain("inheritedSessionMessages");
   expect(call?.prompt).toBe("What happened?");
