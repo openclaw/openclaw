@@ -5,7 +5,6 @@ import {
   AgentHarnessPreflightError,
 } from "../../agents/harness/errors.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
-import { THREAD_BUSY_EXHAUSTED_TEXT } from "./agent-runner-error-handler.js";
 import {
   createMinimalRunAgentTurnParams,
   createMockReplyOperation,
@@ -32,7 +31,10 @@ async function runWithTimers<T>(promise: Promise<T>): Promise<T> {
   const tracked = promise.finally(() => {
     settled = true;
   });
-  while (!settled) {
+  for (let elapsedMs = 0; elapsedMs <= 10 * 60_000; elapsedMs += 5_000) {
+    if (settled) {
+      break;
+    }
     await vi.advanceTimersByTimeAsync(5_000);
   }
   return await tracked;
@@ -122,7 +124,10 @@ describe("busy native thread refusals", () => {
     expect(failMock).toHaveBeenCalledOnce();
     expect(result).toMatchObject({
       kind: "final",
-      payload: { text: THREAD_BUSY_EXHAUSTED_TEXT, isError: true },
+      payload: {
+        text: expect.stringMatching(/message was not processed.*send it again/i),
+        isError: true,
+      },
     });
   });
 

@@ -66,7 +66,7 @@ const MAX_LIVE_SWITCH_RETRIES = 2;
 const THREAD_BUSY_RETRY_BASE_DELAY_MS = 2_000;
 const THREAD_BUSY_RETRY_MAX_DELAY_MS = 60_000;
 const THREAD_BUSY_RETRY_BUDGET_MS = 10 * 60_000;
-export const THREAD_BUSY_EXHAUSTED_TEXT =
+const THREAD_BUSY_EXHAUSTED_TEXT =
   "⚠️ The agent was still busy with earlier work, so this message was not processed. Send it again once that work finishes.";
 
 /** Run-scoped bookkeeping for bounded retries of certified busy-thread refusals. */
