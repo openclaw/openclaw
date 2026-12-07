@@ -541,7 +541,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       let outcome: "returned" | "threw" = "returned";
       // Desktop input and live reads belong to this socket; durable session work
       // survives response-transport loss. Neither may block the heartbeat queue.
-      void params.connectionWork.track(() =>
+      void params.connectionWork.trackOperation("workerDispatch", () =>
         runWithGatewayIndependentRootWorkContinuation(
           () => dispatch(connectionToolLifetime.signal),
           "worker:dispatch",
@@ -637,7 +637,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     }
     const receivedAt = captureGatewayRpcReceivedAt();
     const previous = queue;
-    queue = params.connectionWork.track(() =>
+    queue = params.connectionWork.trackOperation("workerFrame", () =>
       previous
         .then(async () => {
           // Measure the FIFO wait from the socket callback to dispatch.
