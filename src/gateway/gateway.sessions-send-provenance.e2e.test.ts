@@ -47,12 +47,11 @@ const cases = [
   requesterCase("busy_allowed", "later authorized work in the same receiver", {
     targetKey: busyReceiver,
   }),
-  requesterCase("busy_steer_denied", "denied explicit steer to busy authorized receiver", {
+  requesterCase("busy_steer_restricted", "restricted sender uses the busy receiver authority", {
     sender: "guest",
-    denied: true,
     busy: true,
     mode: "steer",
-    targetKey: "agent:main:telegram:direct:provenance-steer-denied",
+    targetKey: "agent:main:telegram:direct:provenance-steer-restricted",
   }),
   requesterCase("busy_steer_compatible", "compatible explicit steer from the original requester", {
     busy: true,
@@ -152,11 +151,8 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       senderId: spec.sender,
       to: scenario.sourceRecipient,
     };
-    // A denied steer falls back to its own queued turn under the sender's policy.
-    const steered = spec.mode === "steer" && !spec.denied;
-    using steering = steered
-      ? await observeProofSteeringAdmission(scenario.targetPrompt)
-      : undefined;
+    // Mail uses the receiving turn's authority; explicit followups keep the sender's policy.
+    const steered = spec.mode === "steer";
     let incumbent: Promise<unknown> | undefined;
     let source: ReturnType<typeof runProofIngress> | undefined;
     let changedQueuedPolicy = false;
@@ -198,11 +194,6 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
         );
       }
       source = runProofIngress({ ...ingress, message: scenario.sourcePrompt });
-      if (steering) {
-        await steering.waitForAdmission(source, signal);
-        scenario.releaseIncumbent.resolve();
-        scenario.releaseTarget.resolve();
-      }
       const sourceResult = await source;
       scenario.sourceCompleted = true;
       expect(sourceResult).toMatchObject({
@@ -219,10 +210,8 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
         expect(scenario.accepted).toMatchObject({
           targetDisposition: steered ? "steered" : "queued",
         });
-        if (!spec.bootstrap) {
-          expect(scenario.incumbentCompleted).toBe(false);
-          expect(scenario.targetRequests).toEqual([]);
-        }
+        expect(scenario.incumbentCompleted).toBe(false);
+        expect(scenario.targetRequests).toEqual([]);
         if (spec.id === "busy_followup") {
           // Native acceptance already prepared this execution, unlike a human
           // input still waiting for admission in the shared-conversation case.
@@ -231,16 +220,21 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
           expect(getRuntimeConfig().tools?.toolsBySender?.["id:guest"]?.deny).toBeUndefined();
         }
         scenario.releaseIncumbent.resolve();
-        expect(await incumbent).toMatchObject(
-          spec.bootstrap
-            ? { status: "ok" }
-            : {
-                payloads: [expect.objectContaining({ text: `INCUMBENT_COMPLETE_${spec.id}` })],
-              },
-        );
+        if (steered) {
+          await withinTest(scenario.targetStarted.promise, signal);
+          scenario.releaseTarget.resolve();
+        }
+        const incumbentResult = await incumbent;
+        if (spec.bootstrap) {
+          expect(incumbentResult).toMatchObject({ status: "ok" });
+        } else if (!steered) {
+          expect(incumbentResult).toMatchObject({
+            payloads: [expect.objectContaining({ text: `INCUMBENT_COMPLETE_${spec.id}` })],
+          });
+        }
         expectToolListed(scenario.incumbentRequests, "message", true);
         expect(proofDeliveries(`${scenario.recipient}-incumbent`)).toEqual(
-          [1, 2].flatMap((index) =>
+          (steered ? [1] : [1, 2]).flatMap((index) =>
             sentMessage(`${scenario.recipient}-incumbent`, `${scenario.marker}_INCUMBENT_${index}`),
           ),
         );
@@ -250,7 +244,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       }
       await withinTest(scenario.targetStarted.promise, signal);
       scenario.releaseTarget.resolve();
-      if (!spec.bootstrap) {
+      if (!steered) {
         const terminal = await waitForProofRun(scenario.accepted?.runId);
         expect(terminal).toMatchObject({ status: "ok" });
       }
@@ -259,11 +253,9 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       expect
         .soft(deliveries, spec.name)
         .toEqual(spec.denied ? [] : sentMessage(scenario.recipient, scenario.marker));
-      if (!steered) {
-        expect
-          .soft(scenario.effectAfterSourceCompletion, spec.name)
-          .toEqual(spec.denied ? [] : [true]);
-      }
+      expect
+        .soft(scenario.effectAfterSourceCompletion, spec.name)
+        .toEqual(spec.denied ? [] : [true]);
       expectToolListed(scenario.targetRequests, "message", true, spec.name);
       if (spec.denied) {
         expect
@@ -500,7 +492,7 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
   }
 }
 
-async function verifySteeringPolicyCompatibility(
+async function verifyReceiverOwnedSteering(
   signal: AbortSignal,
   publishDenyAfterAdmission: boolean,
 ) {
@@ -513,10 +505,7 @@ async function verifySteeringPolicyCompatibility(
   const targetKey = `agent:boundary:telegram:direct:${marker}`;
   const incumbentPrompt = `PROVENANCE_INCUMBENT_${marker}`;
   const restrictedPrompt = `PROVENANCE_SOURCE_${marker}_restricted`;
-  const compatiblePrompt = `PROVENANCE_SOURCE_${marker}_compatible`;
   const restrictedInput = `PROVENANCE_TARGET_${marker}_restricted`;
-  const compatibleInput = `PROVENANCE_TARGET_${marker}_compatible`;
-  using steering = await observeProofSteeringAdmission(compatibleInput);
   const started = createDeferred();
   const release = createDeferred();
   const script = createProofScript(marker);
@@ -527,14 +516,10 @@ async function verifySteeringPolicyCompatibility(
   const restricted = script.on(restrictedPrompt, probeExec, () =>
     proofSend(targetKey, restrictedInput, "steer"),
   );
-  const compatibleSource = script.on(compatiblePrompt, () =>
-    proofSend(targetKey, compatibleInput, "steer"),
-  );
   const restrictedTarget = script.on(restrictedInput, probeExec);
   script.on("");
   const requests = script.requests;
   const incumbent = run(incumbentPrompt);
-  let compatible: ReturnType<typeof runProofIngress> | undefined;
   try {
     await waitForProofGate(started.promise, incumbent, signal, "DM did not start");
     expect(requests[0]?.tools).toContain("exec");
@@ -557,30 +542,18 @@ async function verifySteeringPolicyCompatibility(
       JSON.stringify({ groupId, result: restricted.result }),
     ).toContain("exec");
     expect(restricted.requests[1]?.output).toContain("exec is outside the tools this run allows");
-    // Incompatible requester policy falls back to its own queued turn with exec denied.
-    expect
-      .soft(restricted.result)
-      .toMatchObject({ status: "accepted", targetDisposition: "queued" });
-    compatible = run(compatiblePrompt, {
-      sessionKey: `agent:boundary:telegram:direct:${marker}-compatible`,
-      to: `provenance-${marker}-compatible`,
-    });
-    await steering.waitForAdmission(compatible, signal);
+    // The sender cannot exec, but its mail does not restrict the receiving turn.
+    expect(restricted.result).toMatchObject(acceptedSteer);
     release.resolve();
-    await compatible;
-    expect(compatibleSource.result).toMatchObject(acceptedSteer);
     await incumbent;
     await expectProofIdle();
     const restrictedTurn = requests.find((request) => request.prompt.includes(restrictedInput));
     expect(restrictedTurn?.tools).toBeDefined();
     expect(restrictedTurn?.tools).toContain("exec");
-    expect(restrictedTarget.requests[1]?.output).toContain(
-      "exec is outside the tools this run allows",
-    );
-    expect(requests.some((request) => request.prompt.includes(compatibleInput))).toBe(true);
+    expect(restrictedTarget.requests[1]?.output).toContain("PROVENANCE_EXEC_ALLOWED");
   } finally {
     release.resolve();
-    await Promise.allSettled([incumbent, compatible]);
+    await Promise.allSettled([incumbent]);
     await waitForGatewayActiveWork(30_000);
     if (changedGroupPolicy) {
       await patchProofConfig({ channels: { telegram: { groups: { [groupId]: null } } } }, [
@@ -750,8 +723,8 @@ it(
       ["native collector spawn", () => verifyNativeSpawnRequester(signal, true)],
       ["queued collector admission", () => verifyQueuedCollectorAdmission(signal)],
       ["completed child followup", () => verifyCompletedChildFollowup(signal)],
-      ["steering policy compatibility", () => verifySteeringPolicyCompatibility(signal, false)],
-      ["steering policy change", () => verifySteeringPolicyCompatibility(signal, true)],
+      ["receiver-owned steering", () => verifyReceiverOwnedSteering(signal, false)],
+      ["receiver policy retained after admission", () => verifyReceiverOwnedSteering(signal, true)],
       ["cross-human disabled", () => verifyCrossHumanAdmission(signal, "disabled")],
       ["cross-human strict refusal", () => verifyCrossHumanAdmission(signal, "reject")],
       ["cross-human default", () => verifyCrossHumanAdmission(signal, "default")],
