@@ -313,13 +313,18 @@ export async function executePreparedCliRun(
   }
   const manualCompaction =
     params.controlOperation === "compact" ? backendResolved.manualCompaction : undefined;
+  const isolatedSystemPromptFileArg = params.isolatedCompletion
+    ? backendResolved.isolatedCompletionSystemPromptFileArg
+    : undefined;
   const invocationBackend = manualCompaction
     ? {
         ...backend,
         input: manualCompaction.input,
         systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
       }
-    : backend;
+    : isolatedSystemPromptFileArg
+      ? { ...backend, systemPromptFileArg: isolatedSystemPromptFileArg }
+      : backend;
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
   if (params.beforePrompt && !nodePlacement && !manualCompaction && backendResolved.encodeInput) {
     await params.beforePrompt();

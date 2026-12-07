@@ -89,27 +89,32 @@ beforeEach(() => {
         },
         runtimeArtifact: undefined,
         validateExecution: undefined,
-        prepareExecution: async (context) => ({
-          ...(await backend.prepareExecution?.(context)),
-          async *executeV2(input: CliBackendExecuteContextV2) {
-            sent.push(input);
-            await onExecute();
-            if (input.args.includes("missing-picture")) {
-              throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
-            }
-            const sessionId = input.args.includes("--fork-session")
-              ? forkSessionId()
-              : nativeSessionId;
-            yield {
-              type: "assistant",
-              uuid: `reply-${sent.length}`,
-              session_id: sessionId,
-              message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
-            };
-            afterAssistant();
-            yield { type: "result", subtype: "success", result: "ok", session_id: sessionId };
-          },
-        }),
+        prepareExecution: async (context) => {
+          const prepared = await backend.prepareExecution?.(context);
+          return {
+            ...prepared,
+            ...(prepared?.executeV2 && {
+              async *executeV2(input: CliBackendExecuteContextV2) {
+                sent.push(input);
+                await onExecute();
+                if (input.args.includes("missing-picture")) {
+                  throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
+                }
+                const sessionId = input.args.includes("--fork-session")
+                  ? forkSessionId()
+                  : nativeSessionId;
+                yield {
+                  type: "assistant",
+                  uuid: `reply-${sent.length}`,
+                  session_id: sessionId,
+                  message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+                };
+                afterAssistant();
+                yield { type: "result", subtype: "success", result: "ok", session_id: sessionId };
+              },
+            }),
+          };
+        },
       },
     ],
   });
@@ -569,3 +574,45 @@ it.each([
     expect(grantContexts.map((context) => context.toolExecutionAllow)).toEqual([undefined, []]);
   },
 );
+
+it("isolated completions replace Claude Code's prompt with their instruction", async () => {
+  const { dir } = fixture.session;
+  vi.stubEnv("HOME", dir);
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: dir } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  let launch: { argv: string[]; systemPrompt: string } | undefined;
+  supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
+    const argv = spawn.mode === "child" ? spawn.argv : [];
+    const file = argv.indexOf("--system-prompt-file") + 1;
+    launch = { argv, systemPrompt: file ? fs.readFileSync(argv[file] ?? "", "utf8") : "" };
+    return createManagedRun({
+      ...createSuccessfulProcessExit(),
+      stdout: JSON.stringify({ type: "result", result: "Fan noise at low load" }),
+    });
+  });
+  const context = await fixture.prepare({
+    config,
+    provider: "claude-cli",
+    model: "haiku",
+    prompt: JSON.stringify({ conversationLabelSource: "Why is the fan spinning up?" }),
+    extraSystemPrompt: "Return only a short title.",
+    executionMode: "side-question",
+    isolatedCompletion: true,
+    disableTools: true,
+    cliToolAvailability: { native: [], openClaw: [] },
+  });
+  try {
+    await executePreparedCliRun(context);
+  } finally {
+    await context.preparedBackend.cleanup?.();
+  }
+
+  // Appended, Claude Code's coding-agent prompt frames the title request and the
+  // model answers or executes the source message instead of naming it.
+  expect(launch?.systemPrompt).toBe("Return only a short title.");
+  expect(launch?.argv).not.toContain("--append-system-prompt-file");
+  expect(launch?.argv[(launch?.argv.indexOf("--tools") ?? 0) + 1]).toBe("");
+});
