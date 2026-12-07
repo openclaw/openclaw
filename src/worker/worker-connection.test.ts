@@ -97,6 +97,7 @@ function sendWorkerHello(
   socket: WebSocket,
   id: string,
   admission: WorkerConnectParams["admission"],
+  extra: Record<string, unknown> = {},
 ) {
   reply(socket, id, {
     type: "worker-hello-ok",
@@ -107,6 +108,7 @@ function sendWorkerHello(
     protocolFeatures: [...admission.handshake.protocolFeatures],
     credentialExpiresAtMs: Date.now() + 60_000,
     policy: { heartbeatIntervalMs: 60_000, maxPayload: 25 * 1024 * 1024 },
+    ...extra,
   });
 }
 
@@ -289,7 +291,18 @@ it("bounds unacknowledged observations while normal RPCs continue on the same so
 
 it("cancels only the dispatched admissions and keeps the socket available for later tools", async () => {
   const { server, endpoint } = await listen();
-  const admitted = acceptHello(server);
+  const admitted = new Promise<WebSocket>((resolve) => {
+    server.once("connection", (socket) => {
+      socket.once("message", (data) => {
+        const frame = JSON.parse(rawDataToString(data));
+        sendWorkerHello(socket, frame.id, frame.params.admission, {
+          admitToolCalls: true,
+          admitToolCallsInteractive: true,
+        });
+        resolve(socket);
+      });
+    });
+  });
   const connection = makeConnection({ endpoint });
   const [peer] = await Promise.all([admitted, connection.start()]);
   const full = createDeferred();
@@ -333,9 +346,59 @@ it("cancels only the dispatched admissions and keeps the socket available for la
   expect(connection.state.kind).toBe("ready");
 });
 
+it("does not send worker.tool.admit.cancel when connected to a v1-only Gateway", async () => {
+  const { server, endpoint } = await listen();
+  // A v1-only Gateway echoes the worker's protocolFeatures but omits admitToolCallsInteractive.
+  const admitted = new Promise<WebSocket>((resolve) => {
+    server.once("connection", (socket) => {
+      socket.once("message", (data) => {
+        const frame = JSON.parse(rawDataToString(data));
+        sendWorkerHello(socket, frame.id, frame.params.admission, { admitToolCalls: true });
+        resolve(socket);
+      });
+    });
+  });
+  const connection = makeConnection({ endpoint });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  const methods: string[] = [];
+  const arrived = createDeferred<string>();
+  peer.on("message", (data) => {
+    const { method, id } = JSON.parse(rawDataToString(data));
+    methods.push(method);
+    if (method === "worker.tool.admit") {
+      arrived.resolve(id);
+    } else if (method === "worker.heartbeat") {
+      reply(peer, id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    }
+  });
+  const abort = new AbortController();
+  const pending = connection.admitToolCall(
+    { runId: "run-1", toolName: "exec", toolCallId: "c-v1" },
+    { signal: abort.signal },
+  );
+  const reqId = await arrived.promise;
+  abort.abort();
+  await expect(pending).rejects.toThrow();
+  reply(peer, reqId, { outcome: "allow" });
+  await connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+  expect(methods).not.toContain("worker.tool.admit.cancel");
+  expect(connection.state.kind).toBe("ready");
+});
+
 it("allows the trusted and regular policy approvals their separate wait windows", async () => {
   const { server, endpoint } = await listen();
-  const admitted = acceptHello(server);
+  const admitted = new Promise<WebSocket>((resolve) => {
+    server.once("connection", (socket) => {
+      socket.once("message", (data) => {
+        const frame = JSON.parse(rawDataToString(data));
+        sendWorkerHello(socket, frame.id, frame.params.admission, {
+          admitToolCalls: true,
+          admitToolCallsInteractive: true,
+        });
+        resolve(socket);
+      });
+    });
+  });
   const connection = makeConnection({ endpoint });
   const [peer] = await Promise.all([admitted, connection.start()]);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

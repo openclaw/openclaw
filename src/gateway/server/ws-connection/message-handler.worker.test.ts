@@ -11,6 +11,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
@@ -803,7 +804,11 @@ describe("dedicated worker websocket protocol", () => {
     const harness = attachHarness({
       identity: {
         ...ATTACHED_IDENTITY,
-        protocolFeatures: [...HANDSHAKE.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
+        protocolFeatures: [
+          ...HANDSHAKE.protocolFeatures,
+          WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+          WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+        ],
       },
     });
     const held = createDeferredCore<{ ok: true; result: { outcome: "allow" } }>();
@@ -869,7 +874,11 @@ describe("dedicated worker websocket protocol", () => {
     const identity = {
       ...ATTACHED_IDENTITY,
       credentialExpiresAtMs: Date.now() + 60 * 60_000,
-      protocolFeatures: [...HANDSHAKE.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
+      protocolFeatures: [
+        ...HANDSHAKE.protocolFeatures,
+        WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      ],
     };
     const harness = attachHarness({ identity });
     const late = createDeferredCore<{ ok: true; result: { outcome: "allow" } }>();

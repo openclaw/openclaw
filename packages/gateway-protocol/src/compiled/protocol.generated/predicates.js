@@ -1831,7 +1831,7 @@ var External = [
     /(^name$|^path$|^hidden$)/u,
     /(^requestId$|^agentId$)/u,
     /(^type$|^id$|^ok$|^payload$)/u,
-    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^observeToolAttempts$|^admitToolCalls$|^admitToolCallNames$|^reportExecReviewEnvOrigin$|^policy$)/u,
+    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^observeToolAttempts$|^admitToolCalls$|^admitToolCallsInteractive$|^admitToolCallNames$|^reportExecReviewEnvOrigin$|^policy$)/u,
     /(^generation$|^presentation$|^tools$|^policy$)/u,
     /(^codeMode$|^toolSearch$|^toolSearchDirectoryLean$|^forceDirectMessageTool$|^skills$)/u,
     /(^enabled$|^executor$|^mode$|^timeoutMs$|^memoryLimitBytes$|^maxOutputBytes$|^maxSnapshotBytes$|^maxPendingToolCalls$|^snapshotTtlSeconds$|^searchDefaultLimit$|^maxSearchLimit$)/u,
@@ -23029,6 +23029,9 @@ var External = [
     (value.admitToolCalls === void 0 ||
       !("admitToolCalls" in value) ||
       check_331(value.admitToolCalls)) &&
+    (value.admitToolCallsInteractive === void 0 ||
+      !("admitToolCallsInteractive" in value) ||
+      check_331(value.admitToolCallsInteractive)) &&
     (value.admitToolCallNames === void 0 ||
       !("admitToolCallNames" in value) ||
       check_3474(value.admitToolCallNames)) &&

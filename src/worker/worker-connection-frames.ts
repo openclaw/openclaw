@@ -338,6 +338,11 @@ export class WorkerConnectionFrameDispatcher {
     if (Buffer.byteLength(encoded, "utf8") > payloadLimit) {
       return Promise.reject(new Error("worker request exceeds the protocol payload limit"));
     }
+    const cancelSignal = kind === "tool-admission" ? admissionSignal : undefined;
+    if (cancelSignal?.aborted) {
+      return Promise.reject(new WorkerConnectionInterruptedError(`worker ${kind} request aborted`));
+    }
+    let cancelSettlementTimer: ReturnType<typeof setTimeout> | undefined;
     // Keep the original request pending until its terminal response. A late allow
     // must still correlate, even though the cancelled caller has stopped waiting.
     const cancel = () => {
@@ -345,11 +350,19 @@ export class WorkerConnectionFrameDispatcher {
         void this.request("tool-admission-cancel", { requestId: id }).catch(() => {
           // Socket loss settles the original request. Never replay cancellation.
         });
+        // Bound slot retention if the Gateway fails to send a terminal reply to a cancelled call.
+        cancelSettlementTimer = setTimeout(() => {
+          this.options.interruptReadySocket(readySocket);
+        }, this.options.requestTimeoutMs);
+        cancelSettlementTimer.unref();
       }
     };
     const pending = this.pending.add(id, {
-      dispose: admissionSignal
-        ? () => admissionSignal.removeEventListener("abort", cancel)
+      dispose: cancelSignal
+        ? () => {
+            clearTimeout(cancelSettlementTimer);
+            cancelSignal.removeEventListener("abort", cancel);
+          }
         : undefined,
       value: {
         kind,
@@ -364,7 +377,7 @@ export class WorkerConnectionFrameDispatcher {
     if (!pending) {
       return Promise.reject(new Error("worker request id collision"));
     }
-    admissionSignal?.addEventListener("abort", cancel, { once: true });
+    cancelSignal?.addEventListener("abort", cancel, { once: true });
     try {
       if (kind === "inference-start" && log.isEnabled("debug")) {
         log.debug("worker inference send", {

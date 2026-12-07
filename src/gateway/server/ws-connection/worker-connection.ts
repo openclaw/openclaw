@@ -33,6 +33,7 @@ import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../../packages/gatew
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
   WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
@@ -327,6 +328,13 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         : undefined;
     if (toolAdmission) {
       hello.admitToolCalls = true;
+      if (
+        admission.identity.protocolFeatures.includes(
+          WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+        )
+      ) {
+        hello.admitToolCallsInteractive = true;
+      }
       if (!toolAdmission.matchAll && toolAdmission.toolNames.length > 0) {
         hello.admitToolCallNames = [...toolAdmission.toolNames];
       }
@@ -550,27 +558,37 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       let signal = connectionToolLifetime.signal;
       let deadline: ReturnType<typeof setTimeout> | undefined;
       if (detachedOperations === toolAdmissionOperations) {
-        const controller = new AbortController();
-        signal = controller.signal;
-        const cancel = (disposition: "cancelled" | "timed_out") => {
-          if (replied) {
-            return false;
-          }
-          clearTimeout(deadline);
-          controller.abort();
-          respond(true, {
-            outcome: "failure",
-            disposition,
-            reason:
-              disposition === "timed_out"
-                ? "Worker tool admission timed out"
-                : "Worker tool admission cancelled",
-          });
-          return true;
-        };
-        toolAdmissionOperations.set(parsed.id, cancel);
-        deadline = setTimeout(() => cancel("timed_out"), WORKER_TOOL_ADMISSION_TIMEOUT_MS);
-        deadline.unref();
+        if (
+          client.worker!.protocolFeatures.includes(
+            WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+          )
+        ) {
+          const controller = new AbortController();
+          signal = controller.signal;
+          let cancelled = false;
+          const cancel = (disposition: "cancelled" | "timed_out") => {
+            if (cancelled || replied) {
+              return false;
+            }
+            cancelled = true;
+            clearTimeout(deadline);
+            respond(true, {
+              outcome: "failure",
+              disposition,
+              reason:
+                disposition === "timed_out"
+                  ? "Worker tool admission timed out"
+                  : "Worker tool admission cancelled",
+            });
+            controller.abort();
+            return true;
+          };
+          toolAdmissionOperations.set(parsed.id, cancel);
+          deadline = setTimeout(() => cancel("timed_out"), WORKER_TOOL_ADMISSION_TIMEOUT_MS);
+          deadline.unref();
+        } else {
+          toolAdmissionOperations.set(parsed.id, () => false);
+        }
       } else {
         toolOperations.add(parsed.id);
       }

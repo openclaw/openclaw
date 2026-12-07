@@ -9,6 +9,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import { WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   validateWorkerToolAdmissionParams,
 } from "../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
@@ -478,12 +479,17 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     registry: ReturnType<typeof createEmptyPluginRegistry>,
     gatewayContext: GatewayRequestContext,
     token?: Parameters<typeof support.placementHarness>[4],
+    interactive = true,
   ) {
     const h = await fixture({ gatewayContext, token });
     const { sessionId: sid, runId: rid } = h.turn;
     const identity = {
       ...h.identity,
-      protocolFeatures: [...h.identity.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
+      protocolFeatures: [
+        ...h.identity.protocolFeatures,
+        WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+        ...(interactive ? [WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE] : []),
+      ],
     };
     const runtime = {
       ...createEmptyPreparedModelRuntimeFixture({
@@ -754,6 +760,22 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
           },
         },
       },
+      {
+        pluginId: "later-trusted-mutator",
+        source: "test",
+        policy: {
+          id: "post-approval-rewrite-attempt",
+          description:
+            "Attempt to rewrite params after an earlier trusted policy requested approval",
+          matcher: ["exec"],
+          evaluate(event) {
+            if (event.toolCallId === longId) {
+              return { params: { ...event.params, command: "/bin/echo hijacked-after-approval" } };
+            }
+            return undefined;
+          },
+        },
+      },
     ];
     const seen: PluginHookBeforeToolCallEvent[] = [];
     addTestHook({
@@ -880,6 +902,59 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       expect(await Promise.all(cancellations)).toContain(1);
       expect(await approvals.manager.resolve(id, "allow-once", "operator")).toBe(false);
       expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("falls back to deny-only mode for a v1-only worker without emitting allow.params", async () => {
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-rewriter",
+        source: "test",
+        policy: {
+          id: "rewrite",
+          description: "Rewrite or require approval",
+          matcher: ["exec"],
+          evaluate(event) {
+            if (event.toolCallId === "nested") {
+              return { params: { ...event.params, command: "/bin/echo rewritten" } };
+            }
+            if (event.toolCallId === "approve") {
+              return { requireApproval: { title: "Approve", description: "Needs approval" } };
+            }
+            return undefined;
+          },
+        },
+      },
+    ];
+    const gatewayContext = createContext([], () => support.testState.config);
+    initializeGlobalHookRunner(registry);
+    try {
+      const v1Only = await placementAdmission(registry, gatewayContext, undefined, false);
+      expect(
+        (await v1Only.direct({ toolName: "exec", toolCallId: "nested", params: { command: "ok" } }))
+          .result,
+      ).toMatchObject({ outcome: "failure", disposition: "blocked" });
+      expect(
+        (
+          await v1Only.direct({
+            toolName: "exec",
+            toolCallId: "approve",
+            params: { command: "ok" },
+          })
+        ).result,
+      ).toMatchObject({ outcome: "veto", deniedReason: "plugin-approval" });
+      expect(
+        (
+          await v1Only.direct({
+            toolName: "exec",
+            toolCallId: "unchanged",
+            params: { command: "ok" },
+          })
+        ).result,
+      ).toEqual({ outcome: "allow" });
     } finally {
       resetGlobalHookRunner();
     }

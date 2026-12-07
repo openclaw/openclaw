@@ -10,6 +10,8 @@ import {
 } from "./worker-protocol-primitives.js";
 
 export const WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE = "worker-tool-admission-v1";
+export const WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE =
+  "worker-tool-admission-interactive-v1";
 export const WORKER_TOOL_ADMISSION_METHOD = "worker.tool.admit";
 export const WORKER_TOOL_ADMISSION_CANCEL_METHOD = "worker.tool.admit.cancel";
 // Allows large write/edit/apply_patch parameters while bounding worst-case

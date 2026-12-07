@@ -39,6 +39,7 @@ import {
 } from "./worker-inference.js";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES } from "./worker-protocol-primitives.js";
 import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   WorkerToolAdmissionResponseFrameSchema as ToolAdmissionResponse,
@@ -544,6 +545,7 @@ describe("worker protocol schemas", () => {
 
   it("validates the additive worker tool admission contract", () => {
     expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE);
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE);
     expect(WORKER_TOOL_ADMISSION_METHOD).toBe("worker.tool.admit");
     const chkH = (v: unknown) => Value.Check(AdmissionResponse, v);
     const chkR = (v: unknown) => Value.Check(ToolAdmissionResponse, v);

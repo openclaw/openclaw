@@ -42,6 +42,7 @@ import {
 import {
   WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   validateWorkerToolAdmissionCancelParams,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   validateWorkerToolAdmissionParams,
@@ -170,7 +171,9 @@ export async function dispatchWorkerRequest(params: {
   });
   if (params.request.method === WORKER_TOOL_ADMISSION_CANCEL_METHOD) {
     if (
-      !params.identity.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE) ||
+      !params.identity.protocolFeatures.includes(
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      ) ||
       !params.cancelToolAdmission
     ) {
       reject("method-not-allowed");

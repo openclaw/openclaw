@@ -440,7 +440,7 @@ async function requestPluginToolApprovalDecision(
     if (outcome) {
       return outcome;
     }
-    const fallbackTimeoutReason = approval.timeoutReason ?? "Approval timed out";
+    const fallbackTimeoutReason = approval.timeoutReason || "Approval timed out";
     const timeoutReason =
       requestResult?.deliveryRoute === "turn-source"
         ? await buildPluginApprovalFailureReason({

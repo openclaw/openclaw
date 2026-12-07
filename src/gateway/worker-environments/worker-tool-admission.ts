@@ -6,6 +6,7 @@ import { checkWorkerProtocolJson } from "../../../packages/gateway-protocol/src/
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   type WorkerToolAdmissionParams,
   type WorkerToolAdmissionResult,
@@ -105,6 +106,7 @@ function resolveWorkerPlacementToolAdmissionScope(
 
 function prepareWorkerToolAdmission(params: {
   scope: WorkerPlacementToolAdmissionScope;
+  interactive: boolean;
   toolRuntime: Pick<WorkerGatewayToolRuntime, "recordPlacementToolPolicyDenial">;
   runtime: PreparedModelRuntimeSnapshot;
   turn: SessionPlacementTurnParams;
@@ -185,7 +187,7 @@ function prepareWorkerToolAdmission(params: {
                   ? { ...baseHookContext, toolOwnerPluginId }
                   : baseHookContext,
                 signal,
-                approvalMode: "request",
+                approvalMode: params.interactive ? "request" : "deny",
               },
               operationalRunInstance,
             ),
@@ -216,7 +218,23 @@ function prepareWorkerToolAdmission(params: {
               "Rewritten tool parameters are not representable over the worker protocol",
             );
           }
-          const encoded = JSON.stringify({ outcome: "allow", params: outcome.params });
+          let encoded: string;
+          try {
+            encoded = JSON.stringify({ outcome: "allow", params: outcome.params });
+          } catch {
+            return blockedFailure("Rewritten tool parameters are not JSON-serializable");
+          }
+          if (!params.interactive) {
+            if (
+              !isDeepStrictEqual(outcome.params, inputParams) ||
+              encoded !== JSON.stringify({ outcome: "allow", params: inputParams })
+            ) {
+              return blockedFailure(
+                "Worker placement tool admission does not support parameter rewrites",
+              );
+            }
+            return { outcome: "allow" };
+          }
           if (
             Buffer.byteLength(encoded, "utf8") > WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES
           ) {
@@ -275,6 +293,9 @@ export function bindWorkerTurnPlacementToolAdmission(
     params.turnClaim,
     prepareWorkerToolAdmission({
       scope,
+      interactive: prepared.identity.protocolFeatures.includes(
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      ),
       toolRuntime: prepared.toolRuntime,
       runtime: prepared.preparedModelRuntime,
       turn: prepared.turn,

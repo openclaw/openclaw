@@ -311,10 +311,10 @@ export async function runTrustedToolPolicies(
         };
       }
       // `block: false` is a no-op (matches the regular `before_tool_call` hook
-      // pipeline) — it does NOT short-circuit the policy chain. Params and
-      // approvals are remembered so later trusted policies can still inspect or
-      // block the final call.
-      if ("params" in decision && isPlainObject(decision.params)) {
+      // pipeline) — it does NOT short-circuit the policy chain. Once an earlier
+      // trusted policy has requested approval, later trusted policies may still
+      // block, but they cannot rewrite the arguments being approved.
+      if ("params" in decision && isPlainObject(decision.params) && !approval) {
         const normalized = options?.normalizeEvent?.(buildEvent(decision.params), policyCtx);
         adjustedParams = normalized?.params ?? decision.params;
         if (normalized?.event) {
@@ -330,7 +330,7 @@ export async function runTrustedToolPolicies(
           await options?.deriveEvent?.(adjustedParams),
         );
       }
-      if ("requireApproval" in decision && decision.requireApproval && !approval) {
+      if ("requireApproval" in decision && isPlainObject(decision.requireApproval) && !approval) {
         approval = { ...decision.requireApproval, pluginId };
       }
     } catch {
