@@ -74,7 +74,6 @@ import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { parseWorkerRuntimeResult } from "../../worker/worker-process-protocol.js";
 import {
   measureAgentRuntimeIdentityTokenBytes,
-  mintAgentRuntimeIdentityToken,
   type AgentRuntimeIdentityTokenParams,
 } from "../agent-runtime-identity-token.js";
 import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
@@ -279,6 +278,7 @@ export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   build: (identityToken: string, messages: WorkerTranscriptMessage[]) => WorkerLaunchPlan;
   messages: WorkerTranscriptMessage[];
   runtimeIdentity: AgentRuntimeIdentityTokenParams;
+  mintToken: (identity: AgentRuntimeIdentityTokenParams) => Promise<string>;
   measure: (plan: WorkerLaunchPlan) => number;
 }): Promise<WorkerLaunchFit> {
   const tokenBytes = measureAgentRuntimeIdentityTokenBytes(params.runtimeIdentity);
@@ -290,7 +290,7 @@ export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   if (plan.kind !== "launch") {
     return plan;
   }
-  const token = await mintAgentRuntimeIdentityToken(params.runtimeIdentity);
+  const token = await params.mintToken(params.runtimeIdentity);
   if (Buffer.byteLength(token, "utf8") !== tokenBytes) {
     throw new Error("Agent runtime identity changed while preparing worker launch");
   }

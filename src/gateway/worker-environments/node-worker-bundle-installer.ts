@@ -32,6 +32,7 @@ export type GatewayNodeWorkerBundleInstall = (
     signal?: AbortSignal;
     assertCurrent?: () => void;
     onProgress?: () => void;
+    onDisconnect?: () => Promise<void>;
   } & (
     | { reason: "prefetch"; environmentId?: never; prewarm?: never }
     | { reason: "provision" | "refresh"; environmentId: string; prewarm: boolean }
@@ -169,6 +170,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           timeoutMs: workerBootstrapOperationTimeoutMs(artifact),
           signal: params.signal,
           retry: params.reason === "provision",
+          onDisconnect: params.onDisconnect,
           assertCurrent: () => params.assertCurrent?.(),
           operation: async (currentNode, signal, timeoutMs) => {
             if (prepared) {
