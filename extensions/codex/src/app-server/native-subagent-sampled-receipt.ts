@@ -8,12 +8,13 @@ const ROLLOUT_TAIL_BYTES = 4 * 1024 * 1024;
 type SampledReceiptQuery = {
   rolloutPath: string;
   agentPaths: ReadonlySet<string>;
-  result: string;
   turnIds: ReadonlySet<string>;
 };
 
+type SampledReceipt = { id: string; agentPath: string; result: string };
+
 /**
- * Finds native proof that a parent model request included a child's FINAL_ANSWER.
+ * Reads native proof that parent model requests included a child's FINAL_ANSWER.
  *
  * Codex streams that envelope as a raw item only on threads started with raw
  * events; `thread/resume` cannot request them, so a parent resumed after a
@@ -22,18 +23,22 @@ type SampledReceiptQuery = {
  * had sampled through. A later item in the same turn whose sampled sequence
  * covers the envelope is the positive acknowledgment. History replacement
  * (compaction) between the two voids it, so an unsampled result stays owed.
+ *
+ * The envelope names a worker, not an assignment: a reused worker can return
+ * the same text twice. Callers correlate these receipts through the
+ * assignment-aware receipt owner, oldest assignment first, like live receipts.
  */
-export async function hasCodexNativeSampledFinalAnswer(
+export async function readCodexNativeSampledFinalAnswers(
   query: SampledReceiptQuery,
-): Promise<boolean> {
-  const expected = normalizeResult(query.result);
-  if (!expected || query.agentPaths.size === 0 || query.turnIds.size === 0) {
-    return false;
+): Promise<SampledReceipt[]> {
+  if (query.agentPaths.size === 0 || query.turnIds.size === 0) {
+    return [];
   }
-  let candidate: { sequence: number; turnId: string } | undefined;
+  const sampled: SampledReceipt[] = [];
+  let unsampled: Array<SampledReceipt & { sequence: number; turnId: string }> = [];
   for (const record of await readRolloutTail(query.rolloutPath)) {
     if (record.type === "compacted") {
-      candidate = undefined;
+      unsampled = [];
       continue;
     }
     if (record.type !== "response_item" || !isRecord(record.payload)) {
@@ -42,25 +47,32 @@ export async function hasCodexNativeSampledFinalAnswer(
     const metadata = isRecord(record.metadata) ? record.metadata : undefined;
     const turnId = readTurnId(record.payload);
     const envelope = readFinalAnswer(record.payload, query.agentPaths);
-    if (envelope !== undefined) {
+    if (envelope) {
       const sequence = readSequence(metadata, "history_sequence");
-      candidate =
-        normalizeResult(envelope) === expected &&
-        sequence !== undefined &&
-        turnId &&
-        query.turnIds.has(turnId)
-          ? { sequence, turnId }
-          : candidate;
+      if (sequence !== undefined && turnId && query.turnIds.has(turnId)) {
+        unsampled.push({
+          id: `rollout:${sequence}`,
+          agentPath: envelope.author,
+          result: envelope.result,
+          sequence,
+          turnId,
+        });
+      }
       continue;
     }
-    const sampled = readSequence(metadata, "sampled_through_sequence");
-    if (candidate && turnId === candidate.turnId && sampled !== undefined) {
-      if (sampled >= candidate.sequence) {
+    const through = readSequence(metadata, "sampled_through_sequence");
+    if (through === undefined || !turnId) {
+      continue;
+    }
+    unsampled = unsampled.filter(({ sequence, turnId: envelopeTurnId, ...receipt }) => {
+      if (envelopeTurnId !== turnId || through < sequence) {
         return true;
       }
-    }
+      sampled.push(receipt);
+      return false;
+    });
   }
-  return false;
+  return sampled;
 }
 
 async function readRolloutTail(rolloutPath: string): Promise<Record<string, unknown>[]> {
@@ -98,7 +110,7 @@ async function readRolloutTail(rolloutPath: string): Promise<Record<string, unkn
 function readFinalAnswer(
   payload: Record<string, unknown>,
   agentPaths: ReadonlySet<string>,
-): string | undefined {
+): { author: string; result: string } | undefined {
   const { author, recipient, content } = payload;
   if (
     payload.type !== "agent_message" ||
@@ -115,7 +127,7 @@ function readFinalAnswer(
   // Same envelope the live receipt parser accepts; quoted user text never matches.
   const prefix = `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${author}\nPayload:\n`;
   return typeof text === "string" && text.startsWith(prefix)
-    ? text.slice(prefix.length)
+    ? { author, result: text.slice(prefix.length) }
     : undefined;
 }
 
@@ -131,9 +143,4 @@ function readSequence(
 ): number | undefined {
   const value = metadata?.[key];
   return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
-}
-
-function normalizeResult(result: string): string {
-  // Native receipt families can differ in whitespace, as in the live receipt owner.
-  return result.replace(/\s+/g, " ").trim();
 }

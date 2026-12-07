@@ -105,7 +105,7 @@ import {
   CodexNativeSubagentRecoveryCoordinator,
   logRecoveryFailure,
 } from "./native-subagent-recovery-coordinator.js";
-import { hasCodexNativeSampledFinalAnswer } from "./native-subagent-sampled-receipt.js";
+import { readCodexNativeSampledFinalAnswers } from "./native-subagent-sampled-receipt.js";
 import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission-owner.js";
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
@@ -2212,14 +2212,19 @@ class Monitor {
       return false;
     }
     const rolloutPath = await this.historyRecovery.readRolloutPath(state.parentThreadId);
-    return rolloutPath
-      ? hasCodexNativeSampledFinalAnswer({
-          rolloutPath,
-          agentPaths: known.agentPaths,
-          result: completion.result,
-          turnIds: state.ownedTurnIds ?? new Set(),
-        })
-      : false;
+    if (!rolloutPath) {
+      return false;
+    }
+    const receipts = await readCodexNativeSampledFinalAnswers({
+      rolloutPath,
+      agentPaths: known.agentPaths,
+      turnIds: state.ownedTurnIds ?? new Set(),
+    });
+    // The envelope names a worker, not an assignment. The receipt owner gives
+    // each one to the oldest matching assignment, so a predecessor's sampled
+    // result never acknowledges a successor that returned the same text.
+    child.deliveryReceipts.observe(receipts);
+    return child.deliveryReceipts.isReceived(child.runId);
   }
 
   private registerAgentPath(state: ParentState, childThreadId: string, agentPath: string): void {

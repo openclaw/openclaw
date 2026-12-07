@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { hasCodexNativeSampledFinalAnswer } from "./native-subagent-sampled-receipt.js";
+import { readCodexNativeSampledFinalAnswers } from "./native-subagent-sampled-receipt.js";
 
 // Shapes recorded by Codex 0.172 for a resumed parent that spawned `/root/worker`,
 // called wait_agent, and then answered in the same turn.
@@ -46,28 +46,44 @@ async function rollout(records: unknown[]): Promise<string> {
   return file;
 }
 
-const query = (rolloutPath: string, overrides: { result?: string; turnIds?: string[] } = {}) =>
-  hasCodexNativeSampledFinalAnswer({
+const query = (rolloutPath: string) =>
+  readCodexNativeSampledFinalAnswers({
     rolloutPath,
     agentPaths: new Set(["child-thread", "/root/worker"]),
-    result: overrides.result ?? "1591",
-    turnIds: new Set(overrides.turnIds ?? ["parent-turn"]),
+    turnIds: new Set(["parent-turn"]),
   });
 
-describe("hasCodexNativeSampledFinalAnswer", () => {
+const receipt = (sequence: number, result = "1591") => ({
+  id: `rollout:${sequence}`,
+  agentPath: "/root/worker",
+  result,
+});
+
+describe("readCodexNativeSampledFinalAnswers", () => {
   it("accepts a later same-turn item that sampled through the envelope", async () => {
     const file = await rollout([envelope("parent-turn", 48), modelItem("parent-turn", 49, 48)]);
-    await expect(query(file)).resolves.toBe(true);
+    await expect(query(file)).resolves.toEqual([receipt(48)]);
+  });
+
+  it("reports each sampled result once, leaving a later unsampled repeat out", async () => {
+    // A reused worker can return the same text for successive assignments.
+    const file = await rollout([
+      envelope("parent-turn", 48),
+      modelItem("parent-turn", 49, 48),
+      modelItem("parent-turn", 50, 49),
+      envelope("parent-turn", 51),
+    ]);
+    await expect(query(file)).resolves.toEqual([receipt(48)]);
   });
 
   it("keeps a result owed when the parent never sampled it", async () => {
     const file = await rollout([modelItem("parent-turn", 47, 45), envelope("parent-turn", 48)]);
-    await expect(query(file)).resolves.toBe(false);
+    await expect(query(file)).resolves.toEqual([]);
   });
 
   it("keeps a result owed when only an earlier sampling followed the envelope", async () => {
     const file = await rollout([envelope("parent-turn", 48), modelItem("parent-turn", 49, 47)]);
-    await expect(query(file)).resolves.toBe(false);
+    await expect(query(file)).resolves.toEqual([]);
   });
 
   it("voids an unsampled envelope when compaction replaces history", async () => {
@@ -76,22 +92,22 @@ describe("hasCodexNativeSampledFinalAnswer", () => {
       { type: "compacted", payload: { message: "" } },
       modelItem("parent-turn", 60, 59),
     ]);
-    await expect(query(file)).resolves.toBe(false);
+    await expect(query(file)).resolves.toEqual([]);
   });
 
   it("ignores a sampling in a later turn the foreground parent did not own", async () => {
     const file = await rollout([envelope("parent-turn", 48), modelItem("next-turn", 52, 51)]);
-    await expect(query(file)).resolves.toBe(false);
+    await expect(query(file)).resolves.toEqual([]);
     const foreign = await rollout([envelope("other-turn", 48), modelItem("other-turn", 49, 48)]);
-    await expect(query(foreign)).resolves.toBe(false);
+    await expect(query(foreign)).resolves.toEqual([]);
   });
 
-  it("does not let a predecessor's result acknowledge a different result", async () => {
+  it("reports the sampled result text for the receipt owner to match", async () => {
     const file = await rollout([
       envelope("parent-turn", 48, "42"),
       modelItem("parent-turn", 49, 48),
     ]);
-    await expect(query(file)).resolves.toBe(false);
+    await expect(query(file)).resolves.toEqual([receipt(48, "42")]);
   });
 
   it("does not accept another child's envelope or quoted user text", async () => {
@@ -99,7 +115,7 @@ describe("hasCodexNativeSampledFinalAnswer", () => {
       envelope("parent-turn", 48, "1591", "/root/other"),
       modelItem("parent-turn", 49, 48),
     ]);
-    await expect(query(other)).resolves.toBe(false);
+    await expect(query(other)).resolves.toEqual([]);
     const quoted = await rollout([
       {
         type: "response_item",
@@ -118,10 +134,10 @@ describe("hasCodexNativeSampledFinalAnswer", () => {
       },
       modelItem("parent-turn", 49, 48),
     ]);
-    await expect(query(quoted)).resolves.toBe(false);
+    await expect(query(quoted)).resolves.toEqual([]);
   });
 
   it("treats a missing rollout as no proof", async () => {
-    await expect(query(path.join(os.tmpdir(), "missing-codex-rollout.jsonl"))).resolves.toBe(false);
+    await expect(query(path.join(os.tmpdir(), "missing-codex-rollout.jsonl"))).resolves.toEqual([]);
   });
 });
