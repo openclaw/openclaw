@@ -2,7 +2,10 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isCodexManagedRequirementsSemanticFingerprint } from "./managed-requirements-identity.js";
+import {
+  isCodexManagedHooksFingerprint,
+  isCodexManagedRequirementsSemanticFingerprint,
+} from "./managed-requirements-identity.js";
 
 type ScheduledCodexAppPreparedProfileAuth = {
   kind?: undefined;
@@ -14,6 +17,7 @@ type ScheduledCodexAppConfiguredServerAuth = {
   connectionFingerprint: string;
   managedRequirementsFingerprint: string;
   managedRequirementsSemanticFingerprint?: string;
+  managedHooksFingerprint?: string;
 };
 export type ScheduledCodexAppAuthorityAuth =
   | ScheduledCodexAppPreparedProfileAuth
@@ -29,6 +33,14 @@ export function parseScheduledCodexAppAuthorityAuth(
     auth?.managedRequirementsFingerprint,
   );
   const semanticFingerprint = auth?.managedRequirementsSemanticFingerprint;
+  const hookFingerprint = auth?.managedHooksFingerprint;
+  if (
+    auth?.kind === "configured-app-server" &&
+    Object.hasOwn(auth, "managedHooksFingerprint") &&
+    !isCodexManagedHooksFingerprint(hookFingerprint)
+  ) {
+    throw new Error("Unsupported Codex managed hook identity; reauthorize this automation.");
+  }
   if (
     auth?.kind === "configured-app-server" &&
     Object.hasOwn(auth, "managedRequirementsSemanticFingerprint") &&
@@ -41,11 +53,15 @@ export function parseScheduledCodexAppAuthorityAuth(
   const accountId = normalizeOptionalString(auth?.accountId);
   return auth?.kind === "configured-app-server" &&
     connectionFingerprint &&
-    managedRequirementsFingerprint
+    managedRequirementsFingerprint &&
+    /^[a-f0-9]{64}$/.test(managedRequirementsFingerprint)
     ? {
         kind: "configured-app-server",
         connectionFingerprint,
         managedRequirementsFingerprint,
+        ...(isCodexManagedHooksFingerprint(hookFingerprint)
+          ? { managedHooksFingerprint: hookFingerprint }
+          : {}),
         ...(isCodexManagedRequirementsSemanticFingerprint(semanticFingerprint)
           ? { managedRequirementsSemanticFingerprint: semanticFingerprint }
           : {}),
