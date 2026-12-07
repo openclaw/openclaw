@@ -124,7 +124,8 @@ actor IOSSourceResourceLoader {
               await isCurrent(connection: connection, route: route),
               let url = AuthenticatedControlUI.pageURL(
                   config: connection.config,
-                  path: "api/chat/video-upload")
+                  path: "api/chat/video-upload",
+                  queryItems: [])
         else { return false }
         let headers = if let ingress = connection.config.ingressAuthorization {
             try? await ingress.headers(url)
