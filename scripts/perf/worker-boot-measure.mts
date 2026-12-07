@@ -116,16 +116,16 @@ const skillResources = realistic
       const { parseSkillFrontmatter } = await import("../../src/skills/loading/frontmatter.js");
       const root = fileURLToPath(new URL("../../skills/", import.meta.url));
       const skills = [];
-      for (const entry of (await readdir(root, { withFileTypes: true }))
+      for (const skillEntry of (await readdir(root, { withFileTypes: true }))
         .filter((entry) => entry.isDirectory())
         .toSorted((a, b) => a.name.localeCompare(b.name))) {
-        const name = entry.name;
+        const name = skillEntry.name;
         const content = await readFile(path.join(root, name, "SKILL.md"), "utf8");
         const metadata = parseSkillFrontmatter(content);
         const files = [{ path: "SKILL.md", content }];
         skills.push({
           name,
-          description: String(metadata.description ?? name),
+          description: metadata.description ?? name,
           sourcePath: `/gateway/skills/${name}/SKILL.md`,
           revision: prepareSkillBundle(files).revision,
           files,
@@ -236,8 +236,8 @@ for (let sample = -1; sample < (profile || countFs ? 1 : 5); sample++) {
       definition: projectAgentToolDefinition(tool),
     }));
     if (realistic) {
-      const { createOpenClawTools } = await import("../../src/agents/openclaw-tools.js");
-      const gatewayTools = createOpenClawTools({
+      const { createOpenClawToolsAsync } = await import("../../src/agents/openclaw-tools.js");
+      const gatewayTools = await createOpenClawToolsAsync({
         config: { plugins: { enabled: false } },
         workspaceDir,
         agentDir: path.join(root, "agent"),
@@ -247,7 +247,7 @@ for (let sample = -1; sample < (profile || countFs ? 1 : 5); sample++) {
         ...gatewayTools
           .filter(
             (tool) =>
-              !tools.some((entry) => entry.id === tool.name) &&
+              !tools.some((existing) => existing.id === tool.name) &&
               !["browser", "computer"].includes(tool.name),
           )
           .map((tool) => ({
@@ -552,7 +552,9 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       const parentCpuMs = (parentUsage.user + parentUsage.system) / 1000;
       const phases = new Map<string, number>(
         stderr.split("\n").flatMap((line) => {
-          if (!line.startsWith('{"level":"debug","type":"worker-startup"')) return [];
+          if (!line.startsWith('{"level":"debug","type":"worker-startup"')) {
+            return [];
+          }
           const event = JSON.parse(line);
           return [[event.phase, event.atMs] as const];
         }),
@@ -626,3 +628,8 @@ await writeFile(
   path.join(output, "results.json"),
   JSON.stringify({ entries, workspace, rttMs, tls, rows }, null, 2),
 );
+
+if (realistic) {
+  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
+  await closeOpenClawStateDatabaseAsync();
+}
