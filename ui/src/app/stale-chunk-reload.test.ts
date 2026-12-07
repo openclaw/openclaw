@@ -153,7 +153,7 @@ describe("isStaleChunkImportError", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>(async (input, init) => {
-        requests.push(`${init?.cache} ${String(input)}`);
+        requests.push(`${init?.cache} ${input instanceof Request ? input.url : input.toString()}`);
         return new Response(null, { status: 200 });
       }),
     );
