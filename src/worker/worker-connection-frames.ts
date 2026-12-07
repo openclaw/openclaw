@@ -38,6 +38,7 @@ import {
   type WorkerModelObservation,
   validateWorkerModelObservationResponse,
 } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
   WORKER_TOOL_ADMISSION_METHOD,
@@ -168,6 +169,7 @@ export function closeInvalidWorkerFrame(socket: WorkerFrameSocket): void {
 
 export class WorkerConnectionFrameDispatcher {
   private readonly observations = new Set<string>();
+  private readonly expiredToolAdmissions = new Set<string>();
   private warnedObservationLoss = false;
   private readonly pending = createPendingRequestRegistry<
     string,
@@ -191,6 +193,12 @@ export class WorkerConnectionFrameDispatcher {
         if (this.observations.delete(frame.id)) {
           if (!validateWorkerModelObservationResponse(frame) || !frame.ok) {
             this.warnObservationLoss();
+          }
+          return;
+        }
+        if (this.expiredToolAdmissions.delete(frame.id)) {
+          if (!validateWorkerToolAdmissionResponseFrame(frame)) {
+            closeInvalidWorkerFrame(socket);
           }
           return;
         }
@@ -276,6 +284,7 @@ export class WorkerConnectionFrameDispatcher {
       this.observations.clear();
       this.warnObservationLoss();
     }
+    this.expiredToolAdmissions.clear();
     this.pending.rejectAll(error);
   }
 
@@ -314,6 +323,7 @@ export class WorkerConnectionFrameDispatcher {
           : new WorkerConnectionInterruptedError("worker connection is not ready"),
       );
     }
+    let sent = false;
     let encoded: string;
     try {
       encoded = JSON.stringify(frame);
@@ -338,7 +348,20 @@ export class WorkerConnectionFrameDispatcher {
       },
       timeoutMs: timeoutMs ?? this.options.requestTimeoutMs,
       timeoutError: () => new WorkerConnectionInterruptedError(`worker ${kind} response timed out`),
-      onTimeout: () => this.options.interruptReadySocket(readySocket),
+      onTimeout: () => {
+        // A policy can outlast the default RPC timeout and still own its Gateway
+        // slot. Consume one late reply. Keep explicit transport deadlines fatal.
+        if (
+          kind === "tool-admission" &&
+          timeoutMs === undefined &&
+          sent &&
+          this.expiredToolAdmissions.size < WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS
+        ) {
+          this.expiredToolAdmissions.add(id);
+          return;
+        }
+        this.options.interruptReadySocket(readySocket);
+      },
     });
     if (!pending) {
       return Promise.reject(new Error("worker request id collision"));
@@ -361,6 +384,7 @@ export class WorkerConnectionFrameDispatcher {
           });
         }
         if (!error) {
+          sent = true;
           return;
         }
         const failed = this.pending.take(id, pending);
