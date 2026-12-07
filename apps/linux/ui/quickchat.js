@@ -895,9 +895,13 @@ function applyRecoveredReply(result, messages) {
     return;
   }
   const last = messages[messages.length - 1];
+  const failure = last.openclawRunError;
   const stopped = last.openclawAbort?.aborted === true;
   const content = [];
   for (const message of messages) {
+    if (failure && message === last) {
+      continue;
+    }
     const text = chatMessageText(message);
     // The saved stop is a snapshot of the stream, including its earlier commentary.
     if (text && (!stopped || message === last)) content.push({ type: "text", text });
@@ -915,8 +919,9 @@ function applyRecoveredReply(result, messages) {
     sessionKey: result.sessionKey,
     agentId: result.agentId,
     runId: result.runId,
-    state: stopped ? "aborted" : "final",
-    message: { role: "assistant", content },
+    state: failure ? "error" : stopped ? "aborted" : "final",
+    errorMessage: failure?.desktopSummary || failure?.summary,
+    message: failure && content.length === 0 ? undefined : { role: "assistant", content },
   });
 }
 

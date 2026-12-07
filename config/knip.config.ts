@@ -40,6 +40,7 @@ const repositoryScriptEntries = [
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
+  "scripts/perf/worker-boot-measure.mts!",
   "scripts/perf/worker-bundle-delta-measure.mjs!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
@@ -48,6 +49,8 @@ const repositoryScriptEntries = [
   "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
+  // The Crabbox staging wrapper spawns this independent writer owner by path.
+  "scripts/crabbox-staging-writer-owner.mts!",
   "scripts/build-iroh.mjs!",
   "scripts/generate-model-profile-base.mjs!",
   // The macOS packager verifies the staged app before signing.
@@ -204,7 +207,8 @@ const repositoryScriptEntries = [
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
   ".github/actions/setup-node-env/transform-fingerprint.mjs!",
-  // setup-pnpm-store-cache invokes this helper from composite-action YAML.
+  // setup-pnpm-store-cache invokes these helpers from composite-action YAML.
+  ".github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs!",
   ".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs!",
   "apps/android/scripts/build-release-artifacts.ts!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.

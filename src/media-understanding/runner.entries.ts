@@ -159,6 +159,7 @@ export function buildModelDecision(params: {
 
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
+  timeoutMs?: number;
   resolveModelHeaders?: ResolveImageModelHeaders;
 };
 

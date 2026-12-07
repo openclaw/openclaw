@@ -588,6 +588,10 @@ export function startGatewayMaintenanceTimers(params: {
 
   const runManagedOutgoingMediaGc = () =>
     cleanupManagedOutgoingMediaRecords({
+      scheduledSweep: {
+        intervalMs: DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS,
+        signal: mediaScheduler.signal,
+      },
       hasActiveSessionRun: (sessionKey, agentId) => {
         const cfg = params.getRuntimeConfig();
         const ownerAgentId = agentId ?? tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);

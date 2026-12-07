@@ -540,6 +540,16 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+/** The recorded schedule requester survives a durable event handoff without borrowing its receiver. */
+export function readSessionEventTargetScheduledRequesterRef(
+  target: SessionEventTarget,
+): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
+  const scope = targetScopes.get(target);
+  return scope?.operatorSource
+    ? { kind: "operator-source", source: scope.operatorSource }
+    : scope?.scheduledRequester?.requester;
+}
+
 export function readSessionEventTargetScheduledOrigin(
   target: SessionEventTarget,
 ): true | undefined {

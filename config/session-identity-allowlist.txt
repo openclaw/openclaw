@@ -490,7 +490,6 @@ src/agents/subagents/spawn/subagent-spawn-collector.ts	2
 src/agents/subagents/spawn/subagent-spawn-gateway.ts	2
 src/agents/subagents/swarm/swarm-collector-capability.ts	1
 src/agents/subagents/swarm/swarm-collector.ts	4
-src/agents/tools/agent-step.ts	5
 src/agents/tools/ask-user-tool.ts	1
 src/agents/tools/computer-tool-node.ts	4
 src/agents/tools/computer-tool-request.ts	1
@@ -518,7 +517,7 @@ src/agents/tools/sessions-list-tool.ts	2
 src/agents/tools/sessions-resolution.ts	2
 src/agents/tools/sessions-search-tool.ts	7
 src/agents/tools/sessions-send-communication-endpoint.ts	2
-src/agents/tools/sessions-send-communication.ts	25
+src/agents/tools/sessions-send-communication.ts	23
 src/agents/tools/sessions-send-executor.ts	8
 src/agents/tools/sessions-send-followup.ts	4
 src/agents/tools/sessions-send-reply-flow.ts	2

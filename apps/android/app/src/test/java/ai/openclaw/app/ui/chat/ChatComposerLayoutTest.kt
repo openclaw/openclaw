@@ -6387,10 +6387,9 @@ class ChatComposerLayoutTest {
         if (status == ChatOutboxStatus.Failed) capture("failed-and-working")
         verifyGeometry(status.name)
         if (status == ChatOutboxStatus.Failed) composeRule.onNodeWithText("Retry").assertIsDisplayed() else composeRule.onNodeWithText("Retry").assertDoesNotExist()
-        if (status == ChatOutboxStatus.Queued || status == ChatOutboxStatus.Failed) {
-          composeRule.onNodeWithText("Delete").assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText("Delete").assertDoesNotExist()
+        when (status) {
+          ChatOutboxStatus.Queued, ChatOutboxStatus.Failed, ChatOutboxStatus.Stopped -> composeRule.onNodeWithText("Delete").assertIsDisplayed()
+          ChatOutboxStatus.Sending, ChatOutboxStatus.Accepted -> composeRule.onNodeWithText("Delete").assertDoesNotExist()
         }
       }
       composeRule.runOnIdle {

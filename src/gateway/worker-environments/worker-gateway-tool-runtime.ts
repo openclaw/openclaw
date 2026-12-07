@@ -199,8 +199,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 definition: {
                   ...projectAgentToolDefinition(tool),
                   outputSchema: tool.outputSchema,
-                  // Workers have no on-demand promotion; on-demand tools keep the direct contract.
-                  catalogMode: tool.catalogMode ? "direct-only" : undefined,
+                  catalogMode: tool.catalogMode === "direct-only" ? "direct-only" : undefined,
                 },
               };
             }),

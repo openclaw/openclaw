@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent } from "node:fs";
 import fsp from "node:fs/promises";
@@ -6,7 +5,6 @@ import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
@@ -24,6 +22,8 @@ import { resolveRuntimeArgs, resolveRuntimeWorkerEnv } from "../infra/runtime-wo
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import { spawnCommand, withCommandProcessScope } from "../process/exec-spawn.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
   extractWorkerBundleArchive,
@@ -77,7 +77,6 @@ const DOWNLOAD_TRANSIENT_CODES = new Set([
   "HTTP_503",
   "HTTP_504",
 ]);
-const execFileAsync = promisify(execFile);
 const log = createSubsystemLogger("node/worker-bundle");
 
 async function readErrorResponseCode(response: IncomingMessage): Promise<string> {
@@ -286,6 +285,7 @@ async function downloadBundle(params: BundleDownloadParams): Promise<"archive" |
           headers: {
             ...(offset ? { range: `bytes=${offset}-` } : {}),
             ...(params.representation ? { "x-openclaw-artifact": params.representation.kind } : {}),
+            ...(body ? { "x-openclaw-artifact-compression": "zstd" } : {}),
             ...(body ? { "content-length": String(body.length) } : {}),
           },
           ...(body ? { writeBody: async (write) => write(body) } : {}),
@@ -630,16 +630,24 @@ export class NodeWorkerBundleInstaller {
             const entry = resolveRuntimeDeployEntrypointUrl("worker", destination);
             const prewarmStarted = performance.now();
             try {
-              await execFileAsync(
-                process.execPath,
-                [...resolveRuntimeArgs(), fileURLToPath(entry), "--internal-worker-prewarm"],
-                {
-                  cwd: destination,
-                  env: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
-                  timeout: WORKER_PREWARM_TIMEOUT_MS,
-                  windowsHide: true,
-                  ...(prewarmSignal ? { signal: prewarmSignal } : {}),
-                },
+              // Prewarm receives only the runtime bundle, never a workspace assignment.
+              await withWorkspaceNeutralProcessExecution(() =>
+                withCommandProcessScope(async () => {
+                  await spawnCommand(
+                    [
+                      process.execPath,
+                      ...resolveRuntimeArgs(),
+                      fileURLToPath(entry),
+                      "--internal-worker-prewarm",
+                    ],
+                    {
+                      cwd: destination,
+                      preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
+                      timeout: WORKER_PREWARM_TIMEOUT_MS,
+                      maxBuffer: 1024 * 1024,
+                    },
+                  );
+                }, prewarmSignal),
               );
             } catch (error) {
               if (prewarmSignal?.aborted) {
