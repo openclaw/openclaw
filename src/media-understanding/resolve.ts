@@ -32,6 +32,7 @@ import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
   entry: MediaUnderstandingModelConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
 };
 
@@ -257,7 +258,11 @@ export function resolveModelEntries(params: {
       return;
     }
     if (caps.includes(capability)) {
-      entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
+      entries.push({
+        entry,
+        configuredModelIndex: index,
+        secretOwnerId: runtimeMediaModelSecretOwnerId(index),
+      });
     }
   });
   const preferred = config?.preferredModel;

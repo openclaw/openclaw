@@ -1058,8 +1058,34 @@ const configs: UserConfig[] = [
       {
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         // Inventory generations own their lazy chunks; host SDK singletons stay native.
+        // A release under releases/<id>/openclaw has no node_modules/openclaw above it,
+        // so the SDK it ships is imported by path.
         entry,
-        plugins: [createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id))],
+        plugins: [
+          createPluginInventoryModuleRefsPlugin(bundledPluginRoot(plugin.id)),
+          {
+            name: "openclaw:inventory-sdk-paths",
+            renderChunk(code, chunk) {
+              let output = code;
+              for (const statement of this.parse(code).body.toReversed()) {
+                if (
+                  statement.type !== "ImportDeclaration" &&
+                  statement.type !== "ExportNamedDeclaration" &&
+                  statement.type !== "ExportAllDeclaration"
+                ) {
+                  continue;
+                }
+                const source = statement.source;
+                const sdk = /^openclaw\/(plugin-sdk\/.+)$/u.exec(source?.value ?? "")?.[1];
+                if (source && sdk) {
+                  const target = path.posix.relative(path.posix.dirname(chunk.fileName), sdk);
+                  output = `${output.slice(0, source.start)}"${target}.js"${output.slice(source.end)}`;
+                }
+              }
+              return output === code ? null : { code: output, map: null };
+            },
+          },
+        ],
         deps: {
           ...unifiedDeps,
           neverBundle: [...rootDependencyOptions.neverBundle, /^openclaw(?:\/|$)/u],
@@ -1090,6 +1116,7 @@ const configs: UserConfig[] = [
         "infra/fs-safe-copy.worker",
         "infra/sqlite-readonly-location.worker",
         "plugins/plugin-generation-preparation.worker",
+        "process/supervisor/service-child-group-anchor",
         "state/openclaw-state-read.worker",
         // Hosts the state reader and must load fs-safe the same way.
         "infra/shared-worker-host.worker",
