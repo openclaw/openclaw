@@ -140,7 +140,8 @@ function startRule(trial) {
 if (!gatewayRun) {
   finishSwitch();
   process.argv[1] = path.join(slot, "dist", "entry.js");
-  await import(pathToFileURL(process.argv[1]).href);
+  // Before activation the slot can still select the entry currently awaiting this launcher.
+  await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
   let child;
   let stopping = false;
