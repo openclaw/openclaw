@@ -644,12 +644,15 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
         connections,
         preAdmissionRequests: preAdmissionRequests.length,
         load: loadavg(),
+        entryToConnectMs: phases.get("connect-start")! - usage.entry,
+        helloToAdmitSentMs: phases.get("turn-admit-sent")! - phases.get("hello-ok-received")!,
         entryToHelloMs: helloAt - usage.entry,
         helloToAdmitMs: admitAt - helloAt,
         entryToAdmitMs: admitAt - usage.entry,
         launchToAdmitMs: admitAt - launchAt,
         ...(inference
           ? {
+              helloToInferenceMs: inferenceAt - phases.get("hello-ok-received")!,
               admitToInferenceMs: inferenceAt - admitAt,
               entryToInferenceMs: inferenceAt - usage.entry,
               inputCommits,
