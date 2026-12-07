@@ -403,7 +403,7 @@ describe("openai image generation provider", () => {
       expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
     });
 
-    it.each(["explicit", "provider-derived"])(
+    it.each(["explicit", "filtered bare primary", "provider-derived"])(
       "retries on the selected agent's %s chat model after a Codex host rejection",
       async (source) => {
         await rejectCodexHost(
@@ -412,8 +412,22 @@ describe("openai image generation provider", () => {
         const result = await generateImage(
           {
             cfg:
-              source === "explicit"
-                ? { agents: { entries: { art: { model: "openai/gpt-6-luna" } } } }
+              source !== "provider-derived"
+                ? {
+                    agents: {
+                      entries: {
+                        art: {
+                          model:
+                            source === "explicit"
+                              ? "openai/gpt-6-luna"
+                              : {
+                                  primary: "unknown-host",
+                                  fallbacks: ["openai/gpt-6-luna"],
+                                },
+                        },
+                      },
+                    },
+                  }
                 : {
                     agents: { entries: { art: {} } },
                     models: {
