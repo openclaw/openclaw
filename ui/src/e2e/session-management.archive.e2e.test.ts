@@ -208,23 +208,21 @@ suite.define(() => {
         );
 
         await page.goto(`${suite.server.baseUrl}sessions`);
-        const rowFor = (label: string) =>
-          page.locator(".session-data-row").filter({ hasText: label });
+        const rowFor = (label: string) => page.locator(".session-row").filter({ hasText: label });
 
+        await page.getByRole("button", { name: "Select", exact: true }).click();
         await rowFor("Alpha").locator('input[type="checkbox"]').check();
-        await page.locator(".data-table-bulk-bar").getByText("1 selected").waitFor();
-        await page.getByRole("button", { name: "Filters", exact: true }).click();
-        const filters = page.locator(".sessions-filter-popover:popover-open");
-        await filters.getByRole("searchbox").fill("Bravo");
+        await page.locator(".sessions-selection__count").getByText("1 selected").waitFor();
+        // Leaving Select mode drops the selection before the search narrows the list.
+        await page.keyboard.press("Escape");
+        await page.locator(".sessions-search__input").fill("Bravo");
 
         await expectCount(rowFor("Alpha"), 0);
-        await expectCount(page.locator(".data-table-bulk-bar"), 0);
+        await expectCount(page.locator(".sessions-selection__count"), 0);
 
+        await page.getByRole("button", { name: "Select", exact: true }).click();
         await rowFor("Bravo").locator('input[type="checkbox"]').check();
-        await page
-          .locator(".data-table-bulk-bar")
-          .getByRole("button", { name: "Delete", exact: true })
-          .click();
+        await page.getByRole("button", { name: "Delete…", exact: true }).click();
         await confirmDelete(page);
         await gateway.waitForRequest("sessions.delete");
 
@@ -262,7 +260,7 @@ suite.define(() => {
         );
 
         await page.goto(`${suite.server.baseUrl}sessions`);
-        const row = page.locator(".session-data-row").filter({ hasText: "Research notes" });
+        const row = page.locator(".session-row").filter({ hasText: "Research notes" });
         await row.waitFor({ state: "visible", timeout: 10_000 });
 
         await row.click({ button: "right" });
@@ -819,7 +817,7 @@ suite.define(() => {
         );
 
         await page.goto(`${suite.server.baseUrl}sessions?status=archived`);
-        const row = page.locator(".session-data-row").filter({ hasText: "Research notes" });
+        const row = page.locator(".session-row").filter({ hasText: "Research notes" });
         await row.waitFor({ state: "visible", timeout: 10_000 });
 
         await row.getByRole("button", { name: "Open session menu" }).click();

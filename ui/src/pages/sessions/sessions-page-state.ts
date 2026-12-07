@@ -14,7 +14,6 @@ import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import type { SessionArchivedFilter, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { filterSessionRows } from "../../lib/sessions/navigation.ts";
-import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import {
   resolveSessionPreferredFaceForKey,
   sessionNavigationTarget,
@@ -536,6 +535,7 @@ export function createSessionsPage(
     return {
       ...viewState,
       commandEpoch: pageEpoch,
+      refreshDisabled: application.gateway.snapshot.phase !== "connected",
       basePath: application.basePath,
       ...sessionTableNavigation(application),
       transcriptSearchAvailable: application.gateway.snapshot.phase === "connected",
@@ -617,6 +617,7 @@ export function createSessionsPage(
           void loadSessionList(binding, { offset, append: true });
         }
       },
+      onRefresh: (): void => void refreshSessionList(),
       onStatusFilterChange: (statusFilter: SessionArchivedFilter) =>
         updateStatusFilter(statusFilter),
       onDeleteAllArchived: () => actions.deleteAllArchived(),

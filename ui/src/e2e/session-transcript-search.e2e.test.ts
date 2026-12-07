@@ -261,7 +261,7 @@ suite.define(() => {
       )
       .click();
     await expect.poll(() => new URL(page!.url()).searchParams.get("status")).toBe("archived");
-    await waitText(page.locator(".session-data-row"), "Archived task");
+    await waitText(page.locator(".session-row"), "Archived task");
     await captureUiProof("filter-scope.png");
     expect(await page.locator(".sessions-transcript-search__result").count()).toBe(0);
     expect(await input.inputValue()).toBe("Release notes");

@@ -58,7 +58,7 @@ suite.define(() =>
       await page.goto(`${suite.server.baseUrl}sessions`);
       const row = (label: string) =>
         page
-          .locator(".session-data-row")
+          .locator(".session-row")
           .filter({ has: page.getByRole("link", { name: label, exact: true }) });
       const mainRow = row(main.label);
       const researchRow = row(research.label);
@@ -72,9 +72,9 @@ suite.define(() =>
       await gateway.waitForRequest("sessions.list", { match: { search: "Research" } });
       await expect
         .poll(() =>
-          page.locator(".session-data-row").evaluateAll((rows) =>
+          page.locator(".session-row").evaluateAll((rows) =>
             rows.map((element) => ({
-              label: element.querySelector(".session-key-cell__primary .session-link")?.textContent,
+              label: element.querySelector(".session-row__title")?.textContent,
               visible: element.checkVisibility({ visibilityProperty: true }),
             })),
           ),

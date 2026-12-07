@@ -422,7 +422,7 @@
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  min-width: 28px;
+  min-width: 56px;
   height: 28px;
   color: var(--muted);
   font-size: 12px;
@@ -470,24 +470,28 @@
   background: var(--accent);
 }
 
+/* Actions stay in the accessibility tree and keyboard order; they show on hover or focus. */
 .session-row__actions {
-  display: none;
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -6px;
+  display: flex;
   align-items: center;
   gap: 2px;
-  margin-inline-end: -6px;
-  pointer-events: auto;
+  opacity: 0;
 }
 
 .session-row:hover .session-row__actions,
 .session-row:focus-within .session-row__actions,
 .session-row--menu-open .session-row__actions {
-  display: flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .session-row:hover .session-row__state,
 .session-row:focus-within .session-row__state,
 .session-row--menu-open .session-row__state {
-  display: none;
+  visibility: hidden;
 }
 
 /* Subagents: a quiet tail tied to the parent's avatar, collapsed by default. */
@@ -682,9 +686,15 @@
 
 /* Without hover, the row menu stays reachable beside the state slot. */
 @media (hover: none) {
+  .session-row__end {
+    min-width: 28px;
+  }
+
   .session-row__actions {
-    display: flex;
+    position: static;
     margin-inline-start: 4px;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .session-row__archive {
@@ -693,7 +703,7 @@
 
   .session-row:hover .session-row__state,
   .session-row:focus-within .session-row__state {
-    display: flex;
+    visibility: visible;
   }
 }
 

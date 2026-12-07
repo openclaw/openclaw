@@ -42,6 +42,8 @@ export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   statusFilter: SessionArchivedFilter;
   groupBy: SessionsGroupBy;
   loading: boolean;
+  refreshing: boolean;
+  refreshDisabled: boolean;
   archivedCount: number;
   categoryCatalog: readonly string[];
   ownerOptions: readonly SessionOwnerOption[];
@@ -51,6 +53,8 @@ export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   groupWriteDisabledReason?: string;
   groupCreateDisabledReason?: string;
   onFiltersChange: (next: SessionFilterValues) => void;
+  /** The list updates live; an explicit reload stays here instead of in the control row. */
+  onRefresh: () => void;
   onDeleteAllArchived: () => void;
   onGroupByChange: (mode: SessionsGroupBy) => void;
   onRequestNewCategory: (sessionKey?: string) => void;
@@ -292,6 +296,15 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
           />
         </label>
       </div>
+      <button
+        type="button"
+        class="btn btn--sm sessions-toolbar__refresh"
+        aria-busy={props.refreshing ? "true" : undefined}
+        disabled={props.refreshDisabled || props.refreshing}
+        onClick={() => props.onRefresh()}
+      >
+        <Icon name="refresh" /> {t("common.refresh")}
+      </button>
       {props.statusFilter === "archived" ? (
         <button
           class="btn btn--sm danger"
