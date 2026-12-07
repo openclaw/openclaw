@@ -733,7 +733,12 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
           ),
         ).toEqual([
           expect.objectContaining({
-            usage: expect.objectContaining({ input: 50, output: 7, cacheRead: 100, totalTokens: 157 }),
+            usage: expect.objectContaining({
+              input: 50,
+              output: 7,
+              cacheRead: 100,
+              totalTokens: 157,
+            }),
             __openclaw: expect.objectContaining({ mirrorIdentity: "turn-1:assistant" }),
           }),
         ]);
