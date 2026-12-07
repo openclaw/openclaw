@@ -67,7 +67,7 @@ import type { MediaUnderstandingProvider } from "./provider-types.js";
 import {
   resolveCliModelEntry,
   resolveEntryRunOptions,
-  type ResolveImageModelHeaders,
+  type ResolveImageModelRequest,
   resolveImageRequestEndpoint,
 } from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
@@ -164,7 +164,7 @@ export function buildModelDecision(params: {
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
   timeoutMs?: number;
-  resolveModelHeaders?: ResolveImageModelHeaders;
+  resolveModelRequest?: ResolveImageModelRequest;
   resolveModelBearerToken?: (token: SecretInput, index: number) => Promise<SecretInput>;
 };
 
@@ -276,7 +276,7 @@ export async function runProviderEntry(params: {
       requestEndpoint: await resolveImageRequestEndpoint(
         params.config,
         entry,
-        params.request?.resolveModelHeaders,
+        params.request?.resolveModelRequest,
       ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
