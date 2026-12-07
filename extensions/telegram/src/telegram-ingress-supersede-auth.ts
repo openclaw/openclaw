@@ -24,6 +24,7 @@ function extractUpdateSenderFacts(update: unknown) {
     }
   }
   let from = message?.from;
+  let buttonTap = false;
   if (!message) {
     const callback = root.callback_query;
     if (callback && typeof callback === "object") {
@@ -33,6 +34,7 @@ function extractUpdateSenderFacts(update: unknown) {
       if (sender && typeof sender === "object" && msg && typeof msg === "object") {
         message = msg as Message;
         from = sender as Message["from"];
+        buttonTap = true;
       }
     }
   }
@@ -45,6 +47,8 @@ function extractUpdateSenderFacts(update: unknown) {
     senderId: String(from.id),
     chatId: chat.id,
     isGroup: chatType !== "private",
+    chatType,
+    buttonTap,
     message,
   };
 }
@@ -52,7 +56,12 @@ function extractUpdateSenderFacts(update: unknown) {
 /** The chat and message a spooled message or button tap came from. */
 export function readTelegramSpooledUpdateChat(update: unknown) {
   const facts = extractUpdateSenderFacts(update);
-  return facts ? { chatId: facts.chatId, message: facts.message } : null;
+  if (!facts) {
+    return null;
+  }
+  const chatType =
+    facts.chatType === "private" ? "direct" : facts.chatType === "channel" ? "channel" : "group";
+  return { chatId: facts.chatId, chatType, buttonTap: facts.buttonTap, message: facts.message };
 }
 
 /** Ambient room_event-shaped updates (no user text body) stay supersedable. */

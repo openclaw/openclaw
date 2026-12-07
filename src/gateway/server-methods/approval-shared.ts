@@ -16,6 +16,7 @@ import type {
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
+import { errorShapeFromError, isSessionRestartRequiredError } from "../error-shape.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import {
   canResolveParticipationExecApproval,
@@ -114,10 +115,15 @@ export function respondApprovalStorageUnavailable(params: {
   params.context.logGateway?.error?.(
     `approval ${params.operation} storage failure: ${String(params.error)}`,
   );
+  const message = `approval ${params.operation} unavailable`;
   params.respond(
     false,
     undefined,
-    errorShape(ErrorCodes.UNAVAILABLE, `approval ${params.operation} unavailable`),
+    // A session that needs a Gateway restart keeps its code, so a channel stops replaying the
+    // request and can tell the operator; every other storage failure stays a plain UNAVAILABLE.
+    isSessionRestartRequiredError(params.error)
+      ? errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error, { message })
+      : errorShape(ErrorCodes.UNAVAILABLE, message),
   );
 }
 

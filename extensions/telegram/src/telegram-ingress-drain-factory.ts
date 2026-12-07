@@ -1,3 +1,4 @@
+import type { Api } from "grammy";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramBotInfo } from "./bot-info.js";
@@ -19,6 +20,7 @@ type TelegramSpooledBot = {
       chatId: number,
       text: string,
       other?: Record<string, unknown>,
+      signal?: Parameters<Api["sendMessage"]>[3],
     ) => Promise<unknown>;
     raw: object;
   };

@@ -21,6 +21,13 @@ import {
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 
+/** True when a session that only a Gateway restart can restore is anywhere in the error's causes. */
+export function isSessionRestartRequiredError(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) => candidate instanceof SessionSharingAuthorityUnknownError,
+  );
+}
+
 /** Preserve typed refusals while allowing each surface's existing error message. */
 export function errorShapeFromError(
   code: Parameters<typeof errorShape>[0],
@@ -37,9 +44,7 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof GatewayOperatorAccessUnavailableError,
   );
   const ended = candidates.find((candidate) => candidate instanceof IncognitoSessionEndedError);
-  const restartRequired = candidates.some(
-    (candidate) => candidate instanceof SessionSharingAuthorityUnknownError,
-  );
+  const restartRequired = isSessionRestartRequiredError(error);
   const held = candidates.find(isStateDatabaseAdmissionRefusal);
   const storageFailure = classifyGatewayStorageFailure(error);
   const storageMessage =
