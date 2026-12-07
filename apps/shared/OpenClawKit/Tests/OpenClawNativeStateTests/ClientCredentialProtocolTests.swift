@@ -79,6 +79,79 @@ struct ClientCredentialProtocolTests {
         }
     }
 
+    @Test func `pre-upgrade receipts load and survive device renumbering without schema changes`() throws {
+        let url = try #require(Bundle.module.url(
+            forResource: "receipts",
+            withExtension: "json",
+            subdirectory: "Fixtures/ClientCredentials"))
+        let fixture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for item in try #require(fixture["cases"] as? [[String: Any]]) {
+            let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory())
+                .appendingPathComponent("credential-upgrade-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let source = root.appendingPathComponent("state/openclaw.sqlite")
+            try FileManager.default.createDirectory(
+                at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("pre-upgrade-shared".utf8).write(to: source)
+            let actual = try ClientCredentialReceipt.SharedFile.inspect(source)
+            let oldDev = actual.dev == "1" ? "2" : "1"
+
+            let seeded = try OpenClawClientCredentialStore(rootURL: root, migration: true)
+            let storedIdentity = OpenClawClientCredentialStore.Identity(
+                key: "node",
+                deviceID: "pre-upgrade-node-device",
+                publicKeyPEM: "public-key",
+                privateKeyPEM: "private-key",
+                createdAtMs: 11,
+                updatedAtMs: 13)
+            _ = try seeded.createIdentity(storedIdentity)
+            _ = try seeded.replaceToken(
+                .init(
+                    deviceID: storedIdentity.deviceID,
+                    role: "node",
+                    gatewayScope: "wss://gw.example.ts.net",
+                    token: "pre-upgrade-origin-token",
+                    scopesJSON: "[\"node\"]",
+                    updatedAtMs: 19),
+                expectedToken: nil)
+            try seeded.run(
+                "INSERT INTO client_credential_migration VALUES (1,?,?,0)",
+                [.text(#require(item["source_store"] as? String)), .text(#require(item["phase"] as? String))])
+            var receipt = try #require(seeded.readReceipt()?.receipt)
+            let originalLegacyImports = receipt.legacyImports.keys.sorted()
+            var shifted = actual
+            shifted.dev = oldDev
+            receipt.sharedFile = shifted
+            if receipt.source?.engine == "sqlite" {
+                receipt.source?.identity = actual.path + ":123"
+            }
+            try seeded.writeReceipt(receipt)
+            // Read-only admission accepts the pre-upgrade receipt without mutating stored dev.
+            try seeded.assertReady(rootURL: root, readOnly: true)
+            #expect(try seeded.readReceipt()?.receipt.sharedFile?.dev == oldDev)
+            seeded.close()
+
+            // Writable admission refreshes only dev and preserves schema version, legacy claims, and rows.
+            let admitted = try OpenClawClientCredentialStore(rootURL: root)
+            defer { admitted.close() }
+            let refreshed = try #require(admitted.readReceipt()?.receipt)
+            #expect(refreshed.format == 1)
+            #expect(refreshed.sharedFile == actual)
+            #expect(refreshed.legacyImports.keys.sorted() == originalLegacyImports)
+            #expect(try admitted.readIdentity(key: "node") == storedIdentity)
+            #expect(try admitted.readToken(
+                deviceID: storedIdentity.deviceID,
+                role: "node",
+                gatewayScope: "wss://gw.example.ts.net")?.token == "pre-upgrade-origin-token")
+            let rawJSON = try #require(admitted.query(
+                "SELECT source_store FROM client_credential_migration WHERE version=1") {
+                try OpenClawClientCredentialStore.text($0, 0)
+            })
+            let rawObject = try #require(JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any])
+            #expect(rawObject.keys.sorted() == ["format", "legacyImports", "sharedFile", "source"])
+        }
+    }
+
     @Test(arguments: [
         "valid", "whitespace", "emptyIdentity", "emptyGeneration", "shortDigest", "uppercaseDigest", "nonHexDigest",
     ])
