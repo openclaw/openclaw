@@ -28,7 +28,6 @@ export function NewSessionModelControlView(props: {
   control: NewSessionModelControl;
   options: NewSessionModelRenderOptions;
   showEffort?: boolean;
-  mobileComposer?: boolean;
 }) {
   // Draft revisions replace options, but text is not an input to model controls.
   const control = createMemo(() => props.control);
@@ -107,7 +106,6 @@ export function NewSessionModelControlView(props: {
     <ChatModelControls
       {...controls()}
       showEffort={props.showEffort}
-      mobileComposer={props.mobileComposer}
       initialDefaultsPending={Boolean(initialDefaultsPending())}
       renderModelCatalogStatus={(render) => (
         <ModelCatalogStatus read={metadata} identity={read()}>

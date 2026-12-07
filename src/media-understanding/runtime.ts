@@ -29,6 +29,7 @@ import {
   normalizeMediaProviderId,
 } from "./provider-registry.js";
 import {
+  resolveEntryRunOptions,
   resolveImageRequestEndpoint,
   resolveMaxBytes,
   resolveMediaRuntimeTimeoutMs,
@@ -145,12 +146,6 @@ async function runFileInScope(
   execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const { cfg } = params;
-  const requestTimeoutSeconds =
-    typeof params.timeoutMs === "number" &&
-    Number.isFinite(params.timeoutMs) &&
-    params.timeoutMs > 0
-      ? Math.ceil(params.timeoutMs / 1000)
-      : undefined;
   const ctx = buildFileContext(params);
   const attachments = normalizeMediaAttachments(ctx);
   const decisionBase = {
@@ -175,7 +170,6 @@ async function runFileInScope(
     ...cfg.tools?.media?.[params.capability],
     ...(request.prompt ? { prompt: request.prompt } : {}),
     ...(request.language ? { language: request.language } : {}),
-    ...(requestTimeoutSeconds !== undefined ? { timeoutSeconds: requestTimeoutSeconds } : {}),
   };
   if (config?.enabled === false) {
     return {
@@ -216,7 +210,7 @@ async function runFileInScope(
       providerRegistry,
       config,
       activeModel: params.activeModel,
-      request,
+      request: { ...request, timeoutMs: params.timeoutMs },
       execution,
     });
     if (result.outputs.length === 0 && result.decision.outcome === "failed") {
@@ -302,7 +296,6 @@ export async function describePreparedImageWithModel(
   execution?: MediaExecutionContext,
 ) {
   assertMediaExecutionCurrent(execution);
-  const timeoutMs = resolveMediaRuntimeTimeoutMs(params.timeoutMs);
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
@@ -311,6 +304,12 @@ export async function describePreparedImageWithModel(
     capability: "image",
     providerRegistry,
     modelOverride: params,
+  });
+  const { timeoutMs } = resolveEntryRunOptions({
+    capability: "image",
+    cfg: params.cfg,
+    entry: selected?.entry ?? {},
+    request: params,
   });
   const agentDir =
     params.agentDir ??

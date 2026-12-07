@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "هل تريد الاتصال بهذه البوابة؟",
     "native.android.cb4541d4534f81bd": "تم التحديث",
+    "native.android.cb5269bf70e96e9a": "تقدّم هذه البوابة المحفوظة الآن شهادة لا يثق بها هذا الجهاز. قد يكون الاتصال عرضة للاعتراض. لا تتابع إلا بعد التحقق من البصمة الجديدة على مضيف البوابة.\n\nبصمة SHA-256 الجديدة:\n$fingerprint",
     "native.android.cb60664be55860e8": "اتصل بـ Gateway لتحميل القنوات.",
     "native.android.cb6ea8a1a1bcc2f2": "لا توجد محادثات مؤرشفة",
     "native.android.cb98d7da9c3804fc": "OpenClaw حساس للوقت",

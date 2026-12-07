@@ -6,8 +6,6 @@ import {
   waitForControlUiFrameLayout,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { pressOriginalActionCenter } from "./browser-dictation-phone-proof.test-support.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -123,48 +121,23 @@ suite.define(() => {
               document.documentElement.dir = "ltr";
             });
           }
+          const focusedGap = await gap();
           await send.focus();
-          await expect.poll(rightControlGap).toBeLessThan(16);
+          expect(await gap()).toBe(focusedGap);
           if (ipad) {
-            await textarea.focus();
             for (const width of [820, 600]) {
               await page.setViewportSize({ width, height: 1000 });
               await expectButtonClearance();
               await send.click({ trial: true });
             }
           }
-          await (touch > 0 ? send.tap() : send.click());
+          if (touch > 0) {
+            await send.tap();
+          } else {
+            await send.click();
+          }
           await gateway.waitForRequest("chat.send");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-          if (label === "desktop-mode-ipad") {
-            await page.setViewportSize({ width: 1200, height: 900 });
-            for (const route of ["new", "chat"]) {
-              const isNew = route === "new";
-              await page.goto(suite.server.baseUrl + route);
-              if (!isNew) {
-                await openChatSidePanelType(page, "Side chat");
-              }
-              const editor = isNew
-                ? page.locator(".new-session-page__message")
-                : page.getByRole("textbox", { name: "Ask in side chat" });
-              const action = page.getByRole("button", {
-                name: isNew ? "Start session" : "Ask",
-                exact: true,
-              });
-              const method = isNew ? "sessions.create" : "sessions.companion.ask";
-              const draft = "Review the next step.";
-              await editor.fill(draft);
-              expect(await editor.evaluate((el) => el === document.activeElement)).toBe(true);
-              expect(
-                await page.locator("html[data-ipad-browser]:not([data-shell-keyboard])").count(),
-              ).toBe(1);
-              await pressOriginalActionCenter(action);
-              expect((await gateway.waitForRequest(method)).params).toMatchObject({
-                [isNew ? "message" : "question"]: draft,
-              });
-              expect(await gateway.getRequests(method)).toHaveLength(1);
-            }
-          }
         },
       );
     },

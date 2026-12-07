@@ -9,6 +9,7 @@ import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts"
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
+  isRoutineWidgetReceipt,
   readLiveToolStreamOutput,
   resolveToolCardDisplay,
   resolveToolCardOutcome,
@@ -223,6 +224,9 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
           fallback={
             <div
               ref={(element) => (host = element)}
+              style={{
+                display: isRoutineWidgetReceipt(card()) ? "none" : undefined,
+              }}
               class={[
                 "chat-tool-msg-collapse chat-tool-msg-collapse--manual",
                 { "is-open": props.options.expanded },

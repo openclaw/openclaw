@@ -115,10 +115,13 @@ export function assertAgentDatabaseMaintenanceAuthorityIfPresent(): void {
 }
 
 /** Raw maintenance writers revoke admitted facts before changing stored bytes. */
-export function invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname: string): void {
+export function invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(
+  pathname: string,
+  options?: { keepFullVerification?: boolean },
+): void {
   maintenanceAuthority.getStore()?.authority.assertOwned();
   invalidateOpenClawAgentDatabaseValidation(pathname, "a maintenance write");
-  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  revokeSqliteDatabaseAdmissionsForPath(pathname, options);
 }
 
 /** Verify the maintenance owner and its independent heartbeat before a synchronous phase. */

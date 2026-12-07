@@ -26,7 +26,9 @@ import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -156,10 +158,50 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const status = await runtime.getStatus({ handle });
     assertActive();
-    if (status.models?.currentModelId !== input.modelId) {
+    const modelChanged = status.models?.currentModelId !== input.modelId;
+    if (modelChanged) {
       await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
     }
     assertActive();
+    const compat = asOptionalRecord(input.model.compat);
+    const catalogDefault = compat?.defaultThinkingLevel;
+    const inheritedEffort =
+      typeof catalogDefault === "string" &&
+      Array.isArray(compat?.thinkingLevels) &&
+      compat.thinkingLevels.includes(catalogDefault)
+        ? catalogDefault
+        : undefined;
+    const effort =
+      params.agent === "antigravity" ? (input.requestedThinkLevel ?? inheritedEffort) : undefined;
+    if (effort !== undefined) {
+      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
+      if (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) {
+        const choices =
+          selected.models?.currentModelId === input.modelId && option?.values.length
+            ? ` Choose one of: ${option.values.join(", ")}.`
+            : " Choose a supported effort.";
+        throw new Error(
+          `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
+        );
+      }
+      if (option.currentValue !== effort) {
+        const accepted = await runtime.setConfigOption({
+          handle,
+          key: option.id,
+          value: effort,
+          signal,
+          assertActive,
+        });
+        assertActive();
+        const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
+        if (applied?.id !== option.id || applied.currentValue !== effort) {
+          throw new Error(
+            `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
+          );
+        }
+      }
+    }
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
