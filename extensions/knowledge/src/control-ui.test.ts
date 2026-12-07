@@ -45,6 +45,7 @@ function mount(
       | "sessionTarget"
       | "state"
     >[];
+    selectedAgent?: string;
   },
 ) {
   const calls: string[] = [];
@@ -119,7 +120,11 @@ function mount(
         return roster();
       },
     },
-    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main", defaultId: "main" },
+    agents: {
+      rows: [{ id: "main", name: "Main" }],
+      selectedId: fixture?.selectedAgent ?? "main",
+      defaultId: "main",
+    },
     navigation: { openPage: vi.fn() },
     ui: {
       registerPage,
@@ -623,6 +628,35 @@ it.each([false, true])(
     expect(tab("Browse").textContent).toBe("Browse204");
   },
 );
+
+it.each([
+  ["main", undefined],
+  ["jen", { agent: "jen", operation: "status", input: {} }],
+])("opens on the agent selected in the Control UI: %s", async (selectedAgent, proxied) => {
+  const { calls, request } = mount(
+    [],
+    [],
+    {},
+    {
+      actions: {
+        stores_snapshot: {
+          defaultAgent: "main",
+          agents: [
+            { id: "main", name: "Main", supported: true },
+            { id: "jen", name: "Jen", supported: true },
+          ],
+          stores: [],
+        },
+        agent_query: { ...(answers.status as object), agent: "jen" },
+      },
+      selectedAgent,
+    },
+  );
+  await vi.waitFor(() => expect(calls).toContain(proxied ? "agent_query" : "recent"));
+  expect(
+    request.mock.calls.find(([, params]) => params?.actionId === "agent_query")?.[1]?.payload,
+  ).toEqual(proxied);
+});
 
 it.each([
   ["filter", "Project Orion"],

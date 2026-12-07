@@ -109,10 +109,15 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     }
     if (stores) {
       s.storesSnapshot = stores;
-      if (!s.viewing && !stores.defaultAgent) {
+      if (!s.viewing) {
         const supported = stores.agents.filter((a) => a.supported),
-          selected = s.context.host.agents.selectedId;
-        s.viewing = (supported.find((a) => a.id === selected)?.id ?? supported[0]?.id)!;
+          agent =
+            supported.find((a) => a.id === s.context.host.agents.selectedId)?.id ??
+            stores.defaultAgent ??
+            supported[0]?.id;
+        if (agent && agent !== stores.defaultAgent) {
+          s.viewing = agent;
+        }
       }
       renderStoreContext();
     }
