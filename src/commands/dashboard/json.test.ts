@@ -112,7 +112,7 @@ function expectFailure(reason: string) {
   expect(runtime.exit).toHaveBeenCalledWith(1);
   expectNoCalls(runtime.log, mocks.copyToClipboard, mocks.openUrlPrivately);
   expect(runtime.error).toHaveBeenCalledWith(
-    `${reason}\nRun \`openclaw gateway status --deep\` for details, then retry \`openclaw dashboard --json\`.`,
+    `${reason}\nRun \`openclaw gateway status --deep\` for details, then retry \`openclaw dashboard --json --browser-only\`.`,
   );
 }
 
@@ -161,26 +161,29 @@ describe("dashboardCommand --json", () => {
     });
   });
 
-  it("adds the canonical certificate fingerprint for a TLS Gateway", async () => {
-    mockGateway({ bind: "loopback", tls: { enabled: true } });
-    mocks.waitForControlUiDocument.mockResolvedValue({
-      ready: true,
-      tlsFingerprint: "ab".repeat(32),
-    });
+  it.each([false, true])(
+    "keeps the TLS certificate fingerprint (browserOnly=%s)",
+    async (browserOnly) => {
+      mockGateway({ bind: "loopback", tls: { enabled: true } });
+      mocks.waitForControlUiDocument.mockResolvedValue({
+        ready: true,
+        tlsFingerprint: "ab".repeat(32),
+      });
 
-    await dashboardCommand(runtime, { json: true });
+      await dashboardCommand(runtime, { json: true, browserOnly });
 
-    expect(mocks.waitForControlUiDocument.mock.calls[0]?.[0]).toMatchObject({
-      url: "https://127.0.0.1:18789/",
-      tlsConfig: { enabled: true },
-      waitForPending: false,
-    });
-    expectJsonFields({
-      ok: true,
-      wsUrl: "wss://127.0.0.1:18789",
-      tlsFingerprint: "ab".repeat(32),
-    });
-  });
+      expect(mocks.waitForControlUiDocument.mock.calls[0]?.[0]).toMatchObject({
+        url: "https://127.0.0.1:18789/",
+        tlsConfig: { enabled: true },
+        waitForPending: false,
+      });
+      expectJsonFields({
+        ok: true,
+        wsUrl: "wss://127.0.0.1:18789",
+        tlsFingerprint: "ab".repeat(32),
+      });
+    },
+  );
 
   it("adds a plaintext password only for password-authenticated Gateways", async () => {
     mockGateway({ bind: "loopback", auth: { mode: "password", password: fakePassword } });
@@ -190,15 +193,70 @@ describe("dashboardCommand --json", () => {
     expectJsonFields({ [gatewayPasswordJsonKey]: fakePassword });
   });
 
-  it("prints JSON and actionable stderr before exiting when not ready", async () => {
-    mocks.gatherStatus.mockResolvedValue(stopped);
+  it.each(["token", "password"] as const)(
+    "omits shared credentials from browser-only JSON in %s mode",
+    async (mode) => {
+      // Password mode must not leak a dormant configured token either.
+      mockGateway({
+        bind: "loopback",
+        auth: { mode, token: fakeToken, password: fakePassword },
+      });
+      const options = { json: true, browserOnly: true };
 
-    await dashboardCommand(runtime, { json: true });
+      await dashboardCommand(runtime, options);
 
-    expectNoCalls(mocks.confirm, mocks.installGateway, mocks.startGateway);
-    expectFailure("Gateway is not running.");
-    expect(mocks.issueDeviceBootstrapToken).not.toHaveBeenCalled();
+      expectJson({
+        ok: true,
+        url: "http://127.0.0.1:18789/",
+        httpUrl: "http://127.0.0.1:18789/",
+        wsUrl: "ws://127.0.0.1:18789",
+        port: 18789,
+        tokenIncluded: false,
+        browserUrl:
+          "http://127.0.0.1:18789/#bootstrapToken=browser-bootstrap&bootstrapProfile=owner&gatewayUrl=ws%3A%2F%2F127.0.0.1%3A18789",
+        browserBootstrapExpiresAtMs: 123_456,
+      });
+      const json = JSON.stringify(runtime.writeJson.mock.calls[0]?.[0]);
+      expect(json).not.toContain(fakeToken);
+      expect(json).not.toContain(fakePassword);
+      expect(json).not.toContain(gatewayPasswordJsonKey);
+      expectNoCalls(
+        runtime.log,
+        runtime.error,
+        mocks.copyToClipboard,
+        mocks.openUrlPrivately,
+        mocks.confirm,
+        mocks.installGateway,
+        mocks.startGateway,
+      );
+    },
+  );
+
+  it("rejects browser-only output without JSON before resolving credentials or delivering a handoff", async () => {
+    await dashboardCommand(runtime, { browserOnly: true });
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith("--browser-only requires --json.");
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expectNoCalls(
+      runtime.writeJson,
+      mocks.readConfigFileSnapshot,
+      mocks.issueDeviceBootstrapToken,
+      mocks.copyToClipboard,
+      mocks.openUrlPrivately,
+    );
   });
+
+  it.each([false, true])(
+    "prints a JSON readiness failure (browserOnly=%s)",
+    async (browserOnly) => {
+      mocks.gatherStatus.mockResolvedValue(stopped);
+
+      await dashboardCommand(runtime, { json: true, browserOnly });
+
+      expectNoCalls(mocks.confirm, mocks.installGateway, mocks.startGateway);
+      expectFailure("Gateway is not running.");
+      expect(mocks.issueDeviceBootstrapToken).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails immediately without issuing a token while assets are preparing", async () => {
     const reason = "Control UI assets are still preparing.";

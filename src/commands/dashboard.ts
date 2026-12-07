@@ -192,7 +192,7 @@ function dashboardJsonFailure(runtime: RuntimeEnv, reason: string): void {
   const failure = formatCliJsonFailure(reason);
   writeRuntimeJson(runtime, { ...failure, reason }, 0);
   runtime.error(
-    `${failure.error.message}\nRun \`openclaw gateway status --deep\` for details, then retry \`openclaw dashboard --json\`.`,
+    `${failure.error.message}\nRun \`openclaw gateway status --deep\` for details, then retry \`openclaw dashboard --json --browser-only\`.`,
   );
   runtime.exit(1);
 }
@@ -201,10 +201,16 @@ export async function dashboardCommand(
   runtime: RuntimeEnv = defaultRuntime,
   options: {
     json?: boolean;
+    browserOnly?: boolean;
     noOpen?: boolean;
     yes?: boolean;
   } = {},
 ) {
+  if (options.browserOnly && !options.json) {
+    runtime.error("--browser-only requires --json.");
+    runtime.exit(1);
+    return;
+  }
   if (options.json) {
     try {
       const target = await resolveDashboardTarget();
@@ -245,14 +251,15 @@ export async function dashboardCommand(
         runtime,
         {
           ok: true,
-          url: target.dashboardUrl,
+          // Plain --json retains the shared-auth contract used by desktop Quick Chat.
+          url: options.browserOnly ? target.links.httpUrl : target.dashboardUrl,
           httpUrl: target.links.httpUrl,
           wsUrl: target.links.wsUrl,
           port: target.port,
-          tokenIncluded: target.includeTokenInUrl,
+          tokenIncluded: !options.browserOnly && target.includeTokenInUrl,
           browserUrl: browserHandoff.browserUrl,
           browserBootstrapExpiresAtMs: browserHandoff.expiresAtMs,
-          ...(target.gatewayAuthHandoff
+          ...(!options.browserOnly && target.gatewayAuthHandoff
             ? { [gatewayPasswordJsonKey]: target.gatewayAuthHandoff }
             : {}),
           ...(document.tlsFingerprint ? { tlsFingerprint: document.tlsFingerprint } : {}),
@@ -374,7 +381,7 @@ export async function dashboardCommand(
     } else if (!browser.canOpen) {
       hint = copied
         ? "Automatic browser opening skipped. Open the copied one-time pairing URL in a compatible browser."
-        : "Automatic browser opening skipped. Run `openclaw dashboard --json` for a fresh one-time pairing URL, or use `openclaw tui`.";
+        : "Automatic browser opening skipped. Run `openclaw dashboard --json --browser-only` for a fresh one-time pairing URL, or use `openclaw tui`.";
     } else {
       hint = opened
         ? undefined
@@ -398,7 +405,7 @@ export async function dashboardCommand(
 
   if (handoffDeliveryFailed) {
     runtime.log(
-      "One-time pairing URL not delivered. Run `openclaw dashboard --json` and open its `browserUrl` within ten minutes.",
+      "One-time pairing URL not delivered. Run `openclaw dashboard --json --browser-only` and open its `browserUrl` within ten minutes.",
     );
     runtime.log("Treat `browserUrl` as a credential; do not share it in logs or support requests.");
   }
