@@ -196,7 +196,26 @@ function sendSecretEgressRequest(
           }
           return;
         }
-        upstreamResponse.pipe(forward.response);
+        // Write completion also progresses when an injected TLS response misses drain.
+        void (async () => {
+          try {
+            for await (const chunk of upstreamResponse) {
+              await new Promise<void>((resolve, reject) => {
+                forward.response.write(chunk, (error) => {
+                  if (error) {
+                    reject(error);
+                  } else {
+                    resolve();
+                  }
+                });
+              });
+            }
+            forward.response.end();
+          } catch {
+            upstreamResponse.destroy();
+            forward.response.destroy();
+          }
+        })();
       },
     ),
   );
