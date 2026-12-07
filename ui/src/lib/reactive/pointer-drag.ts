@@ -1,4 +1,4 @@
-import { onCleanup } from "solid-js";
+import { onCleanup, onSettled } from "solid-js";
 import { listen } from "./listener.ts";
 
 type PointerDragHandlers = {
@@ -36,10 +36,14 @@ export function createPointerDrag(options?: { cancelOnEscape: boolean }) {
       current.handlers.cancel();
     }
   };
-  onCleanup(() => {
+  const dispose = () => {
     disposed = true;
     finish();
-  });
+  };
+  // Cancelling notifies callers, which may publish their own state: a settled drag retires in its
+  // returned cleanup. The owned cleanup only covers a drag owner that never settled.
+  onSettled(() => dispose);
+  onCleanup(dispose);
 
   return {
     cancel: () => finish(),
