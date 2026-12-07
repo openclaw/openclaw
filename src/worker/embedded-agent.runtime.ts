@@ -42,6 +42,7 @@ import { getMachineDisplayName } from "../infra/machine-name.js";
 import { resolveRuntimeOsLabel } from "../infra/os-summary.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { materializeSkillResources } from "../skills/runtime/resources.js";
 import { createWorkerBrowserToolRuntime, type WorkerBrowserRuntime } from "./browser-runtime.js";
 import { createWorkerComputerTool } from "./computer-runtime.js";
@@ -99,7 +100,10 @@ type RunWorkerEmbeddedTurnParams = Omit<
   browserRuntime?: WorkerBrowserRuntime;
   computer?: Omit<Parameters<typeof createWorkerComputerTool>[0], "runId" | "registerRunCleanup">;
   signal?: AbortSignal;
-  admitTurn?: (event: Omit<WorkerTurnAdmissionParams, "runEpoch">) => Promise<boolean>;
+  admitTurn?: (
+    event: Omit<WorkerTurnAdmissionParams, "runEpoch">,
+    onWritten: () => void,
+  ) => Promise<boolean>;
 };
 
 /** Descriptor-owned inputs can be prepared while Gateway hello is in flight. */
@@ -272,6 +276,68 @@ export async function runWorkerEmbeddedTurn(
       }
     }
     const activeToolNames = new Set(toolSurface.tools.map(({ definition }) => definition.name));
+    logWorkerStartupPhase("prompt-assembly-start");
+    const preparedPrompt = resources?.rewriteReferences(systemPrompt) ?? systemPrompt;
+    logWorkerStartupPhase("prompt-assembly-ready");
+    logWorkerStartupPhase("agent-session-start");
+    const { session } = await createAgentSession({
+      systemPrompt: preparedPrompt,
+      cwd: params.cwd,
+      modelRegistry,
+      model,
+      thinkingLevel,
+      tools: [],
+      customTools: [],
+      sessionManager,
+      settingsManager,
+      resourceLoader,
+      withSessionWriteSettlement: transcriptRuntime.withSessionWriteSettlement,
+      // The Gateway resolves tools.loopDetection.enabled into the surface policy, and
+      // tool definitions carry their own `repeatable` exemptions over the wire.
+      toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
+    });
+    logWorkerStartupPhase("agent-session-ready");
+    using sessionCleanup = new DisposableStack();
+    sessionCleanup.defer(() => session.dispose());
+    const content =
+      typeof params.prompt === "string"
+        ? [{ type: "text" as const, text: params.prompt }]
+        : [...params.prompt];
+    if (resources) {
+      for (const [index, part] of content.entries()) {
+        if (part.type === "text") {
+          content[index] = { ...part, text: resources.rewriteReferences(part.text) };
+        }
+      }
+    }
+    params.signal?.throwIfAborted();
+    let turnAdmission = Promise.resolve(true);
+    if (params.admitTurn) {
+      const history = toWorkerInferenceContext({
+        messages: convertToLlm(session.agent.state.messages),
+      });
+      if (history.kind !== "complete") {
+        throw new Error(WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE);
+      }
+      const written = createDeferredCore();
+      const releasePreparation = () => written.resolve();
+      turnAdmission = params.admitTurn(
+        {
+          systemPrompt: session.agent.state.systemPrompt,
+          prompt: content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n"),
+          messages: history.context.messages,
+        },
+        releasePreparation,
+      );
+      // Flush compression/socket work before occupying the loop with tool setup.
+      // A write failure also releases preparation; authority still awaits the response below.
+      void turnAdmission.then(releasePreparation, releasePreparation);
+      await written.promise;
+    }
+
     logWorkerStartupPhase("placement-tools-start");
     const coreTools = projectMemoryFlushTools(
       createWorkerPlacementTools({
@@ -336,7 +402,7 @@ export async function runWorkerEmbeddedTurn(
       }
       return failures.length > 1 ? new AggregateError(failures, "Worker turn failed") : failures[0];
     }
-    const { session } = await (async () => {
+    await (async () => {
       try {
         logWorkerStartupPhase("tool-surface-start");
         const computerTool =
@@ -447,28 +513,10 @@ export async function runWorkerEmbeddedTurn(
           })
           .promptToolPolicy.apply();
         logWorkerStartupPhase("tool-surface-ready");
-        logWorkerStartupPhase("prompt-assembly-start");
-        const prompt = resources?.rewriteReferences(systemPrompt) ?? systemPrompt;
-        logWorkerStartupPhase("prompt-assembly-ready");
-        logWorkerStartupPhase("agent-session-start");
-        const result = await createAgentSession({
-          systemPrompt: prompt,
-          cwd: params.cwd,
-          modelRegistry,
-          model,
-          thinkingLevel,
-          tools: projected.tools.map((tool) => tool.name),
-          customTools: toToolDefinitions(projected.tools),
-          sessionManager,
-          settingsManager,
-          resourceLoader,
-          withSessionWriteSettlement: transcriptRuntime.withSessionWriteSettlement,
-          // The Gateway resolves tools.loopDetection.enabled into the surface policy, and
-          // tool definitions carry their own `repeatable` exemptions over the wire.
-          toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
-        });
-        logWorkerStartupPhase("agent-session-ready");
-        return result;
+        session.replaceCustomTools(
+          toToolDefinitions(projected.tools),
+          projected.tools.map((tool) => tool.name),
+        );
       } catch (error) {
         throw await disposeTools(toWorkerAgentError(error, "Worker agent setup failed."));
       }
@@ -522,17 +570,6 @@ export async function runWorkerEmbeddedTurn(
 
     let runFailure: Error | undefined;
     try {
-      const content =
-        typeof params.prompt === "string"
-          ? [{ type: "text" as const, text: params.prompt }]
-          : [...params.prompt];
-      if (resources) {
-        for (const [index, part] of content.entries()) {
-          if (part.type === "text") {
-            content[index] = { ...part, text: resources.rewriteReferences(part.text) };
-          }
-        }
-      }
       const fragments = params.runtimeContext
         ? [
             ...(await buildExecutionHostRuntimeFacts({
@@ -548,24 +585,8 @@ export async function runWorkerEmbeddedTurn(
         fragments,
       );
       params.signal?.throwIfAborted();
-      let inputAllowed = true;
-      if (params.admitTurn) {
-        const history = toWorkerInferenceContext({
-          messages: convertToLlm(session.agent.state.messages),
-        });
-        if (history.kind !== "complete") {
-          throw new Error(WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE);
-        }
-        inputAllowed = await params.admitTurn({
-          systemPrompt: session.agent.state.systemPrompt,
-          prompt: content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n"),
-          messages: history.context.messages,
-        });
-        params.signal?.throwIfAborted();
-      }
+      const inputAllowed = await turnAdmission;
+      params.signal?.throwIfAborted();
       if (!inputAllowed) {
         liveRuntime.handleSessionEvent({ type: "agent_end", messages: [], willRetry: false });
       } else {
@@ -678,7 +699,6 @@ export async function runWorkerEmbeddedTurn(
       params.signal?.removeEventListener("abort", abortTurn);
       unsubscribe();
       completion.unsubscribe();
-      session.dispose();
     }
     if (runFailure !== undefined) {
       throw runFailure;

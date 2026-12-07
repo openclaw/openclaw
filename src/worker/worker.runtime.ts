@@ -451,7 +451,7 @@ export async function runWorkerDescriptor(
                       }
                     : undefined,
                 admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-                  ? async (event) => {
+                  ? async (event, onWritten) => {
                       logWorkerStartupPhase("turn-admit-sent");
                       const response = await connection.rpc.request(
                         "turn-admission",
@@ -460,6 +460,7 @@ export async function runWorkerDescriptor(
                         // Hooks run sequentially with their own Gateway-enforced deadlines (15 s each),
                         // so several plugins can exceed the 30 s RPC default; the Gateway always answers.
                         WORKER_TURN_ADMISSION_TIMEOUT_MS,
+                        onWritten,
                       );
                       if (!response.ok) {
                         throw new Error("Gateway rejected worker turn admission");
