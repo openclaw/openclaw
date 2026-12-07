@@ -14,6 +14,13 @@ export const SessionsCreateToolSchema = Type.Object(
       }),
     ),
     label: SessionsCreateParamsSchema.properties.label,
+    parentMessageId: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description:
+          "Provider message ID of a top-level root sent earlier in this turn. The exact-title root and its first thread reply must both be confirmed before creation.",
+      }),
+    ),
     agentId: Type.Optional(
       Type.String({
         minLength: 1,

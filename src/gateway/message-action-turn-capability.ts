@@ -78,7 +78,28 @@ export type MessageActionAuthorization = {
   deliveryAttempt?: MessageActionDeliveryAttempt;
   /** @internal Redeemed only by the host; never serialized or passed to plugins. */
   assertDashboardReadCurrent?: () => void;
+  /** @internal Records only provider-confirmed messages sent by this exact turn. */
+  recordSessionOpeningDelivery?: (delivery: SessionOpeningDelivery) => void;
 };
+
+type SessionOpeningDelivery =
+  | {
+      kind: "root";
+      messageId: string;
+      parentSessionKey: string;
+      title: string;
+    }
+  | {
+      kind: "reply";
+      threadId: string;
+    };
+
+export type SessionOpeningReceipt = Readonly<{
+  messageId: string;
+  parentSessionKey: string;
+  title: string;
+  firstReplyConfirmed: boolean;
+}>;
 
 type MessageActionRequesterIdentity = {
   requesterAccountId?: string;
@@ -128,6 +149,7 @@ type MessageActionTurnCapability = AgentRuntimeMessageActionContext & {
   sessionKey: string;
   currentPromptReaction?: CurrentPromptReaction;
   promptReactionBinding?: PromptReactionBinding;
+  sessionOpeningReceipts?: Map<string, SessionOpeningReceipt>;
 } & MessageActionAuthorization;
 
 const capabilitiesByToken = new Map<string, MessageActionTurnCapability>();
@@ -312,6 +334,36 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
       assertDashboardReadCurrent();
     };
   }
+  capability.recordSessionOpeningDelivery = (delivery) => {
+    assertActive();
+    if (delivery.kind === "root") {
+      const messageId = delivery.messageId.trim();
+      const parentSessionKey = delivery.parentSessionKey.trim();
+      const title = delivery.title.trim();
+      if (!messageId || !parentSessionKey || !title) {
+        return;
+      }
+      const receipts = (capability.sessionOpeningReceipts ??= new Map());
+      receipts.set(messageId, {
+        messageId,
+        parentSessionKey,
+        title,
+        firstReplyConfirmed: receipts.get(messageId)?.firstReplyConfirmed === true,
+      });
+      return;
+    }
+    const threadId = delivery.threadId.trim();
+    if (!threadId) {
+      return;
+    }
+    const receipt = capability.sessionOpeningReceipts?.get(threadId);
+    if (receipt && !receipt.firstReplyConfirmed) {
+      capability.sessionOpeningReceipts?.set(threadId, {
+        ...receipt,
+        firstReplyConfirmed: true,
+      });
+    }
+  };
   const promptSource = params.promptReactionSource;
   if (
     promptSource &&
@@ -440,8 +492,22 @@ export function resolveMessageActionTurnAuthorization(
         scheduled: capability.scheduled,
         deliveryAttempt: capability.deliveryAttempt,
         assertDashboardReadCurrent: capability.assertDashboardReadCurrent,
+        recordSessionOpeningDelivery: capability.recordSessionOpeningDelivery,
       }
     : undefined;
+}
+
+/** Resolves a provider-confirmed root and first reply from this exact admitted turn. */
+export function resolveSessionOpeningReceipt(
+  params: MessageActionTurnCapabilityLookup & { messageId: string },
+): SessionOpeningReceipt | undefined {
+  const capability = resolveStoredMessageActionTurnCapability(params);
+  const messageId = params.messageId.trim();
+  if (!capability || !messageId) {
+    return undefined;
+  }
+  const receipt = capability.sessionOpeningReceipts?.get(messageId);
+  return receipt ? { ...receipt } : undefined;
 }
 
 /** Publish only after the runtime has committed and consumed this exact user input. */

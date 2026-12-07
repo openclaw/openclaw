@@ -144,6 +144,67 @@ describe("runMessageAction plugin dispatch", () => {
         }),
       );
     });
+    it("records only provider-confirmed opener roots and replies", async () => {
+      const recordSessionOpeningDelivery = vi.fn();
+      const sourceRoute = {
+        sessionKey: "agent:main:gatewaychat:channel:room-1",
+        baseSessionKey: "agent:main:gatewaychat:channel:room-1",
+        peer: { kind: "channel" as const, id: "room-1" },
+        chatType: "channel" as const,
+        from: "gatewaychat:room-1",
+        to: "room-1",
+      };
+      const rootRoute = {
+        ...sourceRoute,
+        sessionKey: `${sourceRoute.sessionKey}:thread:root-1`,
+        threadId: "root-1",
+      };
+      vi.mocked(resolveOutboundSessionRoute)
+        .mockResolvedValueOnce(sourceRoute)
+        .mockResolvedValueOnce(rootRoute)
+        .mockResolvedValueOnce(rootRoute);
+      registerGatewayChat(vi.fn());
+      mocks.callGatewayLeastPrivilege
+        .mockResolvedValueOnce({ ok: true, messageId: "root-1" })
+        .mockResolvedValueOnce({ ok: true, messageId: "reply-1" });
+      const authorization = { recordSessionOpeningDelivery };
+
+      await sendTo(
+        "gatewaychat",
+        "room-1",
+        { message: "Exact title", topLevel: true },
+        {
+          agentId: "main",
+          sourceReplySessionKey: sourceRoute.sessionKey,
+          messageActionAuthorization: authorization,
+        },
+      );
+      await sendTo(
+        "gatewaychat",
+        "room-1",
+        { message: "First reply", threadId: "root-1" },
+        {
+          agentId: "main",
+          sourceReplySessionKey: sourceRoute.sessionKey,
+          messageActionAuthorization: authorization,
+        },
+      );
+
+      expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(1, {
+        kind: "root",
+        messageId: "root-1",
+        parentSessionKey: rootRoute.sessionKey,
+        title: "Exact title",
+      });
+      expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(2, {
+        kind: "reply",
+        threadId: "root-1",
+      });
+      expect(ensureOutboundSessionEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ route: rootRoute }),
+      );
+    });
+
     it.each([
       ["suppressed", { status: "suppressed", reason: "cancelled_by_message_sending_hook" }],
       ["failed with an attempt ID", { ok: false, error: "send failed", messageId: "attempt-id" }],

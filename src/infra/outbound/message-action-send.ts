@@ -2,7 +2,10 @@ import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
-import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
+import {
+  projectEmbeddedMessageDeliveryFact,
+  projectPluginMessageDeliveryFact,
+} from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
@@ -56,7 +59,10 @@ import {
   executeGatewayAction,
 } from "./message-action-execution.js";
 import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
-import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
+import {
+  annotateSourceDelivery,
+  hasAcceptedMessageActionResult,
+} from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
   applySendPayloadPartsToActionParams,
@@ -473,6 +479,59 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     params["__agentId"] = agentId;
   }
   const canonicalReplyToId = readToolStringParam(params, "replyTo");
+  const explicitTopLevel = params.topLevel === true || params.threadId === null;
+  const recordSessionOpening = async (result: MessageActionResult) => {
+    const record = input.messageActionAuthorization?.recordSessionOpeningDelivery;
+    if (!record || !hasAcceptedMessageActionResult(result)) {
+      return;
+    }
+    try {
+      if (explicitTopLevel && !resolvedThreadId) {
+        const messageId = projectEmbeddedMessageDeliveryFact(
+          result,
+          true,
+        )?.primaryPlatformMessageId;
+        if (!messageId || !outboundRoute || !agentId) {
+          return;
+        }
+        const rootRoute = await resolveOutboundSessionRoute({
+          cfg,
+          channel,
+          agentId,
+          accountId,
+          target: to,
+          currentSessionKey: input.sourceReplySessionKey,
+          resolvedTarget,
+          threadId: messageId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
+        });
+        if (!rootRoute) {
+          return;
+        }
+        await ensureOutboundSessionEntry({
+          cfg,
+          channel,
+          accountId,
+          route: rootRoute,
+          sourceSessionKey: input.sourceReplySessionKey,
+        });
+        record({
+          kind: "root",
+          messageId,
+          parentSessionKey: rootRoute.sessionKey,
+          title: sendPayload.message,
+        });
+        return;
+      }
+      if (resolvedThreadId) {
+        record({ kind: "reply", threadId: resolvedThreadId });
+      }
+    } catch (error) {
+      // The platform send is already accepted. Keep it and let sessions_create
+      // report that the exact opener receipt is unavailable instead of resending.
+      log.warn(`Session opener receipt unavailable: ${formatErrorMessage(error)}`);
+    }
+  };
   const reply =
     initialReply && canonicalReplyToId && canonicalReplyToId !== initialReply.replyToId
       ? { ...initialReply, replyToId: canonicalReplyToId }
@@ -625,11 +684,9 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   if (gatewayPluginAction) {
     // The Gateway commits the route and transcript together. Repeating the route
     // write here opens a second process-local owner behind its resident session.
-    return await annotateSourceDelivery(
-      withSendNormalization(gatewayPluginAction, sendPayload.normalization),
-      ctx,
-      reply?.source === "explicit",
-    );
+    const normalized = withSendNormalization(gatewayPluginAction, sendPayload.normalization);
+    await recordSessionOpening(normalized);
+    return await annotateSourceDelivery(normalized, ctx, reply?.source === "explicit");
   }
 
   const useCorePresentationDelivery = Boolean(
@@ -742,9 +799,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       log.warn(`Source reply transcript commit failed: ${formatErrorMessage(error)}`);
     }
   }
-  return await annotateSourceDelivery(
-    withSendNormalization(result, sendPayload.normalization),
-    ctx,
-    reply?.source === "explicit",
-  );
+  const normalized = withSendNormalization(result, sendPayload.normalization);
+  await recordSessionOpening(normalized);
+  return await annotateSourceDelivery(normalized, ctx, reply?.source === "explicit");
 }

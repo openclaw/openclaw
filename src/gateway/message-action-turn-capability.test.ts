@@ -5,6 +5,7 @@ import {
   mintMessageActionTurnCapability as mintCapability,
   resolveMessageActionTurnAuthorization as resolveAuthorization,
   resolveMessageActionTurnCapability as resolveCapability,
+  resolveSessionOpeningReceipt,
   revokeMessageActionTurnCapability as revokeCapability,
 } from "./message-action-turn-capability.js";
 
@@ -107,6 +108,36 @@ describe("message action turn capability", () => {
     ]) {
       expect(resolveCapability({ ...lookup, ...mismatch, nowMs: 2000 })).toBeUndefined();
     }
+  });
+
+  it("binds a session opener to one confirmed root and its first reply", () => {
+    const lookup = issue({});
+    const record = resolveAuthorization(lookup)?.recordSessionOpeningDelivery;
+    expect(record).toBeTypeOf("function");
+
+    record?.({
+      kind: "root",
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      title: "2026-12-08, Atomic opener #1, continue",
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toMatchObject({
+      firstReplyConfirmed: false,
+    });
+
+    record?.({ kind: "reply", threadId: "other-root" });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toMatchObject({
+      firstReplyConfirmed: false,
+    });
+
+    record?.({ kind: "reply", threadId: "171.222" });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toEqual({
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      title: "2026-12-08, Atomic opener #1, continue",
+      firstReplyConfirmed: true,
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "unknown" })).toBeUndefined();
   });
 
   it("preserves reply-to-first state across capability resolutions", () => {

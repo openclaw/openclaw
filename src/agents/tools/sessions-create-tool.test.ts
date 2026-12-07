@@ -3,6 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { withPersonalToolTurn } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
+import {
+  mintMessageActionTurnCapability,
+  resolveMessageActionTurnAuthorization,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW, type SandboxToolPolicy } from "../sandbox/types.js";
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
@@ -79,6 +84,113 @@ describe("sessions_create", () => {
     });
     expect(creation).not.toHaveProperty("completionOwnerSessionKey");
     expect(registerRun).not.toHaveBeenCalled();
+  });
+
+  it("parents a channel opener to its confirmed root with a stable retry identity", async () => {
+    const runId = "opener-run";
+    const messageId = "171.222";
+    const title = "2026-12-08, Atomic opener #1, continue";
+    const parentSessionKey = `${channelKey}:thread:${messageId}`;
+    const token = mintMessageActionTurnCapability({
+      agentId: "main",
+      runId,
+      sessionKey: channelKey,
+    });
+    try {
+      const record = resolveMessageActionTurnAuthorization({
+        token,
+        agentId: "main",
+        runId,
+        sessionKey: channelKey,
+      })?.recordSessionOpeningDelivery;
+      record?.({ kind: "root", messageId, parentSessionKey, title });
+      await expect(
+        createFromChannel(
+          { label: title, parentMessageId: messageId, message: "continue work" },
+          {
+            messageActionTurnCapability: token,
+            requesterTurnRunId: runId,
+            senderIsOwner: true,
+          },
+        ),
+      ).rejects.toThrow("Send the first reply");
+      record?.({ kind: "reply", threadId: messageId });
+
+      await createFromChannel(
+        { label: title, parentMessageId: messageId, message: "continue work" },
+        {
+          messageActionTurnCapability: token,
+          requesterTurnRunId: runId,
+          senderIsOwner: true,
+        },
+      );
+      await createFromChannel(
+        { label: title, parentMessageId: messageId, message: "continue work" },
+        {
+          messageActionTurnCapability: token,
+          requesterTurnRunId: runId,
+          senderIsOwner: true,
+        },
+      );
+
+      const creates = hoisted.inProcessCreationMock.mock.calls.map((call) => call[1]);
+      expect(creates).toHaveLength(2);
+      for (const params of creates) {
+        expect(params).toMatchObject({
+          label: title,
+          task: "continue work",
+          parentSessionKey,
+          idempotencyKey: `session-opener:${runId}:${messageId}`,
+        });
+        expect(params).not.toHaveProperty("parentMessageId");
+      }
+    } finally {
+      revokeMessageActionTurnCapability(token);
+    }
+  });
+
+  it("rejects opener title drift before session creation", async () => {
+    const runId = "title-run";
+    const messageId = "172.333";
+    const token = mintMessageActionTurnCapability({
+      agentId: "main",
+      runId,
+      sessionKey: channelKey,
+    });
+    try {
+      const record = resolveMessageActionTurnAuthorization({
+        token,
+        agentId: "main",
+        runId,
+        sessionKey: channelKey,
+      })?.recordSessionOpeningDelivery;
+      record?.({
+        kind: "root",
+        messageId,
+        parentSessionKey: `${channelKey}:thread:${messageId}`,
+        title: "exact title",
+      });
+      record?.({ kind: "reply", threadId: messageId });
+      await expect(
+        createFromChannel(
+          { label: "exact title", parentMessageId: messageId },
+          { messageActionTurnCapability: token, requesterTurnRunId: runId },
+        ),
+      ).rejects.toThrow("authenticated owner request");
+      await expect(
+        createFromChannel(
+          { label: "changed title", parentMessageId: messageId },
+          {
+            messageActionTurnCapability: token,
+            requesterTurnRunId: runId,
+            senderIsOwner: true,
+          },
+        ),
+      ).rejects.toThrow("must exactly equal");
+      expect(hoisted.inProcessCreationMock).not.toHaveBeenCalled();
+    } finally {
+      revokeMessageActionTurnCapability(token);
+    }
   });
 
   it("keeps simultaneous Bob and Alice calls separate after collaborative steering", async () => {

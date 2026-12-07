@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import { resolveSessionOpeningReceipt } from "../../gateway/message-action-turn-capability.js";
 import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
@@ -13,12 +14,11 @@ import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
  * completion event, or yield expectation.
  */
 export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
-  const spawn = createSessionsSpawnTool({ ...opts, independent: true });
   return {
     label: "New session",
     name: "sessions_create",
     description:
-      "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
+      "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. For a channel session opener, pass parentMessageId from the top-level root sent earlier in this turn after sending its first thread reply; the root text must exactly equal label. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
     parameters: SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
@@ -37,10 +37,55 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
           readToolStringParam(params, key, { required: true });
         }
       }
-      const { message: _message, ...destination } = params;
+      const { message: _message, parentMessageId: _parentMessageId, ...destination } = params;
+      const caller = getGatewayToolCallerIdentity();
+      const parentMessageId = readToolStringParam(params, "parentMessageId");
+      let opening: { parentSessionKey: string; idempotencyKey: string } | undefined;
+      if (parentMessageId) {
+        if (opts?.senderIsOwner !== true) {
+          throw new ToolInputError(
+            "Opening a channel-root session requires an authenticated owner request.",
+          );
+        }
+        const runId = opts?.requesterTurnRunId?.trim();
+        const sessionKey = opts?.agentSessionKey?.trim();
+        const token = opts?.messageActionTurnCapability?.trim();
+        if (!runId || !sessionKey || !token) {
+          throw new ToolInputError(
+            "parentMessageId requires a current channel turn with a provider-confirmed root receipt.",
+          );
+        }
+        const receipt = resolveSessionOpeningReceipt({
+          token,
+          agentId: caller?.agentId ?? opts?.requesterAgentIdOverride ?? "",
+          runId,
+          sessionKey,
+          sessionId: opts?.expectedParentSessionId,
+          messageId: parentMessageId,
+        });
+        if (!receipt) {
+          throw new ToolInputError(
+            "The top-level root receipt is unavailable in this turn. Inspect the existing root before retrying; do not send a replacement.",
+          );
+        }
+        if (!receipt.firstReplyConfirmed) {
+          throw new ToolInputError(
+            "Send the first reply in the new root thread before creating its persistent session.",
+          );
+        }
+        const label = readToolStringParam(params, "label", { required: true });
+        if (label !== receipt.title) {
+          throw new ToolInputError(
+            "sessions_create.label must exactly equal the root message text.",
+          );
+        }
+        opening = {
+          parentSessionKey: receipt.parentSessionKey,
+          idempotencyKey: `session-opener:${runId}:${receipt.messageId}`,
+        };
+      }
       // An unlinked source has no person to select. Ignore only this stray model selector,
       // never a linked participant refusal or a missing/revoked requester context.
-      const caller = getGatewayToolCallerIdentity();
       const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
         caller?.operationalRunInstance,
       );
@@ -59,6 +104,16 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (message !== undefined && !message.trim()) {
         throw new ToolInputError("message must not be blank");
       }
+      const spawn = createSessionsSpawnTool({
+        ...opts,
+        independent: true,
+        ...(opening
+          ? {
+              independentParentSessionKey: opening.parentSessionKey,
+              independentIdempotencyKey: opening.idempotencyKey,
+            }
+          : {}),
+      });
       const result = await spawn.execute(
         toolCallId,
         { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },

@@ -468,8 +468,15 @@ export async function maybeSpawnVisibleSession(
         });
     try {
       const titleSource = placement && buildDashboardSessionTitleSource({ message: params.task });
+      const creationParentSessionKey =
+        independent && params.options?.independentParentSessionKey?.trim()
+          ? params.options.independentParentSessionKey.trim()
+          : requesterKey;
       const createParams = {
         agentId: targetAgentId,
+        ...(independent && params.options?.independentIdempotencyKey?.trim()
+          ? { idempotencyKey: params.options.independentIdempotencyKey.trim() }
+          : {}),
         ...(params.label ? { label: params.label } : {}),
         // sessions.create persists the group under the legacy wire field `category`.
         ...(group ? { category: group } : {}),
@@ -480,7 +487,7 @@ export async function maybeSpawnVisibleSession(
           runTimeoutSeconds === 0
             ? 0
             : resolveAgentTimeoutMs({ cfg, overrideSeconds: runTimeoutSeconds }),
-        parentSessionKey: requesterKey,
+        parentSessionKey: creationParentSessionKey,
         // Declared spawn lineage: without it the child persists as a depth-0 root
         // and could spawn past maxSpawnDepth.
         spawnDepth: callerDepth + 1,
