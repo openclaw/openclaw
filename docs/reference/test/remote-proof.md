@@ -536,7 +536,9 @@ automatic authorization. It does not replace metadata completeness, settlement,
 native-claim, independent-source, or diagnostic-preservation checks.
 
 Recovery checks local users with bounded `lsof` scans and refuses live users,
-incomplete output, or unavailable inspection. Only the recovery process's exact
+incomplete output, or unavailable inspection. Mount-stat warnings outside the
+staging paths do not block recovery; warnings for a containing filesystem or a
+mount inside staging still do. Other diagnostics remain refusals. Only the recovery process's exact
 held mirror-lock file is exempt. Recovery reacquires its exclusive locks and
 revalidates receipt, identities, and producer-absence evidence after awaited work.
 Per-ID `staging inspect <id>` also previews ordinary recovery; idle mirrors and

@@ -208,7 +208,7 @@ Codex `remote-exec` sessions and the Control UI **Publish PR** action use the Ga
 
 ### Resolve conflicts and queued follow-ups
 
-Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules.
+Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
 
 Recovery of an already accepted result preserves its accepted workspace baseline while inspecting local conflicts. A later worker deletion of a previously synchronized Gateway file still applies after recovery; staging another Gateway file does not retroactively include it in that accepted result.
 

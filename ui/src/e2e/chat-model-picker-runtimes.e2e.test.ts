@@ -94,8 +94,8 @@ suite.define(() => {
           fontSize: width === 1280 ? "13px" : "14px",
           lineHeight: width === 1280 ? "20.15px" : "21.7px",
           fontWeight: "500",
-          rowHeight: width === 1280 ? 36 : 44,
-          padding: "0px 6px 0px 10px",
+          rowHeight: width === 1280 ? 36 : 37,
+          padding: width === 1280 ? "0px 6px 0px 10px" : "0px 12px 0px 10px",
         });
         expect(await row.getAttribute("aria-label")).toContain("Atlas Pro Extended");
         if (width === 1280) {
@@ -132,6 +132,9 @@ suite.define(() => {
         "922k active · 1M max",
       );
       expect(await agentsRow.getAttribute("aria-label")).toContain("Agents API");
+      if (width === 390) {
+        await picker.getByRole("button", { name: "Search models", exact: true }).click();
+      }
       for (const query of ["Agents API", "agentsapi"]) {
         await search.fill(query);
         await polledVisible(agentsRow).toBe(true);

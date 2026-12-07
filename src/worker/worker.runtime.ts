@@ -33,6 +33,7 @@ import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const WORKER_REMOTE_CANCEL_GRACE_MS = 1_000;
 const WORKER_TURN_ADMISSION_TIMEOUT_MS = 10 * 60_000;
@@ -308,6 +309,7 @@ export async function runWorkerDescriptor(
       hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await loadWorkerTurnRuntime();
+    logWorkerStartupPhase("turn-runtime-imported");
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
     const stream =
       descriptor.assignment.inference === "runtime-local"
@@ -411,6 +413,7 @@ export async function runWorkerDescriptor(
                   : undefined,
               admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                 ? async (event) => {
+                    logWorkerStartupPhase("turn-admit-sent");
                     const response = await connection.rpc.request(
                       "turn-admission",
                       { ...event, runEpoch: descriptor.admission.ownerEpoch },
