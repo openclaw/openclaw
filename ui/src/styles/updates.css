@@ -49,6 +49,7 @@
 
 :is(.updates-facts__version, .updates-commits) code {
   flex: none;
+  white-space: nowrap;
   color: var(--muted);
   font-family: var(--mono);
   font-size: var(--control-ui-text-xs);
