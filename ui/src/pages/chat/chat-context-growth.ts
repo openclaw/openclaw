@@ -2,8 +2,11 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
+import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 
 export type ContextGrowthStep = { cards: ToolCard[]; tokens: number; latest: boolean };
+type ContextGrowth = ReadonlyMap<string, { tokens: number; shared: boolean }>;
+const growthIndex = createTranscriptMemo<ContextGrowth>();
 
 function promptTokens(message: Record<string, unknown>): number | undefined {
   const usage = asNullableRecord(message.usage);
@@ -53,12 +56,14 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
   return steps;
 }
 
-export function indexContextGrowth(messages: readonly unknown[]) {
-  const growth = new Map<string, { tokens: number; shared: boolean }>();
-  for (const step of contextGrowthSteps(messages)) {
-    for (const card of step.cards) {
-      growth.set(card.callId!, { tokens: step.tokens, shared: step.cards.length > 1 });
+export function indexContextGrowth(messages: readonly unknown[]): ContextGrowth {
+  return growthIndex(messages, [], () => {
+    const growth = new Map<string, { tokens: number; shared: boolean }>();
+    for (const step of contextGrowthSteps(messages)) {
+      for (const card of step.cards) {
+        growth.set(card.callId!, { tokens: step.tokens, shared: step.cards.length > 1 });
+      }
     }
-  }
-  return growth;
+    return growth;
+  });
 }
