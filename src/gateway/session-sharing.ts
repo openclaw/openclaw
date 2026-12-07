@@ -475,8 +475,9 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     if (!sameResolvedTarget) {
       const identityFacts = (
         target: AuthorizedSessionMutationTarget["resolved"] | undefined,
-        sessionId: unknown,
-        lifecycleRevision: unknown,
+        identity:
+          | Pick<AuthorizedSessionMutationTarget, "sessionId" | "lifecycleRevision">
+          | undefined,
       ) => ({
         agentId: target?.agentId,
         canonicalKey: target?.canonicalKey,
@@ -484,17 +485,13 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
         storePath: target?.storePath,
         databaseIdentity: target?.readSource?.databaseIdentity,
         databaseBirthtime: target?.readSource?.databaseBirthtime,
-        sessionId,
-        lifecycleRevision,
+        sessionId: identity?.sessionId,
+        lifecycleRevision: identity?.lifecycleRevision,
       });
       reportChangedFacts("session-target", {
         publicationState: "committed",
-        before: identityFacts(expectedResolved, expectedSessionId, expected?.lifecycleRevision),
-        after: identityFacts(
-          current ?? undefined,
-          current?.entry.sessionId,
-          current?.entry.lifecycleRevision,
-        ),
+        before: identityFacts(expectedResolved, expected),
+        after: identityFacts(current ?? undefined, current?.entry),
       });
       throw targetChanged(targetRef.sessionKey);
     }

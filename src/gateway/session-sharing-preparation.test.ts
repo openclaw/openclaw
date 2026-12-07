@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -149,7 +150,12 @@ it("diagnoses pending and committed authorization changes once without disclosin
   logging.getLogger().attachTransport((record) => {
     const values = Object.values(record);
     const metadata = values.find((value) => isRecord(value) && "changes" in value);
-    if (values.includes("Session authorization facts changed") && isRecord(metadata)) {
+    if (
+      values.some(
+        (value) => typeof value === "string" && value === "Session authorization facts changed",
+      ) &&
+      isRecord(metadata)
+    ) {
       warnings.push(metadata);
     }
   });
@@ -165,8 +171,9 @@ it("diagnoses pending and committed authorization changes once without disclosin
     expect(() => pending.readCurrent(cfg)).toThrow(unavailableMessage);
     expect(() => pending.readCurrent(cfg)).toThrow(unavailableMessage);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatchObject({ publicationState: "pending" });
-    expect(JSON.parse(String(warnings[0].changes))).toEqual(
+    const warning = expectDefined(warnings[0], "pending authorization warning");
+    expect(warning).toMatchObject({ publicationState: "pending" });
+    expect(JSON.parse(String(warning.changes))).toEqual(
       expect.arrayContaining([
         {
           field: "visibility",
@@ -181,8 +188,9 @@ it("diagnoses pending and committed authorization changes once without disclosin
   expect(() => committed.readCurrent(cfg)).toThrow(unavailableMessage);
   expect(() => committed.readCurrent(cfg)).toThrow(unavailableMessage);
   expect(warnings).toHaveLength(2);
-  expect(warnings[1]).toMatchObject({ publicationState: "committed" });
-  expect(JSON.parse(String(warnings[1].changes))).toEqual(
+  const warning = expectDefined(warnings[1], "committed authorization warning");
+  expect(warning).toMatchObject({ publicationState: "committed" });
+  expect(JSON.parse(String(warning.changes))).toEqual(
     expect.arrayContaining([
       {
         field: "lifecycleRevision",
