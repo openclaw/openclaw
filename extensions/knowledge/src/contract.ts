@@ -386,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        'Learn from Memory only. Use check for selected workspace files (up to 100) and lancedb for the current agent’s saved rows. Skip completed paths. For each pending source use complete with file {path,sha256} and result {excerpt,items:[{kind,text}]}. Quote the source verbatim. The call saves all submitted facts before checkpointing that source. Include facts already known for duplicate detection. Use save for earlier batches without advancing the checkpoint. If a source has no durable facts, complete with result {noDurableFacts:"specific reason"}. Follow nextAction and any nextCursor. Legacy file-only sessions and the Dreaming diary keep their separate save and completion calls.',
+        "Learn from Memory. Check selected files or page LanceDB. Complete saves cited items and checkpoints their source. Use save for partial batches. An empty review needs a noDurableFacts reason. Follow nextAction and nextCursor.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {
