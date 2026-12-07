@@ -192,6 +192,7 @@ packages/session-url-contract/src/session-key.ts
 packages/session-url-contract/src/share.ts
 packages/terminal-core/package.json
 packages/terminal-core/src/ansi-sequences.ts
+packages/terminal-core/src/ansi-strip.ts
 packages/terminal-core/src/ansi.ts
 packages/terminal-core/src/palette.ts
 packages/terminal-core/src/progress-line.ts
