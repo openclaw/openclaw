@@ -219,7 +219,17 @@ export function resolveModelFallbacks(model?: unknown): string[] | null {
     : Array.isArray(record.fallback)
       ? record.fallback
       : null;
-  return fallbacks ? fallbacks.filter((entry): entry is string => typeof entry === "string") : null;
+  if (!fallbacks) {
+    return null;
+  }
+  // Object-form entries ({ model, thinking? }) project to their ref for the effective chain.
+  return fallbacks.flatMap((entry) => {
+    if (typeof entry === "string") {
+      return [entry];
+    }
+    const ref = (entry as { model?: unknown } | null)?.model;
+    return typeof ref === "string" ? [ref] : [];
+  });
 }
 
 export function resolveEffectiveModelFallbacks(

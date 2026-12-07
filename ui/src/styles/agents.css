@@ -86,10 +86,56 @@
   min-width: min(var(--agent-overview-control-width), 100%);
 }
 
-.agent-overview .settings-row__control > .agent-fallbacks {
-  width: fit-content;
-  min-width: min(var(--agent-overview-control-width), 100%);
+/* The chain editor stacks one row per model on the control column. */
+.agent-overview .settings-row__control > .model-chain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
   max-width: 100%;
+}
+
+.model-chain__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.model-chain__fields {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.model-chain__fields > .model-picker {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.model-chain__profile,
+.model-chain__thinking {
+  flex: 0 0 auto;
+  font-size: var(--field-font-size);
+}
+
+.model-chain__actions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.model-chain__error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--field-font-size);
+}
+
+.model-chain__add {
+  align-self: flex-start;
 }
 
 /* Selects and chips read at the row's value size and stay on one line. Only the real
@@ -98,64 +144,16 @@
   font-size: var(--field-font-size);
 }
 
-.agent-overview .agent-fallbacks .multi-select__input::placeholder {
+/* The chain rows read at the row's value size and stay on one line. */
+.agent-overview .model-chain .settings-select .picker-select__trigger {
   font-size: var(--field-font-size);
 }
 
-.agent-overview .agent-fallbacks .multi-select__chip {
-  min-width: 0;
-  padding-block: 1px;
-  font-size: var(--field-font-size);
-}
-
-.agent-overview .agent-fallbacks .multi-select__chip-icon {
-  width: 20px;
-  height: 20px;
-  flex-basis: 20px;
-}
-
-/* The add input takes its line only while focused, so a filled chain ends at its last chip. */
-.agent-overview
-  .agent-fallbacks
-  .multi-select:has(.multi-select__chip):not(:focus-within)
-  .multi-select__input {
-  position: absolute;
-  width: 1px;
-  min-width: 0;
-  height: 1px;
-  padding: 0;
-  opacity: 0;
-}
-
-/* Touch has no title tooltip and the list leaves out chosen models, so tapping the field
-   shows the chain's full ids until focus leaves it. */
+/* Touch has no hover affordance; keep the remove targets reachable. */
 @media (pointer: coarse), (max-width: 640px) {
-  .agent-overview .agent-fallbacks .multi-select__chip {
-    padding-inline: var(--space-2);
-  }
-
-  .agent-overview .agent-fallbacks .multi-select:focus-within .multi-select__chip {
-    border-radius: var(--radius-md);
-  }
-
-  .agent-overview .agent-fallbacks .multi-select:focus-within .multi-select__chip-label {
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-
-  /* The mark stays chip-sized; its touch target reaches past it, up to the next chip. */
-  .agent-overview .agent-fallbacks .multi-select__chip .chip-remove {
-    position: relative;
-    width: 24px;
-    min-width: 0;
-    height: 24px;
-    min-height: 0;
-  }
-
-  .agent-overview .agent-fallbacks .multi-select__chip .chip-remove::after {
-    position: absolute;
-    inset: -6px -10px;
-    content: "";
+  .agent-overview .model-chain__actions .btn {
+    min-width: 40px;
+    min-height: 40px;
   }
 
   /* A save status stays on the heading line, so the group below it does not move. */

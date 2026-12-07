@@ -305,4 +305,122 @@ describe("agent model config", () => {
     });
     runtimeConfig.dispose();
   });
+
+  const chainEntry = (model: string, profile = "", thinking = "") => ({
+    model,
+    profile,
+    thinking,
+  });
+
+  it("refuses to persist an invalid model chain", async () => {
+    const runtimeConfig = createRuntimeConfig({
+      auth: { profiles: { "anthropic:work": {}, "anthropic:personal": {} } },
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.4" } },
+        entries: { main: { model: { primary: "anthropic/claude-opus-5-5" } } },
+      },
+    });
+    await runtimeConfig.ensureLoaded();
+    const before = structuredClone(runtimeConfig.state.configForm);
+    const actions = modelActionsFor(runtimeConfig);
+
+    // Duplicate model + profile, an unknown account, and an account from another provider.
+    expect(
+      actions.onModelChainChange("main", {
+        primary: chainEntry("anthropic/claude-opus-5-5"),
+        fallbacks: [chainEntry("anthropic/claude-opus-5-5")],
+      }),
+    ).toBe(false);
+    expect(
+      actions.onModelChainChange("main", {
+        primary: chainEntry("anthropic/claude-opus-5-5", "ghost:profile"),
+        fallbacks: [],
+      }),
+    ).toBe(false);
+    expect(
+      actions.onModelChainChange("main", {
+        primary: chainEntry("openai/gpt-5.4", "anthropic:work"),
+        fallbacks: [],
+      }),
+    ).toBe(false);
+
+    expect(runtimeConfig.state.configForm).toEqual(before);
+    expect(runtimeConfig.state.configFormDirty).toBe(false);
+    runtimeConfig.dispose();
+  });
+
+  it("stages a valid chain with model, profile and thinking per entry", async () => {
+    const runtimeConfig = createRuntimeConfig({
+      auth: { profiles: { "anthropic:work": {} } },
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.4" } },
+        entries: { main: { model: { primary: "anthropic/claude-opus-5-5" } } },
+      },
+    });
+    await runtimeConfig.ensureLoaded();
+
+    expect(
+      modelActionsFor(runtimeConfig).onModelChainChange("main", {
+        primary: chainEntry("anthropic/claude-opus-5-5", "anthropic:work", "high"),
+        fallbacks: [chainEntry("openai/gpt-5.4", "", "medium")],
+      }),
+    ).toBe(true);
+
+    expect(runtimeConfig.state.configForm).toEqual({
+      auth: { profiles: { "anthropic:work": {} } },
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.4" } },
+        entries: {
+          main: {
+            model: {
+              primary: "anthropic/claude-opus-5-5@anthropic:work",
+              primaryThinking: "high",
+              fallbacks: [{ model: "openai/gpt-5.4", thinking: "medium" }],
+            },
+          },
+        },
+      },
+    });
+    runtimeConfig.dispose();
+  });
+
+  it("keeps the authored model setting shape when a chain edit changes nothing", async () => {
+    const runtimeConfig = createRuntimeConfig({
+      agents: {
+        entries: { main: { model: { primary: "anthropic/claude-opus-5-5", fallbacks: [] } } },
+      },
+    });
+    await runtimeConfig.ensureLoaded();
+    modelActionsFor(runtimeConfig).onModelChainChange("main", {
+      primary: chainEntry("anthropic/claude-opus-5-5"),
+      fallbacks: [],
+    });
+    expect(runtimeConfig.state.configForm).toEqual({
+      agents: {
+        entries: { main: { model: { primary: "anthropic/claude-opus-5-5", fallbacks: [] } } },
+      },
+    });
+    runtimeConfig.dispose();
+  });
+
+  it("keeps an authored primary when the last fallback is cleared", async () => {
+    const runtimeConfig = createRuntimeConfig({
+      agents: {
+        entries: {
+          main: { model: { primary: "anthropic/claude-opus-5-5", fallbacks: ["openai/gpt-5.4"] } },
+        },
+      },
+    });
+    await runtimeConfig.ensureLoaded();
+    modelActionsFor(runtimeConfig).onModelChainChange("main", {
+      primary: chainEntry("anthropic/claude-opus-5-5"),
+      fallbacks: [],
+    });
+    expect(runtimeConfig.state.configForm).toEqual({
+      agents: {
+        entries: { main: { model: { primary: "anthropic/claude-opus-5-5", fallbacks: [] } } },
+      },
+    });
+    runtimeConfig.dispose();
+  });
 });

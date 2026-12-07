@@ -309,6 +309,17 @@
   opacity: 1;
 }
 
+/* The run-fact chips wrap onto their own row under the rail controls instead of
+   squeezing the child's name; the rail only grows when facts are present. */
+.subagents-desktop__child-rail:has(> .chat-subagents__facts) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.subagents-desktop__child-rail > .chat-subagents__facts {
+  flex-basis: 100%;
+}
+
 @media (hover: none) {
   .subagents-desktop__row .subagents-desktop__stop,
   .subagents-desktop__row .subagents-desktop__chevron {

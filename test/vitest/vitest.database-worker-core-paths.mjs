@@ -716,6 +716,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/agent-runner-execute.context-read.test.ts",
   // The shared execution fixture binds real physical database admission before each turn.
   "src/auto-reply/reply/agent-runner-execution-auth-failures.test.ts",
+  "src/auto-reply/reply/agent-runner-fallback-account.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-admission.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-commentary.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-completed.test.ts",

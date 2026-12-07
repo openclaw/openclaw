@@ -1,12 +1,10 @@
 import { createMemo, createUniqueId, Errored, For, Loading, onSettled, Show } from "solid-js";
-import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type {
   AgentIdentityResult,
   AgentsFilesListResult,
   AgentsListResult,
 } from "../../api/types.ts";
 import { AgentEmojiPicker } from "../../components/agent-emoji-picker.tsx";
-import { MultiSelect } from "../../components/multi-select.tsx";
 import { createOverlayAnchor } from "../../components/overlay-anchor.ts";
 import { createOverlay, findOverlayParent } from "../../components/overlay-lifecycle.ts";
 import { failPanelRefresh } from "../../components/panel-refresh-status-state.ts";
@@ -31,12 +29,10 @@ import {
   buildAgentContext,
   resolveAgentConfig,
   resolveAgentTextAvatar,
-  resolveEffectiveModelFallbacks,
-  resolveModelFallbacks,
   resolveModelPrimary,
 } from "../../lib/agents/display.ts";
 import type { AgentsPanel } from "../../lib/agents/index.ts";
-import { buildModelOptions, createPrimaryModelExclusion } from "../../lib/agents/model-options.ts";
+import { buildModelOptions } from "../../lib/agents/model-options.ts";
 import type { AgentSettingsAccess } from "../../lib/agents/settings-access.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { thinkingLevelLabel } from "../../lib/chat/thinking-level-label.ts";
@@ -54,6 +50,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AvatarPicker } from "./avatar-picker.tsx";
 import type { AgentIdentityOutcome } from "./identity-actions.ts";
+import { ModelChainRows } from "./model-chain-panel.tsx";
 import { renderAgentPanelFacts, type AgentConfigState } from "./panel-ui.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -223,12 +220,6 @@ export function AgentOverview(
     }
     return options;
   });
-  const modelFallbacks = createMemo(
-    () =>
-      resolveEffectiveModelFallbacks(config().entry?.model, config().defaults?.model) ??
-      (configForm() ? null : resolveModelFallbacks(agentModel())),
-  );
-  const fallbackChips = createMemo(() => modelFallbacks() ?? []);
   const disabled = createMemo(
     () => !params.canUpdateConfig || !configForm() || params.configLoading || params.configSaving,
   );
@@ -319,15 +310,6 @@ export function AgentOverview(
       }}
       onImageError={identityImageError()}
     />
-  );
-
-  // Same catalog the primary picker offers; the field hides the effective
-  // primary and current chain itself. Order is preserved: a pick appends.
-  const fallbackOptions = createMemo(() =>
-    buildModelOptions(configForm(), null, params.modelCatalog, params.agent.id),
-  );
-  const isPrimaryModel = createMemo(() =>
-    createPrimaryModelExclusion(configForm(), effectivePrimary(), params.agent.id),
   );
 
   return (
@@ -486,37 +468,18 @@ export function AgentOverview(
           </For>
         }
       >
-        <SettingsRow
-          title={primaryModelLabel()}
-          control={
-            <ModelPicker
-              label={primaryModelLabel()}
-              title={effectivePrimary() ?? undefined}
-              value={selectedPrimary() ?? ""}
-              options={primaryModelOptions()}
-              disabled={disabled()}
-              onChange={(value) => params.onModelChange(params.agent.id, value || null)}
-              onOpen={params.onModelCatalogOpen}
-            />
-          }
-        />
-        <SettingsRow
-          title={t("agents.overview.fallbacks")}
-          control={
-            <MultiSelect
-              class="agent-fallbacks"
-              options={fallbackOptions()}
-              value={fallbackChips()}
-              isExcluded={isPrimaryModel()}
-              getValueKey={normalizeAgentModelRefForConfig}
-              placeholder={t("agents.overview.addFallback")}
-              accessibleLabel={t("agents.overview.fallbacks")}
-              allowCustom={!catalogOwnsChoices()}
-              disabled={disabled()}
-              onChange={(next: string[]) => params.onModelFallbacksChange(params.agent.id, next)}
-              onOpen={params.onModelCatalogOpen}
-            />
-          }
+        <ModelChainRows
+          configForm={configForm()}
+          agentId={params.agent.id}
+          modelCatalog={params.modelCatalog}
+          thinkingLevels={params.agent.thinkingLevels}
+          effectivePrimary={effectivePrimary()}
+          selectedPrimary={selectedPrimary() ?? ""}
+          primaryLabel={primaryModelLabel()}
+          primaryModelOptions={primaryModelOptions()}
+          disabled={disabled()}
+          onModelChainChange={params.onModelChainChange}
+          onModelCatalogOpen={params.onModelCatalogOpen}
         />
         <Show when={thinkingOptions().length > 0}>
           <SettingsRow

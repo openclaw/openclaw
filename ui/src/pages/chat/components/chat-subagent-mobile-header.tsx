@@ -101,6 +101,8 @@ export function ChatSubagentMobileHeader(props: {
   backLabel: string;
   onBack: () => void;
   stop?: ChatSubagentMobileStop;
+  /** Run facts (agent, model, thinking) rendered as their own wrapped header row. */
+  facts?: JSX.Element;
   /** Preserve any native child-pane actions, such as Details. */
   actions?: JSX.Element;
 }) {
@@ -121,6 +123,7 @@ export function ChatSubagentMobileHeader(props: {
       <Show when={props.stop && !props.stop.disabled ? props.stop : undefined}>
         {(stop) => <MobileStop action={stop()} />}
       </Show>
+      {props.facts}
       {props.actions}
     </div>
   );

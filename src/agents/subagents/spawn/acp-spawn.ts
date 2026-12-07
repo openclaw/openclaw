@@ -502,6 +502,11 @@ export async function spawnAcpDirect(
             // does not depend on the control-lineage field.
             parentSessionKey: requesterInternalKey,
             ...childSessionPatch,
+            // Stamp the run's thinking level on the child entry so the session
+            // row (and the subagents panel) can show which level the ACP run
+            // used. Mirrors the native spawn path; a resolved default is never
+            // frozen here.
+            ...runtimeOptionsResult.initialSessionPatch,
             inheritedToolPolicyVersion: 1,
             ...(ctx.inheritedToolPolicySource
               ? { inheritedToolPolicySource: ctx.inheritedToolPolicySource }

@@ -314,7 +314,11 @@ export function mergePrimaryFallbackConfig(
   }
   const fallbacks = patch.fallbacks ?? next.fallbacks;
   if (fallbacks !== undefined) {
-    next.fallbacks = fallbacks.map(normalizeAgentModelRefForConfig);
+    next.fallbacks = fallbacks.map((entry) =>
+      typeof entry === "string"
+        ? normalizeAgentModelRefForConfig(entry)
+        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
+    );
   }
   return next;
 }

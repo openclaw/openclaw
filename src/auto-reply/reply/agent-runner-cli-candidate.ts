@@ -295,16 +295,20 @@ export async function runCliFallbackCandidate(
                   : undefined,
             )
           : await resolveLiveProfile();
+        // An explicit `@profile` fallback candidate pins its account ahead of the run's
+        // selection; other candidates keep resolving their account as before.
+        const attemptAuthProfileId = params.authProfileId?.trim();
+        const effectiveAuthProfileId = attemptAuthProfileId || authProfileId;
         const needsRecordedAccount =
           turn.followupRun.run.scheduledAutomation &&
           !scheduledInference &&
           !followsSessionInferenceAccount(turn.followupRun.run.scheduledAutomation.job);
-        if (needsRecordedAccount && authProfileId) {
+        if (needsRecordedAccount && effectiveAuthProfileId) {
           throw createUnrecordedScheduledAccountRefusal({
             jobId: turn.followupRun.run.scheduledAutomation?.job.id,
             runtime: params.cliExecutionProvider,
             modelRef: `${params.provider}/${params.model}`,
-            profileId: authProfileId,
+            profileId: effectiveAuthProfileId,
           });
         }
         const diagnosticOwner = params.deferredLifecycle.handoffToCli();
@@ -533,7 +537,7 @@ export async function runCliFallbackCandidate(
                       sessionStore: turn.activeSessionStore,
                     }),
                 }),
-            authProfileId,
+            authProfileId: effectiveAuthProfileId,
             // The CLI owner rechecks this after awaits and before credential/transport effects.
             assertCurrent: scheduledInference
               ? () => {

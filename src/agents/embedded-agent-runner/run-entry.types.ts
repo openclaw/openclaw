@@ -1,4 +1,5 @@
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { AgentThinkingLevel } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
@@ -46,6 +47,8 @@ export type RunEntryCandidateOptions = {
   /** Turn-local Access escalation; preserves the refused attempt's account. */
   cyberAccessProgram?: "daybreak_blue";
   authProfileId?: string;
+  /** Reasoning level configured for this candidate's chain entry, applied to this attempt. */
+  thinking?: AgentThinkingLevel;
   classifyResult: (result: EmbeddedAgentRunResult) => ModelFallbackResultClassification;
   allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;

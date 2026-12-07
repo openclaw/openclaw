@@ -35,7 +35,21 @@ export function resolveFallbackCandidateRun(
   run: FollowupRun["run"],
   provider: string,
   model: string,
+  attemptAuthProfileId?: string,
 ): FollowupRun["run"] {
+  // An explicit `@profile` candidate runs as its own account on its own route, independent of
+  // the original run's selection and provider scope.
+  const explicit = attemptAuthProfileId?.trim();
+  if (explicit) {
+    const candidateRun: FollowupRun["run"] = {
+      ...run,
+      provider,
+      model,
+      authProfileId: explicit,
+    };
+    candidateRun.authProfileIdSource = "user";
+    return candidateRun;
+  }
   const probe = run.autoFallbackPrimaryProbe;
   const isPrimaryProbeCandidate = probe && provider === probe.provider && model === probe.model;
   if (

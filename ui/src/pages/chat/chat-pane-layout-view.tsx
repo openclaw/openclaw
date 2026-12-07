@@ -1,6 +1,7 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createSignal, lazy, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { AgentRowChip } from "../../components/agent-row-chip.tsx";
 import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { SessionBackgroundView } from "../../components/session-background-view.tsx";
@@ -9,7 +10,6 @@ import { useScrollState } from "../../components/solid/scroll-state.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { AgentRowChip } from "../../components/agent-row-chip.tsx";
 import type { ChatBoardResetConfirmationProps } from "./chat-board-reset-confirmation.tsx";
 import { PaneSubagentStop } from "./chat-pane-header-view.tsx";
 import { usePanePresentation } from "./chat-pane-presentation.ts";
@@ -27,8 +27,8 @@ import {
   ChatSubagentMobileHeader,
   type ChatSubagentMobileStop,
 } from "./components/chat-subagent-mobile-header.tsx";
-import { formatSubagentModel, type SubagentFacts } from "./subagent-facts.ts";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
+import { formatSubagentModel, type SubagentFacts } from "./subagent-facts.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -62,14 +62,11 @@ function PaneSubagentFacts(props: { facts: SubagentFacts }) {
         </span>
       )}
       <span
-        class={[
-          "chip chat-subagents__fact",
-          !props.facts.model && "chat-subagents__fact--unknown",
-        ]}
+        class={["chip chat-subagents__fact", !props.facts.model && "chat-subagents__fact--unknown"]}
         data-fact="model"
         title={modelFact()}
       >
-        {props.facts.model ?? modelFact()}
+        {formatSubagentModel(props.facts) ?? modelFact()}
       </span>
       <span
         class={[
@@ -189,6 +186,7 @@ function PaneSubagentHeader(props: {
                 <Show when={props.details !== undefined}>
                   <ChatDetails {...props.details!} />
                 </Show>
+                <Show when={props.facts}>{(facts) => <PaneSubagentFacts facts={facts()} />}</Show>
               </header>
             );
           }}
@@ -201,6 +199,7 @@ function PaneSubagentHeader(props: {
         backLabel={t("chat.subagentsPanel.back")}
         onBack={() => props.onBack()}
         stop={mobileStop()}
+        facts={<Show when={props.facts}>{(facts) => <PaneSubagentFacts facts={facts()} />}</Show>}
         actions={
           <Show when={props.details !== undefined}>
             <ChatDetails {...props.details!} />

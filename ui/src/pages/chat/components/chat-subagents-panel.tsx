@@ -77,7 +77,7 @@ function SubagentFactChips(props: { facts: SubagentFacts }) {
         data-fact="model"
         title={modelFact()}
       >
-        {props.facts.model ?? modelFact()}
+        {formatSubagentModel(props.facts) ?? modelFact()}
       </span>
       <span
         class={[

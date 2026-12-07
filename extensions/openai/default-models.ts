@@ -1,6 +1,7 @@
 import {
   applyAgentDefaultModelPrimary,
   ensureModelAllowlistEntry,
+  resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/provider-onboard";
@@ -15,9 +16,11 @@ export const OPENAI_DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
 
 export function applyOpenAIProviderConfig(cfg: OpenClawConfig): OpenClawConfig {
   const configuredModel = cfg.agents?.defaults?.model;
+  // Fallback entries may be bare refs or `{ model, thinking? }` chain entries; the
+  // allowlist only needs each entry's model ref, so reduce them via the shared resolver.
   const configuredRefs = [
     resolveAgentModelPrimaryValue(configuredModel),
-    ...(typeof configuredModel === "object" ? (configuredModel.fallbacks ?? []) : []),
+    ...resolveAgentModelFallbackValues(configuredModel),
   ].filter((ref): ref is string => ref !== undefined && ref.trim().length > 0);
   const withConfiguredRefs = configuredRefs.reduce(
     (next, modelRef) => ensureModelAllowlistEntry({ cfg: next, modelRef }),

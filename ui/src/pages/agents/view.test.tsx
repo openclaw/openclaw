@@ -546,9 +546,9 @@ describe("renderAgents", () => {
       container,
     );
 
-    const field = container.querySelector<HTMLElement>("openclaw-multi-select.agent-fallbacks");
-    expect(field).not.toBeNull();
-    expect(field?.querySelectorAll(".multi-select__chip")).toHaveLength(0);
+    const chain = container.querySelector<HTMLElement>(".model-chain:not(.model-chain--primary)");
+    expect(chain).not.toBeNull();
+    expect(chain?.querySelectorAll(".model-chain__row")).toHaveLength(0);
   });
 
   it("shows the skills count only for the selected agent's report", async () => {

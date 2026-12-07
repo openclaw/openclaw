@@ -3,6 +3,12 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import type { SkillStatusReport } from "../../api/types.ts";
 import { resolveAgentSkillsFilter } from "../../lib/agents/display.ts";
 import {
+  buildModelChainSetting,
+  readKnownAuthProfiles,
+  validateModelChain,
+  type ModelChainEntry,
+} from "../../lib/agents/model-chain.ts";
+import {
   currentConfigObject,
   type AgentConfigEntryTarget,
 } from "../../lib/config/config-state-model.ts";
@@ -85,6 +91,37 @@ export function createAgentConfigActions(params: {
             ),
           );
         }),
+      onModelChainChange: (
+        agentId: string,
+        chain: { primary: ModelChainEntry; fallbacks: ModelChainEntry[] },
+      ) => {
+        const config = params.getRuntimeConfig();
+        // The write path refuses an invalid chain outright: duplicated model+profile,
+        // an unknown account, or an account from another provider never reaches autosave.
+        const issues = validateModelChain(
+          [chain.primary, ...chain.fallbacks],
+          readKnownAuthProfiles(currentConfigObject(config.state)),
+        );
+        if (issues.some((issue) => issue !== null)) {
+          return false;
+        }
+        const existing = config.agentEntry(agentId, { ensure: false });
+        const setting = buildModelChainSetting(
+          chain.primary,
+          chain.fallbacks,
+          existing?.entry.model,
+        );
+        if (setting === undefined) {
+          return false;
+        }
+        const applied = edit(agentId, true, (cfg, target) => {
+          stage(cfg, [...target.path, "model"], setting);
+        });
+        if (applied) {
+          params.onPrimaryChanged();
+        }
+        return applied;
+      },
     },
     tools: {
       onProfileChange: (agentId: string, profile: string | null, clearAllow: boolean) =>

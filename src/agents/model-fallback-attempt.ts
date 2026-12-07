@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE } from "../../packages/agent-core/src/errors.js";
+import type { AgentThinkingLevel } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isCronTerminalAbortReasonText } from "../cron/service/execution-errors.js";
 import { renewAgentRunDeadline } from "../infra/agent-run-deadline.js";
@@ -82,6 +83,8 @@ export type ModelFallbackRunOptions = {
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
   /** Auth profile this attempt must run with, from an explicit `@profile` candidate. */
   authProfileId?: string;
+  /** Reasoning level configured for this candidate's chain entry, applied to this attempt. */
+  thinking?: AgentThinkingLevel;
 };
 
 export function resolveFallbackAuthScope(params: {
@@ -255,8 +258,10 @@ export async function runFallbackAttempt<T>(
   const candidate = { provider: params.provider, model: params.model };
   const context = { ...candidate, ...params.attribution };
   // A candidate that names its own account must attempt with exactly that
-  // profile; the attempt owner resolves it as an explicit selection.
-  const authProfileId = params.profile?.trim() || undefined;
+  // profile; the attempt owner resolves it as an explicit selection. An explicit
+  // fallback ref keeps the account in `configuredFallbackProfileId` instead.
+  const authProfileId =
+    params.profile?.trim() || params.options?.configuredFallbackProfileId?.trim() || undefined;
   const runOptions =
     params.options && authProfileId ? { ...params.options, authProfileId } : params.options;
   let result: T;

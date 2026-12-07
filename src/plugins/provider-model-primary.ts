@@ -27,8 +27,12 @@ export function applyPrimaryModel(
     ? normalizeAgentModelRefForConfig(existingPrimary)
     : undefined;
   const existingFallbacks =
-    typeof existingModel === "object"
-      ? existingModel?.fallbacks?.map(normalizeAgentModelRefForConfig)
+    typeof existingModel === "object" && Array.isArray(existingModel?.fallbacks)
+      ? existingModel.fallbacks.map((entry) =>
+          typeof entry === "string"
+            ? normalizeAgentModelRefForConfig(entry)
+            : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
+        )
       : undefined;
   return {
     ...cfg,

@@ -104,11 +104,13 @@ suite.define(() => {
       const response = await page.goto(`${suite.server.baseUrl}settings/agents/main/overview`);
       expect(response?.status()).toBe(200);
 
-      const fallbackInput = page.locator("openclaw-multi-select.agent-fallbacks input");
-      await fallbackInput.waitFor();
+      const chain = page.locator(".model-chain:not(.model-chain--primary)");
+      await chain.waitFor();
       await gateway.deferNext("config.set");
+      await chain.locator(".model-chain__add").click();
+      const fallbackInput = chain.locator(".model-chain__row--pending input.model-picker__custom");
       await fallbackInput.fill("anthropic/claude-sonnet-4-6");
-      await fallbackInput.press("Enter");
+      await fallbackInput.blur();
       await page.evaluate(() => {
         history.pushState(null, "", "/settings/plugins");
         window.dispatchEvent(new PopStateEvent("popstate"));

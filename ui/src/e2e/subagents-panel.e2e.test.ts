@@ -608,7 +608,7 @@ suite.define(() => {
         ).toBe('""');
         await panel
           .locator(`[data-group="waiting"][data-session-key="${queued.key}"]`)
-          .locator(".chat-subagents__metadata")
+          .locator(".subagents-desktop__status")
           .getByText("Queued", { exact: true })
           .waitFor();
         await panel
@@ -674,7 +674,7 @@ suite.define(() => {
           .click();
         const detail = panel.locator(".chat-subagent-detail");
         await detail.getByText("Inspecting the notice component.", { exact: true }).waitFor();
-        const detailFacts = detail.locator(".chat-subagent-detail__header .chat-subagents__facts");
+        const detailFacts = detail.locator(".subagents-desktop__child-rail .chat-subagents__facts");
         await detailFacts.locator(`openclaw-agent-row-chip [data-agent-id="main"]`).waitFor();
         expect(await detailFacts.locator('[data-fact="model"]').textContent()).toBe(
           "openai · gpt-5.6-sol",
@@ -682,10 +682,19 @@ suite.define(() => {
         expect(await detailFacts.locator('[data-fact="thinking"]').textContent()).toBe(
           "Thinking: high",
         );
+        // Retain the desktop detail header with the run-fact chips (agent, model, thinking).
+        const detailRail = detail.locator(".subagents-desktop__child-rail");
+        const proofFrame = await takeControlUiScreenshotFrame(page, detailRail, [detailFacts], {
+          animations: "disabled",
+        });
+        await writeFile(
+          path.join(suite.artifactDir, "subagent-detail-fact-chips.png"),
+          proofFrame.png,
+        );
         await expectAbsent(detail, [
           "textarea",
           ".agent-chat__disabled-banner",
-          ".chat-subagent-detail__header openclaw-elapsed-time",
+          ".subagents-desktop__child-rail openclaw-elapsed-time",
         ]);
         expect(await detail.getByRole("button", { name: "Open parent session" }).count()).toBe(0);
         expect(await draft.inputValue()).toBe("Keep this parent draft");

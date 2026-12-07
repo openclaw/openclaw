@@ -77,6 +77,12 @@ export function resolveAcpSpawnRuntimeOptions(params: {
   | {
       ok: true;
       runtimeOptions?: AcpSpawnRuntimeOptions;
+      /**
+       * Creation-time session fields for the child entry. Mirrors the native
+       * spawn: only an explicit override or a configured `subagents.thinking`
+       * default is persisted, never a resolved provider/model default.
+       */
+      initialSessionPatch: Partial<Pick<SessionEntry, "thinkingLevel">>;
       modelExplicit: boolean;
       thinkingExplicit: boolean;
     }
@@ -138,7 +144,13 @@ export function resolveAcpSpawnRuntimeOptions(params: {
           ...(timeoutSeconds ? { timeoutSeconds } : {}),
         }
       : undefined;
-  return { ok: true, runtimeOptions, modelExplicit, thinkingExplicit };
+  return {
+    ok: true,
+    runtimeOptions,
+    initialSessionPatch: thinkingPlan.initialSessionPatch,
+    modelExplicit,
+    thinkingExplicit,
+  };
 }
 
 export async function initializeAcpSpawnRuntime(params: {
