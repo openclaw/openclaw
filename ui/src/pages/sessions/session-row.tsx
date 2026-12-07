@@ -18,6 +18,7 @@ import {
   resolveChannelSessionInfo,
   resolveSessionDisplayKind,
   resolveSessionDisplayName,
+  resolveSessionTitleText,
   resolveSessionWorkContext,
   shortenOpaqueIdRuns,
 } from "../../lib/session-display.ts";
@@ -28,6 +29,7 @@ import {
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { SubagentAvatarBadge } from "../chat/components/chat-subagent-badge.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
 
@@ -69,6 +71,11 @@ function sessionFacts(row: GatewaySessionRow): SessionFact[] {
     }
   }
   return facts;
+}
+
+/** The plain title; origin decoration such as "Automation:" moves to the facts line. */
+function sessionTitle(row: GatewaySessionRow): string {
+  return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
 }
 
 function rowAgentId(row: GatewaySessionRow, fallback: string): string {
@@ -151,6 +158,8 @@ export type SessionRowProps = SessionsProps & {
   row: GatewaySessionRow;
   subagents: readonly GatewaySessionRow[];
   selecting: boolean;
+  joinsPrevious?: boolean;
+  joinsNext?: boolean;
   subagentsOpen: boolean;
   onToggleSubagents: (key: string) => void;
 };
@@ -158,7 +167,7 @@ export type SessionRowProps = SessionsProps & {
 export function SessionRow(props: SessionRowProps) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
-  const title = createMemo(() => resolveSessionDisplayName(row().key, row()));
+  const title = createMemo(() => sessionTitle(row()));
   const facts = createMemo(() => sessionFacts(row()));
   const agentId = createMemo(() => rowAgentId(row(), props.agentId));
   // The creator rides on the agent's avatar; agent-started sessions need no second face.
@@ -198,6 +207,8 @@ export function SessionRow(props: SessionRowProps) {
           {
             "session-row--selecting": props.selecting,
             "session-row--selected": props.selecting && selected(),
+            "session-row--join-top": props.selecting && selected() && props.joinsPrevious,
+            "session-row--join-bottom": props.selecting && selected() && props.joinsNext,
             "session-row--menu-open": menuOpen(),
             "session-row--archived": props.statusFilter === "all" && row().archived === true,
             "session-row--unread": row().unread === true,
@@ -369,7 +380,7 @@ export function SessionRow(props: SessionRowProps) {
 
 function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
   const row = createMemo(() => props.row);
-  const title = createMemo(() => resolveSessionDisplayName(row().key, row()));
+  const title = createMemo(() => sessionTitle(row()));
   const model = createMemo(
     () => normalizeOptionalString(row().modelDisplayName) ?? normalizeOptionalString(row().model),
   );
@@ -385,11 +396,8 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
   return (
     <div class="session-subagent" role="listitem" data-session-key={row().key}>
       <span class="session-row__lead">
-        <SessionAgentAvatar
-          agentId={rowAgentId(row(), props.agentId)}
-          agents={props.agents}
-          agentIdentityById={props.agentIdentityById}
-        />
+        {/* The platform's subagent mark, as in the chat subagent panel. */}
+        <SubagentAvatarBadge sessionKey={row().key} />
       </span>
       <a
         class="session-row__main"
@@ -404,7 +412,7 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
         </span>
         <Show when={model()}>
           <span class="session-row__facts">
-            <span class="session-row__fact session-row__fact--mono">{model()}</span>
+            <span class="session-row__fact">{model()}</span>
           </span>
         </Show>
       </a>

@@ -205,10 +205,19 @@ export function SessionList(
               </Show>
               <div class="session-list__rows" role="list">
                 <For each={group().rows} keyed={(row) => row.key}>
-                  {(row) => (
+                  {(row, index) => (
                     <SessionRow
                       {...props}
                       row={row()}
+                      // Neighbouring selections read as one block.
+                      joinsPrevious={
+                        props.selecting &&
+                        props.selectedKeys.has(group().rows[index() - 1]?.key ?? "")
+                      }
+                      joinsNext={
+                        props.selecting &&
+                        props.selectedKeys.has(group().rows[index() + 1]?.key ?? "")
+                      }
                       subagents={props.projection.subagents.get(row().key) ?? []}
                       selecting={props.selecting}
                       subagentsOpen={openParents().has(row().key)}
