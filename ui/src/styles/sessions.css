@@ -11,6 +11,8 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  margin-block-start: 9px;
+  line-height: 20px;
 }
 
 /* Controls: only the search well and the primary action carry a surface. */
@@ -52,13 +54,14 @@
 .sessions-search__input {
   width: 100%;
   height: 36px;
-  padding-inline: 34px 40px;
+  padding-block: 0;
+  padding-inline: 34px 36px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-  color: var(--text-strong);
+  background: color-mix(in srgb, var(--text) 6%, var(--bg-content));
+  color: var(--text);
   font: inherit;
-  font-size: var(--control-ui-input-text-size, 14px);
+  font-size: 14px;
   outline: none;
   text-overflow: ellipsis;
 }
@@ -118,7 +121,7 @@
   height: 32px;
   padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   background: none;
   color: var(--muted-strong);
   font: inherit;
@@ -176,11 +179,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sessions-controls .sessions-new-session {
+.sessions-controls .sessions-new-session.btn.primary {
   height: 36px;
   margin-inline-start: 4px;
-  padding-inline: 12px 14px;
+  padding: 0 12px;
   gap: 6px;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  font-size: 14px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
@@ -213,11 +219,11 @@
 .session-list {
   display: flex;
   flex-direction: column;
-  margin-block-start: 12px;
+  margin-block-start: 20px;
 }
 
 .session-list__group:first-child .session-list__heading {
-  height: 32px;
+  height: 24px;
 }
 
 .session-list__heading {
@@ -369,14 +375,15 @@
   cursor: default;
 }
 
+/* Long titles and facts fade into the row instead of ending in an ellipsis. */
 .session-row__title {
   overflow: hidden;
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  mask-image: linear-gradient(90deg, black calc(100% - 36px), transparent);
 }
 
 .session-row--unread .session-row__title {
@@ -392,6 +399,7 @@
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
+  mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent);
 }
 
 .session-row__fact {
@@ -405,7 +413,6 @@
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .session-row__fact + .session-row__fact::before {
@@ -434,7 +441,7 @@
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  min-width: 56px;
+  min-width: 28px;
   height: 28px;
   color: var(--muted);
   font-size: 12px;
@@ -501,10 +508,27 @@
   opacity: 1;
 }
 
-.session-row:hover .session-row__state,
-.session-row:focus-within .session-row__state,
+.session-row:not(.session-row--selecting):hover .session-row__state,
+.session-row:not(.session-row--selecting):focus-within .session-row__state,
 .session-row--menu-open .session-row__state {
   visibility: hidden;
+}
+
+/* The two actions are wider than the resting slot; the title gives way while they show. */
+.session-row:not(.session-row--selecting):hover .session-row__main,
+.session-row:not(.session-row--selecting):focus-within .session-row__main,
+.session-row--menu-open .session-row__main {
+  padding-inline-end: 28px;
+}
+
+.session-row--join-top::before {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+.session-row--join-bottom::before {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
 
 /* Subagents: a quiet tail tied to the parent's avatar, collapsed by default. */
@@ -514,8 +538,8 @@
   align-items: center;
   align-self: flex-start;
   gap: 2px;
-  height: 24px;
-  margin-block: -10px 4px;
+  height: 28px;
+  margin-block: -10px 0;
   margin-inline-start: 44px;
   padding: 0;
   border: 0;
@@ -542,21 +566,41 @@
   height: 12px;
 }
 
+/* One trunk leaves the parent's avatar and curves once: into "N subagents" while
+   collapsed, into the last child when open. Children in between have no hook. */
 .session-subagents-toggle::before,
-.session-subagent::before {
+.session-subagents::before {
   content: "";
   position: absolute;
-  inset-inline-start: -28.75px;
   border-inline-start: 1.5px solid var(--border-hover);
-  border-block-end: 1.5px solid var(--border-hover);
-  border-end-start-radius: 8px;
   pointer-events: none;
 }
 
+/* From the parent avatar's bottom edge to the label's centre; 15.25px is the avatar centre. */
 .session-subagents-toggle::before {
+  inset-inline-start: -28.75px;
   top: -6px;
-  width: 22px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  border-block-end: 1.5px solid var(--border-hover);
+  border-end-start-radius: 8px;
+}
+
+/* Open, the trunk passes the label straight into the children. */
+.session-row-item--subagents-open .session-subagents-toggle::before {
+  height: 34px;
+  border-block-end: 0;
+  border-end-start-radius: 0;
+}
+
+/* Ends on the last child's centre: 6px padding plus half its 48px row. */
+.session-subagents::before {
+  inset-inline-start: 15.25px;
+  top: 0;
+  bottom: 30px;
+  width: 28.75px;
+  border-block-end: 1.5px solid var(--border-hover);
+  border-end-start-radius: 8px;
 }
 
 .session-row-item {
@@ -575,26 +619,10 @@
   min-height: 48px;
 }
 
-/* Each elbow starts above the previous child's centre so the trunk stays continuous. */
-.session-subagent::before {
-  top: -36px;
-  width: 22px;
-  height: 60px;
-}
-
-.session-subagent:first-child::before {
-  top: -30px;
-  height: 54px;
-}
-
-.session-subagent .session-row__lead,
-.session-subagent .session-row__agent {
+.session-subagent .session-row__lead {
+  justify-content: center;
   width: 24px;
   height: 24px;
-}
-
-.session-subagent .session-row__agent {
-  font-size: 13px;
 }
 
 .session-subagent .session-row__main {
@@ -621,7 +649,19 @@
 
 .session-list--selecting .session-subagents-toggle::before {
   inset-inline-start: -34.75px;
-  width: 28px;
+  width: 26px;
+}
+
+/* The checkbox takes the avatar's slot at the list's 20px size. */
+.session-row input.oc-checkbox.oc-checkbox {
+  inline-size: 20px;
+  block-size: 20px;
+  border: 1.5px solid color-mix(in srgb, var(--text) 40%, var(--bg));
+  border-radius: 5px;
+}
+
+.session-row input.oc-checkbox.oc-checkbox:checked {
+  border-color: var(--accent);
 }
 
 .sessions-load-more {
@@ -1024,22 +1064,37 @@
     display: none;
   }
 
+  /* The shell bar carries the title; the picker heads the hub and the tabs share its width. */
   openclaw-sessions-page .content-header.hub-page-header--stacked {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "title title"
-      "tabs actions";
+      "title actions"
+      "tabs tabs";
     align-items: center;
   }
 
-  openclaw-sessions-page .content-header.hub-page-header--stacked .hub-page-header__tabs {
+  openclaw-sessions-page
+    .content-header.hub-page-header--stacked.sessions-hub-header
+    .hub-page-header__tabs {
     min-width: 0;
-    padding-block: 0;
-    justify-self: stretch;
+    margin-block-start: 8px;
   }
 
-  openclaw-sessions-page .hub-tabs {
-    box-shadow: none;
+  openclaw-sessions-page .sessions-hub-header .hub-tabs {
+    gap: 0;
+  }
+
+  openclaw-sessions-page .sessions-hub-header .hub-tab {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 12px 0 13px;
+    font-size: 15px;
+  }
+
+  openclaw-sessions-page .session-row input.oc-checkbox.oc-checkbox {
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 6px;
   }
 
   openclaw-sessions-page .hub-page-header .agent-select__label,
