@@ -27,7 +27,7 @@ export function planMattermostEventRoute(
   const kind = resolveMattermostTrustedChatKind({ channelType: params.channelType });
   const teamId = (params.teamId ?? params.channelInfo?.team_id) || undefined;
   const channelName = params.channelName ?? params.channelInfo?.name ?? "";
-  const channelDisplay = params.channelDisplay ?? params.channelInfo?.display_name ?? channelName;
+  const channelDisplay = params.channelDisplay || params.channelInfo?.display_name || channelName;
   const roomLabel = channelName ? `#${channelName}` : channelDisplay || `#${params.channelId}`;
   const route = monitor.core.channel.routing.resolveAgentRoute({
     cfg: monitor.cfg,
@@ -120,7 +120,6 @@ export function planMattermostEventRoute(
         media: turn.media,
         extra: {
           GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
-          GroupChannel: channelName ? `#${channelName}` : undefined,
           WasMentioned: true,
           ...turn.extra,
         },
