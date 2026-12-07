@@ -578,7 +578,6 @@ export async function executeSessionsSend(
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
           return await recordSessionsSendForRequester({
             cfg,
-            admissionConfig: communication.admissionConfig,
             callGateway: communication.callGateway,
             runId,
             sendParams,
@@ -622,7 +621,6 @@ export async function executeSessionsSend(
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
-          admissionConfig: communication.admissionConfig,
           callGateway: communication.callGateway,
           runId,
           mode,
