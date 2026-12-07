@@ -23,6 +23,7 @@ import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-r
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -161,6 +162,7 @@ export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "
   modelOverride?: ProviderModelRef;
   timeoutMs?: number;
   resolveModelHeaders?: ResolveImageModelHeaders;
+  resolveModelBearerToken?: (token: SecretInput, index: number) => Promise<SecretInput>;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -206,6 +208,7 @@ export async function runProviderEntry(params: {
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
   config?: MediaUnderstandingConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
   request?: MediaRequestOverrides;
   execution?: MediaExecutionContext;
@@ -326,8 +329,21 @@ export async function runProviderEntry(params: {
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const { configuredModelIndex } = params;
+    const auth = entry.request?.auth;
+    const resolveToken = params.request?.resolveModelBearerToken;
     const transport = resolveProviderRequestContext({
       ...params,
+      entry:
+        auth?.mode === "authorization-bearer" && resolveToken && configuredModelIndex !== undefined
+          ? {
+              ...entry,
+              request: {
+                ...entry.request,
+                auth: { ...auth, token: await resolveToken(auth.token, configuredModelIndex) },
+              },
+            }
+          : entry,
       providerId,
     });
     const providerQuery = resolveProviderQuery({
