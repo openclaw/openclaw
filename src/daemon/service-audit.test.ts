@@ -498,6 +498,10 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect(issue?.message).toContain(`missing: ${missing}`);
       if (host) {
         expect(issue?.message).toContain("user@1234.service lacks io");
+        expect(issue?.message).toContain("/etc/systemd/system/user@1234.service.d/override.conf");
+        expect(issue?.message).toContain("Delegate=pids memory cpu io");
+        expect(issue?.message).toContain("daemon-reload");
+        expect(issue?.message).toContain("reboot");
         expect(issue?.message).not.toContain("doctor --fix");
         expect(issue?.repair).toBe("host");
       } else {

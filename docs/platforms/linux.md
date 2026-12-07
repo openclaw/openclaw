@@ -784,7 +784,23 @@ shutdown-policy refreshes do not opt the unit in. For a custom unit,
 add the two directives above and reload/restart it through its service owner.
 Doctor and Gateway status name the controllers missing from a running Gateway.
 If the user manager itself lacks a required controller (`cpu`, `io`, or `memory`),
-a Gateway service drop-in cannot supply it. Without isolation, disk-heavy agent
+a Gateway service drop-in cannot supply it. On stock Ubuntu,
+`/usr/lib/systemd/system/user@.service` delegates only `pids memory cpu`, so the
+user manager needs a system-level drop-in:
+
+```ini
+# /etc/systemd/system/user@<uid>.service.d/override.conf
+[Service]
+Delegate=pids memory cpu io
+```
+
+Keep the packaged controller list and add the missing controllers. Run
+`sudo systemctl daemon-reload`, then reboot: the reload makes the controller
+available to the running `user@<uid>.service`, but the user manager does not
+enable a newly delegated controller in its own `cgroup.subtree_control` or in
+`app.slice` until it restarts, so new `Delegate=yes` units still start without
+it. A reboot is the verified recovery; `systemctl --user daemon-reexec` may
+also work, but that path is untested. Without isolation, disk-heavy agent
 commands can still compete with the Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
