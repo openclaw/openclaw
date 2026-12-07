@@ -17,6 +17,13 @@ import {
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
 import { getProfileLifecycle } from "./server-context.lifecycle.js";
+import {
+  getStickyTargetId,
+  listOtherSessionStickyTargetIds,
+  resolveSelectionSessionKey,
+  retireStickyTargetId,
+  setStickyTargetId,
+} from "./server-context.sticky.js";
 import type {
   BrowserTab,
   BrowserOperationOptions,
@@ -26,6 +33,7 @@ import type {
   ProfileRuntimeState,
 } from "./server-context.types.js";
 import { dispatchBrowserTabClose } from "./session-tab-store.js";
+import { readTrackedBrowserTabOwnersForProfile } from "./session-tab-tracking.js";
 import { resolveBrowserTabOrThrow, resolveTargetIdFromTabs } from "./target-id.js";
 
 type SelectionDeps = {
@@ -77,6 +85,30 @@ export function createProfileSelectionOps({
     options?: EnsureTabAvailableOptions,
   ): Promise<BrowserTab> => {
     options?.signal?.throwIfAborted();
+    const sessionKey = resolveSelectionSessionKey(options?.sessionKey);
+    const stickyTargetId = getStickyTargetId(runtime, sessionKey);
+    const ownSessionTargetIds = new Set<string>();
+    const otherSessionTargetIds = new Set<string>();
+    if (sessionKey && targetId === undefined && !stickyTargetId) {
+      for (const otherId of listOtherSessionStickyTargetIds(runtime, sessionKey)) {
+        otherSessionTargetIds.add(otherId);
+      }
+      const trackedOwners = await readTrackedBrowserTabOwnersForProfile(profile.name);
+      options?.signal?.throwIfAborted();
+      for (const [trackedTargetId, owners] of trackedOwners.entries()) {
+        if (owners.has(sessionKey)) {
+          ownSessionTargetIds.add(trackedTargetId);
+          otherSessionTargetIds.delete(trackedTargetId);
+        } else if (owners.size > 0) {
+          otherSessionTargetIds.add(trackedTargetId);
+        }
+      }
+    }
+    const eligibleSessionTabs = (tabs: BrowserTab[]) =>
+      sessionKey && targetId === undefined && !stickyTargetId && otherSessionTargetIds.size > 0
+        ? tabs.filter((tab) => !otherSessionTargetIds.has(tab.targetId))
+        : tabs;
+
     let lastNonEmptyTabs: BrowserTab[] = [];
     let lastListError: unknown;
     let sawSuccessfulList = false;
@@ -102,7 +134,14 @@ export function createProfileSelectionOps({
       if (targetId !== undefined) {
         return;
       }
-      if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
+      const eligibleCurrent = eligibleSessionTabs(tabs);
+      const eligibleObserved = eligibleSessionTabs(lastNonEmptyTabs);
+      if (
+        !openedTab &&
+        sawSuccessfulList &&
+        eligibleObserved.length === 0 &&
+        eligibleCurrent.length === 0
+      ) {
         noteBrowserPageAccess("startedOrOpened");
         openedTab = await openTab("about:blank", options);
       }
@@ -111,9 +150,9 @@ export function createProfileSelectionOps({
     const candidateTabs = (tabs: BrowserTab[]) =>
       capabilities.supportsPerTabWs ? tabs.filter((tab) => Boolean(tab.wsUrl)) : tabs;
     const canResolveSelection = (tabs: BrowserTab[]) => {
-      const desiredTargetId = targetId ?? openedTab?.targetId ?? runtime.lastTargetId ?? undefined;
+      const desiredTargetId = targetId ?? stickyTargetId ?? openedTab?.targetId ?? undefined;
       if (!desiredTargetId) {
-        return tabs.length > 0;
+        return eligibleSessionTabs(tabs).length > 0;
       }
       if (targetId === undefined) {
         return tabs.some((tab) => tab.targetId === desiredTargetId);
@@ -168,21 +207,37 @@ export function createProfileSelectionOps({
         : new Error(formatErrorMessage(lastListError));
     }
 
-    const stickyTargetId = runtime.lastTargetId ?? undefined;
+    const effectiveStickyTargetId = stickyTargetId ?? openedTab?.targetId;
+    const selectableCandidates = eligibleSessionTabs(candidates);
+    const selectImplicitTab = () => {
+      if (ownSessionTargetIds.size > 0) {
+        const ownTab =
+          selectableCandidates.find(
+            (tab) => ownSessionTargetIds.has(tab.targetId) && (tab.type ?? "page") === "page",
+          ) ?? selectableCandidates.find((tab) => ownSessionTargetIds.has(tab.targetId));
+        if (ownTab) {
+          return ownTab;
+        }
+      }
+      return (
+        selectableCandidates.find((tab) => (tab.type ?? "page") === "page") ??
+        selectableCandidates.at(0)
+      );
+    };
     const chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
-      : stickyTargetId
-        ? candidates.find((tab) => tab.targetId === stickyTargetId)
-        : (candidates.find((tab) => (tab.type ?? "page") === "page") ?? candidates.at(0));
+      : effectiveStickyTargetId
+        ? candidates.find((tab) => tab.targetId === effectiveStickyTargetId)
+        : selectImplicitTab();
 
     if (!chosen) {
-      throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
+      throw new BrowserTabNotFoundError({ input: targetId ?? effectiveStickyTargetId });
     }
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
     ) {
-      runtime.lastTargetId = chosen.targetId;
+      setStickyTargetId(runtime, chosen.targetId, sessionKey);
     }
     return chosen;
   };
@@ -281,7 +336,7 @@ export function createProfileSelectionOps({
     options?.signal?.throwIfAborted();
     await focus();
     if (!isOperatorOnlyBrowserPageUrl(tab.url)) {
-      runtime.lastTargetId = tab.targetId;
+      setStickyTargetId(runtime, tab.targetId, resolveSelectionSessionKey(options?.sessionKey));
     }
   };
 
@@ -294,9 +349,7 @@ export function createProfileSelectionOps({
       return close();
     });
 
-    if (runtime.lastTargetId === resolvedTargetId) {
-      runtime.lastTargetId = null;
-    }
+    retireStickyTargetId(runtime, resolvedTargetId);
     return resolvedTargetId;
   };
 

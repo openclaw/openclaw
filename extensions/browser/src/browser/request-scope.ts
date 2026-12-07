@@ -9,6 +9,7 @@ type BrowserRequestScope = {
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
+  sessionKey?: string;
   observed?: { read: boolean; startedOrOpened: boolean };
 };
 const requestScope = new AsyncLocalStorage<{ scope: BrowserRequestScope; active: boolean }>();

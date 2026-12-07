@@ -31,6 +31,7 @@ export type ProfileRuntimeState = {
     lastError: string;
   };
   lastTargetId?: string | null;
+  lastTargetIdBySession?: Map<string, string>;
   tabAliases?: {
     nextTabNumber: number;
     byTargetId: Record<string, { tabId: string; label?: string; url?: string; crashedAt?: number }>;
@@ -49,6 +50,7 @@ export type BrowserServerState = {
 export type BrowserOperationOptions = OperatorBrowserPagesOption & {
   signal?: AbortSignal;
   timeoutMs?: number;
+  sessionKey?: string;
 };
 
 export type EnsureTabAvailableOptions = BrowserOperationOptions & {

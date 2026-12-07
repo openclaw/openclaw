@@ -40,6 +40,11 @@ import {
   OPEN_TAB_DISCOVERY_POLL_MS,
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
+import {
+  resolveSelectionSessionKey,
+  retireStickyTargetId,
+  setStickyTargetId,
+} from "./server-context.sticky.js";
 import type {
   BrowserOperationOptions,
   BrowserServerState,
@@ -298,14 +303,15 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       await dispatchBrowserTabClose(
         tab.targetId,
         profile.name,
-        () => {
+        async () => {
           options?.signal?.throwIfAborted();
-          return fetchOk(
+          await fetchOk(
             appendCdpPath(cdpHttpBase, `/json/close/${tab.targetId}`),
             undefined,
             undefined,
             getCdpControlPolicy(),
           );
+          retireStickyTargetId(runtime, tab.targetId);
         },
         { skipRetained: true },
       ).catch(() => {});
@@ -322,7 +328,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       ? tab
       : assignTabAlias({ profileState: runtime, tab, label: options?.label });
     if (!operatorOnly) {
-      runtime.lastTargetId = tab.targetId;
+      setStickyTargetId(runtime, tab.targetId, resolveSelectionSessionKey(options?.sessionKey));
     }
     void enforceManagedTabLimit(tab.targetId, options).catch(() => {});
     return adopted;

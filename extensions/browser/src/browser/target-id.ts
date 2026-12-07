@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { BrowserTabNotFoundError, BrowserTargetAmbiguousError } from "./errors.js";
+import { migrateStickyTargetId } from "./server-context.sticky.js";
 import type { BrowserTab, ProfileRuntimeState } from "./server-context.types.js";
 
 const TAB_CRASH_OBSERVATION_TTL_MS = 5 * 60_000;
@@ -100,9 +101,7 @@ export function assignTabAliases(
       delete staleEntry.crashedAt;
       aliases.byTargetId[candidate.targetId] = staleEntry;
       delete aliases.byTargetId[oldTargetId];
-      if (profileState.lastTargetId === oldTargetId) {
-        profileState.lastTargetId = candidate.targetId;
-      }
+      migrateStickyTargetId(profileState, oldTargetId, candidate.targetId);
     }
   }
 
