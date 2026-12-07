@@ -672,7 +672,13 @@ export function createBrowserTool(
           {
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
-            ...(requestSessionKey ? { sessionKey: requestSessionKey } : {}),
+            ...(requestSessionKey
+              ? {
+                  sessionKey: requestSessionKey,
+                  trackImplicitOpenedTab: (tab, closeTab) =>
+                    sessionTabs.trackOpened(tab, (targetId) => closeTab(targetId)),
+                }
+              : {}),
             observed,
             ...(assertInvocationCurrent
               ? {

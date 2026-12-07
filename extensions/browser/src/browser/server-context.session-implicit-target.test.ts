@@ -104,11 +104,22 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     );
     expect(chosenA.targetId).toBe("TAB_A");
 
-    // Session B calls without targetId: must NOT hijack TAB_A; opens its own tab instead.
-    const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
-      harness.ops.ensureTabAvailable(undefined),
+    // Session B calls without targetId: must NOT hijack TAB_A; opens its own tab instead
+    // and registers that newly opened tab through trackImplicitOpenedTab.
+    const trackedImplicitTabs: Record<string, unknown>[] = [];
+    const chosenB = await withBrowserRequestScope(
+      {
+        sessionKey: SESSION_B,
+        trackImplicitOpenedTab: async (tab) => {
+          trackedImplicitTabs.push(tab);
+        },
+      },
+      () => harness.ops.ensureTabAvailable(undefined),
     );
     expect(chosenB.targetId).not.toBe("TAB_A");
+    expect(trackedImplicitTabs).toEqual([
+      expect.objectContaining({ targetId: chosenB.targetId, resolvedProfile: "dark-templar" }),
+    ]);
     expect(harness.openTab).toHaveBeenCalledTimes(1);
 
     // Subsequent targetless calls stay sticky per session without cross-interference.
@@ -177,10 +188,13 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       harness.ops.ensureTabAvailable("TAB_A"),
     );
 
-    const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
-      harness.ops.ensureTabAvailable(undefined),
+    const trackImplicitOpenedTab = vi.fn(async () => {});
+    const chosenB = await withBrowserRequestScope(
+      { sessionKey: SESSION_B, trackImplicitOpenedTab },
+      () => harness.ops.ensureTabAvailable(undefined),
     );
     expect(chosenB.targetId).toBe("TAB_UNOWNED");
+    expect(trackImplicitOpenedTab).not.toHaveBeenCalled();
     expect(harness.openTab).not.toHaveBeenCalled();
 
     // Explicit targetId still resolves TAB_A if session B explicitly asks for it.
@@ -449,11 +463,15 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     });
 
     // Both sessions enter ensureTabAvailable(undefined) together with empty lastTargetIdBySession.
-    const promiseA = withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
-      harness.ops.ensureTabAvailable(undefined),
+    const trackA = vi.fn(async () => {});
+    const trackB = vi.fn(async () => {});
+    const promiseA = withBrowserRequestScope(
+      { sessionKey: SESSION_A, trackImplicitOpenedTab: trackA },
+      () => harness.ops.ensureTabAvailable(undefined),
     );
-    const promiseB = withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
-      harness.ops.ensureTabAvailable(undefined),
+    const promiseB = withBrowserRequestScope(
+      { sessionKey: SESSION_B, trackImplicitOpenedTab: trackB },
+      () => harness.ops.ensureTabAvailable(undefined),
     );
 
     await enteredPromise;
@@ -466,6 +484,12 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
 
     expect(chosenA.targetId).toBe("TAB_UNOWNED");
     expect(chosenB.targetId).toBe("OPENED_1");
+    expect(trackA).not.toHaveBeenCalled();
+    expect(trackB).toHaveBeenCalledTimes(1);
+    expect(trackB).toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: "OPENED_1", resolvedProfile: "dark-templar" }),
+      expect.any(Function),
+    );
     expect(chosenB.targetId).not.toBe(chosenA.targetId);
     expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("TAB_UNOWNED");
     expect(harness.runtime.lastTargetIdBySession?.get(SESSION_B)).toBe("OPENED_1");

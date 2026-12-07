@@ -9,7 +9,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
-import { noteBrowserPageAccess } from "./request-scope.js";
+import { getBrowserRequestScope, noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -137,6 +137,21 @@ export function createProfileSelectionOps({
       }
     };
 
+    const openImplicitTab = async (): Promise<BrowserTab> => {
+      noteBrowserPageAccess("startedOrOpened");
+      const opened = await openTab("about:blank", options);
+      const trackImplicitOpenedTab = getBrowserRequestScope()?.trackImplicitOpenedTab;
+      if (trackImplicitOpenedTab && sessionKey) {
+        await trackImplicitOpenedTab(
+          { ...opened, resolvedProfile: profile.name },
+          async (openedTargetId) => {
+            await closeTab(openedTargetId, { timeoutMs: options?.timeoutMs });
+          },
+        );
+      }
+      return opened;
+    };
+
     const openWhenConfirmedEmpty = async (tabs: BrowserTab[]): Promise<void> => {
       if (targetId !== undefined || currentStickyTargetId()) {
         return;
@@ -149,8 +164,7 @@ export function createProfileSelectionOps({
         eligibleObserved.length === 0 &&
         eligibleCurrent.length === 0
       ) {
-        noteBrowserPageAccess("startedOrOpened");
-        openedTab = await openTab("about:blank", options);
+        openedTab = await openImplicitTab();
       }
     };
 
@@ -253,8 +267,7 @@ export function createProfileSelectionOps({
       !effectiveStickyTargetId &&
       sawSuccessfulList
     ) {
-      noteBrowserPageAccess("startedOrOpened");
-      chosen = await openTab("about:blank", options);
+      chosen = await openImplicitTab();
     }
 
     if (!chosen) {

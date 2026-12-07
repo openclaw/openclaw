@@ -13,6 +13,11 @@ type BrowserRequestScope = {
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
   /** Canonical agent-qualified session key for session-scoped implicit tab selection. */
   sessionKey?: string;
+  /** Register a newly opened implicit tab with the calling tool's session-tab tracking owner. */
+  trackImplicitOpenedTab?: (
+    tab: Record<string, unknown>,
+    closeTab: (targetId: string) => Promise<void>,
+  ) => Promise<void>;
   /** What local routes observed for one tool call; only those routes record into it. */
   observed?: { read: boolean; startedOrOpened: boolean };
 };
