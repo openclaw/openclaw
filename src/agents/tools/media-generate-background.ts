@@ -67,6 +67,7 @@ export type MediaGenerateToolOptions = {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
 };
 
 const GENERATION_LABELS = {

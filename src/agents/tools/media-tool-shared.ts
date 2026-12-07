@@ -425,6 +425,7 @@ export async function resolveMediaToolReferenceAccess(params: {
   workspaceDir?: string;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   sandbox?: SandboxedBridgeMediaPathConfig | null;
 }): Promise<{ resolvedPath: string | null; localRoots: string[]; rewrittenFrom?: string }> {
   const root = normalizeWorkspaceDir(
@@ -454,8 +455,11 @@ export async function resolveMediaToolReferenceAccess(params: {
         })
       : { resolved: resolveHostPath() };
   // A policy that lets read open host files lets media tools load the same file.
+  // Ordinary turns supply their admitted read decision. Older explicit-policy
+  // factory callers retain the shipped ToolFsPolicy contract.
   const hostReadRoot =
     params.fsPolicy?.workspaceOnly === false &&
+    params.mediaHostReadAllowed !== false &&
     !params.sandbox &&
     !params.isDataUrl &&
     path.isAbsolute(pathInfo.resolved)
@@ -505,6 +509,7 @@ export async function loadMediaToolReferences<T>(params: {
   workspaceDir?: string;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   maxBytes: number;
   ssrfPolicy?: SsrFPolicy;
   signal?: AbortSignal;
@@ -550,6 +555,7 @@ export async function loadMediaToolReferences<T>(params: {
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
       fsPolicy: params.fsPolicy,
+      mediaHostReadAllowed: params.mediaHostReadAllowed,
       sandbox: params.sandbox,
     });
     params.signal?.throwIfAborted();
