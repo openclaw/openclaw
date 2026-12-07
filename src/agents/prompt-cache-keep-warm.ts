@@ -339,11 +339,12 @@ async function readPlan(
     return "no known warmable lifetime";
   }
   const anchorAt = reply.timestamp;
-  // Large sessions of every kind keep-warm admits end with an idle summary, unless compaction
-  // is off or a selected context engine may own it.
+  // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
+  // summary, unless compaction is off or a selected context engine may own it.
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   let compaction: Series["compaction"];
   if (
+    cfg.agents?.defaults?.compaction?.idle === true &&
     promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"))
   ) {

@@ -152,6 +152,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":
     "Enable automatic compaction before a request that would not fit (default: true). Set false to stop threshold-driven compaction while keeping overflow recovery and manual /compact.",
+  "agents.defaults.compaction.idle":
+    "Precompute a summary while an idle session's prompt cache is still warm and apply it only if the session returns after the cache expired (default: false). Applies to sessions of at least 150,000 prompt tokens after two keep-warm prewarms; needs promptCacheKeepWarm and compaction.enabled. Idle compaction skips the pre-compaction memory flush.",
   "agents.defaults.compaction.keepRecentTokens":
     "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
   "agents.defaults.compaction.postIndexSync":
