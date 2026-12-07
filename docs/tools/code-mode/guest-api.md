@@ -58,6 +58,9 @@ rejected before execution. In the Node executor, dynamic imports constructed
 through `eval` or `Function` reject with the same module-access guidance and
 can be caught inside the cell. Uncaught rejections fail the owning cell.
 
+Cells cannot set `Error.prepareStackTrace` under either executor; `error.stack`
+keeps the engine's default text.
+
 `console.log`, `console.info`, `console.warn`, `console.error`, and
 `console.debug` emit diagnostic text through the same ordered output channel as
 `text` and `json`, not through host logs. They return `undefined`;
