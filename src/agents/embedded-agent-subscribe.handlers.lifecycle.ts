@@ -14,7 +14,10 @@ import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
@@ -403,10 +406,15 @@ export function handleAgentEnd(
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
     // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
+    const retryAfterMs =
+      failoverReason === "rate_limit"
+        ? buildAssistantFailoverSignal(lastAssistant).retryAfterMs
+        : undefined;
     errorObservation = projectChatErrorDetail({
       provider: lastAssistant.provider,
       model: lastAssistant.model,
       failoverReason,
+      ...(retryAfterMs !== undefined ? { rateLimitResetAt: Date.now() + retryAfterMs } : {}),
       ...observedError,
       httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
     });

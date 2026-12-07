@@ -18,6 +18,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
+import { ChatScheduledRetry } from "./chat-scheduled-retry.tsx";
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -47,6 +48,7 @@ export function ChatRunFailureNotice(props: {
   presentation?: Pick<ProviderPresentation, "providerName">;
   repeatCount?: number;
   onRetry?: () => void;
+  retryTarget?: { sessionKey: string; agentId: string; runId: string };
   onStartNewSession?: () => void;
 }) {
   const panelId = `chat-run-failure-${++nextPanelId}`;
@@ -196,6 +198,18 @@ export function ChatRunFailureNotice(props: {
             </button>
           </Match>
         </Switch>
+        <Show
+          when={props.onRetry && props.cause?.rateLimitResetAt !== undefined && props.retryTarget}
+        >
+          {(target) => (
+            <ChatScheduledRetry
+              sessionKey={target().sessionKey}
+              agentId={target().agentId}
+              runId={target().runId}
+              resetAt={props.cause!.rateLimitResetAt!}
+            />
+          )}
+        </Show>
         <Show when={props.feedback}>
           {(feedback) => (
             <PluginSurface

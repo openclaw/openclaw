@@ -52,6 +52,7 @@ function FailureNotice(props: ChatNoticeProps) {
         )}
         repeatCount={props.item.repeatCount}
         onRetry={actions()?.onRetry}
+        retryTarget={feedback()}
         onStartNewSession={actions()?.onStartNewSession}
       />
     </div>

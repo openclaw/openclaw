@@ -36,7 +36,7 @@ type GatewaySessionRunFailure = {
   summaryAsTitle?: true;
   /** Desktop-only presentation metadata; never replaces shared content. */
   desktopNotice?: string;
-  /** Provider error observation; only its bounded provider, failover reason and code are kept. */
+  /** Provider error observation; only its bounded failure facts are kept. */
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;

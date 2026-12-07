@@ -66,6 +66,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-thinking-metadata.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-tts-supplement.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-usage-reset.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-wait-clock.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-yield-pending-reply.real-gateway.e2e.test.ts",
