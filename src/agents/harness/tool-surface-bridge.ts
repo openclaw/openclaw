@@ -2,7 +2,7 @@ import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-deliv
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
-import { resolveAgentToolSurfacePlan } from "../tool-surface-plan.js";
+import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
 import {
   createAgentHarnessToolSurfaceRuntimeFromPlan,
   prepareAgentHarnessToolSurface,

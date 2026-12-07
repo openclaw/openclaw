@@ -19,7 +19,7 @@ import {
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "../tool-search.js";
-import { applyAgentToolSurfaceCatalog } from "../tool-surface-catalog.js";
+import { applyAgentToolSurfaceCatalog } from "../tool-surface-plan.js";
 import type { AgentToolSurfacePlanParams } from "../tool-surface-plan.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createAgentHarnessPromptToolPolicy } from "./prompt-tool-policy.js";
@@ -56,7 +56,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
 };
 
 type PreparedPlan = Pick<
-  ReturnType<typeof import("../tool-surface-plan.js").resolveAgentToolSurfacePlan>,
+  ReturnType<typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan>,
   | "codeModeControlsEnabled"
   | "toolSearchControlsEnabled"
   | "toolSearchConfig"
@@ -64,7 +64,7 @@ type PreparedPlan = Pick<
 > & {
   toolSearchProfileDefaults:
     | ReturnType<
-        typeof import("../tool-surface-plan.js").resolveAgentToolSurfacePlan
+        typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
       >["toolSearchProfileDefaults"]
     | undefined;
 };

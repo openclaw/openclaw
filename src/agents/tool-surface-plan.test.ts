@@ -10,11 +10,11 @@ import {
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "./tool-search.js";
-import { applyAgentToolSurfaceCatalog } from "./tool-surface-catalog.js";
 import {
   prepareAgentToolSurfacePresentation,
   resolveAgentToolSurfacePlan,
-} from "./tool-surface-plan.js";
+} from "./tool-surface-model-plan.js";
+import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
 
 // Params type stays module-local in production; derive it so the test cannot
