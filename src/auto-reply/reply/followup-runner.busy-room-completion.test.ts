@@ -38,7 +38,6 @@ import {
 import { createFollowupRunner } from "./followup-runner.js";
 import * as followupExecution from "./followup-turn-execution.js";
 import * as followupAdmission from "./reply-agent-turn-preparation.js";
-import { createMockTypingController } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const operations: ReplyOperation[] = [];
@@ -189,7 +188,6 @@ it.each([
       await withAccountingProvider(() =>
         createFollowupRunner({
           defaultModel: diagnostic.model,
-          typing: createMockTypingController(),
           typingMode: "never",
         })(turn.queued),
       );
