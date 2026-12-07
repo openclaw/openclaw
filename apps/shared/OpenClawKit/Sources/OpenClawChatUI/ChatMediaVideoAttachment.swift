@@ -148,6 +148,10 @@ struct ChatMediaVideoAttachment: View {
                 player.cleanup()
                 return
             }
+            #if os(macOS)
+            // SwiftUI resolves VideoPlayer's AppKit superclass by name on its first render.
+            _ = NSStringFromClass(AVPlayerView.self)
+            #endif
             self.state = .loaded(player)
         } catch is CancellationError {
             return

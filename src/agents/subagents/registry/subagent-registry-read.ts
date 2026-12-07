@@ -7,6 +7,7 @@ import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run
 import { listLiveAgentRunIds } from "../../../infra/agent-run-registry.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
+import { hasExecYieldWake } from "../../bash-process-registry.js";
 import { listSwarmRunReservationIds } from "../swarm/swarm-scheduler.js";
 import {
   matchesSubagentChildSessionIdentity,
@@ -146,7 +147,7 @@ export async function resolveRootSubagentRequester(
 
 /** Snapshot live delegated inputs; restart selection resolves their ancestry. */
 export function* listLiveSubagentSessions(): Generator<
-  SubagentRootRequester & { sessionId?: string }
+  SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
   for (const runId of listLiveAgentRunIds()) {
     const entry = subagentRuns.get(runId);
@@ -155,6 +156,7 @@ export function* listLiveSubagentSessions(): Generator<
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,
+        operatorSource: entry.requesterOperatorSource,
       };
     }
   }
@@ -192,8 +194,11 @@ function resolveYieldWaitingChild(
         ? owesRequesterCompletion(child)
           ? resolveSubagentYieldWaitSource(child, visited)
           : undefined
-        : owesRequesterCompletion(child) &&
-            (isSubagentRunLive(child) || child.execution.status === "terminal")
+        : // A row kept running across a graceful restart settles itself and wakes this requester.
+          owesRequesterCompletion(child) &&
+            (isSubagentRunLive(child) ||
+              child.execution.status === "running" ||
+              child.execution.status === "terminal")
           ? "waiting"
           : "resume";
     // Stopped descendants need root reconciliation, even beside a surviving wait.
@@ -218,20 +223,43 @@ export function resolveSubagentYieldWaitSource(
     return "waiting";
   }
   const authority = getRecordedSubagentChildAuthority(entry);
-  return authority.status === "verified"
-    ? resolveYieldWaitingChild(entry.childSessionKey, authority.childAgentId, entry.runId, visited)
-    : undefined;
+  if (authority.status !== "verified") {
+    return undefined;
+  }
+  if (hasExecYieldWake({ agentId: authority.childAgentId, sessionKey: entry.childSessionKey })) {
+    return "waiting";
+  }
+  return resolveYieldWaitingChild(
+    entry.childSessionKey,
+    authority.childAgentId,
+    entry.runId,
+    visited,
+  );
 }
 
 /** Yield owners retain their task across restart, without retaining an execution. */
 export function* listYieldWaitingSessions() {
   for (const entry of getSubagentActivationRuns(subagentRuns)) {
     if (isWaitingSubagentRun(entry)) {
+      const childAgentId = resolveSubagentChildAgentId(entry);
+      // A subagent yielded on a live wake-armed background exec loses that process on shutdown;
+      // retain its own run identity and saved requester so startup can resume it cleanly.
+      const execWait =
+        !entry.waitForMessage &&
+        childAgentId !== undefined &&
+        hasExecYieldWake({ agentId: childAgentId, sessionKey: entry.childSessionKey });
       yield {
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,
         parked: true,
+        ...(execWait
+          ? {
+              liveChild: true as const,
+              sourceRunId: entry.runId,
+              operatorSource: entry.requesterOperatorSource,
+            }
+          : {}),
       };
     }
     if (entry.requesterSettleWake?.requesterYieldBatch) {

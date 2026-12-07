@@ -192,10 +192,14 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   );
 }
 
-/** The source session's last checkpointed system prompt and tool definitions. */
+/** The source session's last checkpointed system prompt, tool definitions, and cache identity. */
 export type SessionForkPin = {
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  /** Source session ID whose OpenAI prompt_cache_key this pin belongs to. */
+  sessionId?: string;
+  /** Authoritative compaction/reset boundary count recorded when this pin was written. */
+  boundaryCount?: number;
 };
 
 export type SessionForkRequest = {

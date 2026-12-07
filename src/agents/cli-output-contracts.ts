@@ -183,7 +183,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onCommentaryText?: (text: string) => void;
   onSessionId?: (sessionId: string) => void;
   /** Parent initialization fact; its authority owner validates the raw tool list. */
-  onNativeTools?: (tools: unknown) => void;
+  onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
   onContextTokens?: (tokens: number) => void;

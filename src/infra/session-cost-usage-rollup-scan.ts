@@ -44,6 +44,43 @@ function hashUsageCostCheckpointEvent(event: unknown): string {
   return sha256Base64Url(JSON.stringify(event));
 }
 
+/**
+ * Token and cost totals of one parsed entry. An entry without a priced cost, or whose recorded
+ * cost is only partial or unavailable, counts as missing.
+ */
+export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals | undefined {
+  if (!entry.usage) {
+    return undefined;
+  }
+  const usageTotals: CostUsageTotals = {
+    ...emptyTotals(),
+    ...computeUsageTokenTotals(entry.usage),
+  };
+  if (entry.usage.cacheTelemetry?.state === "unavailable") {
+    usageTotals.cacheUnmeasuredInput = usageTotals.input;
+  }
+  const cost = entry.costBreakdown;
+  if (cost?.total !== undefined) {
+    usageTotals.totalCost += cost.total;
+    usageTotals.inputCost += cost.input ?? 0;
+    usageTotals.outputCost += cost.output ?? 0;
+    usageTotals.cacheReadCost += cost.cacheRead ?? 0;
+    usageTotals.cacheWriteCost += cost.cacheWrite ?? 0;
+  } else if (entry.costTotal !== undefined) {
+    usageTotals.totalCost += entry.costTotal;
+  }
+  if (
+    cost?.status === "partial" ||
+    cost?.status === "unavailable" ||
+    (cost?.total === undefined && entry.costTotal === undefined)
+  ) {
+    usageTotals.missingCostEntries = 1;
+    const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")}`;
+    usageTotals.missingCostByModel = { [modelKey]: 1 };
+  }
+  return usageTotals;
+}
+
 export function createUsageRollupScan(params: UsageCostRollupScanInput & { appendOnly: boolean }) {
   const previous = params.appendOnly ? params.previous : undefined;
   // This refresh exclusively owns the decoded body until its projection is published.
@@ -74,35 +111,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
           applyUsageCostEstimate(estimated[i]!, () => costs[i]);
         }
         for (const entry of batch) {
-          let usageTotals: CostUsageTotals | undefined;
-          if (entry.usage) {
-            usageTotals = {
-              ...emptyTotals(),
-              ...computeUsageTokenTotals(entry.usage),
-            };
-            if (entry.usage.cacheTelemetry?.state === "unavailable") {
-              usageTotals.cacheUnmeasuredInput = usageTotals.input;
-            }
-            const cost = entry.costBreakdown;
-            if (cost?.total !== undefined) {
-              usageTotals.totalCost += cost.total;
-              usageTotals.inputCost += cost.input ?? 0;
-              usageTotals.outputCost += cost.output ?? 0;
-              usageTotals.cacheReadCost += cost.cacheRead ?? 0;
-              usageTotals.cacheWriteCost += cost.cacheWrite ?? 0;
-            } else if (entry.costTotal !== undefined) {
-              usageTotals.totalCost += entry.costTotal;
-            }
-            if (
-              cost?.status === "partial" ||
-              cost?.status === "unavailable" ||
-              (cost?.total === undefined && entry.costTotal === undefined)
-            ) {
-              usageTotals.missingCostEntries = 1;
-              const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")}`;
-              usageTotals.missingCostByModel = { [modelKey]: 1 };
-            }
-          }
+          const usageTotals = usageEntryTotals(entry);
           const timestamp = entry.timestamp?.getTime();
           appendSessionUsageRollupContribution(rollup, {
             timestamp,

@@ -10,6 +10,41 @@ const feature = defineFeaturePlugin({
   contract,
   name: "Knowledge",
   description: "Evidence-backed knowledge, inspectable in OpenClaw.",
+  toolRoutes: {
+    history: {
+      history: (input) => (input.sequence === undefined ? input : undefined),
+      revision: (input) => (input.sequence !== undefined ? input : undefined),
+    },
+    status: {
+      status: ({ view }) => (!view ? {} : undefined),
+      diagnostics: ({ view }) => (view === "diagnostics" ? {} : undefined),
+    },
+    merge: {
+      merge: ({ undo, ...input }) => (!undo ? input : undefined),
+      unmerge: ({ undo, absorbed, ...input }) =>
+        undo ? { ...input, merged: absorbed } : undefined,
+    },
+    timeline: {
+      timeline: ({ mode, ...input }) => (!mode ? input : undefined),
+      chronicle_day: ({ mode, ...input }) => (mode === "day" ? input : undefined),
+      chronicle_last_seen: ({ mode, ...input }) => (mode === "last_seen" ? input : undefined),
+      // Since has a required lower bound and always runs oldest first. Never
+      // let that narrower grant call timeline with arbitrary fields or order.
+      chronicle_since: ({ mode, order, ...input }) =>
+        !mode && order !== "desc" && input.since ? input : undefined,
+    },
+  },
+  isToolAvailable(operation, { toolBindings }) {
+    switch (operation) {
+      case "plan_conversations":
+      case "finish_conversation":
+        return toolBindings?.knowledge_scribe === "conversations";
+      case "memory_import_progress":
+        return toolBindings?.knowledge_scribe === "memory";
+      default:
+        return true;
+    }
+  },
   setup: (api, events) => leanToolResults(createKnowledgeService(api, events)),
 });
 // This host's feature helper has no config option. Compose its shared adapters

@@ -471,6 +471,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
             ...(await buildExecutionHostRuntimeFacts({
               ...params,
               capabilityToolNames: activeToolNames,
+              includeEmptySnapshots: true,
             })),
             ...params.runtimeContext,
           ]
@@ -478,7 +479,6 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       const runtimeContext = buildRuntimeContextCustomMessage(
         projectRuntimeContextFragments(fragments),
         fragments,
-        params.inHistorySystemUpdates,
       );
       params.signal?.throwIfAborted();
       let inputAllowed = true;

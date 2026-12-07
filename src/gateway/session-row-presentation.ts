@@ -476,7 +476,7 @@ export function prepareProjectedSessionPresentation(
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
       entry: record.entry,
-      parsedKey: record.materialized.source.parsedKey,
+      parsedKey: record.selection.parsedKey,
       now,
       subagentRuns,
     });

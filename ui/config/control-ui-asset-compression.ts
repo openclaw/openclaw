@@ -1,9 +1,10 @@
 import { brotliCompressSync, constants } from "node:zlib";
 import { gzip } from "libdeflate";
 
-// Deferred tiny chunks remain identity responses to bound installed sidecar count.
+// Keep sidecars for startup assets and CSS. Small deferred chunks limit the
+// installed entry count by shipping only the identity response.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
-  return bytes >= 16 * 1024 || file.toLowerCase().endsWith(".css") || boot;
+  return bytes >= 18 * 1024 || file.toLowerCase().endsWith(".css") || boot;
 }
 
 /**

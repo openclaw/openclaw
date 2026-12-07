@@ -1,6 +1,10 @@
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import {
+  filterBrowserObservations,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
 import type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
@@ -70,28 +74,32 @@ export async function getPageTextViaPlaywright(opts: {
   return { text: truncateUtf16Safe(text, maxChars), truncated: text.length > maxChars };
 }
 
-export async function getPageErrorsViaPlaywright(opts: {
+type ActivityOptions = BrowserObservationPolicy & {
   cdpUrl: string;
   cdpPolicy: SsrFPolicy;
   targetId?: string;
-  clear?: boolean;
-}): Promise<{ errors: BrowserPageError[] }> {
+};
+
+export async function getPageErrorsViaPlaywright(
+  opts: ActivityOptions & {
+    clear?: boolean;
+  },
+): Promise<{ errors: BrowserPageError[] }> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   const errors = [...state.errors];
   if (opts.clear) {
     state.errors = [];
   }
-  return { errors };
+  return { errors: await filterBrowserObservations(errors, opts) };
 }
 
-export async function getNetworkRequestsViaPlaywright(opts: {
-  cdpUrl: string;
-  cdpPolicy: SsrFPolicy;
-  targetId?: string;
-  filter?: string;
-  clear?: boolean;
-}): Promise<{ requests: BrowserNetworkRequest[] }> {
+export async function getNetworkRequestsViaPlaywright(
+  opts: ActivityOptions & {
+    filter?: string;
+    clear?: boolean;
+  },
+): Promise<{ requests: BrowserNetworkRequest[] }> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   const raw = state.readNetworkRequests?.(opts.clear) ?? [];
@@ -99,7 +107,7 @@ export async function getNetworkRequestsViaPlaywright(opts: {
   const requests = filter
     ? raw.filter((r) => r.url.includes(filter) || r.resourceType?.includes(filter))
     : raw;
-  return { requests };
+  return { requests: await filterBrowserObservations(requests, opts) };
 }
 
 function consolePriority(level: string) {
@@ -112,17 +120,19 @@ function consolePriority(level: string) {
   return level === "debug" ? 0 : 1;
 }
 
-export async function getConsoleMessagesViaPlaywright(opts: {
-  cdpUrl: string;
-  cdpPolicy: SsrFPolicy;
-  targetId?: string;
-  level?: string;
-}): Promise<BrowserConsoleMessage[]> {
+export async function getConsoleMessagesViaPlaywright(
+  opts: ActivityOptions & {
+    level?: string;
+  },
+): Promise<BrowserConsoleMessage[]> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   if (!opts.level) {
-    return [...state.console];
+    return await filterBrowserObservations(state.console, opts);
   }
   const min = consolePriority(opts.level);
-  return state.console.filter((msg) => consolePriority(msg.type) >= min);
+  return await filterBrowserObservations(
+    state.console.filter((msg) => consolePriority(msg.type) >= min),
+    opts,
+  );
 }

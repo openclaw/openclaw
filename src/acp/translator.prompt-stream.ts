@@ -18,7 +18,7 @@ import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-s
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
@@ -131,18 +131,52 @@ export class AcpTranslatorPromptStream {
   handleGatewayReconnect(): void {
     for (const pending of this.pendingPrompts.values()) {
       const sent = pending.sentText;
-      if (!pending.disconnectContext || !sent) {
+      if (!pending.disconnectContext) {
         continue;
       }
-      // Read the active tool's coordinate while the run still owns its live buffer.
+      // Read retained results and text offsets while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
-      pending.textLengthBeforeTool = this.gateway
-        .request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
+      const readSnapshot = (resume: boolean) =>
+        this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
           sessionKey: pending.sessionKey,
+          ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
           limit: 1,
+        });
+      const snapshot = readSnapshot(true).catch((err: unknown) => {
+        if (
+          err instanceof GatewayClientRequestError &&
+          err.gatewayCode === "INVALID_REQUEST" &&
+          err.message.includes("unexpected property 'resumeToolEventsForRun'")
+        ) {
+          return readSnapshot(false);
+        }
+        throw err;
+      });
+      pending.recoverToolResults = snapshot
+        .then(async ({ inFlightRun: run }) => {
+          if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
+            return;
+          }
+          for (const event of run.events ?? []) {
+            const { phase, toolCallId, isError, result } = event.data;
+            if (
+              event.stream === "tool" &&
+              this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
+              typeof toolCallId === "string" &&
+              (phase === "start" ||
+                (phase === "result" &&
+                  pending.toolCalls?.has(toolCallId) &&
+                  (typeof isError === "boolean" || result !== undefined)))
+            ) {
+              await this.agentEvents.handleAgentEvent(event);
+            }
+          }
         })
+        .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
+      pending.textLengthBeforeTool = snapshot
         .then(({ inFlightRun: run }) => {
           if (
+            !sent ||
             !run ||
             this.getPendingPrompt(pending.sessionId, run.runId) !== pending ||
             !run.text.startsWith(sent)
@@ -162,7 +196,7 @@ export class AcpTranslatorPromptStream {
         })
         .catch(() => previous);
     }
-    void this.agentEvents.replayApprovalDecisionsOnReconnect();
+    void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
   }
 
@@ -193,6 +227,12 @@ export class AcpTranslatorPromptStream {
 
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
+      }
+      if (state !== "delta" && pending.recoverToolResults) {
+        await pending.recoverToolResults;
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
       }
       const messageData =
         state === "delta"
@@ -288,11 +328,11 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "exec.approval.requested") {
-      this.agentEvents.handleExecApprovalRequestEvent(evt);
+      this.agentEvents.handleExecApprovalRequest(evt.payload);
       return;
     }
     if (evt.event === "agent") {
-      await this.agentEvents.handleAgentEvent(evt);
+      await this.agentEvents.handleAgentEvent(evt.payload);
     }
   }
 
@@ -681,6 +721,12 @@ export class AcpTranslatorPromptStream {
     if (disposition || cancelled) {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
+    }
+    if (pending.recoverToolResults) {
+      await pending.recoverToolResults;
+      if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+        return;
+      }
     }
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {

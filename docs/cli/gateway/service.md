@@ -115,6 +115,9 @@ is preserved and the restart is refused.
 `gateway start` checks readiness even when the service process is already running.
 It reports `already-running` only after the selected Gateway passes the health and
 readiness checks; it does not restart a process that is still warming up.
+On macOS, if moving the global install removed the saved Gateway script and the
+running Gateway exits because its install was replaced, the same `gateway start`
+can repair the stopped LaunchAgent and wait for the new Gateway to be ready.
 
 If `gateway start` reaches its readiness deadline while the managed Gateway is
 still starting, it reports `still-starting` and exits with code `2`. The service
@@ -228,11 +231,12 @@ When no runtime option is supplied, forced reinstall retains a supported Node or
 Bun executable recorded in an unpinned service without a wrapper. Update refresh
 does the same without creating a pin. Doctor also defaults to the recorded runtime
 when no runtime migration is needed, including an existing but unloaded service.
-On macOS, if the recorded Node was removed while the Gateway was stopped,
-`gateway start` and `gateway restart` use a supported replacement. If removing
-that Node also removed its global npm copy of OpenClaw, run the command from
-the new global npm installation. The Gateway uses its entrypoint instead. A
-script that still exists, an explicit runtime pin, or a custom launcher is kept.
+On macOS, if you remove an nvm version and its global copy of OpenClaw while the
+Gateway is stopped, run `gateway start` or `gateway restart` from the new global
+npm installation. The Gateway uses the new installation's script and keeps its
+recorded Node if it still exists, including a Node pinned with `--runtime-path`.
+If an unpinned Node is missing, the Gateway uses a supported replacement. An
+existing script or custom launcher is kept.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.

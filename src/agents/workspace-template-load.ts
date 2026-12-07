@@ -3,6 +3,7 @@ import path from "node:path";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import {
   DEFAULT_AGENTS_FILENAME,
@@ -58,6 +59,12 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
   [DEFAULT_USER_FILENAME]: ["258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5"],
 };
 
+export function readWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
+  return runWithMainThreadTask("workspace:bootstrap:read-evidence", () =>
+    fs.readFile(filePath, "utf-8"),
+  );
+}
+
 export async function isGeneratedTemplateContent(
   fileName: string,
   content: string,
@@ -83,7 +90,7 @@ export async function fileDiffersFromTemplate(
 ): Promise<boolean> {
   try {
     return await retryWorkspaceRead(async () => {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       return (
         (!generatedHash || sha256Hex(content) !== generatedHash) &&
         !(await isGeneratedTemplateContent(fileName, content))

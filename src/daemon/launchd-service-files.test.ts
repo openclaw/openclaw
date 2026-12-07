@@ -21,6 +21,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -264,18 +265,24 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     },
   );
 
-  const actions = ["started", "restarted", "native restart"] as const;
-  it.each(actions)("runs the saved command after unpinned Node removal: %s", async (action) => {
+  const actions = [
+    ["started", false],
+    ["started", true],
+    ["restarted", false],
+    ["native restart", false],
+  ] as const;
+  it.each(actions)("runs the moved nvm install: %s, pinned: %s", async (action, pinned) => {
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
     const { execPath } = stubNodeRuntime();
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const oldPrefix = path.join(home, ".nvm/versions/node/old");
-    const oldNode = path.join(oldPrefix, "bin/node");
+    const oldPrefix = path.join(home, ".nvm/versions/node/v24.22.1");
+    const nodePrefix = action === "started" ? path.join(home, "homebrew") : oldPrefix;
+    const oldNode = path.join(nodePrefix, "bin/node");
     const script = "lib/node_modules/openclaw/dist/index.js";
     const oldEntry = path.join(oldPrefix, script);
-    const newEntry = path.join(home, ".nvm/versions/node/new", script);
+    const newEntry = path.join(home, ".nvm/versions/node/v24.22.3", script);
     await fs.mkdir(path.dirname(oldNode), { recursive: true });
     await fs.symlink(execPath, oldNode);
     for (const [entry, marker] of [
@@ -295,7 +302,13 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       environment: { ...args.environment, ...env },
       programArguments: [oldNode, "--no-warnings", oldEntry, "gateway", "--port", "29123"],
     });
-    if (action === "started") {
+    const scope = { kind: "gateway" as const, env };
+    const pin = { runtime: "node" as const, path: oldNode };
+    if (pinned) {
+      const expected = readDaemonRuntimePin(scope, null);
+      commitDaemonRuntimePin(scope, { expected, pin }, await readLaunchAgentProgramArguments(env));
+    }
+    if (action !== "native restart") {
       await fs.rm(oldPrefix, { recursive: true });
     } else {
       await fs.unlink(oldNode);
@@ -315,8 +328,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     const run = spawnSync(exe, argv, { encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toBe(
-      `started ${action === "started" ? "new" : "old"} gateway --port 29123\n`,
+      `started ${action === "native restart" ? "old" : "new"} gateway --port 29123\n`,
     );
+    if (action === "started") {
+      expect(argv).toContain(oldNode);
+    }
+    if (pinned) {
+      expect(readDaemonRuntimePin(scope, await readLaunchAgentProgramArguments(env)).pin).toEqual(
+        pin,
+      );
+    }
   });
 
   it("preserves the private environment when Program runs the generated wrapper", async () => {

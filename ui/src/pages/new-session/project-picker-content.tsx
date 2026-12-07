@@ -25,11 +25,10 @@ import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, parentFolderDisplayName } from "./path.ts";
+import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
@@ -165,13 +164,13 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       );
     const projectAddAvailable =
       !props.nativeTerminal &&
-      // Remote and pasted repositories open through projectGitUrl; the Gateway
-      // keeps that write-scoped so restricted roles cannot use its GitHub identity.
-      readSessionMethodAccess(props.params.context?.gateway.snapshot, {
-        method: "sessions.create",
-        params: { projectGitUrl: "" },
-        sessionScope: true,
-      }).allowed;
+      // Pasted repositories clone through projectGitUrl with the Gateway's GitHub
+      // identity; restricted roles open only registered projects, listed above.
+      canCallGatewayMethod(
+        props.params.context?.gateway.snapshot,
+        "sessions.create",
+        "operator.write",
+      );
     return {
       folder,
       workspace,
@@ -331,8 +330,16 @@ export function ProjectPickerContent(props: ProjectChipProps) {
           !props.params.submitting &&
           !props.params.pendingPlacement
         ) {
-          props.params.place.browser.selectGatewayBrowser(
-            props.params.place.folder.trim() || view().workspace,
+          const place = props.params.place;
+          const projectRoot =
+            !props.nativeTerminal && !place.remotePlacement
+              ? place.browser.selectedProject()?.repoRoot
+              : undefined;
+          place.browser.selectGatewayBrowser(
+            projectRoot &&
+              (place.isAdmin() || isKnownWorkspacePath(place.knownWorkspaceRoots(), projectRoot))
+              ? projectRoot
+              : place.folder.trim() || view().workspace,
           );
         }
       }}

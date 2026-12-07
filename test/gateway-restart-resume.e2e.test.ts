@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntrySummariesInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
@@ -181,9 +183,9 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             }
           };
           const tools = restartToolNames(body);
-          // A warm summary reuses the turn's own prompt and history and appends the checkpoint
-          // instruction; the cold summarizer sends the same instruction with its own prompt.
-          if (JSON.stringify(body).includes("Create a structured context checkpoint summary")) {
+          // Warm and cold checkpoint requests both carry the session's own prompt and history and
+          // end with the one checkpoint instruction.
+          if (input.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
             const match = /RESTART_CASE_(\d+)_(\w+)/.exec(input);
             const name = CASES.find((candidate) => candidate === match?.[2]);
             assert(name, `Unexpected synthetic summary input: ${input}`);
@@ -191,7 +193,10 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             expect(Number.isFinite(cycle)).toBe(true);
             summaries.push({ cycle, name, ordinal: requestOrdinal });
             text(
-              `## Goal\nContinue ${marker(cycle, name)}.\n## Progress\nCheck current state and finish the pending work.\n## Next Steps\nRead the current session inventory and finish.`,
+              checkpointText({
+                Goal: `Continue ${marker(cycle, name)}.`,
+                Next: "- Read the current session inventory and finish.",
+              }),
             );
             return;
           }
@@ -219,6 +224,11 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
           });
           if (name === "child") {
             gate(`child:${cycle}`).resolve();
+            // A graceful restart resumes the running child; it finishes and its result reaches the parent.
+            if (hasNewResumeInput(body)) {
+              text(`CHILD_RESUMED_${cycle}`);
+              return;
+            }
             if (childTimer && !issued.has(`child-timer:${cycle}`)) {
               issued.add(`child-timer:${cycle}`);
               const script = `fetch(${JSON.stringify(`${origin}/timer`)},{method:'POST',body:'{}'}).then(()=>setInterval(()=>{},1000))`;
@@ -236,7 +246,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
                 requestOrdinal,
               );
             }
-            // The parent resumes; its child settles quietly instead of being adopted.
+            // Before the restart the child keeps working (its stream stays open).
             return;
           }
           const toolOutput = asRecord(
@@ -535,9 +545,10 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
+        // SIGTERM leaves the running child's row open for its restart resume; SIGKILL never settles it.
         expect(storedChild()).toMatchObject({
           runId: original.runId,
-          execution: { status: killSignal === "SIGKILL" ? "running" : "terminal" },
+          execution: { status: "running" },
         });
         provider.restart();
         await instance.startGateway();
@@ -549,9 +560,18 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
               messages: unknown[];
               sessionInfo: { hasActiveRun: boolean };
             }>("chat.history", { sessionKey });
-            expect(storedChild()).toMatchObject({
-              runId: original.runId,
-              execution: { status: "terminal", outcome: { status: "error" } },
+            // The resumed run takes over the row under its own run id and finishes the task.
+            const stored = storedChild();
+            if (killSignal === "SIGKILL") {
+              expect(stored.runId).toBe(original.runId);
+            } else {
+              expect(stored.runId).not.toBe(original.runId);
+            }
+            expect(stored).toMatchObject({
+              execution: {
+                status: "terminal",
+                outcome: { status: killSignal === "SIGKILL" ? "error" : "ok" },
+              },
               delivery: { status: "delivered" },
             });
             expect(JSON.stringify(history.messages)).toContain("HANDLED_NEW_INPUT");
@@ -565,7 +585,7 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
             call.current.includes(
               killSignal === "SIGKILL"
                 ? "Remote work may still be running or may have finished"
-                : "status: error: Gateway stopped",
+                : "CHILD_RESUMED_0",
             ),
         );
         expect(notices).toHaveLength(1);
@@ -575,7 +595,9 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
             `run=${original.runId}; status=interrupted; execution=unknown;`,
           );
         }
-        expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(1);
+        expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(
+          killSignal === "SIGKILL" ? 1 : 2,
+        );
       },
       () => client?.stopAndWait(),
       () => instance.cleanup(),
@@ -723,7 +745,7 @@ it.skipIf(process.platform === "win32")(
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
         elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
-        expectSettled(staleKey, staleRun);
+        await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
 
         provider.prepare();
@@ -1992,8 +2014,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
               ).toBe(true);
             }
             if (name === "parent") {
+              // The running child resumed after the graceful restart; its result wakes the parent once.
               const completions = calls.filter((call) =>
-                call.current.includes("status: error: Gateway stopped"),
+                call.current.includes(`CHILD_RESUMED_${cycle}`),
               );
               expect(completions).toHaveLength(1);
               expect(completions[0]?.current).toContain(`restart_child_${cycle}`);
@@ -2030,7 +2053,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           }
           expect(
             provider.calls.filter((call) => call.cycle === cycle && call.name === "child"),
-          ).toHaveLength(1);
+          ).toHaveLength(2);
           const children = await client.request<{
             sessions: Array<{ key: string; status: string; hasActiveRun: boolean }>;
           }>("sessions.list", { spawnedBy: key(cycle, "parent") });

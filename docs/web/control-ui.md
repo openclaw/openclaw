@@ -97,17 +97,14 @@ text replaces the instructions after the read-only heading. End the notice with
 a space and an absolute HTTP or HTTPS URL to add a **Learn more** link. For
 example, `Edit the deployment manifest and redeploy. https://example.org/gateway`.
 
-## Feedback and bug reports
+<a id="feedback-and-bug-reports" />
 
-Open **Help** from the sidebar account menu to **Report a bug** or **Suggest a feature**.
-Connection and chat error notices also offer **Report a bug**. These links open the
-matching public GitHub issue form; they do not submit an issue.
+## Feedback and support
 
-Only the issue template and a fixed **Control UI** title are prefilled. OpenClaw does
-not attach error text, diagnostics, logs, conversations, configuration, identifiers,
-credentials, or private URLs, and the links suppress the browser referrer. Review
-anything you add before submitting publicly. Use [official support](https://community.openclaw.ai/)
-for setup help and [private security reporting](https://github.com/openclaw/openclaw/security/policy) for security concerns.
+To suggest a feature, open **Help** in the sidebar account menu and choose **Suggest a feature**.
+The public GitHub form opens with only the title filled in. OpenClaw adds nothing else and does not submit the form.
+
+For setup help, use [official support](https://community.openclaw.ai/). For security concerns, use [private security reporting](https://github.com/openclaw/openclaw/security/policy).
 
 ## Answer an agent question
 
@@ -138,6 +135,8 @@ sessions remain available. Export the transcript to inspect it.
 The command palette has **Search** and **Compose** modes, switched from the bar
 along its bottom edge or with **Tab** from its main input, without losing text.
 Search finds commands and sessions; Compose prepares a new background session.
+If the palette can’t load skills or plugins, it identifies the affected source
+and keeps the results it already has. Change your search to retry that source.
 While you are in Search, text of 60 characters or more, a second line, or a file
 moves the palette to Compose; emptying that draft returns it to Search. Choosing
 Search again keeps it for the current draft. An empty palette reopens in the
@@ -456,6 +455,10 @@ The model picker searches across the full catalog, including models under collap
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
 and keyboard behavior while rendering only the visible portion of the list.
+On phones, tap the model in the composer to open the sheet. Browse provider
+icons or tap Search to find a model across providers. The second tab shows the
+current effort and speed when the model supports them. Changes take effect
+without sending a message, and the tab stays available when the keyboard closes.
 
 New Session keeps previously fetched model choices selectable while their catalog
 refreshes in the background. Before the first catalog arrives, it does not turn a
@@ -545,8 +548,10 @@ contains more than the visible summary. To change models, use the model picker
 in the composer; retrying continues from the existing conversation without
 replaying the original request. Internal updates that return no answer keep their
 failed-run diagnostics without adding a retry notice to an already successful
-conversation. User-requested missing replies and actual provider or storage
-failures still show their failure notice.
+conversation. When a background subagent result could not be delivered, it
+appears under **Couldn’t deliver subagent result** (or **Couldn’t deliver subagent results**). Expand
+the entry to read it. If the reply itself was waiting for that subagent and
+could not finish, its failure notice stays in the conversation.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -820,7 +825,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and

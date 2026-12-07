@@ -8,6 +8,8 @@ import {
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { formatClientCapabilityRefusal } from "./openclaw-tools.client-caps.js";
 import { guardOwnerTool } from "./scheduled-owner-tool-guard.js";
+import { boundToolOperations } from "./tool-operation-identity.js";
+import { restrictToolOperations } from "./tool-operation-policy.js";
 import { CRON_SCOPED_READ_ACTIONS, isAutomationsToolName } from "./tools/automations-tool-name.js";
 import { readToolStringParam, type AnyAgentTool } from "./tools/common.js";
 import { prepareCronToolArguments } from "./tools/cron-tool-canonicalize.js";
@@ -59,7 +61,29 @@ export function resolveTurnToolSurface(params: {
   const tools = offered.map((tool) => {
     if (turnAuthorized(tool)) {
       const assertOwnerCurrent = params.ownerToolCurrentAssertion?.(tool.name);
-      return assertOwnerCurrent ? guardOwnerTool(tool, assertOwnerCurrent) : tool;
+      const turn = turnPolicyTools.get(tool.name)!;
+      // A listing or a pin cannot replace either executor's refusal, nor give
+      // an unfiltered session handle the full scope of its presentation name.
+      if (!isAgentToolExecutionAvailable(tool)) {
+        return tool;
+      }
+      if (!isAgentToolExecutionAvailable(turn)) {
+        return turn;
+      }
+      const ids = boundToolOperations(turn);
+      const admitted =
+        tool === turn || (!ids && !boundToolOperations(tool))
+          ? tool
+          : ids && boundToolOperations(tool)
+            ? restrictToolOperations(tool, (id) => ids.includes(id))
+            : undefined;
+      if (!admitted) {
+        return gateAgentToolExecution(
+          tool,
+          `${tool.name} has no permitted operation in this turn.`,
+        );
+      }
+      return assertOwnerCurrent ? guardOwnerTool(admitted, assertOwnerCurrent) : admitted;
     }
     const ownerOnly = params.ownerOnlyDenied.has(tool.name);
     // A completion handoff's requester policy may omit the tool; that denial wins.
@@ -109,13 +133,16 @@ export function resolveTurnToolSurface(params: {
     const runPolicy = !turnTool && params.outsideTurnReason !== undefined;
     return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, target), runPolicy);
   });
+  const callableTools = tools.filter(
+    (tool) => turnAuthorized(tool) && isAgentToolExecutionAvailable(tool),
+  );
   return {
     tools,
     turnAuthorized,
     /** Policy-approved tools for descendant snapshots. */
-    exportedTools: params.turnTools.filter(turnAuthorized),
+    exportedTools: callableTools,
     /** Tools this turn may call. */
-    callableTools: offered.filter(turnAuthorized),
+    callableTools,
   };
 }
 

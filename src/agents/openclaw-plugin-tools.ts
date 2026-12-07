@@ -43,6 +43,7 @@ import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { isKnownCoreToolId } from "./core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import {
   createMcpClientElicitationHandler,
@@ -553,6 +554,7 @@ function* resolveOpenClawPluginToolSteps(
   }
   const nodeAgentSessionKey = pluginToolInputs.context.sessionKey;
   const existingNormalized = new Set([...existingToolNames].map(normalizeToolPolicyName));
+  const isTakenToolName = (name: string) => existingNormalized.has(name) || isKnownCoreToolId(name);
   const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
   const denylist = compileGlobPatterns({
     raw: params.options?.pluginToolDenylist,
@@ -576,7 +578,7 @@ function* resolveOpenClawPluginToolSteps(
     let toolName: string | undefined = descriptor.name;
     if (
       (nameCounts.get(entry.normalizedName) ?? 1) !== 1 ||
-      existingNormalized.has(entry.normalizedName)
+      isTakenToolName(entry.normalizedName)
     ) {
       toolName = undefined;
       const prefix = `${sanitizeNodeIdFragment(entry.nodeId)}_`;
@@ -591,7 +593,7 @@ function* resolveOpenClawPluginToolSteps(
         if (
           NODE_PLUGIN_TOOL_NAME_RE.test(candidate) &&
           normalized &&
-          !existingNormalized.has(normalized)
+          !isTakenToolName(normalized)
         ) {
           toolName = candidate;
           break;

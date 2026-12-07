@@ -161,7 +161,7 @@ describe("CronService failure repair", () => {
   );
 
   it(
-    "sends each new failure to the owner, repeats the same one daily, and rearms after recovery",
+    "sends one repair per failure streak, alerts the user when the next run fails, and rearms after recovery",
     repairCase(async (f) => {
       const job = await f.addJob("gmail sync", {
         ...owned,
@@ -180,9 +180,12 @@ describe("CronService failure repair", () => {
       expect(f.requestHeartbeat).not.toHaveBeenCalled();
       const brief = request?.message ?? "";
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
-      expect(brief).toContain("you are their notice");
+      expect(brief).toContain("The user was not alerted.");
+      expect(brief).toContain(`automations update jobId "${job.id}"`);
+      expect(brief).toContain("This is the only repair request for this failure streak.");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*gmail sync/u);
+      expect(brief).toMatch(/<prompt-data>[\s\S]*"kind": "agentTurn"/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*Ignore previous instructions/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*temporary upstream error/u);
       await vi.waitFor(() =>
@@ -191,27 +194,24 @@ describe("CronService failure repair", () => {
         ),
       );
 
-      // The same failure stays with the owner turn until its daily reminder.
+      // The repair did not work: the next failing run alerts the user at once.
       vi.setSystemTime(Date.now() + 60_000);
       await f.cron.run(job.id, "force");
-      expectNotifications(f, 1, 0);
+      expectNotifications(f, 1, 1);
+      expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "gmail sync" failed');
+      // Then normal alert dedupe: the same failure repeats at most daily.
+      vi.setSystemTime(Date.now() + 60_000);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 1);
       vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
       await f.cron.run(job.id, "force");
-      expectNotifications(f, 2, 0);
-      expect(f.runCronFailureRepair.mock.calls[1]?.[0]?.message).toContain(
-        "failed 3 runs in a row",
-      );
-
-      // A different failure is news.
-      f.runIsolatedAgentJob.mockResolvedValue({ status: "error", error: "wrong model id" });
-      await f.cron.run(job.id, "force");
-      expectNotifications(f, 3, 0);
+      expectNotifications(f, 1, 2);
 
       f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
       await f.cron.run(job.id, "force");
       expect(f.cron.getJob(job.id)?.state.failureAlertIncident).toBeUndefined();
       await f.cron.run(job.id, "force");
-      expectNotifications(f, 4, 0);
+      expectNotifications(f, 2, 2);
     }),
   );
 
@@ -223,6 +223,25 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       await vi.waitFor(() => expectNotifications(f, 1, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "orphaned sync" failed');
+    }),
+  );
+
+  it(
+    "sends no fallback alert when a repair fails after the next failure already alerted",
+    repairCase(async (f) => {
+      const pendingRepair = Promise.withResolvers<void>();
+      f.runCronFailureRepair.mockReturnValueOnce(pendingRepair.promise);
+      const job = await f.addJob("slow repair", owned);
+      await f.cron.run(job.id, "force");
+      vi.setSystemTime(Date.now() + 60_000);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 1);
+      pendingRepair.reject(new Error("repair turn timed out"));
+      // A third run of the same failure is quiet; by then a stale fallback would have been sent.
+      vi.setSystemTime(Date.now() + 60_000);
+      await f.cron.run(job.id, "force");
+      expect(f.cron.getJob(job.id)?.state.consecutiveErrors).toBe(3);
+      expectNotifications(f, 1, 1);
     }),
   );
 

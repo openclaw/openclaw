@@ -6,7 +6,7 @@ import type { CompactionEntry, SessionEntry } from "../session-manager.js";
  * Summarizes with the session's next prepared request plus `instructions` as one
  * appended user item; resolves to the summary text or rejects without writing.
  */
-export type WarmCompactionSummary = (instructions: string, signal: AbortSignal) => Promise<string>;
+type WarmCompactionSummary = (instructions: string, signal: AbortSignal) => Promise<string>;
 
 /** Fired before context compaction (can be cancelled or customized) */
 export interface SessionBeforeCompactEvent {

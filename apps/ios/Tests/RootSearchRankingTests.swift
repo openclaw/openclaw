@@ -55,6 +55,24 @@ struct RootSearchRankingTests {
         #expect(messages.last?.snippet == "turn on speech for walking")
     }
 
+    @Test func `removing a title match refreshes archived chats and discards stale transcript hits`() async {
+        let model = RootSearchModel()
+        model.query = "Orchid"
+        model.sessionKeys = ["a"]
+        await model.runServerSearch(agentID: nil) { request in
+            if request.method == "sessions.list" { return Data(#"{"sessions":[]}"#.utf8) }
+            return Data(#"""
+            {"sessions":[{"key":"a"},{"key":"b"}],"results":[
+              {"sessionKey":"a","snippet":"Orchid","score":2},{"sessionKey":"b","snippet":"Orchid","score":1}]}
+            """#.utf8)
+        }
+        #expect(model.messages.map(\.id) == ["b"])
+        let searchID = model.serverSearchID
+        model.sessionKeys = []
+        #expect(model.messages.isEmpty)
+        #expect(model.archivedPhase == .loading && model.serverSearchID != searchID)
+    }
+
     @Test func allResultsShowPagesThenSessionsThenMessages() {
         var results = RootSearchScreen.Results(
             pages: [Self.page("Notes")],
@@ -78,7 +96,7 @@ struct RootSearchRankingTests {
         let request: RootSearchModel.Request = { try await gateway.request($0) }
         let expectedKeys = archiveHasMatch ? ["agent:main:archived"] : []
         model.query = "speech"
-        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        await model.runServerSearch(agentID: "main", request: request)
         #expect(model.archivedPhase == .done)
         #expect(model.archived.map(\.key) == expectedKeys)
         #expect(model.messagePhase == .failed)
@@ -86,21 +104,21 @@ struct RootSearchRankingTests {
         model.retryMessages()
         #expect(model.archivedPhase == .done)
         #expect(model.archived.map(\.key) == expectedKeys)
-        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        await model.runServerSearch(agentID: "main", request: request)
         #expect(model.archived.map(\.key) == expectedKeys)
         #expect(model.messagePhase == .done)
         #expect(await gateway.archiveCalls == 1)
         #expect(await gateway.messageQueries == ["speech", "speech"])
 
         let id = model.serverSearchID
-        model.serverScopeChanged()
+        model.refreshServerSearch()
         #expect(model.archived.isEmpty)
         #expect(model.archivedPhase == .loading)
         #expect(model.serverSearchID != id)
 
         model.query = "another query"
         #expect(model.archived.isEmpty)
-        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        await model.runServerSearch(agentID: "main", request: request)
         #expect(await gateway.archiveCalls == 2)
         #expect(await gateway.messageQueries == ["speech", "speech", "another query"])
     }

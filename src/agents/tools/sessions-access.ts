@@ -82,7 +82,6 @@ function readDescribedSessionVisibilityRow(value: unknown): DescribedSessionVisi
     sessionId: normalizeOptionalString(value.sessionId),
     // The Gateway's sharing owner gives an identified, non-admin reader "owner" only for sessions they created.
     requesterCreated: value.sharingRole === "owner",
-    visibility: normalizeOptionalString(value.visibility),
     chatType: normalizeOptionalString(value.chatType),
   };
 }
@@ -309,14 +308,14 @@ export async function resolveSessionToolAccess(params: {
       creatorReads: params.creatorReads,
     });
   };
-  // The pre-check assumes the best case: a private row the requester owns or created.
+  // The pre-check assumes the best case: a row the requester owns or created.
   // The described row below decides.
   const check = (requesterOwned: boolean, requesterCreated = false) =>
     createChecker().check({
       key: authorizationTargetSessionKey,
       agentId: params.targetAgentId,
       ...(requesterOwned ? { spawnedBy: params.requesterSessionKey } : {}),
-      ...(requesterCreated ? { requesterCreated, visibility: "draft" } : {}),
+      ...(requesterCreated ? { requesterCreated } : {}),
     });
   const finish = (requesterOwned: boolean) => {
     const decision = check(requesterOwned);

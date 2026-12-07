@@ -352,7 +352,7 @@ export function buildChatItems(
       !readProjectedContinuation(msg);
     if (!hideTool && (hasRenderableNormalizedMessage(msg, normalized) || role === "assistant")) {
       hideSearchMiss(msg, itemKey);
-      items.push(...projectChatSystemNotice(item, normalized));
+      items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
     // The result's visible output follows its tool, even when the tool itself is hidden.
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {

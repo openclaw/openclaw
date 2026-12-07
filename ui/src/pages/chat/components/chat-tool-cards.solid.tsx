@@ -1,6 +1,6 @@
 import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { For, Show, createMemo, lazy, useContext } from "solid-js";
+import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -27,9 +27,10 @@ import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
 import { ToolIcon } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
+import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
-import { resolveToolOperationLabel, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
+import { resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
@@ -132,6 +133,7 @@ export function ToolApprovalReviews(props: { card: ToolCard }) {
 }
 
 function ToolCardRowPlaceholder(props: ToolCardProps) {
+  const operationCopy = createToolOperationCopy();
   const display = () => resolveToolDisplayIdentity(unwrapToolCallForDisplay(props.card).name);
   const input = createMemo(() => {
     const call = unwrapToolCallForDisplay(props.card);
@@ -174,15 +176,20 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
           when={verb() && input().path}
           fallback={
             <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
-              {resolveToolOperationLabel(
-                props.card,
-                outcome(),
-                addressedSession(
-                  props.card,
-                  props.options.subagents?.subagentSessions,
-                  props.options.subagents?.recordedStopNames,
-                ),
-              )}
+              {/* The row import owns recovery; only its optional busy label can be pending. */}
+              <Loading on={props.card}>
+                <Errored fallback={() => null}>
+                  {operationCopy.label(
+                    props.card,
+                    outcome(),
+                    addressedSession(
+                      props.card,
+                      props.options.subagents?.subagentSessions,
+                      props.options.subagents?.recordedStopNames,
+                    ),
+                  )}
+                </Errored>
+              </Loading>
             </span>
           }
         >

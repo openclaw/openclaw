@@ -7,6 +7,7 @@ import { WORKER_COMPUTER_PROTOCOL_FEATURE } from "./worker-computer.js";
 import {
   WORKER_EXEC_APPROVAL_METHOD,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+  WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
 } from "./worker-exec-approval-schemas.js";
 import {
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
@@ -108,6 +109,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+  WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
@@ -201,6 +203,7 @@ const WorkerHelloOkSchema = closedObject({
   toolSurface: Type.Optional(WorkerToolSurfaceSchema),
   reportModelCalls: Type.Optional(Type.Literal(true)),
   observeToolAttempts: Type.Optional(Type.Literal(true)),
+  reportExecReviewEnvOrigin: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
     maxPayload: Type.Integer({ minimum: 1 }),

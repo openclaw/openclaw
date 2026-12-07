@@ -77,6 +77,7 @@ const enCron = {
     },
     detail: {
       newTitle: "New automation",
+      editTitle: "Edit automation",
       back: "All automations",
       settingsTab: "Settings",
       edit: "Edit",
@@ -415,6 +416,13 @@ const enCron = {
       showDetails: "Show details",
       hideDetails: "Hide details",
       next: "Next {rel}",
+    },
+    script: {
+      offerTitle: "Run this automation as a script?",
+      offerBody: "A script made the same choice on every run it could check.",
+      offerSavings: "Saves about {count} tokens per run.",
+      notNow: "Not now",
+      switch: "Switch to script",
     },
     events: {
       label: "Event",

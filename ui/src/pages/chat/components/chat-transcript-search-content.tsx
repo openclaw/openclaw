@@ -1,15 +1,20 @@
 import { onSettled } from "solid-js";
-import { revealInlineInScrollRegion } from "../../../components/scroll-state.ts";
+import {
+  revealInlineInScrollRegion,
+  revealInScrollRegion,
+} from "../../../components/scroll-state.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
+import { SearchTablePans } from "./chat-search-table-pans.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
+  const tablePans = new SearchTablePans();
   let pendingReveal: (() => void) | undefined;
   onSettled(() => {
     const search = props.search;
@@ -76,6 +81,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
             const query = value.trim();
             const search = props.search;
             const changed = query !== search.snapshot.query.trim();
+            if (changed && query) {
+              props.chat.transcript.trackSearchTables(tablePans);
+            }
             search.setQuery(compileTranscriptSearch(value));
             if (!query) {
               pendingReveal = undefined;
@@ -84,13 +92,11 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
               // Reveal the first match after its filtered rows commit, not on Escape.
               const transcript = props.chat.transcript;
               const revealWhenReady = () => {
-                // An empty filtered transcript has no scroll element until a matching page commits.
                 if (
                   pendingReveal === revealWhenReady &&
                   transcript.scrollElement &&
                   search.snapshot.query.trim() === query
                 ) {
-                  pendingReveal = undefined;
                   // Rows for the new offset and sections Find opens can appear after it settles.
                   let frames = 0;
                   const reveal = () => {
@@ -107,16 +113,13 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       const box = bubble.getBoundingClientRect();
                       if (box.bottom > viewport.top && box.top < viewport.bottom) {
                         shown = true;
-                        const entry = matcher.matchBlock(bubble).nodes[0];
-                        const match = entry?.matches[0];
-                        if (entry && match) {
-                          const range = document.createRange();
-                          range.setStart(entry.node, match.from);
-                          range.setEnd(entry.node, match.to);
+                        const match = matcher.firstMatch(bubble);
+                        if (match) {
+                          const { range, clip } = match;
                           const rect = range.getBoundingClientRect();
                           hidden ||= !rect.height;
                           if (rect.height && (!first || rect.top < first.rect.top)) {
-                            first = { rect, range, clip: entry.clip };
+                            first = { rect, range, clip };
                           }
                         }
                       }
@@ -126,11 +129,23 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       return;
                     }
                     if (!first) {
+                      matcher.onNextMatch(revealWhenReady);
                       return;
                     }
-                    const { rect, range, clip } = first;
+                    // A live reply can keep the viewport mounted before a matching page arrives.
+                    pendingReveal = undefined;
+                    const { range, clip } = first;
+                    let { rect } = first;
                     if (clip) {
+                      const before = clip.scrollLeft;
                       revealInlineInScrollRegion(clip, range);
+                      if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
+                        revealInScrollRegion(clip, range);
+                        rect = range.getBoundingClientRect();
+                      }
+                      if (clip.classList.contains("markdown-table__viewport")) {
+                        tablePans.preview(clip, before);
+                      }
                     }
                     if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
                       // Measuring a newly mounted row can move its range during this scroll.
