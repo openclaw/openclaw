@@ -25,7 +25,14 @@ function refreshEmbedding(
   });
 }
 
-it("honors a native override for an already-enabled managed companion", () => {
+it.each([
+  {
+    label: "a native override",
+    modelPath: "/models/chat.gguf",
+    env: { LLAMA_ARG_SPEC_TYPE: "none" },
+  },
+  { label: "cache relocation", modelPath: "/models-new/chat.gguf", env: {} },
+])("removes an already-enabled managed companion after $label", ({ modelPath, env }) => {
   const draft = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.draft!;
   const chatModel = {
     mode: "configure" as const,
@@ -41,11 +48,11 @@ it("honors a native override for an already-enabled managed companion", () => {
     },
   });
   const preset = buildLlamaServerPreset(initial, {
-    chatModel,
-    serviceSettings: { env: { LLAMA_ARG_SPEC_TYPE: "none" } },
+    chatModel: { ...chatModel, path: modelPath },
+    serviceSettings: { env },
   });
   expect(preset).not.toMatch(/spec-(?:type|draft-)|OpenClaw managed draft companion/u);
-  expect(preset).toContain("model = /models/chat.gguf");
+  expect(preset).toContain(`model = ${modelPath}`);
   expect(preset).toContain("ctx-size = 65536");
   expect(preset.slice(preset.indexOf(EMBEDDING))).toBe(initial.slice(initial.indexOf(EMBEDDING)));
 });

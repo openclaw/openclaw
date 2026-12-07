@@ -252,7 +252,7 @@ export function buildLlamaServerPreset(
     const hasDraftOverride = hasLlamaCppDraftOverride(existing, model.id, params.serviceSettings);
     const configureDraft = Boolean(model.draft?.path) && !hasDraftOverride;
     // Only catalog-owned companions are removed here. Expert native settings stay
-    // untouched; a changed target must not inherit an automatically selected draft.
+    // untouched; a changed target or cache must not inherit a stale managed draft.
     for (const [name, section] of sections) {
       if (normalizePresetName(name) !== normalizePresetName(model.id)) {
         continue;
@@ -265,7 +265,9 @@ export function buildLlamaServerPreset(
         owned &&
         (hasDraftOverride ||
           !draftPath ||
-          path.basename(draftPath) !== model.draft?.recipe.artifact.fileName)
+          !model.draft ||
+          path.resolve(draftPath) !==
+            path.resolve(path.dirname(model.path), model.draft.recipe.artifact.fileName))
       ) {
         sections.set(
           name,
