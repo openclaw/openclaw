@@ -2,7 +2,10 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { toolingDependencyOptions } from "../../scripts/lib/tooling-dependencies.mjs";
+import {
+  resolveToolingRoot,
+  toolingDependencyOptions,
+} from "../../scripts/lib/tooling-dependencies.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createToolingDependencyFixture } from "./tooling-dependencies.test-support.mts";
@@ -32,7 +35,7 @@ it.each<{ source: string; reason?: string }>([
   { source: "canonical" },
   { source: "installed" },
   { source: "configured" },
-  { source: "missing", reason: "Missing node_modules" },
+  { source: "missing" },
   { source: "different", reason: "Different repository" },
   { source: "subdirectory", reason: "Not a repository top level" },
   { source: "sparse", reason: "Sparse checkout" },
@@ -91,20 +94,21 @@ it.each<{ source: string; reason?: string }>([
     expect(toolingDependencyOptions(checkout, "watch-pr-ci")).toEqual({});
     expect(notice).not.toHaveBeenCalled();
   } else if (reason) {
-    expect(() => toolingDependencyOptions(checkout, "watch-pr-ci")).toThrow(reason);
+    expect(() => resolveToolingRoot(checkout)).toThrow(reason);
     expect(notice).not.toHaveBeenCalled();
   } else {
-    toolingDependencyOptions(checkout, "watch-pr-ci");
-    expect(notice).toHaveBeenCalledExactlyOnceWith(
-      `[watch-pr-ci] resolving missing packages from scripts/pr tooling root ${source === "config" ? tooling : canonical}`,
+    expect(resolveToolingRoot(checkout)).toBe(
+      source === "config" ? tooling : source === "missing" ? root : canonical,
     );
+    expect(notice).not.toHaveBeenCalled();
   }
   expect(existsSync(join(checkout, "node_modules"))).toBe(source === "installed");
 });
 
 it("loads fallback dependencies through the watcher child and preserves local resolution", () => {
   const root = tempDirs.make("openclaw-watch-dependencies-");
-  const { checkout, tooling, writePackage } = createToolingDependencyFixture(root, true);
+  const fixture = createToolingDependencyFixture(root, true);
+  const { checkout, tooling, writePackage } = fixture;
   const manifest = {
     dependencies: { "fixture-pkg": "1.0.0" },
     optionalDependencies: { "@fixture/scoped": "1.0.0" },
@@ -136,8 +140,9 @@ for (const specifier of ["./relative.mjs", new URL("./relative.mjs", import.meta
 console.log("fallback and local resolution OK");
 `,
   );
+  fixture.freezeInputs();
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...fixture.env,
     NODE_OPTIONS: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
     OPENCLAW_PR_LOCK_NOTIFY_FD: "",
@@ -156,7 +161,7 @@ console.log("fallback and local resolution OK");
   const result = run();
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe("fallback and local resolution OK\n");
-  expect(result.stderr).toBe(
+  expect(result.stderr).toContain(
     `[watch-pr-ci] resolving missing packages from scripts/pr tooling root ${tooling}\n`,
   );
   expect(existsSync(join(checkout, "node_modules"))).toBe(false);

@@ -253,13 +253,15 @@ to source materialized `scripts/pr` dependencies independently of a primary chec
 on another branch. The environment setting takes precedence over
 `git config openclaw.pr.toolingRoot /path/to/tooling-checkout` in the primary
 checkout; without either, dependency sourcing stays unchanged. Versions must
-match the wrapper's trust-anchor manifest. On mismatch, a separate clean `main`
-tooling checkout is fetched, fast-forwarded, and installed with
-`pnpm install --frozen-lockfile` once, then rechecked. Dirty or non-main tooling
-checkouts are refused with repair guidance; the primary checkout is never
-refreshed. The setting applies at both dependency materialization handoffs;
-in-place wrappers keep their checkout's dependency context. Wrapper code selection
-and trust stay unchanged.
+match the wrapper's trust-anchor manifest. On mismatch, the current trusted
+wrapper acquires an isolated frozen installation of that anchor through the
+[shared dependency owner](/reference/scripts/pr-tooling#wrapper-execution-and-dependencies).
+It never fetches, advances, or reinstalls the canonical or configured tooling
+checkout. Standalone code-only tooling on Linux and macOS also acquires frozen
+dependencies before execution when the selected donor's installed dependency
+lock or qualified packages differ. The setting applies at both dependency materialization
+handoffs; in-place wrappers keep their checkout's dependency context. Wrapper
+code selection and trust stay unchanged.
 
 Set `OPENCLAW_PR_GIT` to an absolute Git executable path if the host's default Git
 is broken. The wrapper checks Git with a 10-second deadline and prints the selected

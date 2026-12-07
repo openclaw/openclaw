@@ -2394,7 +2394,7 @@ DatabaseSync.prototype.exec = function(sql) {
         ]);
         return { archive, revision };
       };
-      // This is the actual embedded producer and selected helper. The creator,
+      // This is the actual shared producer and selected helper. The creator,
       // not Vitest, owns FD9; its package reader deliberately survives that PID.
       const creatorSource = `
 import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync } from "node:fs";
@@ -2407,8 +2407,8 @@ if (extract.status !== 0) throw new Error(extract.stderr);
 const fd = openSync(anchor, "r");
 const stdio = ["pipe", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd];
 const owner = join(anchor, "scripts/pr-lib/materialize-dependencies.mjs");
-const bootstrap = readFileSync(join(anchor, "scripts/pr"), "utf8").split("<<'EOF_TOOLING'\\n")[1].split("\\nEOF_TOOLING")[0];
-const installed = spawnSync(process.execPath, ["--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision, join(anchor, "scripts/pr-lib/cache-lifetime.mjs")], { input: bootstrap, encoding: "utf8", stdio });
+const bootstrap = join(anchor, "scripts/pr-lib/acquire-dependencies.mjs");
+const installed = spawnSync(process.execPath, [bootstrap, owner, process.cwd(), join(anchor, "node_modules"), revision], { encoding: "utf8", stdio });
 if (installed.status !== 0) throw new Error(installed.stderr);
 const receiptPrefix = "Using frozen scripts/pr dependency installation: ";
 const installation = installed.stderr.split(String.fromCharCode(10)).find(line => line.startsWith(receiptPrefix))?.slice(receiptPrefix.length);
@@ -2686,22 +2686,13 @@ closeSync(fd);
             `${revision}:scripts/pr-lib/materialize-dependencies.mjs`,
           ]).stdout,
         );
-        const bootstrap = readScript(join(anchor, "scripts/pr"))
-          .split("<<'EOF_TOOLING'\n")[1]!
-          .split("\nEOF_TOOLING")[0]!;
-        const result = createdRun(
-          anchor,
-          [
-            "--input-type=module",
-            "-",
-            owner,
-            fixture.canonical,
-            join(anchor, "node_modules"),
-            revision,
-            join(anchor, "scripts/pr-lib/cache-lifetime.mjs"),
-          ],
-          bootstrap,
-        );
+        const result = createdRun(anchor, [
+          join(anchor, "scripts/pr-lib/acquire-dependencies.mjs"),
+          owner,
+          fixture.canonical,
+          join(anchor, "node_modules"),
+          revision,
+        ]);
         expect(result.status, result.stdout + result.stderr).toBe(0);
         expect(result.stderr).toContain("Using frozen scripts/pr dependency installation:");
         return anchor;
@@ -3094,8 +3085,8 @@ esac
     writeExecutable(
       join(fixture.bin, "node"),
       `#!/bin/sh
-if [ "$1" = --input-type=module ] && [ "$2" = - ] && [ "\${5##*/}" = node_modules ]; then
-  printf 'not a directory\\n' > "$5"
+if [ "\${1##*/}" = acquire-dependencies.mjs ] && [ "\${4##*/}" = node_modules ]; then
+  printf 'not a directory\\n' > "$4"
 fi
 exec "$OPENCLAW_TEST_NODE" "$@"
 `,
@@ -3379,6 +3370,7 @@ throw new Error("untrusted caller helper executed");
                 "scripts/pr-lib/dependency-lifetime-inherit.cjs",
                 "scripts/pr-lib/git-invocation.mjs",
                 "scripts/pr-lib/materialize-dependencies.mjs",
+                "scripts/pr-lib/acquire-dependencies.mjs",
                 "scripts/pr-lib/dependency-inputs.json",
                 "scripts/windows-cmd-helpers.mjs",
               ],

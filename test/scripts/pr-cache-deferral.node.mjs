@@ -6,7 +6,6 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -28,9 +27,13 @@ function fixture(t, value) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { ...process.env, HOME: root, TMPDIR: root, TMP: root, TEMP: root };
   for (const key of Object.keys(env)) {
-    if (key.startsWith("OPENCLAW_PR_")) delete env[key];
+    if (key.startsWith("OPENCLAW_PR_")) {
+      delete env[key];
+    }
   }
-  if (value !== undefined) env[flag] = value;
+  if (value !== undefined) {
+    env[flag] = value;
+  }
   return { root, env };
 }
 
@@ -55,7 +58,9 @@ async function operation() {
   let collecting = false;
   const prepare = DatabaseSync.prototype.prepare;
   DatabaseSync.prototype.prepare = function (sql) {
-    if (collecting && sql === "SELECT * FROM pending_lifetimes") collectionQueries++;
+    if (collecting && sql === "SELECT * FROM pending_lifetimes") {
+      collectionQueries++;
+    }
     return prepare.call(this, sql);
   };
   const spawn = childProcess.spawnSync;
@@ -124,11 +129,14 @@ process.on("exit", code => console.error("selected-helper-exit=" + code));
 await import(${JSON.stringify(pathToFileURL(materializer).href)});
 `,
     );
-    const bootstrap = readFileSync("scripts/pr", "utf8")
-      .split("<<'EOF_TOOLING'\n")[1]
-      .split("\nEOF_TOOLING")[0];
     const refused = run(
-      ["--input-type=module", "-", refusingHelper, process.env.HOME, destination, "", owner],
+      [
+        resolve("scripts/pr-lib/acquire-dependencies.mjs"),
+        refusingHelper,
+        process.env.HOME,
+        destination,
+        "",
+      ],
       {
         ...process.env,
         OPENCLAW_PR_GIT: "git",
@@ -136,7 +144,6 @@ await import(${JSON.stringify(pathToFileURL(materializer).href)});
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
       },
-      { input: bootstrap },
     );
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);
     assert.match(refused.stderr, /selected-helper-exit=1\b/);
@@ -207,8 +214,9 @@ if (process.argv[2] === "operation") {
           : [owner, "collect"],
         f.env,
       );
-      if (value === "1") succeeded(result);
-      else {
+      if (value === "1") {
+        succeeded(result);
+      } else {
         assert.notEqual(result.status, 0);
         assert.match(
           result.stderr,
@@ -280,7 +288,9 @@ if (process.argv[2] === "operation") {
           }
           succeeded(run([self, "operation", mode, anchor], f.env, { stdio }));
         } finally {
-          if (leaseFd !== undefined) closeSync(leaseFd);
+          if (leaseFd !== undefined) {
+            closeSync(leaseFd);
+          }
           closeSync(fd);
         }
       },

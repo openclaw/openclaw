@@ -52,8 +52,11 @@ function qualifiedPackage(manifest, root, specifier, consumer, owner = root) {
   const directory = contained(modules, join(owner, "node_modules", name));
   const installed = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
   if (!required || installed.name !== name || installed.version !== required) {
-    throw new Error(
-      `Installed ${consumer} dependency '${name}' has version ${installed.version}; this checkout requires ${required ?? "undeclared"}. Tooling root: ${root}. Refresh that tooling root with pnpm install --frozen-lockfile in a clean main checkout or install dependencies locally.`,
+    throw Object.assign(
+      new Error(
+        `Installed ${consumer} dependency '${name}' has version ${installed.version}; this checkout requires ${required ?? "undeclared"}. Tooling root: ${root}. Select a matching installed checkout or use the standalone bootstrap to acquire frozen dependencies.`,
+      ),
+      { code: "OPENCLAW_TOOLING_DEPENDENCY_DRIFT" },
     );
   }
   return directory;
@@ -82,6 +85,48 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
   ) {
     return {};
   }
+  if (process.platform !== "win32") {
+    const node = process.versions.bun ? "node" : process.execPath;
+    const helper = fileURLToPath(new URL("../pr-lib/standalone-dependencies.mjs", import.meta.url));
+    const preflight = spawnSync(node, [helper, "plan", checkout, consumer, tsx ? "tsx" : "node"], {
+      encoding: "utf8",
+      timeout: 10_000,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    if (preflight.error) {
+      throw preflight.error;
+    }
+    if (preflight.status !== 0) {
+      throw new Error(`Cannot qualify ${consumer} dependencies before launch.`);
+    }
+    const selected = JSON.parse(preflight.stdout);
+    const inheritedLifetime =
+      process.env.OPENCLAW_PR_LIFETIME_FILE ||
+      JSON.parse(process.env.OPENCLAW_PR_LIFETIME_ANCESTORS || "[]").length;
+    // Healthy code-only launches remain Node-only. Python belongs to the
+    // existing lifetime owner, not to qualification of an installed donor.
+    if (selected.tooling && !inheritedLifetime) {
+      return selected.tooling;
+    }
+    return {
+      executable: "python3",
+      commandPrefix: [
+        "-I",
+        "-B",
+        fileURLToPath(new URL("../pr-lib/cache-lifetime-process.py", import.meta.url)),
+        "run-tooling",
+        node,
+        helper,
+        JSON.stringify(selected),
+      ],
+    };
+  }
+  return toolingDependencyOptionsFromRoot(checkout, consumer, resolveToolingRoot(checkout), {
+    tsx,
+  });
+}
+
+export function resolveToolingRoot(checkout) {
   let root = checkout;
   try {
     // Hook-local Git context must not redirect probes for another checkout.
@@ -149,19 +194,28 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         throw new Error("Different repository.");
       }
     }
-    if (!statSync(join(root, "node_modules"), { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error("Missing node_modules.");
-    }
   } catch (error) {
     throw new Error(
       `Cannot resolve tooling dependencies at ${root}. ${error.message} Install dependencies in this checkout or set OPENCLAW_PR_TOOLING_ROOT to an installed checkout of this repository.`,
       { cause: error },
     );
   }
+  return root;
+}
+
+export function toolingDependencyOptionsFromRoot(
+  checkout,
+  consumer,
+  root,
+  { tsx = false, anchor } = {},
+) {
   const hook = new URL(import.meta.url);
   hook.searchParams.set("root", root);
   hook.searchParams.set("checkout", checkout);
   hook.searchParams.set("consumer", consumer);
+  if (anchor) {
+    hook.searchParams.set("anchor", anchor);
+  }
   let tsxImport;
   if (tsx) {
     const directory = qualifiedPackage(readManifest(checkout), root, "tsx/esm", consumer);
@@ -176,6 +230,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
 const params = new URL(import.meta.url).searchParams;
 const root = params.get("root");
 if (root) {
+  const anchor = params.get("anchor");
+  if (anchor) {
+    const { assertDependencyTarget } = await import("../pr-lib/cache-lifetime.mjs");
+    assertDependencyTarget(join(root, "node_modules"), join(anchor, "node_modules"));
+  }
   const checkout = realpathSync(params.get("checkout"));
   const consumer = params.get("consumer");
   const manifests = new Map([[checkout, readManifest(checkout)]]);

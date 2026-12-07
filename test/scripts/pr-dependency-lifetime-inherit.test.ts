@@ -90,7 +90,11 @@ try {
       writeFileSync(
         reader,
         `const fs = require("node:fs");
-const held = fs.fstatSync(7), named = fs.statSync(process.env.OPENCLAW_PR_LIFETIME_FILE);
+const lease = process.env.OPENCLAW_PR_LIFETIME_FILE
+  ? { path: process.env.OPENCLAW_PR_LIFETIME_FILE, fd: 7 }
+  : JSON.parse(process.env.OPENCLAW_PR_LIFETIME_ANCESTORS)[0];
+const held = fs.fstatSync(lease.fd), named = fs.statSync(lease.path);
+if (process.env.CUSTOM_FD7) fs.writeSync(7, "caller pipe kept");
 const result = { held: held.dev === named.dev && held.ino === named.ino, value: process.env.VALUE };
 if (process.send) process.send(result); else console.log(JSON.stringify(result));
 `,
@@ -109,8 +113,14 @@ import { promisify } from "node:util";
 const reader = process.argv[1], node = process.execPath;
 const options = { env: { VALUE: "kept" }, encoding: "utf8" };
 const command = JSON.stringify(node) + " " + JSON.stringify(reader);
-assert.throws(() => cp.spawn(node, [reader], { stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "pipe"] }), /FD7 conflicts/);
 const results = [];
+const custom = cp.spawn(node, [reader], { ...options, env: { VALUE: "kept", CUSTOM_FD7: "yes" }, stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "pipe"] });
+let customOutput = "", customPipe = "";
+custom.stdout.on("data", chunk => customOutput += chunk);
+custom.stdio[7].on("data", chunk => customPipe += chunk);
+await once(custom, "close");
+assert.equal(customPipe, "caller pipe kept");
+results.push(JSON.parse(customOutput));
 results.push(JSON.parse(cp.spawnSync(node, [reader], options).stdout));
 results.push(JSON.parse(cp.execFileSync(node, [reader], options)));
 results.push(JSON.parse(cp.execSync(command, options)));
@@ -144,7 +154,7 @@ console.log(JSON.stringify(results));`,
         );
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(result.stdout)).toEqual(
-          Array.from({ length: 7 }, () => ({ held: true, value: "kept" })),
+          Array.from({ length: 8 }, () => ({ held: true, value: "kept" })),
         );
       } finally {
         closeSync(fd);
@@ -189,7 +199,7 @@ while (readSync(3, command, 0, 1, null)) {
 `)}], {
   detached: true,
   env: { PACKAGE: process.env.PACKAGE },
-  stdio: ["ignore", 1, 2, Number(process.env.CONTROL_FD)]
+  stdio: ["ignore", 1, 2, Number(process.env.CONTROL_FD), "ignore", "ignore", "ignore", 2]
 });
 setInterval(() => {}, 1000);
 `,

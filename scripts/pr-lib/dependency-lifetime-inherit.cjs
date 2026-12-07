@@ -47,11 +47,12 @@ if (lifetime || ancestors.length) {
     const stdio = Array.isArray(mode) ? [...mode] : [mode, mode, mode];
     const replacement = env.OPENCLAW_PR_LIFETIME_FILE && env.OPENCLAW_PR_LIFETIME_FILE !== lifetime;
     const independent = env.HOME !== undefined && env.HOME !== process.env.HOME;
-    const primary = replacement
-      ? env.OPENCLAW_PR_LIFETIME_FILE
-      : independent
-        ? undefined
-        : lifetime;
+    let primary = replacement ? env.OPENCLAW_PR_LIFETIME_FILE : independent ? undefined : lifetime;
+    // A caller may own FD7 (the Crabbox witness uses it for stderr). Move our
+    // lease into the existing ancestor channel rather than replacing that pipe.
+    if (!replacement && primary && stdio[7] != null && stdio[7] !== "ignore" && stdio[7] !== 7) {
+      primary = undefined;
+    }
     const inherited = [...ancestors];
     const descriptors = new Map();
     if (lifetime && primary !== lifetime) {
@@ -64,9 +65,6 @@ if (lifetime || ancestors.length) {
         }
         validate(primary, stdio[7]);
       } else {
-        if (stdio[7] != null && stdio[7] !== "ignore" && stdio[7] !== 7) {
-          throw new Error("Child process FD7 conflicts with the PR dependency lifetime");
-        }
         while (stdio.length < 8) {
           stdio.push("ignore");
         }

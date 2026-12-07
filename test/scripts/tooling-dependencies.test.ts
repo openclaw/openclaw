@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   copyFileSync,
+  cpSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -9,8 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
+import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createToolingDependencyFixture } from "./tooling-dependencies.test-support.mts";
@@ -144,7 +144,7 @@ Object.assign(process.env, {
 const before = { ...process.env };
 const indexBefore = readFileSync(index);
 try {
-  assert.ok(toolingDependencyOptions(checkout, "hook-context").execArgv.length);
+  toolingDependencyOptions(checkout, "hook-context");
 } finally {
   assert.deepEqual({ ...process.env }, before);
   assert.deepEqual(readFileSync(index), indexBefore);
@@ -178,15 +178,12 @@ console.log(copyFileDescriptorSync, watch);
 });
 
 it.each([
-  { name: "tsx", invalid: "version" },
   { name: "tsx", invalid: "owner" },
   { name: "fixture-pkg", invalid: "owner" },
-])("rejects $name with an invalid $invalid before executing it", ({ name, invalid }) => {
+])("rejects $name with an invalid $invalid before executing it", ({ name }) => {
   const root = tempDirs.make("openclaw-tooling-workspace-");
   const fixture = createToolingDependencyFixture(root, true);
-  if (invalid === "version") {
-    fixture.writePackage(name, 'console.log("STALE PACKAGE EXECUTED");', "0.0.0-stale");
-  } else {
+  {
     const workspace = join(root, "workspace");
     mkdirSync(workspace);
     const installed = join(fixture.tooling, "node_modules", name);
@@ -195,17 +192,8 @@ it.each([
   }
   const result = fixture.run();
   expect(result.status).toBe(1);
-  if (invalid === "version") {
-    expect(result.stderr).toContain(`'${name}' has version 0.0.0-stale`);
-    expect(result.stderr).toContain("requires 1.0.0");
-    expect(stripVTControlCharacters(result.stderr).trimEnd()).toMatch(
-      /\[crabbox\] FAILED \(exit 1\)$/,
-    );
-    expect(result.stdout + result.stderr).not.toContain("STALE PACKAGE EXECUTED");
-  } else {
-    expect(result.stderr).toContain("Tooling package escapes its installed dependency owner");
-    expect(result.stdout).toBe("");
-  }
+  expect(result.stderr).toContain("Tooling package escapes its installed dependency owner");
+  expect(result.stdout).toBe("");
   expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
 });
 
@@ -318,4 +306,136 @@ console.log(createRequire(import.meta.url)("fixture-pkg"));
 `,
   );
   expectRun(fixture, 0, "require-condition\n");
+});
+
+const itPosix = process.platform === "win32" ? it.skip : it;
+itPosix("borrows for edited lifecycle inputs but refreshes only trusted pnpm lock drift", () => {
+  const root = tempDirs.make("openclaw-tooling-refresh-");
+  const fixture = createToolingDependencyFixture(root);
+  const environment = `lockfileVersion: '9.0'
+
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.15.0
+        version: 12.15.0
+
+packages:
+  pnpm@12.15.0:
+    hasBin: true
+
+snapshots:
+  pnpm@12.15.0: {}
+`;
+  const dependencies = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+  .:
+    devDependencies:
+      fixture-pkg:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+  fixture-pkg@1.0.0: {}
+  private-pkg@2.0.0: {}
+
+snapshots:
+  fixture-pkg@1.0.0:
+    dependencies:
+      private-pkg: 2.0.0
+  private-pkg@2.0.0: {}
+`;
+  writeFileSync(
+    join(fixture.checkout, "pnpm-lock.yaml"),
+    `---\n${environment}\n---\n${dependencies}`,
+  );
+  fixture.freezeInputs();
+  const installedLock = join(fixture.tooling, "node_modules/.pnpm/lock.yaml");
+  writeFileSync(installedLock, dependencies);
+  const installed = join(root, "installed");
+  cpSync(join(fixture.tooling, "node_modules"), installed, { recursive: true });
+  const bin = join(root, "bin");
+  const calls = join(root, "install-calls");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "pnpm"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+fs.cpSync(${JSON.stringify(installed)}, path.join(process.argv[3], "node_modules"), { recursive: true });
+`,
+    { mode: 0o755 },
+  );
+  fixture.env.PATH = `${bin}${delimiter}${fixture.env.PATH}`;
+  const python = join(bin, "python3");
+  const pythonCalled = join(root, "python-called");
+  writeFileSync(
+    python,
+    `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(pythonCalled)}, "unexpected Python launch");
+process.exit(97);
+`,
+    { mode: 0o755 },
+  );
+  const manifestPath = join(fixture.checkout, "package.json");
+  const trustedManifest = readFileSync(manifestPath, "utf8");
+  const lifecycleCalled = join(root, "lifecycle-called");
+  const lifecycleScript = join(fixture.checkout, "candidate-prepare.cjs");
+  writeFileSync(
+    lifecycleScript,
+    `require("node:fs").writeFileSync(${JSON.stringify(lifecycleCalled)}, "unexpected lifecycle execution");`,
+  );
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({
+      ...JSON.parse(trustedManifest),
+      scripts: { prepare: "node candidate-prepare.cjs" },
+    }),
+  );
+  const warm = fixture.run(undefined, false);
+  expect(warm.status, warm.stderr).toBe(0);
+  expect(warm.stdout).toBe("qualified bootstrap OK\n");
+  expect(existsSync(calls)).toBe(false);
+  expect(existsSync(pythonCalled)).toBe(false);
+  expect(existsSync(lifecycleCalled)).toBe(false);
+  expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+  writeFileSync(installedLock, dependencies.replace("private-pkg: 2.0.0", "private-pkg: 0.9.0"));
+  const refused = fixture.run(undefined, false);
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain("Dependency install inputs differ from trusted main");
+  expect(refused.stdout).toBe("");
+  expect(existsSync(calls)).toBe(false);
+  expect(existsSync(pythonCalled)).toBe(false);
+  expect(existsSync(lifecycleCalled)).toBe(false);
+  writeFileSync(manifestPath, trustedManifest);
+  rmSync(lifecycleScript);
+  rmSync(python);
+  const donorBefore = readFileSync(
+    join(fixture.tooling, "node_modules/fixture-pkg/package.json"),
+    "utf8",
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = fixture.run(undefined, false);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("qualified bootstrap OK\n");
+    expect(result.stderr).toContain("Using frozen scripts/pr dependency installation:");
+    expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+  }
+  const installs = readFileSync(calls, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(installs).toHaveLength(1);
+  expect(installs[0].slice(2)).toEqual(["install", "--frozen-lockfile", "--prefer-offline"]);
+  expect(readFileSync(join(fixture.tooling, "node_modules/fixture-pkg/package.json"), "utf8")).toBe(
+    donorBefore,
+  );
 });

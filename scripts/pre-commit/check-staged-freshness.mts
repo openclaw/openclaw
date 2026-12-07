@@ -107,6 +107,12 @@ function replayingCommits() {
 function resolveCommand(check: FreshnessCheck): [string, string[]] {
   if (check.toolingEntrypoint) {
     const tooling = toolingDependencyOptions(process.cwd(), check.script, { tsx: true });
+    if (tooling.commandPrefix) {
+      return [
+        tooling.executable,
+        [...tooling.commandPrefix, check.toolingEntrypoint, ...check.args],
+      ];
+    }
     return [
       process.versions.bun ? "node" : process.execPath,
       [

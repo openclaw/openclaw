@@ -45,9 +45,11 @@ const describePosix = process.platform === "win32" ? describe.skip : describe;
 const lifetime = pathToFileURL(resolve("scripts/pr-lib/cache-lifetime.mjs")).href;
 
 function bootstrapSource() {
-  return readFileSync("scripts/pr", "utf8")
-    .split("<<'EOF_TOOLING'\n")[1]!
-    .split("\nEOF_TOOLING")[0]!;
+  return readFileSync("scripts/pr-lib/acquire-dependencies.mjs", "utf8").replace(
+    /from "(\.\/[^"\n]+)"/g,
+    (_match, relative: string) =>
+      `from ${JSON.stringify(pathToFileURL(resolve("scripts/pr-lib", relative)).href)}`,
+  );
 }
 
 function dependencyIdentityFixture() {
@@ -117,10 +119,9 @@ function dependencyIdentityFixture() {
         resolve("scripts/pr-lib/cache-lifetime.mjs"),
       ],
       {
-        input: bootstrapSource().replace(
-          "materializeDependencies(...process.argv.slice(2));",
-          "process.stdout.write(dependencyKey(...JSON.parse(readFileSync(process.argv[2], 'utf8'))));",
-        ),
+        input:
+          bootstrapSource() +
+          "\nprocess.stdout.write(dependencyKey(...JSON.parse(readFileSync(process.argv[2], 'utf8'))));",
         encoding: "utf8",
       },
     );

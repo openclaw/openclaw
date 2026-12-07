@@ -60,11 +60,16 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
           scripts: { [packageScript]: "node missing-legacy-loader.mjs" },
         }),
       );
+      fixture.freezeInputs();
+      writeFileSync(
+        path.join(fixture.checkout, trigger),
+        readFileSync(path.join(fixture.checkout, trigger), "utf8") + "\n",
+      );
       execFileSync("git", ["add", trigger], {
         cwd: fixture.checkout,
       });
       const env: NodeJS.ProcessEnv = {
-        ...process.env,
+        ...fixture.env,
         NODE_OPTIONS: "",
         NODE_PATH: "",
         OPENCLAW_PR_TOOLING_ROOT: fixture.tooling,

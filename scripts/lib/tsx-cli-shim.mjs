@@ -117,6 +117,7 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
   const nodeExecutable = options.executable ?? (process.versions.bun ? "node" : process.execPath);
   // The inherited-stdio Vitest wrapper alone supplies an artifact owner here.
   const commandArgs = [
+    ...(options.commandPrefix ?? []),
     ...nodeArgs,
     ...resolveForwardedNodeCompilerArgs(),
     ...(options.execArgv ?? []),
@@ -280,6 +281,10 @@ export async function runTsxCliShim(moduleUrl, options = {}) {
       const tooling = toolingDependencyOptions(SHIM_CHECKOUT_ROOT, options.toolingDependencies, {
         tsx: true,
       });
+      if (tooling.commandPrefix) {
+        configureToolingTsx();
+        return runCliShim(moduleUrl, { ...options, ...tooling }, []);
+      }
       if (tooling.tsxImport) {
         configureToolingTsx();
         // Install qualified resolution before TSX loads source imports. Keeping

@@ -90,8 +90,14 @@ removal. Killing the creator cannot release a surviving child's shared lock.
 Normal completion also leaves retirement to the next invocation, after the
 creator's final descriptor closes. A closed output reader still exits 141.
 Programs must preserve the lifetime descriptor while using the anchored tools;
-the preload refuses a missing or conflicting descriptor instead of launching an
-unprotected Node consumer.
+the preload refuses missing or invalid lifetime descriptors instead of launching
+an unprotected Node consumer. If a child owns FD7 for another purpose, the preload
+carries the enclosing lease on an unused ancestor descriptor at or above FD10.
+Explicit replacement lifetimes must still supply their valid FD7. Standalone
+acquisition uses the same owner to create and register its lease, then execs the
+original implementation without changing the shim's child PID or process group.
+A detached Crabbox staging writer therefore keeps its stderr descriptor and its
+dependency lease even after the wrapper exits.
 
 Pre-lease anchors use the disposable-scratch policy: the anchor must be older
 than 24 hours, its creator incarnation must be gone, and no process may reference
@@ -112,10 +118,29 @@ verifying that no child tools remain.
 `OPENCLAW_PR_TOOLING_ROOT` selects a full checkout of the same repository for
 materialized wrappers' third-party dependencies; otherwise `openclaw.pr.toolingRoot` in the
 canonical checkout's Git config applies, then the canonical checkout itself.
-The standalone CI watcher and Crabbox entrypoint resolve missing third-party
-packages from the same tooling root when their checkout has no `node_modules`,
-with the same explicit-root identity checks and exact package versions. They
-never link an installation or resolve workspace packages from another checkout.
+The standalone CI watcher, Crabbox entrypoints, timing tool, and qualified
+staged-freshness checks use that root when their checkout has no `node_modules`.
+On Linux and macOS, startup first compares the donor's installed pnpm dependency
+document with the checkout's lockfile. The built-in lockfile framing owner
+separates pnpm 12's package-manager environment document; the entire dependency
+document, including transitive snapshots and integrity metadata, is compared.
+Compatible donors retain the Node-only route and support edited candidate source,
+including lifecycle code: borrowing runs no install hooks. Package imports still
+require each caller's exact declared version and remain contained in the donor.
+
+When frozen acquisition is needed, the checkout's install inputs must match its
+common ancestor with locally fetched `origin/main`: package manifests, lockfile,
+workspace/package-manager configuration, patches, and the recorded lifecycle
+inputs. Changed install inputs then require an independently installed checkout;
+standalone startup never executes untrusted install hooks. Python is needed only
+for acquisition or an already-inherited PR lifetime. Acquisition uses the same
+owner as `scripts/pr`, before executing the implementation. There is no
+retry after a command has started, no shared-checkout refresh, and no additional
+cache or setting. The cache retains its existing platform-specific key policy.
+The implementation still runs from the original checkout and cwd, with exact
+package versions and containment checks; no local `node_modules` link is created
+and workspace source is never borrowed. Windows retains the existing qualified
+installed-donor path; automatic acquisition uses the POSIX lifetime owner.
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private

@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export function createToolingDependencyFixture(root: string, staleAncestor = false) {
@@ -21,6 +21,7 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
   for (const name of [
     "tsx-cli-shim.mjs",
     "tooling-dependencies.mjs",
+    "pnpm-lockfile-documents.mjs",
     "local-check-runtime.mts",
     "managed-cleanup-handoff.mts",
   ]) {
@@ -29,6 +30,30 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
   for (const name of ["tsx.mjs", "crabbox-wrapper.mjs"]) {
     copyFileSync(resolve("scripts", name), join(checkout, "scripts", name));
   }
+  const prLib = join(checkout, "scripts/pr-lib");
+  mkdirSync(prLib);
+  for (const name of [
+    "acquire-dependencies.mjs",
+    "standalone-dependencies.mjs",
+    "cache-lifetime.mjs",
+    "cache-lifetime-process.py",
+    "dependency-lifetime-inherit.cjs",
+    "git-invocation.mjs",
+    "export-tree.py",
+  ]) {
+    copyFileSync(resolve("scripts/pr-lib", name), join(prLib, name));
+  }
+  copyFileSync(
+    resolve("scripts/windows-cmd-helpers.mjs"),
+    join(checkout, "scripts/windows-cmd-helpers.mjs"),
+  );
+  writeFileSync(
+    join(prLib, "dependency-inputs.json"),
+    JSON.stringify({ files: [], directories: [], presence: [], runtime: {} }),
+  );
+  writeFileSync(join(checkout, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(checkout, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  mkdirSync(join(root, "home"));
   writeFileSync(
     join(checkout, "package.json"),
     JSON.stringify({
@@ -91,6 +116,8 @@ console.log("qualified bootstrap OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    HOME: join(root, "home"),
+    TMPDIR: root,
     NODE_OPTIONS: "",
     NODE_PATH: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
@@ -101,20 +128,71 @@ console.log("qualified bootstrap OK");
     "npm_config_modules_dir",
     "OPENCLAW_PR_GIT",
     "TOOLING_FIXTURE_PRELOADED",
+    "OPENCLAW_PR_LIFETIME_FILE",
+    "OPENCLAW_PR_LIFETIME_ANCESTORS",
   ]) {
     delete env[name];
   }
+  function freezeInputs() {
+    const copyManifests = (relative = "") => {
+      for (const entry of readdirSync(join(checkout, relative), { withFileTypes: true })) {
+        if ([".git", "node_modules"].includes(entry.name)) {
+          continue;
+        }
+        const name = join(relative, entry.name);
+        if (entry.isDirectory()) {
+          copyManifests(name);
+        } else if (entry.name === "package.json") {
+          mkdirSync(join(tooling, relative), { recursive: true });
+          copyFileSync(join(checkout, name), join(tooling, name));
+        }
+      }
+    };
+    copyManifests();
+    mkdirSync(join(tooling, "scripts/pr-lib"), { recursive: true });
+    copyFileSync(
+      join(prLib, "dependency-inputs.json"),
+      join(tooling, "scripts/pr-lib/dependency-inputs.json"),
+    );
+    copyFileSync(join(checkout, ".gitignore"), join(tooling, ".gitignore"));
+    copyFileSync(join(checkout, "pnpm-lock.yaml"), join(tooling, "pnpm-lock.yaml"));
+    mkdirSync(join(tooling, "node_modules/.pnpm"), { recursive: true });
+    copyFileSync(join(checkout, "pnpm-lock.yaml"), join(tooling, "node_modules/.pnpm/lock.yaml"));
+    const git = (args: string[]) =>
+      execFileSync("git", ["-C", checkout, ...args], { env, stdio: "pipe" });
+    git(["-c", "core.sparseCheckout=false", "add", "--all"]);
+    git([
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      "trusted fixture source",
+    ]);
+    git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  }
+  freezeInputs();
   return {
     checkout,
     tooling,
     env,
     writePackage,
-    run: (entrypoint = "crabbox-wrapper.mjs") =>
-      spawnSync(process.execPath, [join(checkout, "scripts", entrypoint), "--help"], {
+    freezeInputs,
+    run: (entrypoint = "crabbox-wrapper.mjs", freeze = true) => {
+      if (freeze) {
+        freezeInputs();
+      }
+      return spawnSync(process.execPath, [join(checkout, "scripts", entrypoint), "--help"], {
         cwd: root,
         env,
         encoding: "utf8",
         timeout: 10_000,
-      }),
+      });
+    },
   };
 }

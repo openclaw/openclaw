@@ -4,6 +4,7 @@ export type CliShimOptions = {
   implementation: string | URL;
   detached?: boolean;
   executable?: string;
+  commandPrefix?: readonly string[];
   execArgv?: readonly string[];
   failureTool?: string;
   forceKillDelayMs?: number;

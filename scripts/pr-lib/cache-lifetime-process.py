@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -237,13 +238,95 @@ def batch(request):
     return {"results": results}
 
 
+def tooling_preload(env, owner):
+    preload = "--require " + json.dumps(os.path.join(owner, "dependency-lifetime-inherit.cjs"))
+    # A retained parent can carry an older preloader that rejects custom FD7.
+    # Replace only this owner's preloads; the inherited leases stay intact.
+    def current_preload(match):
+        value = match.group(1)
+        path = json.loads(value) if value.startswith('"') else value
+        return "" if os.path.basename(path) == "dependency-lifetime-inherit.cjs" else match.group(0)
+    options = re.sub(r'(?:^|\s)--require\s+("(?:\\.|[^"\\])*"|[^\s]+)',
+                     current_preload, env.get("NODE_OPTIONS", ""))
+    env["NODE_OPTIONS"] = (options + " " + preload).strip()
+
+
+def run_tooling(args):
+    node, helper, plan, *command = args
+    node = shutil.which(node)
+    if node is None:
+        raise ValueError("Node executable is unavailable")
+    env = dict(os.environ)
+    owner = os.path.dirname(os.path.realpath(__file__))
+    git = shutil.which(env.get("OPENCLAW_PR_GIT") or "git")
+    if git is None:
+        raise ValueError("Git executable is unavailable")
+    env["OPENCLAW_PR_GIT"] = git
+    ancestors = json.loads(env.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]"))
+    inherited = tuple(item["fd"] for item in ancestors)
+    if env.get("OPENCLAW_PR_LIFETIME_FILE"):
+        inherited += (7,)
+    if inherited:
+        tooling_preload(env, owner)
+    selected = json.loads(plan)
+    if "tooling" in selected:
+        tooling = selected["tooling"]
+        arguments = tooling["execArgv"]
+        if tooling.get("tsxImport"):
+            arguments += ["--import", tooling["tsxImport"]]
+    else:
+        cache_helper = os.path.join(owner, "cache-lifetime.mjs")
+        subprocess.run([node, cache_helper, "collect"], env=env, pass_fds=inherited, check=True)
+        env["OPENCLAW_PR_CACHE_COLLECTION_PID"] = str(os.getpid())
+        # An enclosing operation keeps its own lease when this command obtains
+        # a new one. F_DUPFD chooses an unused descriptor, including custom stdio.
+        if env.get("OPENCLAW_PR_LIFETIME_FILE"):
+            fd = fcntl.fcntl(7, fcntl.F_DUPFD, 10)
+            ancestors.append({"path": env.pop("OPENCLAW_PR_LIFETIME_FILE"), "fd": fd})
+        if ancestors:
+            env["OPENCLAW_PR_LIFETIME_ANCESTORS"] = json.dumps(ancestors)
+        inherited = tuple(item["fd"] for item in ancestors)
+        anchor = os.path.realpath(tempfile.mkdtemp(prefix="openclaw-pr-anchor-v3." + str(os.getpid()) + "."))
+        descriptor = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if descriptor != 9:
+            os.dup2(descriptor, 9)
+            os.close(descriptor)
+        inherited += (9,)
+        created = subprocess.run([node, cache_helper, "create-lifetime", anchor, str(os.getpid())],
+                                 env=env, stdout=subprocess.PIPE, text=True,
+                                 pass_fds=inherited, check=True)
+        lifetime = created.stdout
+        descriptor = os.open(lifetime, os.O_RDWR | os.O_NOFOLLOW)
+        if descriptor != 7:
+            os.dup2(descriptor, 7)
+            os.close(descriptor)
+        shared(7)
+        inherited += (7,)
+        env["OPENCLAW_PR_LIFETIME_FILE"] = lifetime
+        subprocess.run([node, cache_helper, "register-lifetime", anchor, str(os.getpid())],
+                       env=env, pass_fds=inherited, check=True)
+        tooling_preload(env, owner)
+        with open(os.path.join(anchor, "tooling-plan.json"), "w", encoding="utf8") as output:
+            json.dump(selected, output)
+        subprocess.run([node, helper, "acquire", anchor], env=env, pass_fds=inherited, check=True)
+        with open(os.path.join(anchor, "tooling-arguments.json"), encoding="utf8") as source:
+            arguments = json.load(source)
+    for fd in inherited:
+        os.set_inheritable(fd, True)
+    # Keep the shim's child PID, process group, cwd and original implementation.
+    # Collection observes the final inherited lease, not this preparer's exit.
+    os.execve(node, [node, *arguments, *command], env)
+
+
 def main(args):
     if len(args) == 2 and args[0] == "shared":
         shared(int(args[1]))
+    elif args and args[0] == "run-tooling":
+        run_tooling(args[1:])
     elif args == ["retire"]:
         print(json.dumps(batch(json.load(sys.stdin))))
     else:
-        raise ValueError("expected shared FD or retire")
+        raise ValueError("expected shared FD, retire or run-tooling")
 
 
 if __name__ == "__main__":
