@@ -1,5 +1,5 @@
 import { createStore } from "solid-js";
-import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
+import { GATEWAY_HTTP_AUTHORIZATION } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { probeGatewayReachability } from "../api/gateway-browser-socket.ts";
 import { normalizeBasePath } from "../app-route-paths.ts";
@@ -64,8 +64,7 @@ export function startBrowserAuthRecovery(
   const stopHttpAuthorization = bindBrowserHttpAuthorization(root, () => {
     const source = getAuth();
     return source.hello
-      ? isGatewayCapabilityAdvertised(source, GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION) ===
-          true
+      ? isGatewayCapabilityAdvertised(source, GATEWAY_HTTP_AUTHORIZATION) === true
       : resolveControlUiAuthCandidates(source).length > 0
         ? null
         : undefined;
