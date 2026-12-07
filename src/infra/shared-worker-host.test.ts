@@ -136,6 +136,42 @@ it("replaces the whole host when one endpoint needs physical termination", async
   expect(replacement.endpoint.threadId).not.toBe(firstThread);
 });
 
+it("hosts every lane of a lean pool and fails them together when one needs termination", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const url = resolveRuntimeProcessEntrypointUrl("sessionTranscript");
+  const host = createWorkerTaskHost();
+  const lane = () => {
+    const { worker } = host.createWorker(url, {});
+    if (!isHostedWorkerEndpoint(worker)) {
+      throw new Error("Expected a hosted endpoint in the qualified lean runtime");
+    }
+    live.add(worker);
+    const exited = new Promise<{ code: number; error?: Error }>((resolve) => {
+      let error: Error | undefined;
+      worker.on("error", (failure) => {
+        error = failure;
+      });
+      worker.once("exit", (code) => resolve({ code, error }));
+    });
+    return { worker, exited, started: once(worker, "started") };
+  };
+  const first = lane();
+  const second = lane();
+  await Promise.all([first.started, second.started]);
+  expect(second.worker.threadId).toBe(first.worker.threadId);
+
+  first.worker.retiring("cancelled");
+  await first.worker.terminate();
+  // The sibling lane's in-flight work fails explicitly; nothing is left on a dead isolate.
+  const sibling = await second.exited;
+  expect(sibling.code).not.toBe(0);
+  expect(sibling.error?.message).toMatch(/^Shared worker host failed: session-transcript endpoint/);
+
+  const replacement = lane();
+  await replacement.started;
+  expect(replacement.worker.threadId).not.toBe(first.worker.threadId);
+});
+
 it("detaches an idle endpoint logically and releases the host after the last one", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
   const agent = carrier("sqlite-store:agent");
@@ -279,7 +315,7 @@ it("fails endpoints and frees the slot when the host constructor is refused", as
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
 });
 
-it("charges hosted endpoints once while reserving dedicated same-kind slots", async () => {
+it("charges the host once for every hosted endpoint and lane", async () => {
   initializeWorkerMemoryBudget(initializeGatewayResourceProfile({ profile: "lean" }), {
     memoryBudgetMiB: 8192,
   });
@@ -323,33 +359,32 @@ it("charges hosted endpoints once while reserving dedicated same-kind slots", as
       expect.objectContaining({ kind: "worker-native-lifecycle.worker.js", count: 1 }),
     ]),
   });
-  // Another pool of the same kind cannot claim the occupied endpoint's discount.
-  const dedicated = {};
-  createWorkerPoolMemoryBudget(
-    dedicated,
+  // Every lane of a hosted kind is an endpoint: another pool and extra lanes add no isolate.
+  const sibling = {};
+  const siblingBudget = createWorkerPoolMemoryBudget(
+    sibling,
     resolveRuntimeProcessEntrypointUrl("sessionTranscript"),
     2,
-  );
-  const mixed = getWorkerMemoryBudgetSnapshot()!;
-  expect(mixed.floorBytes - mixed.baselineBytes).toBe((90 + 10 + 38) * 1024 ** 2);
-  expect(mixed.pendingBytes).toBe(38 * 1024 ** 2);
-  const original = budgets[0]!;
-  expect(original.admitGrowth()).toBe(true);
-  expect(getWorkerMemoryBudgetSnapshot()!.pendingBytes).toBe(76 * 1024 ** 2);
-  original.releaseGrowth(1);
+  )!;
+  expect(siblingBudget.admitGrowth()).toBe(true);
+  expect(budgets[0]!.admitGrowth()).toBe(true);
+  const lanes = getWorkerMemoryBudgetSnapshot()!;
+  expect(lanes.floorBytes - lanes.baselineBytes).toBe((90 + 10) * 1024 ** 2);
+  expect(lanes).toMatchObject({ pendingBytes: 0, growthAdmissions: 2 });
 
   // A failing host stays physically reserved through join and replacement.
   agent.endpoint.retiring("cancelled");
   const stopped = agent.endpoint.terminate();
+  // New lanes get dedicated workers until the host joins, so pools are charged their floors again.
   const exiting = getWorkerMemoryBudgetSnapshot()!;
-  expect(exiting.floorBytes - exiting.baselineBytes).toBe((90 + 10 + 38) * 1024 ** 2);
+  expect(exiting.floorBytes - exiting.baselineBytes).toBeGreaterThan((90 + 10 + 38) * 1024 ** 2);
   await stopped;
   const replacement = carrier(sharedHostSqliteKeys.agent);
   await replacement.started;
   expect(owners).toHaveLength(2);
-  expect(dedicated).toEqual({});
+  expect(sibling).toEqual({});
   const replaced = getWorkerMemoryBudgetSnapshot()!;
-  expect(replaced.floorBytes - replaced.baselineBytes).toBe((90 + 10 + 38) * 1024 ** 2);
+  expect(replaced.floorBytes - replaced.baselineBytes).toBe((90 + 10) * 1024 ** 2);
   expect(getTrackedWorkerPoolSnapshot().workerCensus).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
