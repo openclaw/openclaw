@@ -6,6 +6,7 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
   SessionModelContextLimits,
@@ -90,14 +91,27 @@ export function projectSessionModelContext(
         prepared?.prefix,
       )
     : requests;
-  // Tool-result projection checkpoints decide how already-sent results render, so a reader of
-  // this view (a session fork) rebuilds the same prompt as the session's own turns.
-  const checkpoints = entries.flatMap((entry) =>
-    entry.type === "custom" && entry.customType === "openclaw.cache-ttl"
-      ? [{ entry, omitCheckpoint: false }]
-      : [],
-  );
-  const payloads = readModelEntries([...selected, ...pending, ...checkpoints]);
+  const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  if (!limits) {
+    // Tool-result projection checkpoints decide how already-sent results render, so a reader
+    // of the full view (a session fork) rebuilds the session's own prompt. Read newest first
+    // and stop at the reset or full checkpoint that the later deltas build on.
+    for (const entry of entries.toReversed()) {
+      if (entry.type === "reset") {
+        break;
+      }
+      if (entry.type !== "custom" || entry.customType !== "openclaw.cache-ttl") {
+        continue;
+      }
+      const checkpoint = readModelEntries([{ entry, omitCheckpoint: false }]).get(entry);
+      if (checkpoint) {
+        payloads.set(entry, checkpoint);
+        if (readCacheTtlCheckpoint([checkpoint])) {
+          break;
+        }
+      }
+    }
+  }
   const placedSources = new Set<ContextEntry>();
   const placements = new Map<ContextEntry, SessionTreeEntry[]>();
   for (const { entry, placement } of selected) {
