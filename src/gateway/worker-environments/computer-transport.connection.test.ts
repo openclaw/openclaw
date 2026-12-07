@@ -182,7 +182,7 @@ describe("worker computer connection lifetime", () => {
           advanceHandshakePhase: vi.fn(),
           setCloseCause: vi.fn(),
           setLastFrameMeta: vi.fn(),
-          logGateway: { warn: vi.fn() },
+          logGateway: { warn: vi.fn(), debug: vi.fn() },
           logWsControl: { warn: vi.fn() },
         });
         socket.once("close", () => {

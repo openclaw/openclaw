@@ -19,6 +19,7 @@ import {
   describeImageFile,
   describeImageFileWithModel,
   describePreparedImageWithModel,
+  prepareImageDescriptionInput,
   extractStructuredWithModel,
   runMediaUnderstandingFile,
   transcribeAudioFile,
@@ -461,6 +462,76 @@ describe("media-understanding runtime", () => {
       );
     },
   );
+
+  it("applies the pinned image entry's byte cap before reading and describing the image", async () => {
+    const mib = 1024 * 1024;
+    const buffer = Buffer.alloc(12 * mib);
+    mocks.getBuffer.mockResolvedValue({
+      buffer,
+      fileName: "large.png",
+      mime: "image/png",
+      size: buffer.length,
+    });
+
+    await describeImageFileWithModel({
+      ...IMAGE_MODEL_DEFAULTS,
+      filePath: "/tmp/large.png",
+      cfg: {
+        tools: {
+          media: {
+            image: { maxBytes: 10 * mib },
+            models: [
+              { provider: "zai", model: "other", capabilities: ["image"], maxBytes: 8 * mib },
+              { provider: "zai", model: "glm-4.6v", capabilities: ["image"], maxBytes: 20 * mib },
+            ],
+          },
+        },
+      },
+    });
+
+    expect(mocks.getBuffer).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 20 * mib }));
+    expect(mocks.describeImageWithModel.mock.calls[0]?.[0].buffer).toBe(buffer);
+  });
+
+  it("checks each image candidate against the source size after one shared read", async () => {
+    const source = Buffer.alloc(24);
+    mocks.getBuffer.mockResolvedValue({
+      buffer: source,
+      fileName: "photo.heic",
+      mime: "image/heic",
+      size: source.length,
+    });
+    const pinned = { provider: "zai", model: "glm-4.6v" };
+    const fallback = { provider: "zai", model: "other" };
+    const cfg = {
+      tools: {
+        media: {
+          models: [
+            { ...pinned, capabilities: ["image" as const], maxBytes: 16 },
+            { ...fallback, capabilities: ["image" as const], maxBytes: 32 },
+          ],
+        },
+      },
+    };
+    const image = await prepareImageDescriptionInput({
+      filePath: "/tmp/photo.heic",
+      cfg,
+      modelCandidates: [pinned, fallback],
+    });
+
+    expect(mocks.getBuffer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ maxBytes: 32 }),
+    );
+    expect(image.buffer).toEqual(Buffer.from("jpeg-normalized"));
+    await expect(
+      describePreparedImageWithModel({ ...IMAGE_MODEL_DEFAULTS, ...pinned, cfg, image }),
+    ).rejects.toThrow("Attachment 1 exceeds the size limit of 16 bytes.");
+    expect(mocks.describeImageWithModel).not.toHaveBeenCalled();
+    await describePreparedImageWithModel({ ...IMAGE_MODEL_DEFAULTS, ...fallback, cfg, image });
+    expect(mocks.describeImageWithModel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ model: fallback.model, buffer: image.buffer }),
+    );
+  });
 
   it("caps explicit image description timeouts before fetch and provider execution", async () => {
     mocks.normalizeMediaAttachments.mockReturnValue([

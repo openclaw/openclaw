@@ -142,19 +142,19 @@ type RequestToolSchemas = Parameters<typeof createFreshLlmBoundaryTokenEstimator
 // Budgets mid-turn history in raw token units so a view that fills it exactly
 // still passes the mid-turn precheck for the same request.
 function resolveMidTurnHistoryTokenBudget(params: {
-  tokenBudget: number;
-  reserveTokens: number;
+  budget: ContextEngineAssembleBudget;
   systemPrompt?: string;
   tools?: RequestToolSchemas;
   pendingMessages: AgentMessage[];
 }): number {
   // Price fixed content and assembled history in the precheck's nominal units.
   // The pending exchange already carries the active prompt.
+  const { contextWindowTokens, reserveTokens } = params.budget;
   const promptBudget =
-    Math.max(1, Math.floor(params.tokenBudget)) -
+    Math.max(1, Math.floor(contextWindowTokens)) -
     resolveEffectiveCompactionReserveTokens({
-      contextTokenBudget: params.tokenBudget,
-      reserveTokens: params.reserveTokens,
+      contextTokenBudget: contextWindowTokens,
+      reserveTokens,
     });
   const fixedTokens = createFreshLlmBoundaryTokenEstimator({
     systemPrompt: params.systemPrompt,
@@ -181,7 +181,6 @@ export function installContextEngineLoopHook(params: {
   sessionTarget?: ContextEngineSessionTarget;
   sessionFile: string;
   tokenBudget?: number;
-  reserveTokens?: () => number;
   getSystemPrompt?: () => string | undefined;
   getTools?: () => RequestToolSchemas;
   modelId: string;
@@ -312,15 +311,13 @@ export function installContextEngineLoopHook(params: {
         messages: providerMessages.slice(0, historyLength),
         ...params.deferredTurn,
         tokenBudget:
-          tokenBudget === undefined
-            ? undefined
-            : resolveMidTurnHistoryTokenBudget({
-                tokenBudget,
-                reserveTokens: params.reserveTokens?.() ?? 0,
-                systemPrompt: params.getSystemPrompt?.(),
-                tools: params.getTools?.(),
-                pendingMessages,
-              }),
+          budget &&
+          resolveMidTurnHistoryTokenBudget({
+            budget,
+            systemPrompt: params.getSystemPrompt?.(),
+            tools: params.getTools?.(),
+            pendingMessages,
+          }),
         model: modelId,
         runtimeSettings: params.runtimeSettings,
         runtimeContext,

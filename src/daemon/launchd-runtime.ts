@@ -142,7 +142,7 @@ const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
 // Job lookup and plist conversion each had one command timeout before sharing a deadline.
 const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
 
-/** kickstart retains the registered executable, arguments, working directory and inline environment. */
+/** kickstart reuses the registered job, including its command and startup policy. */
 export function launchAgentNeedsReloadSync(
   env: GatewayServiceEnv,
   timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
@@ -203,6 +203,16 @@ export function launchAgentNeedsReloadSync(
       (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
     ) {
       return true;
+    }
+    // launchctl exposes only unconditional KeepAlive in the job properties.
+    for (const [property, staged] of [
+      ["keepalive", definition.KeepAlive ?? definition.OnDemand === false],
+      ["runatload", definition.RunAtLoad ?? false],
+    ] as const) {
+      const registered = job.propertyTokens?.includes(property);
+      if (registered !== undefined && typeof staged === "boolean" && staged !== registered) {
+        return true;
+      }
     }
     return (
       job.environment !== undefined &&

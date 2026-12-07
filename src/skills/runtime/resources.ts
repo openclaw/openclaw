@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -394,7 +395,21 @@ export async function prepareSkillResourceDelivery(
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
       description: skill.description,
       revision: bundle.revision,
-      files,
+      // Delivery is turn-local: favor wire size over the library reader's one-byte strings.
+      // Node RPCs escape this JSON again inside paramsJSON; binary resources stay base64.
+      files: bundle.files.map(({ path: filePath, bytes, executable }) => {
+        const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+        const file: SkillLibraryFile =
+          text !== undefined &&
+          Buffer.byteLength(JSON.stringify(JSON.stringify(text))) <=
+            Math.ceil(bytes.length / 3) * 4 + 6
+            ? { path: filePath, content: text }
+            : { path: filePath, content: bytes.toString("base64"), encoding: "base64" };
+        if (executable) {
+          file.executable = true;
+        }
+        return file;
+      }),
     });
   }
   const delivery = {

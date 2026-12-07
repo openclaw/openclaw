@@ -30,7 +30,6 @@ import {
   createSessionRowPublication,
   subscribeSessionRowPublications,
 } from "./session-row-projection-publication.js";
-import { createSessionRowRecents } from "./session-row-projection-recents.js";
 import * as records from "./session-row-projection-record.js";
 import { createSessionRowRefresh } from "./session-row-projection-refresh.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
@@ -69,12 +68,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
-  const recents = createSessionRowRecents({
-    rows,
-    state: () => ({ cfg, scope, context: metadata.current }),
-    refresh: () => ({ prepareSelection, selectionNeedsPreparation }),
-    assertActive: () => assertActive(),
-  });
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
@@ -160,7 +153,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     invalidateFacts(row) {
       row.publishedSource = undefined;
       rowFacts.invalidate(row, true);
-      recents.track(row);
     },
   });
   function remove(id: string) {
@@ -169,7 +161,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     const row = rows.get(id);
     if (row) {
       childRows.remove(row);
-      recents.update(row, true);
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
       invalidateRowMembership(row);
@@ -198,7 +189,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       transcriptUpdates.remove(records.identity(row));
     }
     rows.set(records.identity(row), row);
-    recents.update(row);
     rowFacts.track(row, row.unresolvedDatabaseFacts);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
     placementFacts.update(row, previous, (sessionId) =>
@@ -247,11 +237,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     registryFactsReady: () => Boolean(inOwnerContext(subagents.snapshotIdentity)),
     acquireEntry,
     placement: placementFacts,
-    invalidateFacts: (row, domain) => {
-      const categoryOnly = rowFacts.invalidate(row, domain);
-      recents.track(row);
-      return categoryOnly;
-    },
+    invalidateFacts: (row, domain) => rowFacts.invalidate(row, domain),
     enqueue,
     defer(row) {
       put(row);
@@ -284,7 +270,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     publish(nextScope, read) {
       scope = nextScope;
-      recents.reset();
       revisions.publishSelection();
       // Topology and config changes during this read are picked up by a subsequent publication.
       topologyDirty = read.rerun;
@@ -580,7 +565,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     [rows, stores, byStore, byAgent, byParent, byKey, dirty].forEach((map) => map.clear());
     rowFacts.clear();
     creators.dispose();
-    recents.dispose();
     archive.clear();
   }
   const entrySelection = rowScope.createSessionRowEntrySelector({
@@ -731,7 +715,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     isCurrent,
     ...entrySelection,
-    projectRecentCandidates: recents.candidates,
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),
     snapshot: (query: records.Lookup, options: records.SnapshotOptions = {}) =>
