@@ -58,7 +58,9 @@ function selectChatSendAgentReplyInputs(params: {
       return getReplyPayloadMetadata(payload)?.sessionWriterDeliveryAuthority ||
         isSourceReplyTranscriptMirrorPayload(payload)
         ? entry.kind === "final" && payload.isError !== true
-        : !params.hasReturnedAgentErrorPayloads && isReplyPayloadStatusNotice(payload);
+        : !params.hasReturnedAgentErrorPayloads &&
+            (isReplyPayloadStatusNotice(payload) ||
+              getReplyPayloadMetadata(payload)?.hostNotice === true);
     })
     .map((entry) => entry.input);
 }
