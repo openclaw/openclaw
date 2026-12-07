@@ -1,0 +1,20 @@
+import { describe, expect, it } from "vitest";
+import { indexContextGrowth } from "./chat-context-growth.ts";
+
+const call = (promptTokens: number, ids: string[]) => ({
+  role: "assistant",
+  content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: id } })),
+  usage: { contextUsage: { state: "available", promptTokens } },
+});
+
+describe("indexContextGrowth", () => {
+  it("leaves out call IDs that separate steps reuse", () => {
+    const growth = indexContextGrowth([
+      call(1000, ["shared-call"]),
+      call(1500, ["unique-call"]),
+      call(1700, ["shared-call"]),
+      call(11700, []),
+    ]);
+    expect([...growth]).toEqual([["unique-call", { tokens: 200, shared: false }]]);
+  });
+});

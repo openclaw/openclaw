@@ -75,7 +75,7 @@ function stepGroups(steps: ContextGrowthStep[]): ContextGroup[] {
               ? t("chat.toolCards.ranCommand", { command: commandPreview(view.command) })
               : resolveToolDisplay(card).label;
         return {
-          key: card.callId!,
+          key: `${kind}:${steps.indexOf(step)}`,
           name:
             step.cards.length > 1
               ? t("chat.sessionDetails.contextStepMore", {
