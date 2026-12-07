@@ -844,8 +844,8 @@ it("shows a fork a still-running tool call as pending without writing the source
 it("gives a fork the session's tool-result projection checkpoint", async () => {
   await withHistory("fork-cache-ttl-checkpoint", async ({ source, workspaceDir }) => {
     await source.appendMessageAsync(makeUserMessage("Read the file", 1));
-    await appendCalls(source, "sent");
-    await appendResult(source, "sent");
+    appendCalls(source, "sent");
+    appendResult(source, "sent");
     const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
     await source.appendCustomEntryAsync("openclaw.cache-ttl", {
       prunedToolResults: [],
