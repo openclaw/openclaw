@@ -361,8 +361,10 @@ async function buildTalkCatalog(
                     ...realtimeResolveContext,
                     rawConfig: rawInput,
                   }) ??
-                    provider.resolveConfig?.({ ...realtimeResolveContext, rawConfig: rawInput }))) ??
-                  rawInput
+                    provider.resolveConfig?.({
+                      ...realtimeResolveContext,
+                      rawConfig: rawInput,
+                    }))) ?? rawInput
                 );
               } catch (error) {
                 if (!isUnresolvedSecretInputError(error)) {
