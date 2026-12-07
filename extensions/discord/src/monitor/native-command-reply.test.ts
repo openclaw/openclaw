@@ -18,6 +18,7 @@ import { createDiscordLoopbackRest } from "../send.test-harness.js";
 import {
   deliverDiscordInteractionReply,
   hasRenderableReplyPayload,
+  resolveDiscordInteractionReplyOptions,
   settleDiscordInteractionWithoutVisibleReply,
 } from "./native-command-reply.js";
 
@@ -79,6 +80,36 @@ beforeEach(() => {
 });
 
 afterEach(() => clearDiscordComponentEntriesForTest());
+
+it.each([
+  ["length", 2500, 2000],
+  ["newline", 2500, 2000],
+  ["length", 1800, 1800],
+] as const)(
+  "sends Discord command replies in %s mode with a configured limit of %i",
+  async (chunkMode, textChunkLimit, expectedLimit) => {
+    const interaction = createInteraction();
+    const text = `${"a".repeat(2100)}!`;
+    const discordConfig = { textChunkLimit, streaming: { chunkMode } };
+    const options = resolveDiscordInteractionReplyOptions({
+      cfg: { channels: { discord: discordConfig } },
+      discordConfig,
+      accountId: "default",
+    });
+
+    await deliverDiscordInteractionReply({
+      ...options,
+      interaction: interaction as never,
+      payload: { text },
+    });
+
+    const chunks = interaction.followUp.mock.calls.map(([payload]) =>
+      typeof payload === "string" ? payload : payload.content,
+    );
+    expect(chunks.map((chunk) => chunk?.length)).toEqual([expectedLimit, 2101 - expectedLimit]);
+    expect(chunks.join("")).toBe(text);
+  },
+);
 
 it.each([
   [false, false],
