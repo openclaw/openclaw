@@ -10,8 +10,8 @@ import {
 } from "@openclaw/net-policy/ip";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { expectDefined } from "@openclaw/normalization-core";
+import { ATTACHMENT_LINK_HINT_RE } from "../../packages/markdown-core/src/attachment-link-hint.js";
 import type { MarkdownImageSpan as MarkdownImageMatch } from "../../packages/markdown-core/src/image-spans.js";
-import { ATTACHMENT_LINK_HINT_RE } from "../../packages/markdown-core/src/link-spans.js";
 import { findCodeRegions } from "../shared/text/code-ranges.js";
 import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";

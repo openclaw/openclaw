@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { ATTACHMENT_LINK_HINT_RE } from "./attachment-link-hint.js";
 
 type PositionedMarkdownNode = {
   type: string;
@@ -35,9 +36,6 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
 
   return spans.toSorted((left, right) => left[0] - right[0]);
 }
-
-/** Cheap pre-check for text that may hold an explicit attachment link. */
-export const ATTACHMENT_LINK_HINT_RE = /(?:file|sandbox):/i;
 
 const SANDBOX_PATH_LINK = /^sandbox:\/(?!\/)/i;
 
