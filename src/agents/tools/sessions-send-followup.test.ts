@@ -237,7 +237,6 @@ describe("followup retained session authorization", () => {
             message: "followup",
             ownChild: true,
             nativeChild: true,
-            watch: false,
             requesterSessionKey: input.requesterSessionKey,
             requesterAgentId: "main",
             requesterTurnRunId: "requester-turn",

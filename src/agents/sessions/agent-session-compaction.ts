@@ -1,3 +1,4 @@
+import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
@@ -32,7 +33,7 @@ import {
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
 } from "./compaction/request-budget.js";
-import { SAFETY_MARGIN } from "./context-token-pressure.js";
+import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
@@ -350,6 +351,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Overflow recovery narrows the request budget to the window the endpoint serves,
       // which can be smaller than the catalog window.
       const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
+      // Dense content measures above the local estimate. Scale the cold history by the
+      // provider's measurement over the history it measured, so history and output fit.
+      const measured = estimateContextTokens(this.agent.state.messages);
+      const measuredScale =
+        measured.lastUsageIndex === null
+          ? 1
+          : measured.usageTokens /
+            (fixedTokens +
+              estimateCompactionHistoryTokens(
+                this.agent.state.messages.slice(0, measured.lastUsageIndex + 1),
+              ));
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -387,7 +399,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             options: coldOptions,
             promptTokens: servingWindow
               ? Math.floor(
-                  (servingWindow - options.settings.reserveTokens - fixedTokens) / SAFETY_MARGIN,
+                  ((servingWindow -
+                    Math.max(
+                      options.settings.reserveTokens,
+                      resolveCompletionTokenReservation(
+                        model,
+                        coldOptions.maxTokens ?? model.maxTokens,
+                        coldOptions.reasoning,
+                      ),
+                    )) /
+                    Math.max(1, measuredScale) -
+                    fixedTokens) /
+                    SAFETY_MARGIN,
                 )
               : Number.POSITIVE_INFINITY,
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),

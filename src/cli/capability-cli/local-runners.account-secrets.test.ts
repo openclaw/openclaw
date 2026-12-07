@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ok } from "@openclaw/normalization-core/result";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
@@ -10,6 +11,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
+import * as mediaRunner from "../../media-understanding/runner.js";
 import * as media from "../../media-understanding/runtime.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -18,6 +20,7 @@ import { setupSecretsRuntimeSnapshotTestHooks } from "../../secrets/runtime.test
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as video from "../../video-generation/runtime.js";
 import { registerCapabilityCli } from "../capability-cli.js";
+import * as commandSecretRequest from "../command-secret-gateway-request.js";
 import { runWithLocalStateOwner } from "../local-state-owner.js";
 
 setupSecretsRuntimeSnapshotTestHooks();
@@ -147,6 +150,70 @@ it("authenticates the default image model without requiring an unused model's se
       }),
     );
   }));
+
+it("transcribes with the pinned audio model's bearer SecretRef without resolving unused models", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, UNSET_AUDIO_TEST_TOKEN: undefined } },
+    async (state) => {
+      const audioModel = (name: string, id: string) => ({
+        provider: "openai",
+        model: name,
+        capabilities: ["audio" as const],
+        request: {
+          auth: {
+            mode: "authorization-bearer" as const,
+            token: { source: "env" as const, provider: "default", id },
+          },
+        },
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        tools: {
+          media: {
+            models: [
+              audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"),
+              audioModel("whisper-1", envKey),
+            ],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      vi.spyOn(mediaRunner, "buildProviderRegistry").mockReturnValue(
+        new Map([
+          [
+            "openai",
+            {
+              id: "openai",
+              transcribeAudioWithContext: async ({ model, request }) => {
+                expect(model).toBe("whisper-1");
+                expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+                return ok({ text: "fixture transcript", model });
+              },
+            },
+          ],
+        ]),
+      );
+      const file = path.join(state.workspaceDir, "input.wav");
+      await writeFile(file, Buffer.alloc(4096));
+      await runLocalCapability([
+        "audio",
+        "transcribe",
+        "--file",
+        file,
+        "--model",
+        "openai/whisper-1",
+      ]);
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
+        expect.objectContaining({
+          ok: true,
+          outputs: [{ path: file, text: "fixture transcript", kind: "audio.transcription" }],
+        }),
+      );
+    },
+  ));
 
 it.each([
   ["image", "generate", "--prompt", "a red square"],

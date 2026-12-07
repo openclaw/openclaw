@@ -1720,7 +1720,12 @@ describe("gateway server chat", () => {
     const { storePath } = openDirectChatSession();
     const runId = "idem-restart-safe-projection-retry";
     await writeStoredMainSession(makeDoneSessionEntry());
-    const context = createDirectChatContext();
+    const config = getRuntimeConfig();
+    const localConfig: OpenClawConfig = {
+      ...config,
+      gateway: { ...config.gateway, auth: { mode: "none" } },
+    };
+    const context = createDirectChatContext({ getRuntimeConfig: () => localConfig });
     const agentStarts = vi.fn();
     let recoveredAuthority: ReturnType<typeof bindActiveOperatorTurnAuthority> = undefined;
     dispatchInboundMessageMock
