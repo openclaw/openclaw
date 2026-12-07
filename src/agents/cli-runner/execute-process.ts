@@ -574,6 +574,10 @@ export async function executeCliProcess(params: {
   }
 
   const streamedJsonlOutput = streamingParser?.getOutput();
+  if (nodeRunTruncated && streamedJsonlOutput) {
+    // The dropped output can hold a newer plan-limit event than the retained prefix.
+    delete streamedJsonlOutput.planLimitResetAt;
+  }
   const parseOutput = () =>
     parseCliOutput({
       raw: readStdout(),

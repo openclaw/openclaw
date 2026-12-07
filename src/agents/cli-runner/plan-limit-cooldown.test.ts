@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
+import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -32,6 +33,7 @@ const config = { auth: { order: { anthropic: [ACCOUNT_A, ACCOUNT_B] } } };
 
 const tempDirs = createTempDirTracker();
 afterEach(() => {
+  vi.restoreAllMocks();
   supervisorSpawnMock.mockReset();
   clearRuntimeAuthProfileStoreSnapshots();
 });
@@ -64,6 +66,9 @@ const failed = (result = NOTICE) => ({
 });
 const served = { type: "result", subtype: "success", result: "done", session_id: "native-session" };
 
+const toJsonl = (records: unknown[]) =>
+  records.map((record) => `${JSON.stringify(record)}\n`).join("");
+
 function createAccounts() {
   const agentDir = tempDirs.make("openclaw-plan-limit-");
   const token = (value: string) => ({
@@ -80,16 +85,7 @@ function createAccounts() {
     clearRuntimeAuthProfileStoreSnapshots();
     return ensureAuthProfileStore(agentDir);
   };
-  const runTurn = async (records: unknown[], exitCode = 0, stderr = "") => {
-    supervisorSpawnMock.mockResolvedValueOnce(
-      createManagedRun({
-        ...createSuccessfulProcessExit(),
-        exitCode,
-        stderr,
-        stdout: records.map((record) => `${JSON.stringify(record)}\n`).join(""),
-      }),
-    );
-    const context = buildPreparedCliRunContext({ config });
+  const runContext = async (context: ReturnType<typeof buildPreparedCliRunContext>) => {
     context.backendResolved.bundleMcp = false;
     context.agentDir = agentDir;
     context.authProfileStore = readStore();
@@ -98,7 +94,26 @@ function createAccounts() {
       (error: unknown) => error,
     );
   };
-  return { readStore, runTurn };
+  const runTurn = async (records: unknown[], exitCode = 0, stderr = "") => {
+    supervisorSpawnMock.mockResolvedValueOnce(
+      createManagedRun({
+        ...createSuccessfulProcessExit(),
+        exitCode,
+        stderr,
+        stdout: toJsonl(records),
+      }),
+    );
+    return await runContext(buildPreparedCliRunContext({ config }));
+  };
+  const runNodeTurn = async (records: unknown[], exitCode: number, truncated: boolean) => {
+    vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun").mockImplementationOnce(async (params) => {
+      params.onProgress(toJsonl(records));
+      return { ok: true, payloadJSON: JSON.stringify({ exitCode, stderrTail: "", truncated }) };
+    });
+    const sessionEntry = { sessionId: "s1", updatedAt: 1, execHost: "node", execNode: "node-a" };
+    return await runContext(buildPreparedCliRunContext({ config, sessionEntry }));
+  };
+  return { readStore, runTurn, runNodeTurn };
 }
 
 it.each([{ exitCode: 0 }, { exitCode: 1 }])(
@@ -193,6 +208,41 @@ it("does not pair a usage-limit notice on stderr with another failure's event", 
 
   expect(error).toMatchObject({ reason: "rate_limit", message: NOTICE });
   expect(readStore().usageStats?.[ACCOUNT_A]?.cooldownUntil).toBeUndefined();
+});
+
+it.each([
+  { truncated: false, exitCode: 0 },
+  { truncated: false, exitCode: 1 },
+  { truncated: true, exitCode: 0 },
+  { truncated: true, exitCode: 1 },
+])(
+  "trusts a paired node's event only from a complete stream (truncated $truncated, exit $exitCode)",
+  async ({ truncated, exitCode }) => {
+    const { readStore, runNodeTurn } = createAccounts();
+
+    // A truncated stream keeps its prefix and the final result; newer events in between are lost.
+    const error = await runNodeTurn(
+      [limitEvent({ rateLimitType: "seven_day_opus" }), failed()],
+      exitCode,
+      truncated,
+    );
+
+    expect(error).toMatchObject({ reason: "rate_limit", message: NOTICE });
+    const stats = readStore().usageStats?.[ACCOUNT_A];
+    expect(stats?.lastRateLimitAt).toEqual(expect.any(Number));
+    expect(stats?.cooldownUntil).toEqual(truncated ? undefined : expect.any(Number));
+  },
+);
+
+it("prefers an explicit retry instruction over the plan reset", async () => {
+  const { readStore, runTurn } = createAccounts();
+
+  const startedAt = Date.now();
+  await runTurn([limitEvent(), failed(`${NOTICE}. Please retry in 30 minutes`)]);
+
+  const cooldownUntil = readStore().usageStats?.[ACCOUNT_A]?.cooldownUntil;
+  expect(cooldownUntil).toBeGreaterThanOrEqual(startedAt + 30 * 60 * 1000);
+  expect(cooldownUntil).toBeLessThan(RESET_SECONDS * 1000);
 });
 
 it("accepts a weekly reset days away", async () => {
