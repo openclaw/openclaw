@@ -259,7 +259,14 @@ export function SidebarAutomations(props: {
       >
         <span class="sidebar-automations__copy">
           <span class="sidebar-automations__name">{row.job.displayName ?? row.job.name}</span>
-          <span class="sidebar-automations__byline">{automationByline(row.job, row.group)}</span>
+          <span class="sidebar-automations__byline">
+            {[
+              row.job.reauthorizationRequired && t("cron.attention.reauthorizationRequired"),
+              automationByline(row.job, row.group),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
         </span>
         <Show
           when={row.job.runningAtMs === undefined}

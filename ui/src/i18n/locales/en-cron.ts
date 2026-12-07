@@ -109,6 +109,9 @@ const enCron = {
     attention: {
       title: "Last run failed",
       autoDisabledTitle: "Automatically stopped",
+      reauthorizationRequired: "Reauthorization required",
+      reauthorizationNotice:
+        "Reauthorization required. In the creator’s signed-in conversation, ask the agent to save this automation’s tool permissions again, or recreate it from the intended account.",
       causeUnknown:
         "No failure details were recorded. Review the run history for available evidence.",
       nextRun: "Next run is scheduled for {time}.",

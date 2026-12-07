@@ -389,9 +389,16 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
         resetCronFormToDefaults(state, agentId);
         state.cronCreateOpen = false;
       }
-      result = { saved: true, jobId: ("job" in response ? response.job : response).id };
-      if (response.warning) {
-        reportFeedback(response.warning, "cronNotice");
+      const savedJob = "job" in response ? response.job : response;
+      result = { saved: true, jobId: savedJob.id };
+      const notice = [
+        savedJob.reauthorizationRequired && t("cron.attention.reauthorizationNotice"),
+        response.warning,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (notice) {
+        reportFeedback(notice, "cronNotice");
       }
     }
     await reloadCronJobsSnapshot(state);

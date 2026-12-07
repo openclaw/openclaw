@@ -62,6 +62,26 @@ it.each(["imperative", "declarative"] as const)(
   },
 );
 
+it.each(["imperative", "declarative"] as const)(
+  "reports a saved automation's reauthorization requirement with any other %s warning",
+  async (kind) => {
+    const { request, state, submit } = newJob("creator-scheduled");
+    const job = createCronJob("creator-scheduled", "Check the garden", {
+      reauthorizationRequired: true,
+    });
+    const warning = "The delivery target is unavailable.";
+    request.mockResolvedValueOnce(kind === "imperative" ? job : { created: true, job, warning });
+
+    expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
+    expect(state.cronNotice).toContain("Reauthorization required");
+    expect(state.cronNotice).toContain("creator’s signed-in conversation");
+    if (kind === "declarative") {
+      expect(state.cronNotice).toContain(warning);
+    }
+    expect(state.cronError).toBeNull();
+  },
+);
+
 type Rejection = { form: Partial<CronState["cronForm"]>; field: string; error: string };
 
 function editJob(
