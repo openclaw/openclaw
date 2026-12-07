@@ -1187,8 +1187,8 @@ describe("stageSystemdService", () => {
   beforeEach(mockUninstalledManager);
 
   it.skipIf(process.platform === "win32")("publishes the unit in XDG_CONFIG_HOME", async () => {
-    const { env, stage } = await fixture("gateway");
-    env.XDG_CONFIG_HOME = path.join(env.HOME, ".xdg-config");
+    const { env, stateDir, stage } = await fixture("gateway");
+    env.XDG_CONFIG_HOME = path.join(stateDir, ".xdg-config");
 
     await stage({});
 
