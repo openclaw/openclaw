@@ -28,7 +28,11 @@ import {
   type AutomaticConfigRepairPlan,
 } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
-import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import {
+  configRepairMountRefusal,
+  replaceConfigFile,
+  resolveConfigIncludeWriteBoundary,
+} from "../config/mutate.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
@@ -515,11 +519,17 @@ export async function upgradeStateDirectory(params: {
               await closeOpenClawStateDatabaseAsync();
             }
             if (restampConfig) {
-              await configIO.writeConfigFile(snapshot.sourceConfig, {
-                ...writeOptions,
-                lastTouchedVersionOverride: VERSION,
-                skipOutputLogs: true,
-                skipRuntimeSnapshotRefresh: true,
+              await replaceConfigFile({
+                sourceConfig: snapshot.sourceConfig,
+                snapshot,
+                io: configIO,
+                afterWrite: { mode: "none", reason: "automatic migration" },
+                writeOptions: {
+                  ...writeOptions,
+                  lastTouchedVersionOverride: VERSION,
+                  skipOutputLogs: true,
+                  skipRuntimeSnapshotRefresh: true,
+                },
               });
               upgraded = true;
             }
