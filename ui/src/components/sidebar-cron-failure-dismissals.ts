@@ -1,3 +1,4 @@
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
@@ -62,8 +63,20 @@ export async function importCronFailureDismissals(
           storage.removeItem(pendingKey);
         }
       }
-    } catch {
-      // Leave unconfirmed browser records for a later connection to retry.
+    } catch (error) {
+      if (readCronJobNotFoundError(error)?.jobId !== id) {
+        // Leave unconfirmed browser records for a later connection to retry.
+        continue;
+      }
+      // The gateway confirmed the automation is gone (deleted or no longer
+      // visible to this browser), so retire its records instead of resubmitting
+      // the acknowledgement on every later connection.
+      retireLegacyCronDismissal(key, id);
+      const storage = getSafeLocalStorage();
+      const pendingKey = deferredCronFailurePrefix(key) + id;
+      if (at !== undefined && storage?.getItem(pendingKey) === String(at)) {
+        storage.removeItem(pendingKey);
+      }
     }
   }
 }
