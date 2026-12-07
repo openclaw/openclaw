@@ -83,12 +83,17 @@ export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
 export async function restoreScheduledAutomationOperator(
   params: QueuedRecoveryParams & { hostCommand?: boolean },
 ) {
-  return admitStart(
+  const admitted = await admitStart(
     params,
     params.hostCommand ? "operator.write" : "operator.cron",
     "run this automation",
     "operator.cron",
   );
+  if (params.hostCommand && admitted.authority.rolePolicy?.sandboxRequired) {
+    admitted.release();
+    throw new OperatorRefusalError("sandbox-required");
+  }
+  return admitted;
 }
 
 /** First allocation needs the create grant; an uncertain committed allocation is reconciled. */

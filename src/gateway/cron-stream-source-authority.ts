@@ -2,7 +2,6 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
 import type { RestoredGatewayOperatorAuthority } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -66,9 +65,6 @@ export async function prepareCronStreamSourceAuthority(params: {
       context,
       assertCurrent,
     });
-    if (restored.authority.rolePolicy?.sandboxRequired) {
-      throw new OperatorRefusalError("sandbox-required");
-    }
     return {
       isCurrent: () => {
         try {
