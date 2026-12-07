@@ -115,13 +115,13 @@ export async function upgradeStateDirectory(params: {
     "config-read",
     async () => {
       const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
-      const configIO = createConfigIO({
+      const io = createConfigIO({
         env,
         configPath: selectedSnapshot.path,
         observe: false,
         pluginValidation: "core-only",
       });
-      return { configIO, ...(await configIO.readConfigFileSnapshotForWrite()) };
+      return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
