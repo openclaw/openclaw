@@ -1,9 +1,20 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { resolveStateDir } from "../config/state-dir.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
   parseLegacyExecApprovals,
+  resolveExecApprovalsDisplayPath,
+  resolveExecApprovalsPath,
+  resolveExecApprovalsSocketPath,
   tryParsePersistedExecApprovals,
 } from "./exec-approvals-config.js";
+import {
+  assertNoPendingLegacyExecApprovals,
+  ExecApprovalsMigrationRequiredError,
+  resetExecApprovalsMigrationGateForTest,
+} from "./exec-approvals-migration-gate.js";
 import { saveExecApprovals } from "./exec-approvals-store.test-support.js";
 import { makeExecApprovalsTempDir } from "./exec-approvals-test-helpers.js";
 import {
@@ -13,6 +24,97 @@ import {
   type ExecApprovalsAgent,
   type ExecApprovalsFile,
 } from "./exec-approvals.js";
+
+describe("exec approvals state directory", () => {
+  const pathTestHome = path.resolve("exec-approvals-home");
+  const legacyPolicy = '{"version":1,"agents":{}}';
+
+  afterEach(resetExecApprovalsMigrationGateForTest);
+
+  it("uses an environment-only profile for legacy file, socket, and display paths", () => {
+    const env = { HOME: pathTestHome, OPENCLAW_PROFILE: "work" };
+    const expectedRoot = path.join(pathTestHome, ".openclaw-work");
+
+    expect(resolveStateDir(env)).toBe(expectedRoot);
+    expect(resolveExecApprovalsPath(env)).toBe(path.join(expectedRoot, "exec-approvals.json"));
+    expect(resolveExecApprovalsSocketPath(env)).toBe(
+      path.join(expectedRoot, "exec-approvals.sock"),
+    );
+    expect(resolveExecApprovalsDisplayPath(env)).toBe(
+      `~/.openclaw-work/${path.join("state", "openclaw.sqlite#exec_approvals_config")}`,
+    );
+  });
+
+  it("ignores pending legacy approvals in the default root for a named profile", () => {
+    const home = makeExecApprovalsTempDir();
+    const env = { HOME: home, OPENCLAW_PROFILE: "work" };
+    const stateDir = path.join(home, ".openclaw");
+    fs.mkdirSync(stateDir);
+    fs.writeFileSync(path.join(stateDir, "exec-approvals.json"), legacyPolicy);
+
+    expect(() => assertNoPendingLegacyExecApprovals({ env })).not.toThrow();
+  });
+
+  it("blocks pending legacy approvals in the named profile and names its directory", () => {
+    const home = makeExecApprovalsTempDir();
+    const env = { HOME: home, OPENCLAW_PROFILE: "work" };
+    const stateDir = path.join(home, ".openclaw-work");
+    fs.mkdirSync(stateDir);
+    fs.writeFileSync(path.join(stateDir, "exec-approvals.json"), legacyPolicy);
+
+    expect(() => assertNoPendingLegacyExecApprovals({ env })).toThrow(
+      expect.objectContaining({
+        constructor: ExecApprovalsMigrationRequiredError,
+        message: expect.stringContaining(`with OPENCLAW_STATE_DIR set to ${stateDir}`),
+      }),
+    );
+  });
+
+  it("prefers OPENCLAW_STATE_DIR over the profile", () => {
+    const stateDir = path.join(pathTestHome, "custom-state");
+    const env = {
+      HOME: pathTestHome,
+      OPENCLAW_PROFILE: "work",
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+
+    expect(resolveExecApprovalsPath(env)).toBe(path.join(stateDir, "exec-approvals.json"));
+    expect(resolveExecApprovalsSocketPath(env)).toBe(path.join(stateDir, "exec-approvals.sock"));
+    expect(resolveExecApprovalsDisplayPath(env)).toBe(
+      path.join(stateDir, "state", "openclaw.sqlite#exec_approvals_config"),
+    );
+  });
+
+  it.each([
+    { name: "only HOME", overrides: {} },
+    { name: "the default profile", overrides: { OPENCLAW_PROFILE: "default" } },
+    { name: "an invalid profile", overrides: { OPENCLAW_PROFILE: "../invalid" } },
+    { name: "OPENCLAW_HOME", overrides: { OPENCLAW_HOME: path.join(pathTestHome, "custom-home") } },
+  ])("uses the default exec approvals paths with $name", ({ overrides }) => {
+    const env: NodeJS.ProcessEnv = { HOME: pathTestHome, ...overrides };
+    const expectedRoot = path.join(env.OPENCLAW_HOME ?? pathTestHome, ".openclaw");
+
+    expect(resolveExecApprovalsPath(env)).toBe(path.join(expectedRoot, "exec-approvals.json"));
+    expect(resolveExecApprovalsSocketPath(env)).toBe(
+      path.join(expectedRoot, "exec-approvals.sock"),
+    );
+    expect(resolveExecApprovalsDisplayPath(env)).toBe(
+      `~/.openclaw/${path.join("state", "openclaw.sqlite#exec_approvals_config")}`,
+    );
+  });
+
+  it("keeps the bare Doctor instruction for the default root", () => {
+    const home = makeExecApprovalsTempDir();
+    const env = { HOME: home };
+    const stateDir = path.join(home, ".openclaw");
+    fs.mkdirSync(stateDir);
+    fs.writeFileSync(path.join(stateDir, "exec-approvals.json"), legacyPolicy);
+
+    expect(() => assertNoPendingLegacyExecApprovals({ env })).toThrow(
+      /Run `openclaw doctor --fix` before using exec approvals\.$/,
+    );
+  });
+});
 
 describe("exec approvals config", () => {
   function parseLegacy(agents: unknown) {
