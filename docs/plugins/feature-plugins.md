@@ -127,12 +127,19 @@ and output schemas. `defineFeaturePlugin` implements them through
 action transport. Queries require `operator.read`; actions require
 `operator.write`.
 
-An operation with a `tool` declaration also registers an agent tool. Optional
-command adapters parse the actual command context and format the result. The
+An operation with a `tool` declaration also registers an agent tool. Returning `false`
+from `isToolAvailable(operation, toolContext)` prevents the factory from building it.
+A session can still show a previously pinned definition until its tool list is refreshed;
+the pinned definition cannot execute an unavailable tool. Session actions and grants do not change.
+Optional command adapters parse the actual command context and format the result. The
 handler receives a discriminated invocation context: `source` is
 `session-action`, `tool`, or `command`, with the original context for that
 surface. Tool policy, authenticated command handling, and Gateway scope checks
 remain owned by their existing execution paths.
+
+To present several existing operations as one tool, set `toolRoutes[operation]` in the backend definition. Each route maps the presented input to the target's input, or returns `undefined` when it does not match. Routes are tried in order **among the admitted operations**. Use `direct.input` for the original operation's narrower input when its tool schema includes selectors. Every selected target still validates its canonical input. Keep targets in the same plugin and of the same kind (queries or actions). Tools with an `action` field use the existing Gateway action policy rather than grouping.
+
+Declare the additional operation IDs in `toolMetadata.<tool>.policyOperations`. For example, `["revision"]` on `knowledge_history` keeps `knowledge_revision` as an independent policy name. An exact allow of `knowledge_history` does not grant revision reads, and a revision-only allow can use the same tool presentation without gaining the list operation. Plugin groups still cover their admitted operations. No saved policy or job needs rewriting.
 
 Operation count is not tool count: a custom UI can use many typed session
 actions without exposing them to the agent. Contracts have no operation-count,
@@ -494,8 +501,10 @@ The picker matches option labels, values, and descriptions.
 Check `host.dock` before offering a dock action. From a mounted view, use
 `context.host.dock.openSession({ sessionKey, agentId, label, context })` to open
 the named conversation alongside your plugin page. `label` supplies the dock
-tab title; the optional `context` is `{ page, detail? }`, where `page` can be
-your plugin page id and `detail` contains string reference fields.
+tab title; the optional `context` is `{ page, title?, detail? }`, where `page`
+can be your plugin page id, `title` labels it, and `detail` contains string
+reference fields. The composer shows it as a removable "Working on" line for the
+next message.
 
 The host reuses the Home dock's placement controls, chat pane, drafts, and
 attachments. Page navigation keeps the conversation dock open; ending the
@@ -503,6 +512,54 @@ plugin activation closes a dock that activation still owns. Use
 `host.subscribe(...)` to refresh your action when `host.dock.openSessionKey`
 changes. See the [dock contract](/plugins/sdk-subpaths#control-ui-conversation-dock)
 for replacement, visibility, access, and context limits.
+
+## Disclosures from transcript notices
+
+A plugin can make its own transcript-only receipt expandable in Control UI
+without running a tool or model. Include `"inline"` in the manifest's
+`uiCapabilities` and use the same backend descriptor as a tool view. Set its ID to your notice
+type and choose an exact interface version (an integer from 1 to 65535):
+
+```typescript
+api.session.controls.registerControlUiDescriptor({
+  id: "checkpoint-saved",
+  surface: "inline",
+  label: "Checkpoint saved",
+  requiredScopes: ["operator.read"],
+  version: 1,
+});
+
+await api.runtime.system.postSessionNotice({
+  generation,
+  idempotencyKey: `checkpoint:${recordId}`,
+  notice: {
+    type: "checkpoint-saved",
+    text: "Checkpoint saved.",
+    viewVersion: 1,
+    data: { recordId },
+  },
+});
+```
+
+In your browser entry's `activate(host)`, call
+`host.ui.registerNoticeView?.({ id: "checkpoint-saved", version: 1, mount })`.
+The host matches the installed plugin's own notice type and version. It calls
+`mount(element, context)` only after the viewer expands that row. Use
+`context.props` for the host-selected `agentId`, `sessionKey`, transcript
+`messageId`, `noticeType`, and the notice's `data`. Fetch only that record
+through `context.host.request`. On the server, authorize the current viewer
+against the target session and record and check that the reference belongs to
+the receipt. A record or message ID is not a grant. Render responses as data,
+honor `context.signal`, and dispose subscriptions and DOM on teardown. Do not
+prefetch during activation or retain the body after close.
+
+Both the Gateway and Control UI need a build with notice views. With no matching
+admitted renderer, including older hosts and clients, only the text receipt is
+shown. Previously saved notices that did not record `viewVersion` remain text
+receipts. History reload starts closed. Keep `text` and `data` safe for every
+transcript reader: store only non-secret references in `data`, never details,
+credentials, or file access grants. Omit both `deliver` and `systemEvent` to keep
+the receipt in the transcript only.
 
 ## Inline views from tools
 
@@ -586,9 +643,13 @@ protocol in this version. Use plugin-owned state and `host.ui.invalidate()`
 for interactive state shared with another view.
 
 - **Live:** the view appears as soon as its successful tool result arrives,
-  after its summary, without waiting for the agent final reply or expanding
-  tool details. Direct and nested Tool Search calls use their actual call identity.
-- **History:** reload reconstructs the display from the stored descriptor,
+  without waiting for the agent final reply or expanding tool details. A mounted
+  view uses its summary as an accessible label, not a second line in the chat.
+  If the view cannot mount, the summary appears as text instead. When tool calls
+  are visible, each view follows the call that produced it. Direct and nested
+  Tool Search calls use their actual call identity.
+- **History:** a mounted view keeps its local state when its saved tool result
+  replaces the live one. Reload reconstructs the display from the stored descriptor,
   never by rerunning the agent or tool. Only rows near the scroll viewport mount
   components. Offscreen instances are disposed/aborted; a measured-height
   placeholder preserves scrolling while the row remains present. Virtualization

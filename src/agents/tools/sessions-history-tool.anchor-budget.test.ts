@@ -137,6 +137,18 @@ it("finishes the new window at the saved cursor even when older text was clipped
     },
     { historyAfter: (key) => work.historyAfter(key) },
   );
+  for (const view of ["exec", "files"]) {
+    const activity = await tool.execute("activity-only", { sessionKey: "main", offset: 0, view });
+    expect(activity.details).toMatchObject({
+      view,
+      messages: [],
+      truncated: false,
+      hasMore: false,
+    });
+    work.observe("sessions_history", activity, false);
+    expect(() => work.publicationWindow("main", 900)).toThrow("No complete read");
+  }
+
   const page = await tool.execute("after-checkpoint", { sessionKey: "main", offset: 0 });
   expect(page.details).toMatchObject({
     messages: [{ timestamp: 1000, content: "new decision" }],

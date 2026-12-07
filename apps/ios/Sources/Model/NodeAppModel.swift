@@ -157,7 +157,6 @@ struct GatewayConnection: Equatable {
 
 @MainActor
 @Observable
-// swiftlint:disable type_body_length file_length
 final class NodeAppModel {
     struct AgentDeepLinkPrompt: Identifiable, Equatable {
         let id: String
@@ -510,6 +509,11 @@ final class NodeAppModel {
     static let execApprovalUnreachableMessage = "OpenClaw couldn't connect to the gateway operator session."
 
     private var mainSessionBaseKey: String = "main"
+    /// The sidebar roster the share sheet's destinations come from, and the pending coalesced write.
+    var shareDestinationRows: [OpenClawChatSessionEntry] = []
+    var shareDestinationsPublishTask: Task<Void, Never>?
+    var lastPublishedShareDestinations: ShareRecentDestinations?
+    var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
@@ -907,6 +911,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0
+    var hasSavedActiveGateway: Bool {
+        self.savedChatGatewayKey != nil
+    }
+
     private var savedChatGatewayKey: GatewayStableIdentifier.Key?
     @ObservationIgnored private var gatewayRegistryObservation: AnyCancellable?
     private var quarantinedChatOfflineGatewayIDs: Set<GatewayStableIdentifier.Key> = []
@@ -1014,6 +1022,7 @@ final class NodeAppModel {
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
         let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.clearShareDestinations()
         self.settingsAccountDiskMemo = nil
         self.liveSettingsAccount = nil
         return usage
@@ -2027,19 +2036,26 @@ final class NodeAppModel {
     {
         guard shouldContinue(), let payload = evt.payload else { return }
         switch evt.event {
-        case "config.changed", "users.prefs.changed":
-            if evt.event == "users.prefs.changed" {
-                struct Changed: Decodable { let keys: [String] }
-                if (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
-                    .contains(IOSSidebarPins.preferenceKey) == true
-                {
-                    await self.refreshPersonalSidebarPins()
-                }
+        case "config.changed":
+            struct Changed: Decodable { let changedPaths: [String] }
+            // Logging verbosity cannot change the accent or the session route. For other
+            // paths (including indirect changes and older gateways), read the snapshot.
+            if let paths = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.changedPaths,
+               !paths.isEmpty, paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
+            {
+                return
             }
-            // Persisted config writes (accent, session routing) must reach an
-            // already-connected app; the protocol directs clients to re-read via
-            // config.get, which the guarded branding refresh already does.
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+        case "users.prefs.changed":
+            struct Changed: Decodable { let keys: [String] }
+            let keys = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
+            if keys?.contains(IOSSidebarPins.preferenceKey) == true {
+                await self.refreshPersonalSidebarPins()
+            }
+            // An event without readable keys does not tell us which preference changed.
+            if keys?.contains("ui.accent") != false {
+                await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
             guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self) else { return }
@@ -3614,6 +3630,7 @@ extension NodeAppModel {
             deviceAuthGatewayID: nextConfig.nodeOptions.deviceAuthGatewayID ?? effectiveStableID,
             allowStoredDeviceAuth: nextConfig.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: nextConfig.ingressAuthorization?.principal,
+            hasBasicProxyLogin: nextConfig.ingressAuthorization?.basicLogin != nil,
             personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
             deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
         if let activeConfig = activeGatewayConnectConfig,
@@ -3737,7 +3754,8 @@ extension NodeAppModel {
     }
 
     func retireGatewayIngress(for origin: CloudflareAccessOrigin) async {
-        guard self.activeGatewayConnectConfig?.ingressAuthorization?.origin == origin else { return }
+        guard self.activeGatewayConnectConfig?.ingressAuthorization?.requiresForegroundSignIn == true,
+              self.activeGatewayConnectConfig?.ingressAuthorization?.origin == origin else { return }
         // Keep Gateway keys and the pending connection generation. Renewal is an
         // ingress boundary, not a user disconnect, forget, or pairing reset.
         self.disconnectGateway(disablePersistedAutoConnect: false, invalidateConnectAttempts: false)
@@ -4061,6 +4079,7 @@ extension NodeAppModel {
         deviceAuthGatewayID: String,
         allowStoredDeviceAuth: Bool = true,
         ingressPrincipal: CloudflareAccessPrincipal? = nil,
+        hasBasicProxyLogin: Bool = false,
         personalTailscaleAuthentication: Bool,
         deviceIdentityProfile: GatewayDeviceIdentityProfile = .primary) -> Bool
     {
@@ -4081,8 +4100,9 @@ extension NodeAppModel {
             bootstrapToken: bootstrapToken,
             password: password,
             hasStoredOperatorToken: canUseStoredOperatorAuth && storedOperatorAuth != nil,
-            // Tailscale sign-in connects without a shared secret: the Gateway admits the person or refuses.
-            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication)
+            // Ingress authentication can connect without a Gateway secret; the Gateway still owns admission.
+            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication,
+            hasBasicProxyLogin: hasBasicProxyLogin)
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4090,14 +4110,15 @@ extension NodeAppModel {
         bootstrapToken: String?,
         password: String?,
         hasStoredOperatorToken: Bool,
-        hasVerifiedIngressPrincipal: Bool = false) -> Bool
+        hasVerifiedIngressPrincipal: Bool = false,
+        hasBasicProxyLogin: Bool = false) -> Bool
     {
         if self.hasSharedGatewayCredential(token: token, password: password) { return true }
         let trimmedBootstrapToken = bootstrapToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedBootstrapToken.isEmpty {
             return false
         }
-        return hasStoredOperatorToken || hasVerifiedIngressPrincipal
+        return hasStoredOperatorToken || hasVerifiedIngressPrincipal || hasBasicProxyLogin
     }
 
     private nonisolated static func hasSharedGatewayCredential(token: String?, password: String?) -> Bool {
@@ -4209,6 +4230,7 @@ extension NodeAppModel {
                    deviceAuthGatewayID: deviceAuthGatewayID,
                    allowStoredDeviceAuth: true,
                    ingressPrincipal: config.ingressAuthorization?.principal,
+                   hasBasicProxyLogin: config.ingressAuthorization?.basicLogin != nil,
                    personalTailscaleAuthentication: config.personalTailscaleAuthentication,
                    deviceIdentityProfile: reconnectOptions.deviceIdentityProfile)
             {
@@ -4490,7 +4512,7 @@ extension NodeAppModel {
         shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
     {
         guard let config = self.activeGatewayConnectConfig,
-              config.ingressAuthorization == nil
+              config.ingressAuthorization?.requiresForegroundSignIn != true
         else { return }
         do {
             try await ShareGatewayRelaySettings.prepareDeviceAuth(
@@ -4498,11 +4520,14 @@ extension NodeAppModel {
                 url: config.url,
                 gatewayStableID: config.nodeOptions.deviceAuthGatewayID ?? stableID,
                 sessionBox: ShareGatewayRelaySettings.webSocketSessionBox(
-                    tlsFingerprintSHA256: config.tls?.expectedFingerprint),
+                    tlsFingerprintSHA256: config.tls?.expectedFingerprint,
+                    requiresSystemTrust: config.ingressAuthorization?.basicLogin != nil),
                 extraHeadersProvider: {
                     try await MainActor.run {
                         guard shouldContinue() else { throw CancellationError() }
-                        return GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
+                        let headers = GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
+                        return try config.ingressAuthorization?.basicLogin?.headers(
+                            for: config.url, customHeaders: headers) ?? headers
                     }
                 })
         } catch {
@@ -4555,7 +4580,8 @@ extension NodeAppModel {
             UserDefaults.standard.set(true, forKey: "gateway.autoconnect")
         }
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) else { return }
-        let requiresForegroundSignIn = self.activeGatewayConnectConfig?.ingressAuthorization != nil
+        let requiresForegroundSignIn = self.activeGatewayConnectConfig?.ingressAuthorization?
+            .requiresForegroundSignIn == true
         ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
             gatewayURLString: url.absoluteString,
             gatewayStableID: nodeOptions.deviceAuthGatewayID,
@@ -4569,7 +4595,8 @@ extension NodeAppModel {
             tlsFingerprintSHA256: requiresForegroundSignIn
                 ? nil : self.activeGatewayConnectConfig?.tls?.expectedFingerprint,
             customHeaders: requiresForegroundSignIn ? nil : GatewaySettingsStore.loadGatewayCustomHeaders(
-                gatewayStableID: stableID)))
+                gatewayStableID: stableID),
+            basicProxyLogin: self.activeGatewayConnectConfig?.ingressAuthorization?.basicLogin))
         GatewayDiagnostics.log(
             "gateway connected host=\(url.host ?? "?") scheme=\(url.scheme ?? "?")")
 
@@ -5170,6 +5197,7 @@ extension NodeAppModel {
             scopes: scopes,
             scopesAreExplicit: forceExplicitScopes,
             caps: [
+                OpenClawGatewayClientCapability.chatVideoUpload,
                 OpenClawGatewayClientCapability.agentKind,
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
@@ -5377,6 +5405,130 @@ extension NodeAppModel {
         }
     }
 
+    /// The sidebar roster changed: publish the share sheet's destinations once it settles, so a burst
+    /// of roster updates (a reply streaming in, a reload) costs one small write.
+    func scheduleShareDestinationsPublish(_ rows: [OpenClawChatSessionEntry]? = nil) {
+        if let rows { self.shareDestinationRows = rows }
+        self.shareDestinationsPublishTask?.cancel()
+        self.shareDestinationsPublishTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled else { return }
+            self?.publishShareDestinations()
+        }
+    }
+
+    /// The share sheet cannot list sessions itself; it offers what the app's roster shows for this agent.
+    func publishShareDestinations() {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              let gatewayID = self.chatTranscriptCacheGatewayID,
+              GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
+        else { return }
+        let agentID = Self.trimmedOrNil(self.chatDeliveryAgentId)
+        let mainSessionKey = self.mainSessionKey
+        let look = agentID.map { self.shareAgentLook(for: $0) }
+        let destinations = ShareRecentDestinations(
+            gatewayStableID: relay.gatewayStableID,
+            homeSessionKey: mainSessionKey,
+            agentID: agentID,
+            agentName: agentID.map { self.chatAgentDisplayName(for: $0) },
+            agentAvatar: look?.avatar,
+            agentBadge: look?.badge,
+            sessions: Self.shareRecentSessions(
+                from: self.shareDestinationRows,
+                mainSessionKey: mainSessionKey,
+                agentID: agentID))
+        // Ordering by activity reshuffles timestamps on every reply; only a change the sheet shows is written.
+        guard !Self.shareDestinationsLookAlike(destinations, self.lastPublishedShareDestinations) else { return }
+        self.lastPublishedShareDestinations = destinations
+        ShareGatewayRelaySettings.saveRecentDestinations(destinations, store: self.shareDestinationStore)
+    }
+
+    static func shareDestinationsLookAlike(_ lhs: ShareRecentDestinations?, _ rhs: ShareRecentDestinations?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.gatewayStableID == rhs.gatewayStableID && lhs.homeSessionKey == rhs.homeSessionKey &&
+            lhs.agentID == rhs.agentID && lhs.agentName == rhs.agentName && lhs.agentAvatar == rhs.agentAvatar &&
+            lhs.agentBadge == rhs.agentBadge &&
+            lhs.sessions.map(\.sessionKey) == rhs.sessions.map(\.sessionKey) &&
+            lhs.sessions.map(\.title) == rhs.sessions.map(\.title)
+    }
+
+    /// The share sheet draws the agent as the app does: its avatar image, or the emoji or initials
+    /// once the app knows there is no image. Before that, neither, and the sheet shows the app.
+    private func shareAgentLook(for agentID: String) -> (avatar: Data?, badge: String?) {
+        if let image = self.agentAvatarImage(for: agentID) {
+            return (Self.shareAvatarData(image), nil)
+        }
+        guard self.knowsAgentAvatar(for: agentID) else { return (nil, nil) }
+        let agent = self.displayAgents.first { $0.id == agentID }
+        let badge = AgentIdentityPresentation.badge(
+            avatarText: agent?.identity?["emoji"]?.value as? String,
+            displayName: self.chatAgentDisplayName(for: agentID))
+        return (nil, badge)
+    }
+
+    /// Avatars resolve after the roster; publish again so the sheet's title picks them up.
+    func refreshShareRecentAgentLook() {
+        self.scheduleShareDestinationsPublish()
+    }
+
+    /// Clearing the local chat cache also clears what the share sheet can read from it.
+    func clearShareDestinations() {
+        self.shareDestinationsPublishTask?.cancel()
+        self.lastPublishedShareDestinations = nil
+        ShareGatewayRelaySettings.saveRecentDestinations(nil, store: self.shareDestinationStore)
+    }
+
+    static func shareRecentSessions(
+        from entries: [OpenClawChatSessionEntry],
+        mainSessionKey: String,
+        agentID: String?,
+        limit: Int = 5) -> [ShareRecentSession]
+    {
+        // The list names the main chat "agent:<id>:main" while the relay may hold the bare "main".
+        var homeKeys: Set<String> = [mainSessionKey]
+        if let agentID { homeKeys.insert("agent:\(agentID):\(mainSessionKey)") }
+        // Only the agent's top-level conversations: child sessions (with a parent or a spawner),
+        // subagents and scheduled (cron) sessions are not share destinations.
+        let candidates = entries
+            .filter { !$0.isArchived }
+            .filter { entry in
+                // The roster belongs to one agent; a row naming another agent is not reachable from its main chat.
+                guard let agentID, let rowAgent = OpenClawChatSessionKey.agentID(from: entry.key) else { return true }
+                return rowAgent.lowercased() == agentID.lowercased()
+            }
+            .filter { $0.parentSessionKey?.trimmedNonEmpty == nil && $0.spawnedBy?.trimmedNonEmpty == nil }
+            .filter { !$0.key.contains(":subagent:") && !$0.key.contains(":cron:") }
+            .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+        let sessions = candidates.compactMap { entry -> ShareRecentSession? in
+            // Untitled sessions would all read the same; only the main chat keeps its fallback name.
+            let isHome = homeKeys.contains(entry.key)
+            let title = isHome
+                ? SessionPresentation.title(entry)
+                : SessionPresentation.title(entry, includesRoutingFallback: false)
+            guard let title else { return nil }
+            return ShareRecentSession(
+                sessionKey: isHome ? mainSessionKey : entry.key,
+                title: title,
+                updatedAtMs: entry.updatedAt)
+        }
+        return Array(sessions.prefix(limit))
+    }
+
+    private static func shareAvatarData(_ image: UIImage) -> Data? {
+        let side: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
+        let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { _ in
+            image.draw(in: CGRect(
+                x: (side - drawn.width) / 2,
+                y: (side - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height))
+        }
+    }
+
     /// Start with the default agent's Home; global sessions have no unique agent destination.
     private var defaultShareContact: ShareAgentContact? {
         guard self.gatewaySessionScope == "per-sender", let id = self.gatewayDefaultAgentId,
@@ -5402,7 +5554,8 @@ extension NodeAppModel {
             deliveryTo: self.shareDeliveryTo,
             requiresForegroundSignIn: relay.requiresForegroundSignIn,
             tlsFingerprintSHA256: relay.tlsFingerprintSHA256,
-            customHeaders: relay.customHeaders))
+            customHeaders: relay.customHeaders,
+            basicProxyLogin: relay.basicProxyLogin))
     }
 
     func recordShareEvent(_ text: String) {
@@ -7698,7 +7851,7 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: .silentPush)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
-        // A throttled beacon mutates nothing and reports no data (#129026); delivered chat
+        // A throttled beacon mutates nothing and reports no data; delivered chat
         // sends and their history refresh are new data for that same wake.
         let disposition: SilentPushWakeResult = result.disposition == .noData && chat == .delivered
             ? .newData
@@ -9354,6 +9507,7 @@ extension NodeAppModel {
             deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID ?? cfg.effectiveStableID,
             allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: cfg.ingressAuthorization?.principal,
+            hasBasicProxyLogin: cfg.ingressAuthorization?.basicLogin != nil,
             personalTailscaleAuthentication: cfg.personalTailscaleAuthentication,
             deviceIdentityProfile: cfg.nodeOptions.deviceIdentityProfile)
         guard canStartReconnectLoop else {
@@ -10287,5 +10441,3 @@ extension NodeAppModel {
     }
 }
 #endif
-
-// swiftlint:enable type_body_length file_length

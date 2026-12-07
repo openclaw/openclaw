@@ -229,6 +229,10 @@ targets:
       - path: Sources/Chat/IOSShareSuggestion.swift
       - path: Resources/Localizable.xcstrings
         buildPhase: resources
+      - path: "Sources/Fonts/RedHatDisplay[wght].ttf"
+        buildPhase: resources
+      - path: "Sources/Fonts/Inter[opsz,wght].ttf"
+        buildPhase: resources
     dependencies:
       - package: OpenClawKit
       - package: OpenClawKit
@@ -260,6 +264,9 @@ targets:
         CFBundleDisplayName: OpenClaw Share
         CFBundleShortVersionString: "$(OPENCLAW_MARKETING_VERSION)"
         OpenClawAppGroupIdentifier: "$(OPENCLAW_ACTIVE_APP_GROUP_ID)"
+        UIAppFonts:
+          - "RedHatDisplay[wght].ttf"
+          - "Inter[opsz,wght].ttf"
         CFBundleVersion: "$(OPENCLAW_BUILD_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
@@ -463,6 +470,8 @@ targets:
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift
         group: Tests
+      - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/GatewayBasicProxyLoginTests.swift
+        group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/DeepLinksSecurityTests.swift
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift
@@ -528,6 +537,8 @@ targets:
       - path: ShareExtension/ShareContentExtractor.swift
         group: ShareExtension
       - path: ShareExtension/ShareComposeState.swift
+        group: ShareExtension
+      - path: ShareExtension/ShareDestination.swift
         group: ShareExtension
       - path: ShareExtension/ShareAttachmentSummary.swift
         group: ShareExtension

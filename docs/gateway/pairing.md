@@ -228,6 +228,8 @@ Notes:
 - Reconnects with an unchanged surface reuse the pending request; repeated
   requests refresh the stored node metadata and the latest allowlisted
   declared command snapshot for operator visibility.
+- Requests for additional access use the device's approved name, including changes
+  made with `openclaw nodes rename`. First-time requests use the reported name.
 - Operator scope levels and approval-time checks are summarized in
   [Operator scopes](/gateway/operator-scopes).
 - `node.pair.approve` uses the pending request's declared commands to enforce
@@ -281,6 +283,12 @@ intended trusted surface. Notification-driven or node-triggered flows that
 previously relied on broader host or session tool access may need adjustment.
 This hardening keeps node events from escalating into host-level tool access
 beyond what the node's trust boundary permits.
+
+An `agent.request` node event can deliver a reply and a standard receipt through
+the named session's saved channel route. If that session has no saved route, the
+agent request still runs without external delivery. Clients that need to choose
+another recipient or send custom text must use the operator-authorized `agent`
+or `send` RPC.
 
 Durable node presence updates follow the same identity boundary: the
 `node.presence.alive` event is accepted only from authenticated node device

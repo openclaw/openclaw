@@ -50,6 +50,7 @@ import {
 import { formatZalouserMessageSidFull, resolveZalouserMessageSid } from "./message-sid.js";
 import { getZalouserRuntime } from "./runtime.js";
 import { sendMessageZalouser } from "./send.js";
+import { formatZalouserTarget } from "./session-route.js";
 import { resolveZalouserDmSessionScope } from "./session-scope.js";
 import type { ResolvedZalouserAccount } from "./types.js";
 import {
@@ -195,7 +196,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       if (!rawBody) {
         return;
       }
-      const commandBody = message.commandContent?.trim() || rawBody;
+      const commandBody = message.commandContent?.trim() ?? rawBody;
 
       const isGroup = message.isGroup;
       const chatId = message.threadId;
@@ -263,7 +264,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           buildZalouserGroupCandidates({
             groupId: chatId,
             groupName,
-            includeGroupIdAlias: true,
             allowNameMatching,
           }),
         );
@@ -551,7 +551,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             })
           : undefined;
 
-      const normalizedTo = isGroup ? `zalouser:group:${chatId}` : `zalouser:${chatId}`;
+      const normalizedTo = formatZalouserTarget(isGroup ? "group" : "direct", chatId);
       const messageSidFull = formatZalouserMessageSidFull({
         msgId: message.msgId,
         cliMsgId: message.cliMsgId,
@@ -639,7 +639,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         messageId: messageSid,
         messageIdFull: messageSidFull,
         timestamp: message.timestampMs,
-        from: isGroup ? `zalouser:group:${chatId}` : `zalouser:${senderId}`,
+        from: isGroup ? normalizedTo : formatZalouserTarget("direct", senderId),
         sender: {
           id: senderId,
           name: senderName || undefined,
@@ -659,6 +659,12 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         reply: {
           to: normalizedTo,
           originatingTo: normalizedTo,
+        },
+        channelContext: {
+          chat: {
+            commandSource: message.commandSource,
+            commandInvocationText: message.commandInvocationText ?? rawBody,
+          },
         },
         message: {
           body: combinedBody,
@@ -894,5 +900,3 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
 
   return { stop };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

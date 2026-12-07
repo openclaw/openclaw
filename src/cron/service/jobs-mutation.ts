@@ -1,5 +1,6 @@
 /** Completes a canonical job edit before authority rebinding and persistence. */
 import { isDeepStrictEqual } from "node:util";
+import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
@@ -12,6 +13,7 @@ import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  resolveFirstTriggerCheckAtMs,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
@@ -53,10 +55,12 @@ export function finalizeUpdatedJob(params: {
   nextJob: CronStoredJob;
   now: number;
   schedulingInputsRequested: boolean;
+  disableRequested?: boolean;
   scheduleChanged: boolean;
   explicitTriggerState?: CronJobPatch["state"];
   streamRestartExhaustedRequested?: boolean;
   isJobActive?: (id: string) => boolean;
+  userTimezone?: string;
 }) {
   const { job, nextJob, now } = params;
   if (params.scheduleChanged && nextJob.schedule.kind === "every") {
@@ -122,6 +126,15 @@ export function finalizeUpdatedJob(params: {
     (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
       (job.idleOnly && !nextJob.idleOnly))
   ) {
+    if (!isDeepStrictEqual(job.activeHours, nextJob.activeHours)) {
+      deferred.activeHoursEligibleAtMs =
+        firstCronActiveTimeInRange(
+          job.activeHours,
+          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
+          now,
+          params.userTimezone,
+        ) ?? now;
+    }
     deferred.retryAtMs = now;
   }
 
@@ -130,10 +143,28 @@ export function finalizeUpdatedJob(params: {
   }
 
   nextJob.updatedAtMs = now;
+  const stoppingRun =
+    !isJobEnabled(nextJob) &&
+    (isJobEnabled(job) || params.disableRequested) &&
+    job.state.runningAtMs !== undefined;
+  const enablementOnly =
+    !schedulingInputsChanged ||
+    cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
+  // Disable ends the active occurrence, not a replacement schedule or a slot borrowed by Run now.
+  if (
+    stoppingRun &&
+    enablementOnly &&
+    job.schedule.kind === "at" &&
+    (job.state.runningScheduleChangeId === undefined ||
+      job.state.runningScheduleChangeId === job.state.runningReceiptId) &&
+    job.state.forcePreservedNextRunAtMs === undefined
+  ) {
+    nextJob.state.oneShotEnded = true;
+  }
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
-    // the old one and looks perpetually stale against the new slots (#91944).
+    // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
@@ -143,11 +174,15 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.pacedNextRunAtMs = undefined;
     // While paused there is no runnable slot. A real schedule edit replaces the
     // retained occurrence; an enablement edit alone cannot consume it.
-    const enablementOnly = cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
     if (isJobEnabled(nextJob)) {
+      // An ended occurrence releases a fresh attempt on enable; a paused one keeps its deadline.
+      const retained = nextJob.state.forcePreservedNextRunAtMs;
+      if (job.state.oneShotEnded && retained !== undefined) {
+        nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
+      }
       nextJob.state.nextRunAtMs =
         nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
@@ -179,6 +214,14 @@ export function finalizeUpdatedJob(params: {
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
+  }
+  // A changed trigger gets its first evaluation now, like a new one; edits rerun it.
+  const firstCheckAtMs = isDeepStrictEqual(job.trigger, nextJob.trigger)
+    ? undefined
+    : resolveFirstTriggerCheckAtMs(nextJob, now, params.userTimezone);
+  if (firstCheckAtMs !== undefined) {
+    nextJob.state.scheduleActivatedAtMs = firstCheckAtMs;
+    nextJob.state.nextRunAtMs = firstCheckAtMs;
   }
   if (nextJob.state.runningAtMs !== job.state.runningAtMs) {
     delete nextJob.state.runningReceiptId;

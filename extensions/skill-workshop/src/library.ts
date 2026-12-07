@@ -240,7 +240,13 @@ export async function listWorkshopSkills(
       continue;
     }
     const target = { config, agentId, skillName: entry.name };
-    const content = await readSkillFile({ ...target, filePath: SKILL_FILE });
+    const content = await readSkillFile({ ...target, filePath: SKILL_FILE }).catch(
+      (cause: unknown) => {
+        throw new Error(`Could not read ${SKILL_FILE} for learned skill "${entry.name}".`, {
+          cause,
+        });
+      },
+    );
     if (content === null) {
       continue;
     }

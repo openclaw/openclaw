@@ -51,6 +51,13 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     public static let outboxCommandMaxAge: TimeInterval = 48 * 60 * 60
     public static let outboxExpiredError = "expired"
     public static let outboxUnconfirmedError = "delivery_unconfirmed"
+    /// A tap can authorize another attempt, not a new message or proof the first one failed.
+    static let outboxExplicitUnconfirmedRetry = "delivery_unconfirmed_retry"
+
+    static func deliveryIsUnconfirmed(_ error: String?) -> Bool {
+        error == self.outboxUnconfirmedError || error == self.outboxExplicitUnconfirmedRetry
+    }
+
     public static let outboxUnknownTargetError = "delivery_target_unknown"
     public static let outboxChangedTargetError = "delivery_target_changed"
     public static let outboxClientUpgradeRequiredError = "client_upgrade_required"
@@ -234,10 +241,10 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                         in: db,
                         arguments: [gatewayID, normalizedAgentID],
                         credentialBinding: sidebar.credentialBinding,
-                        profileID: sidebar.profileID),
-                        cached.roster.pinKeys != sidebar.pinKeys else { return }
+                        profileID: sidebar.profileID) else { return }
                     let existingKeys = Set(cached.rows.map(\.key))
                     let added = sessions.filter { !existingKeys.contains($0.key) }
+                    guard cached.roster.pinKeys != sidebar.pinKeys || !added.isEmpty else { return }
                     rows = try Self.encodedSessionRows(
                         cached.rows + added,
                         agentID: normalizedAgentID,
@@ -455,9 +462,9 @@ extension OpenClawChatSQLiteTranscriptCache {
                     sql: """
                     INSERT INTO outbox_commands(
                         gateway_id, client_uuid, session_key, delivery_session_key,
-                        routing_contract, agent_id, text, thinking, queue_mode, expected_settings_json, created_at,
-                        status, attempt_version, branch_epoch, retry_count, last_error, attachment_bytes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        routing_contract, agent_id, text, thinking, queue_mode, reply_to_id, expected_settings_json,
+                        created_at, status, attempt_version, branch_epoch, retry_count, last_error, attachment_bytes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
                         gatewayID,
@@ -469,6 +476,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.text,
                         command.thinking,
                         command.queueMode?.rawValue,
+                        command.replyToId,
                         Self.encodeSessionSettingsExpectation(command.expectedSessionSettings),
                         command.createdAt,
                         command.status.rawValue,
@@ -684,7 +692,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                 guard let row = try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT session_key, parked_was_accepted, had_unacknowledged_send, last_error
+                    SELECT session_key, agent_id, delivery_session_key, routing_contract, branch_epoch,
+                           parked_was_accepted, had_unacknowledged_send, last_error
                     FROM outbox_commands
                     WHERE gateway_id = ? AND client_uuid = ? AND status = 'failed'
                       AND attempt_version = ? AND retry_count = ? AND last_error = ?
@@ -704,6 +713,15 @@ extension OpenClawChatSQLiteTranscriptCache {
                 try Self.ensureBranchScope(db, gatewayID: gatewayID, scope: retryScope)
                 let branchState = try Self.readBranchState(db, gatewayID: gatewayID, scope: retryScope)
                 let lastError: String = row["last_error"]
+                let unconfirmed = Self.deliveryIsUnconfirmed(lastError)
+                if unconfirmed {
+                    // The receipt belongs to the original destination. Don't authorize a new target.
+                    guard row["agent_id"] == normalizedAgentID,
+                          row["delivery_session_key"] == normalizedDeliverySessionKey,
+                          row["routing_contract"] == normalizedRoutingContract,
+                          row["branch_epoch"] == branchState.epoch
+                    else { return .unavailable }
+                }
                 let wasBranchParked = lastError.contains("\n# branch-park:")
                 let parkedWasAccepted: Int = row["parked_was_accepted"]
                 let hadUnacknowledgedSend: Int = row["had_unacknowledged_send"]
@@ -719,7 +737,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         branch_epoch = ?, parked_was_accepted = 0, had_unacknowledged_send = 0,
                         settings_retry_authorization = COALESCE(settings_retry_authorization, 0) + 1,
                         queue_mode_authorization = COALESCE(queue_mode_authorization, 0) + 1,
-                        retry_count = 0, last_error = '', created_at = ?,
+                        retry_count = 0, last_error = ?, created_at = ?,
                         agent_id = ?, delivery_session_key = ?, routing_contract = ?,
                         expected_settings_json = ?
                     WHERE gateway_id = ? AND client_uuid = ? AND status = 'failed'
@@ -729,6 +747,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         updateID,
                         wasPossiblyAccepted ? 1 : expectation.attemptVersion + 1,
                         branchState.epoch,
+                        unconfirmed ? Self.outboxExplicitUnconfirmedRetry : "",
                         Date().timeIntervalSince1970,
                         normalizedAgentID,
                         normalizedDeliverySessionKey,
@@ -758,11 +777,12 @@ extension OpenClawChatSQLiteTranscriptCache {
                 try db.execute(
                     sql: """
                     UPDATE outbox_commands
-                    SET status = 'failed', last_error = ?
+                    SET status = 'failed', last_error = CASE WHEN last_error IN (?, ?) THEN ? ELSE ? END
                     WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
                       AND status = 'queued'
                     """,
                     arguments: [
+                        Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry, Self.outboxUnconfirmedError,
                         lastError,
                         gatewayID,
                         scope.sessionKey,
@@ -781,11 +801,26 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     public func cancelCommand(id: String) async -> OpenClawChatOutboxUpdateResult {
+        await self.cancelCommand(id: id, confirmedAttempt: nil)
+    }
+
+    public func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult {
+        await self.cancelCommand(id: id, confirmedAttempt: attemptVersion)
+    }
+
+    private func cancelCommand(id: String, confirmedAttempt: Int?) async -> OpenClawChatOutboxUpdateResult {
         guard !self.isRetired else { return .unavailable }
         let gatewayID = self.gatewayID
         do {
             let (deleted, isProven) = try await self.decideAgainstCanonicalProof(commandID: id) { db, _ in
-                try Self.deleteRemovableCommand(db, gatewayID: gatewayID, id: id)
+                if let confirmedAttempt {
+                    return try Self.deleteConfirmedAttempt(
+                        db,
+                        gatewayID: gatewayID,
+                        id: id,
+                        attemptVersion: confirmedAttempt)
+                }
+                return try Self.deleteRemovableCommand(db, gatewayID: gatewayID, id: id)
             }
             guard deleted else { return isProven ? .confirmed : .missing }
             if isProven {
@@ -832,6 +867,18 @@ extension OpenClawChatSQLiteTranscriptCache {
         return db.changesCount > 0
     }
 
+    private nonisolated static func deleteConfirmedAttempt(
+        _ db: Database, gatewayID: String, id: String, attemptVersion: Int) throws -> Bool
+    {
+        try db.execute(
+            sql: """
+            DELETE FROM outbox_commands
+            WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
+            """,
+            arguments: [gatewayID, id, attemptVersion])
+        return db.changesCount > 0
+    }
+
     public func confirmCommand(
         id: String,
         attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
@@ -840,13 +887,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             let deleted = try await databases.stateQueue.write { db in
-                try db.execute(
-                    sql: """
-                    DELETE FROM outbox_commands
-                    WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
-                    """,
-                    arguments: [gatewayID, id, attemptVersion])
-                return db.changesCount > 0
+                try Self.deleteConfirmedAttempt(db, gatewayID: gatewayID, id: id, attemptVersion: attemptVersion)
             }
             guard deleted else { return .missing }
             self.outboxChangeHub.yield(.confirmed(gatewayID: gatewayID, id: id))
@@ -1146,15 +1187,15 @@ extension OpenClawChatSQLiteTranscriptCache {
             UPDATE outbox_commands
             SET status = 'failed',
                 last_error = CASE
-                    WHEN status = 'awaiting_confirmation' THEN ? ELSE ?
+                    WHEN status = 'awaiting_confirmation' OR last_error IN (?, ?) THEN ? ELSE ?
                 END
             WHERE gateway_id = ?
               AND status IN ('queued', 'awaiting_confirmation')
               AND created_at < ?
             """,
             arguments: [
-                self.outboxUnconfirmedError,
-                self.outboxExpiredError,
+                self.outboxUnconfirmedError, self.outboxExplicitUnconfirmedRetry,
+                self.outboxUnconfirmedError, self.outboxExpiredError,
                 gatewayID,
                 Date().timeIntervalSince1970 - self.outboxCommandMaxAge,
             ])
@@ -1259,6 +1300,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             attachments: attachments,
             thinking: row["thinking"],
             queueMode: queueMode,
+            replyToId: row["reply_to_id"],
             expectedSessionSettings: Self.decodeSessionSettingsExpectation(expectedSettingsJSON),
             createdAt: row["created_at"],
             status: status,
@@ -1412,12 +1454,13 @@ extension OpenClawChatSQLiteTranscriptCache {
             SET parked_was_accepted = CASE
                     WHEN status IN ('sending', 'awaiting_confirmation') OR had_unacknowledged_send = 1
                     THEN 1 ELSE parked_was_accepted END,
-                status = 'failed', last_error = ?
+                status = 'failed', last_error = CASE WHEN last_error IN (?, ?) THEN ? ELSE ? END
             WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
               AND (? IS NULL OR branch_epoch <> ?)
               AND status IN ('queued', 'sending', 'awaiting_confirmation', 'failed')
             """,
             arguments: [
+                self.outboxUnconfirmedError, self.outboxExplicitUnconfirmedRetry, self.outboxUnconfirmedError,
                 lastError + "\n# branch-park:" + UUID().uuidString,
                 gatewayID,
                 scope.sessionKey,

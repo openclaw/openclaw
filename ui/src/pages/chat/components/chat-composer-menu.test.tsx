@@ -368,6 +368,29 @@ it("retains the focused capability row and management link through catalog refre
     expect(checkbox("Search documents")).toBeTruthy();
     expect(checkbox("list")).toBeTruthy();
   });
+  const message = "The document server could not start.";
+  update(
+    {},
+    {
+      mcpServers: [docsServer(true)],
+      toolsEffectiveResult: {
+        ...docsTools(),
+        groups: [],
+        notices: [
+          { id: "mcp-server-diagnostic:docs", severity: "warning", message, servers: ["docs"] },
+        ],
+      },
+    },
+  );
+  await waitForSolid(() => {
+    expect(connector.closest('[data-value="server:docs"]')?.textContent).toContain(
+      "Needs attention",
+    );
+    expect(view.getByText("docs couldn't start.", { exact: true })).toBeTruthy();
+    const details = view.getByText("Show details", { exact: true }).closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector("code")?.textContent).toBe(message);
+  });
 });
 
 it("retains attachment choices while the native menu closes and reopens", async () => {

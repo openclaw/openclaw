@@ -27,7 +27,7 @@ beforeEach(async () => {
     search: "?selector=meeting",
     drafts: {},
     onDraft: vi.fn(),
-    connected: true,
+    connection: "connected",
     allowed: true,
     list: { sessions: [meetingEntry], nextCursor: null },
     listRead: () => {},

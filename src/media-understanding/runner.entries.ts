@@ -23,6 +23,7 @@ import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-r
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -63,7 +64,12 @@ import {
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveCliModelEntry, resolveEntryRunOptions } from "./resolve.js";
+import {
+  resolveCliModelEntry,
+  resolveEntryRunOptions,
+  type ResolveImageModelRequest,
+  resolveImageRequestEndpoint,
+} from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
@@ -78,7 +84,7 @@ function trimOutput(text: string, maxChars?: number): string {
 type ProviderQuery = Record<string, string | number | boolean | string[]>;
 
 function resolveProviderQuery(
-  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry"> & {
+  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry" | "request"> & {
     providerId: string;
   },
 ): ProviderQuery | undefined {
@@ -108,6 +114,14 @@ function resolveProviderQuery(
         }
       }
     }
+  }
+  if (providerId === "deepgram" && params.request?.modelOverride) {
+    delete query.model;
+  }
+  if (providerId === "deepgram" && params.request?.language?.trim()) {
+    // Deepgram detection overrides language, even when the caller picked a dialect.
+    delete query.detect_language;
+    delete query.language;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
@@ -149,6 +163,9 @@ export function buildModelDecision(params: {
 
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
+  timeoutMs?: number;
+  resolveModelRequest?: ResolveImageModelRequest;
+  resolveModelBearerToken?: (token: SecretInput, index: number) => Promise<SecretInput>;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -194,6 +211,7 @@ export async function runProviderEntry(params: {
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
   config?: MediaUnderstandingConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
   request?: MediaRequestOverrides;
   execution?: MediaExecutionContext;
@@ -255,6 +273,11 @@ export async function runProviderEntry(params: {
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
+      requestEndpoint: await resolveImageRequestEndpoint(
+        params.config,
+        entry,
+        params.request?.resolveModelRequest,
+      ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,
@@ -309,8 +332,26 @@ export async function runProviderEntry(params: {
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const { configuredModelIndex } = params;
+    const entryRequestAuth = entry.request?.auth;
+    const resolveToken = params.request?.resolveModelBearerToken;
     const transport = resolveProviderRequestContext({
       ...params,
+      entry:
+        entryRequestAuth?.mode === "authorization-bearer" &&
+        resolveToken &&
+        configuredModelIndex !== undefined
+          ? {
+              ...entry,
+              request: {
+                ...entry.request,
+                auth: {
+                  ...entryRequestAuth,
+                  token: await resolveToken(entryRequestAuth.token, configuredModelIndex),
+                },
+              },
+            }
+          : entry,
       providerId,
     });
     const providerQuery = resolveProviderQuery({

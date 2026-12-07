@@ -38,7 +38,6 @@ import {
 import { resolveEnvelopeFormatOptions } from "../envelope.js";
 import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getRequesterProfile } from "../requester-profile.js";
-import type { TemplateContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import { applySessionHints } from "./body.js";
 import { appendChannelPromptContext } from "./channel-prompt-context.js";
@@ -46,6 +45,7 @@ import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
 import {
   buildExecOverridePromptHint,
   finishReplyPreparation,
+  formatRoomEventLine,
   hasInboundHistoryBody,
   hasReplyTargetContext,
 } from "./get-reply-run-helpers.js";
@@ -65,7 +65,6 @@ import {
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import {
   resolveBareResetBootstrapFileAccess,
   resolveBareSessionResetPromptState,
@@ -112,11 +111,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     resetTriggered,
     systemSent,
     sessionKey,
+    runtimePolicySessionKey,
     workspaceDir: configuredWorkspaceDir,
     sessionEntryHandle,
     sessionStore,
   } = params;
-  const runtimePolicySessionKey = resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey });
   const { resolvedElevatedLevel, execOverrides, abortedLastRun, sessionEntry } = params;
   const isInternalEvent = opts?.internalEventExecution !== undefined;
   const explicitThinkingLevelOverride = normalizeThinkLevel(opts?.thinkingLevelOverride);
@@ -302,6 +301,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: params.perMessageQueueOptions,
@@ -470,8 +470,15 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           inboundUserContextSessionCtx,
           envelopeOptions,
           inboundContextSessionEntry,
+          !isBareSessionReset &&
+            !isSyntheticTurn &&
+            inboundEventKind === "user_request" &&
+            !(isNewSession && normalizeOptionalString(sessionCtx.ThreadHistoryBody))
+            ? opts?.pendingGroupHistory
+            : undefined,
         );
     return {
+      pendingGroupHistory: context?.pendingGroupHistory,
       activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
       hasInboundHistory: context?.hasHistory ?? false,
       inboundUserContext: isInternalEvent
@@ -479,7 +486,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         : [attributionPrompt(), context?.text].filter(Boolean).join("\n\n"),
     };
   };
-  let { activeGoalContext, inboundUserContext, hasInboundHistory } = buildInboundContextState();
+  let { activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
+    buildInboundContextState();
   const refreshInboundContextAfterAdmissionWait = () => {
     if (isInternalEvent) {
       return;
@@ -488,21 +496,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       sessionEntryHandle?.getCurrent() ??
       (sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
       sessionEntry;
-    ({ activeGoalContext, inboundUserContext, hasInboundHistory } = buildInboundContextState());
+    ({ activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
+      buildInboundContextState());
   };
   const inboundUserContextPromptJoiner = resolveInboundUserContextPromptJoiner(sessionCtx);
-  function formatRoomEventLine(context: TemplateContext, body: string): string {
-    const messageId =
-      normalizeOptionalString(context.MessageSid) ??
-      normalizeOptionalString(context.MessageSidFull);
-    const sender =
-      normalizeOptionalString(context.SenderName) ??
-      normalizeOptionalString(context.SenderUsername) ??
-      normalizeOptionalString(context.SenderId);
-    const prefix = [messageId ? `#${messageId}` : undefined, sender].filter(Boolean).join(" ");
-    return prefix ? `${prefix}: ${body}` : body;
-  }
-
   function resolveRoomEventBody(): string {
     const hasBaseBody = Boolean(normalizeOptionalString(baseBodyFinal));
     const hasCompletedAudioBody =
@@ -524,11 +521,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     );
   }
 
-  function resolveRoomEventTranscriptBody(): string {
+  function resolveRoomEventTranscriptBody(body = resolveRoomEventBody()): string {
     return (
       normalizeOptionalString(sessionCtx.AmbientTranscriptBody) ??
       normalizeOptionalString(ctx.AmbientTranscriptBody) ??
-      formatRoomEventLine(sessionCtx, resolveRoomEventBody())
+      (body ? formatRoomEventLine(sessionCtx, body) : "")
     );
   }
 
@@ -597,7 +594,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       roomEventBody ?? (hasUserBody ? resetModelBody : MEDIA_ONLY_USER_TEXT);
     const transcriptBody = isBareSessionReset
       ? softResetTail || `[OpenClaw session ${startupAction}]`
-      : effectiveBaseBody;
+      : ctx.MediaUnderstandingTranscriptText === undefined
+        ? effectiveBaseBody
+        : isRoomEvent
+          ? resolveRoomEventTranscriptBody(ctx.MediaUnderstandingTranscriptText)
+          : ctx.MediaUnderstandingTranscriptText;
     const fragments: RuntimeContextFragment[] = [
       ...(isRoomEvent ? [{ kind: "runtime-instruction" as const, text: ROOM_EVENT_PROMPT }] : []),
       ...(normalizedInboundUserContext
@@ -680,6 +681,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           ? base.transcriptBody
           : prependMediaNote(base.transcriptBody),
       transcriptBody: base.transcriptBody,
+      pendingGroupHistory,
       currentInboundContext: sourceContext.length
         ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
         : base.currentInboundContext,

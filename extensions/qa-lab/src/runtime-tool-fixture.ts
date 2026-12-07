@@ -557,6 +557,11 @@ export async function runRuntimeToolFixture(
     );
   }
 
+  const requireSearchEvidence =
+    !env.mock && searchEvidence.needsSearchEvidence(env, metadata.capabilityLayer);
+  const discoveryPrompt = requireSearchEvidence
+    ? `First discover openclaw.${toolName} with native tool_search using query "openclaw ${toolName}". `
+    : "";
   const happyPrompt =
     normalizeOptionalString(config.happyPrompt) ??
     `tool search qa check target=${toolName}. Call exactly that tool once and then summarize.`;
@@ -583,7 +588,7 @@ export async function runRuntimeToolFixture(
   const runHappyPrompt = () =>
     runAgentPrompt(env, {
       sessionKey: happySessionKey,
-      message: happyPrompt,
+      message: discoveryPrompt + happyPrompt,
       timeoutMs: liveTurnTimeoutMs(env, 45_000),
       ...(happyPathOutputRequired && requireTranscriptEvidence
         ? { transcriptToolName: toolName, requireSuccessfulTranscriptToolResult: true }
@@ -616,7 +621,7 @@ export async function runRuntimeToolFixture(
   const runFailurePrompt = () =>
     runAgentPrompt(env, {
       sessionKey: failureSessionKey,
-      message: failurePrompt,
+      message: discoveryPrompt + failurePrompt,
       timeoutMs: liveTurnTimeoutMs(env, 45_000),
       ...(requireTranscriptEvidence ? { transcriptToolName: toolName } : {}),
     });
@@ -766,14 +771,12 @@ export async function runRuntimeToolFixture(
     );
   }
 
-  const discoveryDetails =
-    !env.mock && searchEvidence.needsSearchEvidence(env, metadata.capabilityLayer)
-      ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, {
-          sessionKeys,
-          callIds: discoveryCallIds,
-          toolName,
-        })
-      : [];
+  const discoveryDetails = requireSearchEvidence
+    ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, {
+        sessionKeys,
+        callIds: discoveryCallIds,
+        toolName,
+      })
+    : [];
   return [...plannedArgsDetails, ...discoveryDetails].join("\n");
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

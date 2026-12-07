@@ -23,6 +23,7 @@ import {
   levelIds,
   makeModel,
 } from "./model-contract-cases.test-support.js";
+import { resolveModelProfileClasses } from "./model-profile-policy.js";
 
 const modernLimits = { contextWindow: 1_000_000, contextTokens: 1_000_000, maxTokens: 128_000 };
 const modelContracts: Array<(typeof claude5ContractCases)[number] & { directOnly?: boolean }> = [
@@ -118,6 +119,10 @@ function providerConfig(
 }
 
 describe("anthropic provider replay hooks", () => {
+  it("registers the pure model profile classifier", () => {
+    expect(provider.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+  });
+
   it("lets native session discovery be disabled without disabling Anthropic", () => {
     const registerCliBackend = vi.fn();
     const registerNodeHostCommand = vi.fn();

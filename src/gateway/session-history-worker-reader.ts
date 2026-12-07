@@ -136,7 +136,7 @@ export async function readSessionHistoryRequest(
   if (request.kind === "transcript-binding") {
     return {
       kind: "transcript-binding",
-      binding: options.readers.readTranscriptBinding(),
+      binding: options.readers.readTranscriptBinding(request.params.ancestorOfSessionId),
     };
   }
   if (request.kind === "message-by-id") {

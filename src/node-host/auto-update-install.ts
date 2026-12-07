@@ -16,7 +16,7 @@ import {
   withInstallWorkspace,
 } from "../infra/install-source-utils.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
-import { isExactSemverVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
+import { isExactRegistryVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { collectPackageDistContentInventoryErrors } from "../infra/package-dist-inventory.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { lstatIfExists } from "../infra/path-existence.js";
@@ -56,7 +56,7 @@ export async function prepareNodeRuntimeUpdate(params: {
   signal?: AbortSignal;
 }): Promise<PreparedNodeRuntimeUpdate> {
   const version = params.targetVersion.trim();
-  if (!isExactSemverVersion(version) || /[\\/]/u.test(version)) {
+  if (!isExactRegistryVersion(version)) {
     throw new Error("Node auto-update requires an exact published OpenClaw version.");
   }
   params.signal?.throwIfAborted();

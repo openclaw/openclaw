@@ -14,6 +14,7 @@ import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../pl
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveRuntimeAccountSnapshot } from "./channels-account.js";
 import { respondUnavailable } from "./response.js";
+import { respondSetupAdmissionBusy } from "./setup-admission.js";
 import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
 
@@ -109,6 +110,11 @@ function webLoginHandler<
     const invalidRequest = (message: string) =>
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
     try {
+      // Only a refusal before channel or credential work begins can be retried automatically.
+      if (gatewayMethod === "loginWithQrStart" && !context.isConfigReloadSettled()) {
+        respondSetupAdmissionBusy(respond);
+        return;
+      }
       const provider = resolveWebLoginProvider(params.channel);
       if (!provider) {
         const repairHint = resolveMissingWebLoginPluginHint(context);

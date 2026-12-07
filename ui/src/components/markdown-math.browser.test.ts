@@ -1,0 +1,230 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
+import { compileTranscriptSearch } from "../pages/chat/chat-transcript-query.ts";
+import "../styles/chat/text.css";
+import { markdownTableCopyText } from "./markdown-tables.ts";
+import { toStreamingMarkdownParts } from "./markdown.test-support.ts";
+import { toSanitizedMarkdownHtml } from "./markdown.ts";
+import { revealInlineInScrollRegion } from "./scroll-state.ts";
+
+const leafTag = "openclaw-markdown-math";
+
+function mount(markdown: string, options = {}) {
+  const host = document.createElement("article");
+  host.innerHTML = toSanitizedMarkdownHtml(markdown, options);
+  document.body.append(host);
+  return host;
+}
+
+function typeset(host: HTMLElement): Promise<void> {
+  if (host.querySelector(".katex")) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (host.querySelector(".katex")) {
+        observer.disconnect();
+        resolve();
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true });
+  });
+}
+
+function waitForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+describe("Control UI lazy LaTeX rendering", () => {
+  it("automatically typesets completed cached snapshots on every Markdown surface", async () => {
+    const source = "Euler: \\(e^{i\\pi}+1=0\\)\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$";
+    const cached = toSanitizedMarkdownHtml(source);
+    expect(cached).not.toContain('class="katex"');
+    for (const options of [{}, { mode: "document" as const }, { progressBars: true }]) {
+      const host = mount(source, options);
+      await typeset(host);
+      expect(host.querySelectorAll(".katex")).toHaveLength(2);
+      const inline = host.querySelector<HTMLElement>(".katex")!;
+      expect(inline.getBoundingClientRect().width).toBeGreaterThan(0);
+      expect(getComputedStyle(inline).fontFamily).toContain("KaTeX_Main");
+      expect(host.querySelector(".katex-display math")).not.toBeNull();
+      expect(host.querySelector("a")).toBeNull();
+    }
+    expect(toSanitizedMarkdownHtml(source)).toBe(cached);
+    const fonts = await document.fonts.load("16px KaTeX_Main", "=");
+    expect(fonts.map((font) => font.status)).toEqual(["loaded"]);
+    expect(
+      performance.getEntriesByType("resource").some((entry) => {
+        const url = new URL(entry.name);
+        return (
+          /\/KaTeX_[^/]+\.(?:woff2?|ttf)$/u.test(url.pathname) && !url.searchParams.has("inline")
+        );
+      }),
+    ).toBe(false);
+  });
+
+  it("styles math in shadow-root document previews before committing output", async () => {
+    const shell = document.createElement("section");
+    const root = shell.attachShadow({ mode: "open" });
+    const host = document.createElement("article");
+    host.innerHTML = toSanitizedMarkdownHtml("\\(x^2\\)", { mode: "document" });
+    root.append(host);
+    document.body.append(shell);
+    await typeset(host);
+    expect(getComputedStyle(host.querySelector(".katex")!).fontFamily).toContain("KaTeX_Main");
+    expect(root.adoptedStyleSheets).toHaveLength(1);
+  });
+
+  it("copies table fractions as TeX after typesetting without removing MathML", async () => {
+    const host = mount(
+      "| Formula | Note |\n| --- | --- |\n| \\(\\frac{1}{2}\\) | Keep \\[y\\] and `code` |",
+    );
+    const table = host.querySelector("table")!;
+    const expected = "Formula\tNote\n\\(\\frac{1}{2}\\)\tKeep \\[y\\] and code";
+    expect(markdownTableCopyText(table)).toBe(expected);
+    await typeset(host);
+    expect(markdownTableCopyText(table)).toBe(expected);
+    expect(table.querySelectorAll("math")).toHaveLength(2);
+  });
+
+  it("does not enqueue code, currency, URLs, or unfinished streamed math", () => {
+    const source = "Prices $5 or $10. `\\(x\\)` https://example.com/$$schema$$ \\(unfinished";
+    expect(mount(source).querySelector(leafTag)).toBeNull();
+    const host = document.createElement("article");
+    host.innerHTML = toStreamingMarkdownParts("before\n\n$$\nx^2", {}, "lazy-incomplete").join("");
+    document.body.append(host);
+    expect(host.querySelector(leafTag)).toBeNull();
+  });
+
+  it("does not commit to disposed leaves and resumes retained DOM on connection", async () => {
+    const retired = mount("\\(retired\\)");
+    retired.remove();
+    const current = mount("\\(current\\)");
+    await typeset(current);
+    expect(retired.querySelector(".katex")).toBeNull();
+    document.body.append(retired);
+    await typeset(retired);
+    const rendered = retired.querySelector(".katex");
+    retired.remove();
+    document.body.append(retired);
+    expect(retired.querySelector(".katex")).toBe(rendered);
+  });
+  it("keeps wide display math keyboard-focusable and both ends reachable", async () => {
+    const source =
+      "$$" + Array.from({ length: 35 }, (_, index) => "x_{" + index + "}").join("+") + "$$";
+    const host = mount(source);
+    host.style.width = "180px";
+    await typeset(host);
+    const leaf = host.querySelector<HTMLElement>(leafTag)!;
+    const scroller = [leaf, ...leaf.querySelectorAll<HTMLElement>("*")].find(
+      (element) =>
+        /^(auto|scroll)$/.test(getComputedStyle(element).overflowX) &&
+        element.clientWidth > 0 &&
+        element.scrollWidth > element.clientWidth,
+    );
+    expect(scroller, "wide math needs a local horizontal reading surface").toBeDefined();
+    const readingSurface = scroller!;
+    readingSurface.focus();
+    expect(document.activeElement).toBe(readingSurface);
+    // WebKit can coalesce keyup with a pending keyboard-scroll start.
+    await userEvent.keyboard("{ArrowRight>}");
+    try {
+      await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);
+    } finally {
+      await userEvent.keyboard("{/ArrowRight}");
+    }
+    expect(readingSurface.getBoundingClientRect().width).toBeLessThanOrEqual(180);
+    const groups = leaf.querySelectorAll<HTMLElement>(".katex-html > .katex-base");
+    expect(groups.length).toBeGreaterThan(0);
+    readingSurface.scrollTo({ left: 0, behavior: "instant" });
+    expect(groups[0]!.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      readingSurface.getBoundingClientRect().left - 1,
+    );
+    readingSurface.scrollLeft = readingSurface.scrollWidth;
+    expect(readingSurface.scrollLeft).toBeGreaterThan(0);
+    expect(groups[groups.length - 1]!.getBoundingClientRect().right).toBeLessThanOrEqual(
+      readingSurface.getBoundingClientRect().right + 1,
+    );
+  });
+  it("lets readers scroll to the end of a wide inline fraction", async () => {
+    const host = mount(String.raw`Result: \(1 + \frac{${"x+".repeat(35)}z}{2}\).`);
+    host.style.width = "180px";
+    await typeset(host);
+    const fraction = host.querySelector<HTMLElement>(".mfrac")!;
+    const paneRight = host.getBoundingClientRect().right;
+    expect(fraction.getBoundingClientRect().right).toBeGreaterThan(paneRight);
+    const viewport = fraction.closest<HTMLElement>(".markdown-math-inline-group")!;
+    viewport.scrollLeft = viewport.scrollWidth;
+    expect(fraction.getBoundingClientRect().right).toBeLessThanOrEqual(paneRight + 1);
+  });
+  it("reveals the matching label in a wide inline fraction", async () => {
+    const host = mount(String.raw`Result: \(\frac{${"x+".repeat(35)}\text{Closing balance}}{2}\).`);
+    host.style.width = "180px";
+    await typeset(host);
+    const { range, clip } =
+      compileTranscriptSearch("Closing balance").highlightMatcher!.firstMatch(host)!;
+    expect(range.toString().replaceAll("\u00a0", " ")).toBe("Closing balance");
+    expect(range.getBoundingClientRect().left).toBeGreaterThan(host.getBoundingClientRect().right);
+    revealInlineInScrollRegion(clip!, range);
+    expect(range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      host.getBoundingClientRect().left - 1,
+    );
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      host.getBoundingClientRect().right + 1,
+    );
+  });
+
+  it("fades only the clipped edges of overflowing display math", async () => {
+    const wide = mount("$$" + Array.from({ length: 35 }, (_, i) => `x_{${i}}`).join("+") + "$$");
+    const short = mount("$$x^2$$");
+    wide.style.width = short.style.width = "180px";
+    await Promise.all([typeset(wide), typeset(short)]);
+    const leaf = wide.querySelector<HTMLElement>(leafTag)!;
+    const fade = () => getComputedStyle(leaf).maskImage;
+    expect(getComputedStyle(short.querySelector(leafTag)!).maskImage).toBe("none");
+    if (!CSS.supports("animation-timeline: scroll()")) {
+      return;
+    }
+    await waitForPaint();
+    const start = fade();
+    expect(start).toContain("gradient");
+    leaf.scrollLeft = leaf.scrollWidth;
+    await waitForPaint();
+    expect(fade()).toContain("gradient");
+    expect(fade()).not.toBe(start);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(leaf);
+    expect(fade()).toBe("none");
+  });
+
+  it("finds the rendered label in display math and keeps source-only commands searchable", async () => {
+    const equation = String.raw`\[\text{Opening balance} = x = \text{Closing balance}\]`;
+    const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
+      tableInteractions: "enabled",
+    });
+    host.className = "chat-text";
+    host.querySelector("th")!.style.minWidth = "600px";
+    host.style.width = "360px";
+    await typeset(host);
+    const find = (query: string) =>
+      compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
+    expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
+      host.getBoundingClientRect().right,
+    );
+    for (const label of ["Opening balance", "Closing balance"]) {
+      const { range, clip } = find(label);
+      expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
+      revealInlineInScrollRegion(clip!, range);
+      expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+        host.getBoundingClientRect().right + 1,
+      );
+    }
+    expect(find(String.raw`\text`).range.startContainer).toBe(host.querySelector(leafTag));
+  });
+});

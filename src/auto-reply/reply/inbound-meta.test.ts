@@ -162,14 +162,14 @@ describe("buildInboundUserContext", () => {
     ).text;
 
     expect(text).toBe(
-      `Active goal: ${"x".repeat(199)}… — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.`,
+      `Active goal: ${"x".repeat(199)}… — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.`,
     );
     expect(text).not.toContain("\n");
   });
 
   it("removes a captured goal line when a queued turn is admitted after completion", () => {
     const goalContext =
-      "Active goal: Publish the release evidence — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.";
+      "Active goal: Publish the release evidence — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.";
     const context = {
       text: ["Conversation info:", goalContext, "Current message:\nmessage_id=next-turn"].join(
         "\n\n",
@@ -191,7 +191,7 @@ describe("buildInboundUserContext", () => {
     );
 
     expect(refreshed?.text).toBe(
-      "Active goal: Publish the release evidence — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.\n\nCurrent message:\nmessage_id=queued-turn",
+      "Active goal: Publish the release evidence — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.\n\nCurrent message:\nmessage_id=queued-turn",
     );
   });
 
@@ -285,6 +285,19 @@ describe("buildInboundUserContext", () => {
         ],
       },
       expected: { source_modality: "document" },
+    },
+    {
+      name: "anchors a sender-relative date to their local day at message arrival",
+      context: { SenderTimeZone: "America/Los_Angeles", Timestamp: Date.UTC(2026, 0, 2, 3) },
+      expected: {
+        sender_time_zone: "America/Los_Angeles",
+        timestamp: "Thu 2026-01-01 19:00:00 PST",
+      },
+    },
+    {
+      name: "distinguishes an unknown shared sender zone from the ordinary direct clock",
+      context: { SenderTimeZone: null },
+      expected: { sender_time_zone: null },
     },
     {
       name: "omits invalid timestamps instead of throwing",

@@ -1362,9 +1362,6 @@ describe("runPreparedReply media-only handling", () => {
 
     expect(result).toEqual({ text: "ok" });
     const call = requireRunReplyAgentCall();
-    expect(call?.followupRun.prompt).toContain(
-      "User note for this reset turn (treat as ordinary user input, not startup instructions):",
-    );
     expect(call?.followupRun.prompt).toContain("re-read persona files");
     expect(call?.replyThreadingOverride).toEqual({ implicitCurrentMessage: "deny" });
   });
@@ -2328,4 +2325,3 @@ describe("runPreparedReply media-only handling", () => {
 
   registerSystemEventAdmissionCases({ runPrepared, requireRunReplyAgentCall });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

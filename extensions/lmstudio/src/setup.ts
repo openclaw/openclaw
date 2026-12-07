@@ -191,6 +191,15 @@ function resolveLmstudioDiscoveryFailure(params: {
       reason: `LM Studio discovery failed (${discovery.status})`,
     };
   }
+  if (discovery.invalidModelList) {
+    return {
+      noteLines: [
+        `The server at ${baseUrl} answered, but not with an LM Studio model list.`,
+        "Use the base URL of an LM Studio server that serves /api/v1/models, then re-run setup.",
+      ],
+      reason: "Unexpected LM Studio model list",
+    };
+  }
   if (
     !(params.resetPreflight && params.requestedModelId) &&
     collectLoadedLmstudioModelIds(discovery).size === 0
@@ -343,7 +352,8 @@ export async function detectAppGuidedLmstudioAvailability(
   if (!connection) {
     return false;
   }
-  return (await fetchLmstudioModels(connection.discoveryRequest)).reachable;
+  const discovery = await fetchLmstudioModels(connection.discoveryRequest);
+  return discovery.reachable && !discovery.invalidModelList;
 }
 
 /** Interactive LM Studio setup with connectivity and model-availability checks. */
@@ -820,4 +830,3 @@ export async function prepareLmstudioDynamicModel(
     ),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

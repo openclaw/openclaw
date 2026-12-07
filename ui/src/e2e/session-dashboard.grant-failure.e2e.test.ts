@@ -14,8 +14,10 @@ const suite = createControlUiE2eSuite({
 const sessionKey = "agent:main:dashboard-grant-failure";
 
 suite.define(() => {
-  it("keeps a network-capability decision retryable and toasts when Allow fails", async () => {
-    await suite.withPage({ viewport: { height: 900, width: 1280 } }, async ({ page }) => {
+  it("fits the network origin on a phone and keeps Allow retryable after a failure", async () => {
+    const origin =
+      "https://releaseverificationartifacts7cdf4ba8909144eaab80887329a59d94.example.org";
+    await suite.withPage({ viewport: { height: 844, width: 390 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         featureMethods: ["board.get", "board.widget.grant", "chat.metadata", "chat.startup"],
@@ -26,7 +28,7 @@ suite.define(() => {
             tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
             widgets: [
               dashboardWidget("status", "Status", {
-                declared: { netOrigins: ["https://api.example.com"] },
+                declared: { netOrigins: [origin] },
               }),
             ],
           },
@@ -55,6 +57,14 @@ suite.define(() => {
       const allow = pending.getByRole("button", { name: "Allow" });
       const reject = pending.getByRole("button", { name: "Reject" });
       await pending.waitFor();
+      const overflow = await pending.getByText(origin, { exact: true }).evaluate((item) => {
+        const range = document.createRange();
+        range.selectNodeContents(item);
+        const card = item.closest(".board-widget__body")!.getBoundingClientRect();
+        const text = range.getBoundingClientRect();
+        return Math.max(card.left - text.left, text.right - card.right);
+      });
+      expect(overflow, "network origin extends past the approval card").toBeLessThanOrEqual(0);
       await gateway.deferNext("board.get", { sessionKey });
       await allow.click();
 

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   resolveMemoryHostAgentContextLimits,
   resolveMemoryHostAgentWorkspaceDir,
@@ -16,6 +17,7 @@ import {
 import { getAgentWorkspaceAccess } from "./openclaw-runtime-workspace.js";
 import { buildMemoryReadResult, type MemoryReadResult } from "./read-file-shared.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
+import { currentMemoryReadObserver } from "./read-source.js";
 import type { MemoryExtraPath } from "./types.js";
 
 // Secure markdown memory-file reader for workspace and configured extra paths.
@@ -53,29 +55,27 @@ export async function readMemoryFile(params: {
       maxBytes: Infinity,
       symlinks: allowedWorkspace ? "follow-parents-within-root" : "reject",
     });
-    let content: string;
+    let read: Awaited<ReturnType<typeof filesystem.read>>;
     try {
-      content = (
-        await retryTransientMemoryRead(async () => {
-          try {
-            return await filesystem.read(`./${path.relative(directory, absPath)}`);
-          } catch (err) {
-            // Keep native I/O errors visible to memory callers and the retry predicate.
-            if (
-              err instanceof Error &&
-              "code" in err &&
-              (err.code === "outside-workspace" || err.code === "permission-denied") &&
-              err.cause instanceof Error &&
-              "code" in err.cause &&
-              !isFileMissingError(err.cause) &&
-              err.cause.code !== "ELOOP"
-            ) {
-              throw err.cause;
-            }
-            throw err;
+      read = await retryTransientMemoryRead(async () => {
+        try {
+          return await filesystem.read(`./${path.relative(directory, absPath)}`);
+        } catch (err) {
+          // Keep native I/O errors visible to memory callers and the retry predicate.
+          if (
+            err instanceof Error &&
+            "code" in err &&
+            (err.code === "outside-workspace" || err.code === "permission-denied") &&
+            err.cause instanceof Error &&
+            "code" in err.cause &&
+            !isFileMissingError(err.cause) &&
+            err.cause.code !== "ELOOP"
+          ) {
+            throw err.cause;
           }
-        }, `read memory file ${absPath}`)
-      ).buffer.toString("utf-8");
+          throw err;
+        }
+      }, `read memory file ${absPath}`);
     } catch (err) {
       const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
       if (code === "not-file") {
@@ -87,8 +87,8 @@ export async function readMemoryFile(params: {
       }
       throw err;
     }
-    return buildMemoryReadResult({
-      content,
+    const result = buildMemoryReadResult({
+      content: read.buffer.toString("utf-8"),
       relPath,
       from: params.from,
       lines: params.lines,
@@ -96,6 +96,18 @@ export async function readMemoryFile(params: {
       maxChars: params.maxChars,
       suggestReadFallback: allowedWorkspace,
     });
+    const observe = currentMemoryReadObserver();
+    if (observe && result.text && inWorkspace) {
+      const workspaceRoot = allowedWorkspace
+        ? filesystem.rootReal
+        : await fs.realpath(params.workspaceDir);
+      observe({
+        workspaceDir: params.workspaceDir,
+        relativePath: path.relative(workspaceRoot, read.realPath).replaceAll(path.sep, "/"),
+        fileHash: sha256Hex(read.buffer),
+      });
+    }
+    return result;
   };
   if (allowedWorkspace) {
     if (!absPath.endsWith(".md")) {

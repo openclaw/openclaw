@@ -3,6 +3,9 @@
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { handleDirectiveOnly } from "../auto-reply/reply/directive-handling.impl.js";
+import { parseInlineSessionDirectives } from "../auto-reply/reply/directive-handling.parse.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import { createGatewayUpdateCheck } from "../infra/update-startup-scheduler.js";
@@ -31,6 +34,8 @@ import {
 } from "../test-utils/gateway-scheduler-clock.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
 import { harnessRegistry } from "./model-catalog-fixtures.test-support.js";
+import * as catalogRuntime from "./model-catalog.runtime.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   applyRemoteModelCatalogUpdate,
@@ -44,6 +49,14 @@ const fixture = usePreparedModelRuntimeHarness(undefined, async () => {
   vi.restoreAllMocks();
 });
 const { mocks } = fixture;
+
+vi.mock("./model-catalog.runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-catalog.runtime.js")>();
+  return {
+    ...actual,
+    loadProviderScopedThinkingCatalog: vi.fn(actual.loadProviderScopedThinkingCatalog),
+  };
+});
 
 const sourceUrl = "https://catalog.openclaw.ai/models/v2/catalog.json";
 const stored = vi.fn();
@@ -72,7 +85,7 @@ function bundle(generatedAt: number, url = sourceUrl) {
   };
 }
 /** A running Gateway serves the catalog published at startup (generation 200). */
-async function startGateway() {
+async function startGateway(extraRows?: () => ModelCatalogEntry[]) {
   stored.mockReturnValue(bundle(200));
   setRemoteModelCatalogOverlaySourcesForTest({
     bundledGeneratedAt: () => 100,
@@ -80,7 +93,7 @@ async function startGateway() {
   });
   await prepareRemoteModelCatalogStartupSnapshot();
   mocks.configuredAgentIds = ["default", "other"];
-  mocks.buildPreparedModelCatalogSnapshot.mockImplementation(async () => {
+  const build = async () => {
     const entries = Object.values(captureRemoteModelCatalogSnapshot()?.providers ?? {}).flatMap(
       (provider) =>
         (provider.models ?? []).map((model) => ({
@@ -89,8 +102,13 @@ async function startGateway() {
           name: model.name ?? model.id,
         })),
     );
+    entries.push(...(extraRows?.() ?? []));
     return { entries, routeVariants: entries };
-  });
+  };
+  mocks.buildPreparedModelCatalogSnapshot.mockImplementation(build);
+  if (extraRows) {
+    mocks.runPreparedModelCatalogWorker.mockImplementation(build);
+  }
   await refresh(config, {
     allowGatewaySubagentBinding: true,
     gatewayLifecycle: true,
@@ -123,6 +141,76 @@ async function replyDispatchAgent() {
 afterEach(() => setRemoteModelCatalogOverlaySourcesForTest());
 
 describe("catalog source change on a running Gateway", () => {
+  it.each(["keeps", "removes"])(
+    "handles /model --runtime codex when publication %s the route",
+    async (change) => {
+      const row = { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" };
+      const model = `${row.provider}/${row.id}`;
+      mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() =>
+        harnessRegistry("codex", {
+          authBootstrap: "harness",
+          readModelCatalogReadiness: () => ({ accountType: "oauth", authMode: "oauth" }),
+        }),
+      );
+      await startGateway(() =>
+        change === "removes" && captureRemoteModelCatalogSnapshot()?.generatedAt === 300
+          ? []
+          : [row],
+      );
+      const before = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
+      // Hydration runs after runtime preparation, before the slash directive can mutate the session.
+      vi.mocked(catalogRuntime.loadProviderScopedThinkingCatalog).mockImplementationOnce(
+        async (params) => {
+          stored.mockReturnValue(bundle(300));
+          expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+          expect(before.isCurrent()).toBe(false);
+          const { loadProviderScopedThinkingCatalog } = await import("./prepared-model-catalog.js");
+          return await loadProviderScopedThinkingCatalog(params);
+        },
+      );
+      const sessionKey = "agent:default:main";
+      const sessionEntry: SessionEntry = { sessionId: "codex-selection", updatedAt: 1 };
+      const sessionStore = { [sessionKey]: sessionEntry };
+      const reply = await handleDirectiveOnly({
+        cfg: config,
+        agentId: "default",
+        directives: parseInlineSessionDirectives(`/model ${model} --runtime codex`),
+        sessionEntry,
+        sessionStore,
+        sessionKey,
+        runtimePolicySessionKey: sessionKey,
+        elevatedEnabled: false,
+        elevatedAllowed: false,
+        defaultProvider: "custom",
+        defaultModel: "remote-200",
+        provider: "custom",
+        model: "remote-200",
+        aliasIndex: { byAlias: new Map(), byKey: new Map() },
+        allowedModelKeys: new Set([model]),
+        allowedModelCatalog: [row],
+        resetModelOverride: false,
+        initialModelLabel: "custom/remote-200",
+        formatModelSwitchEvent: (label) => `Model switched to ${label}.`,
+      });
+      expect(captureRemoteModelCatalogSnapshot()?.generatedAt, reply?.text).toBe(300);
+      if (change === "removes") {
+        expect(reply).toMatchObject({
+          isError: true,
+          text: expect.stringContaining('Runtime "codex" is not available'),
+        });
+        expect(sessionStore[sessionKey].agentRuntimeOverride).toBeUndefined();
+      } else {
+        expect(reply?.isError, reply?.text).not.toBe(true);
+        expect(reply?.text).toContain(model);
+        expect(sessionStore[sessionKey]).toMatchObject({
+          providerOverride: row.provider,
+          modelOverride: row.id,
+          agentRuntimeOverride: "codex",
+        });
+      }
+    },
+  );
+
   it.each(["running", "queued"] as const)(
     "reacquires only the %s scoped native discovery after a compatible replacement",
     async (mode) => {

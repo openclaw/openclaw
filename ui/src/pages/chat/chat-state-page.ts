@@ -18,7 +18,6 @@ import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import { resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
-import { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import { loadPageAssistantIdentity } from "./chat-assistant-identity.ts";
 import { cachedChatAssistantIdentity } from "./chat-avatar.ts";
 import { createChatErrorState } from "./chat-error-state.ts";
@@ -45,7 +44,7 @@ import {
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
@@ -92,17 +91,6 @@ import type { RunOutputUsage } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 registerChatComposerEnglish();
-
-type ChatPageElement = {
-  inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
-  inlineCommandPreparationError?: string;
-  isCurrent?: () => boolean;
-  sessionKey?: string;
-  agentId?: string;
-  dispatchEvent: (event: Event) => boolean;
-  getBoundingClientRect?: () => DOMRect;
-  transcriptLoadingChanged?: () => void;
-};
 
 export function invalidateImageLightbox(state: ChatPageHost) {
   state.imageLightboxRequestVersion += 1;
@@ -303,7 +291,7 @@ export function createPageState(
   state.handleChatScroll = (event) => handleChatScroll(state, event);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
-  initializeChatPaneSettings(state, page);
+  initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
@@ -323,7 +311,6 @@ export function createPageState(
       return resolveSpeechTextLimit(config);
     },
   );
-  state.accessPreferences = DraftPreferenceState.forChat(context);
   state.loadAssistantIdentity = () => {
     if (!state.connected) {
       const cachedIdentity = cachedChatAssistantIdentity(state, context);

@@ -83,7 +83,10 @@ export function createUsageControls(
     props.data.overview?.unfilteredSessionCount ??
     props.data.aggregates?.sessionCount ??
     props.data.sessions.length;
-  const partialNotice = () => props.data.partialNotice ?? "";
+  // A refresh still behind the stored usage leaves totals short until it catches up.
+  const partialNotice = () =>
+    props.data.partialNotice ??
+    (props.data.cacheRefresh === "complete" ? "" : t("usage.refreshingNotice"));
   const datePresets = [
     { labelKey: "usage.presets.today", days: 1 },
     { labelKey: "usage.presets.last7d", days: 7 },

@@ -486,7 +486,14 @@ public actor GatewayChannelActor {
                 self.logger.error(
                     "gateway connection failed; upgrade HTTP status=\(response.statusCode, privacy: .public)")
             }
-            let wrapped: Error = if let authError = error as? GatewayConnectAuthError {
+            let upgradeError = (connectTask.response as? HTTPURLResponse).flatMap {
+                GatewayProxyLoginError.rejection(
+                    $0, hasLogin: request.value(forHTTPHeaderField: "Authorization")
+                        .flatMap(GatewayBasicProxyLogin.decodeHeader) != nil)
+            }
+            let wrapped: Error = if let upgradeError {
+                upgradeError
+            } else if let authError = error as? GatewayConnectAuthError {
                 authError
             } else {
                 self.wrap(error, context: "connect to gateway @ \(self.url.absoluteString)")
@@ -1131,7 +1138,7 @@ extension GatewayChannelActor {
         self.disconnectError = error
         // Lifecycle callbacks may be awaiting an RPC on this same socket. Release
         // those continuations before the callback barrier, or disconnect cycles.
-        self.failPending(error)
+        self.failPending(error, socketLost: shouldReconnect)
         await self.disconnectHandler?(reason, connectionGeneration)
         self.disconnectError = nil
 
@@ -1356,6 +1363,7 @@ extension GatewayChannelActor {
 
     private func shouldPauseReconnectAfterAuthFailure(_ error: Error) -> Bool {
         if error is GatewayExternalAuthorizationError { return true }
+        if let proxyError = error as? GatewayProxyLoginError { return !proxyError.retryable }
         guard let authError = error as? GatewayConnectAuthError else {
             return false
         }
@@ -1428,7 +1436,8 @@ extension GatewayChannelActor {
         method: String,
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil,
-        ifCurrentConnectionGeneration expectedGeneration: UInt64) async throws -> Data
+        ifCurrentConnectionGeneration expectedGeneration: UInt64,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         guard self.isConnected(connectionGeneration: expectedGeneration),
               let task = self.task,
@@ -1439,7 +1448,8 @@ extension GatewayChannelActor {
             params: params,
             timeoutMs: timeoutMs,
             task: task,
-            connectionGeneration: expectedGeneration)
+            connectionGeneration: expectedGeneration,
+            reportSocketLoss: reportSocketLoss)
     }
 
     /// The generation is usable as a lease only while its socket is live.
@@ -1456,7 +1466,8 @@ extension GatewayChannelActor {
         params: [String: AnyCodable]?,
         timeoutMs: Double?,
         task: WebSocketTaskBox,
-        connectionGeneration: UInt64) async throws -> Data
+        connectionGeneration: UInt64,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         // Zero leaves terminal-operation deadlines to the Gateway owner.
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
@@ -1471,7 +1482,7 @@ extension GatewayChannelActor {
                         cont.resume(throwing: CancellationError())
                         return
                     }
-                    var request = PendingRequest(continuation: cont)
+                    var request = PendingRequest(continuation: cont, reportSocketLoss: reportSocketLoss)
                     if let effectiveTimeout {
                         request.timeoutTask = Task { [weak self] in
                             guard let self else { return }
@@ -1601,6 +1612,7 @@ extension GatewayChannelActor {
             error is OpenClawNativeStateError ||
             error is GatewayConnectAuthError ||
             error is GatewayExternalAuthorizationError ||
+            error is GatewayProxyLoginError ||
             error is GatewayResponseError ||
             error is GatewayDecodingError ||
             error is GatewayTLSValidationError
@@ -1645,9 +1657,10 @@ extension GatewayChannelActor {
         }
     }
 
-    private func failPending(_ error: Error) {
-        for id in Array(self.pending.keys) {
-            self.finishRequest(id: id, result: .failure(error))
+    private func failPending(_ error: Error, socketLost: Bool = false) {
+        for (id, request) in self.pending {
+            let failure = socketLost && request.reportSocketLoss ? GatewayRequestSocketLost() : error
+            self.finishRequest(id: id, result: .failure(failure))
         }
     }
 

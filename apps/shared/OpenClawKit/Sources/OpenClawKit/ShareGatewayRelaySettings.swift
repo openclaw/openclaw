@@ -13,6 +13,52 @@ public struct ShareAgentContact: Codable, Sendable, Equatable {
     }
 }
 
+/// A recent conversation the share sheet can offer next to the agent's main chat.
+public struct ShareRecentSession: Codable, Sendable, Equatable {
+    public let sessionKey: String
+    public let title: String
+    public let updatedAtMs: Double?
+
+    public init(sessionKey: String, title: String, updatedAtMs: Double?) {
+        self.sessionKey = sessionKey
+        self.title = title
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+/// What the app last saw of the selected agent and its sessions. The extension cannot
+/// list sessions from the Gateway, so it offers only this.
+public struct ShareRecentDestinations: Codable, Sendable, Equatable {
+    public let gatewayStableID: String?
+    /// The route's main chat key as the relay stores it; a bare "main" means this agent's main chat.
+    public let homeSessionKey: String?
+    public let agentID: String?
+    public let agentName: String?
+    public let agentAvatar: Data?
+    /// The emoji or initials the app draws when the agent has no avatar image; nil until the
+    /// app knows the image is missing, so the sheet never shows initials for an agent with a portrait.
+    public let agentBadge: String?
+    public let sessions: [ShareRecentSession]
+
+    public init(
+        gatewayStableID: String?,
+        homeSessionKey: String?,
+        agentID: String?,
+        agentName: String?,
+        agentAvatar: Data?,
+        agentBadge: String? = nil,
+        sessions: [ShareRecentSession])
+    {
+        self.gatewayStableID = gatewayStableID
+        self.homeSessionKey = homeSessionKey
+        self.agentID = agentID
+        self.agentName = agentName
+        self.agentAvatar = agentAvatar
+        self.agentBadge = agentBadge
+        self.sessions = sessions
+    }
+}
+
 public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let gatewayURLString: String
     public let gatewayStableID: String?
@@ -25,6 +71,7 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let requiresForegroundSignIn: Bool?
     public let tlsFingerprintSHA256: String?
     public let customHeaders: [String: String]?
+    public let basicProxyLogin: GatewayBasicProxyLogin?
 
     public init(
         gatewayURLString: String,
@@ -37,7 +84,8 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         deliveryTo: String? = nil,
         requiresForegroundSignIn: Bool? = nil,
         tlsFingerprintSHA256: String? = nil,
-        customHeaders: [String: String]? = nil)
+        customHeaders: [String: String]? = nil,
+        basicProxyLogin: GatewayBasicProxyLogin? = nil)
     {
         self.gatewayURLString = gatewayURLString
         self.gatewayStableID = gatewayStableID
@@ -50,17 +98,21 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         self.requiresForegroundSignIn = requiresForegroundSignIn
         self.tlsFingerprintSHA256 = tlsFingerprintSHA256
         self.customHeaders = customHeaders
+        self.basicProxyLogin = basicProxyLogin
     }
 }
 
 public enum ShareGatewayRelaySettings {
-    public static func webSocketSessionBox(tlsFingerprintSHA256: String?) -> WebSocketSessionBox {
+    public static func webSocketSessionBox(
+        tlsFingerprintSHA256: String?, requiresSystemTrust: Bool = false) -> WebSocketSessionBox
+    {
         WebSocketSessionBox(session: GatewayTLSPinningSession(
             params: GatewayTLSParams(
                 required: true,
                 expectedFingerprint: tlsFingerprintSHA256,
                 allowTOFU: false,
-                storeKey: nil),
+                storeKey: nil,
+                requiresSystemTrust: requiresSystemTrust),
             allowsRedirects: false,
             allowsStoredCredentials: false))
     }
@@ -71,6 +123,7 @@ public enum ShareGatewayRelaySettings {
     private static let relayCredentialService = "ai.openclawfoundation.app.share-gateway-relay"
     private static let relayCredentialAccount = "credentials.v1"
     private static let lastEventKey = "share.gatewayRelay.event.v1"
+    private static let legacyRecentDestinationsKey = "share.gatewayRelay.recentDestinations.v1"
 
     private static var defaults: UserDefaults {
         UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard
@@ -83,7 +136,9 @@ public enum ShareGatewayRelaySettings {
     public static func loadConfig() -> ShareGatewayRelayConfig? {
         guard let data = self.defaults.data(forKey: self.relayConfigKey) else { return nil }
         guard let config = try? JSONDecoder().decode(ShareGatewayRelayConfig.self, from: data) else { return nil }
-        if config.token != nil || config.password != nil || config.customHeaders != nil {
+        if config.token != nil || config.password != nil || config.customHeaders != nil || config
+            .basicProxyLogin != nil
+        {
             return self.resolveLegacyConfig(
                 config,
                 isAppExtension: self.isAppExtension,
@@ -112,7 +167,8 @@ public enum ShareGatewayRelaySettings {
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn,
             tlsFingerprintSHA256: credentials?.tlsFingerprintSHA256,
-            customHeaders: credentials?.customHeaders)
+            customHeaders: credentials?.customHeaders,
+            basicProxyLogin: credentials?.basicProxyLogin)
     }
 
     /// Re-read the host-owned bundle at every upgrade. A switched, forgotten, or
@@ -123,9 +179,13 @@ public enum ShareGatewayRelaySettings {
               self.credentials(current, match: expected),
               current.tlsFingerprintSHA256 == expected.tlsFingerprintSHA256,
               current.token == expected.token,
-              current.password == expected.password
+              current.password == expected.password,
+              current.basicProxyLogin == expected.basicProxyLogin
         else { throw CancellationError() }
-        return current.customHeaders ?? [:]
+        let headers = current.customHeaders ?? [:]
+        guard let login = current.basicProxyLogin else { return headers }
+        guard let url = URL(string: current.gatewayURLString) else { throw CancellationError() }
+        return try login.headers(for: url, customHeaders: headers)
     }
 
     /// An endpoint is not a gateway identity. If the extension launches before the
@@ -158,8 +218,32 @@ public enum ShareGatewayRelaySettings {
         return true
     }
 
+    /// Pass nil to forget the list, for example when the route no longer has an agent.
+    public static func saveRecentDestinations(
+        _ destinations: ShareRecentDestinations?,
+        store: ShareDestinationStore? = ShareDestinationStore.shared)
+    {
+        self.removeLegacyRecentDestinations()
+        store?.save(destinations)
+    }
+
+    /// Only a list saved for the same Gateway is offered; another Gateway's sessions are not reachable.
+    public static func loadRecentDestinations(
+        gatewayStableID: String?,
+        store: ShareDestinationStore? = ShareDestinationStore.shared) -> ShareRecentDestinations?
+    {
+        store?.load(gatewayStableID: gatewayStableID)
+    }
+
+    /// Earlier builds kept this list as JSON in the App Group defaults; the SQLite cache replaces it.
+    private static func removeLegacyRecentDestinations() {
+        self.defaults.removeObject(forKey: self.legacyRecentDestinationsKey)
+    }
+
     public static func clearConfig() {
         self.defaults.removeObject(forKey: self.relayConfigKey)
+        self.removeLegacyRecentDestinations()
+        ShareDestinationStore.shared?.clear()
         _ = self.deleteCredentials()
     }
 
@@ -225,7 +309,8 @@ public enum ShareGatewayRelaySettings {
 
     private static func saveCredentials(_ config: ShareGatewayRelayConfig) -> Bool {
         guard config.token != nil || config.password != nil ||
-            config.tlsFingerprintSHA256 != nil || config.customHeaders?.isEmpty == false
+            config.tlsFingerprintSHA256 != nil || config.customHeaders?.isEmpty == false || config
+            .basicProxyLogin != nil
         else {
             return self.deleteCredentials()
         }

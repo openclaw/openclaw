@@ -1894,4 +1894,3 @@ describe("loadGatewayPlugins", () => {
     await expect(runtime.waitForRun({ runId: "plugin-run-wait" })).resolves.toEqual(expected);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

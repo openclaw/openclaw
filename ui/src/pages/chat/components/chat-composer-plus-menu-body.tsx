@@ -11,6 +11,7 @@ import {
 } from "../../../lib/sessions/tool-overrides.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
+import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import "./chat-camera-capture.tsx";
 import {
   composerAttachmentMenuItems,
@@ -23,17 +24,59 @@ import {
   renderCapabilityToggleRow,
   menuDivider,
 } from "./chat-composer-menu-rows.tsx";
+import type { MicrophoneMenuActions } from "./chat-composer-microphone-menu.tsx";
 import { ChatComposerPlusMenuFrame } from "./chat-composer-plus-menu-frame.tsx";
 import type {
   ChatComposerPlusMenuContentProps,
   ChatComposerPlusMenuResolvedProps,
 } from "./chat-composer-plus-menu.types.ts";
+import { createComposerResourceMenu } from "./chat-composer-resource-menu.tsx";
 
 registerEnglishCatalog(registerChatComposerMenuEnglish);
 
 const Subview = lazy(() => import("./chat-composer-plus-menu-subview.tsx"), {
   export: "ChatComposerPlusMenuSubview",
 });
+
+const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"), {
+  export: "MicrophoneMenu",
+});
+
+function MobileMicrophoneOptions(
+  props: ChatComposerPlusMenuResolvedProps & {
+    picker: MicrophonePickerProps;
+    back: () => void;
+  },
+) {
+  const [actions, setActions] = createSignal<MicrophoneMenuActions>();
+  onSettled(() => {
+    const { onOpen, onClose } = props.picker;
+    onOpen(false);
+    return onClose;
+  });
+  const back = renderBackRow(t("chat.composer.microphoneOptions"));
+  const items = () => [back, ...(actions()?.items() ?? [])];
+  return (
+    <MicrophoneMenu
+      picker={props.picker}
+      onReady={setActions}
+      renderItems={() => (
+        <ChatComposerPlusMenuFrame
+          {...props}
+          items={items}
+          select={(item, event) => {
+            if (item.id === "back") {
+              event.preventDefault();
+              props.back();
+            } else {
+              actions()?.select(item.id);
+            }
+          }}
+        />
+      )}
+    />
+  );
+}
 
 function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   const inputs: unknown[] = [i18nRevision()];
@@ -44,6 +87,8 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
     uploadsEnabled(menu.attachments.uploadConfig),
     menu.showCapabilities,
     Boolean(menu.capabilityMenu),
+    Boolean(menu.resourceCatalog),
+    Boolean(menu.microphoneOptions),
   );
   for (const toggle of menu.rootToggles ?? []) {
     inputs.push(
@@ -87,6 +132,26 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
         entries.push(menuDivider("plugin-actions-divider"));
       }
       entries.push(...plugins);
+    }
+    if (menu.resourceCatalog) {
+      entries.push({
+        id: "open-resources",
+        label: t("mcpApp.resources"),
+        icon: <Icon name="link" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
+    }
+    if (menu.microphoneOptions) {
+      entries.push({
+        id: "open-microphone",
+        label: t("chat.composer.microphoneOptions"),
+        icon: <Icon name="mic" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
     }
     if (!entries.length) {
       return attachments;
@@ -225,6 +290,17 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       }
       return;
     }
+    if (value === "open-microphone") {
+      event.preventDefault();
+      changeView("microphone");
+      return;
+    }
+    if (value === "open-resources") {
+      event.preventDefault();
+      resources()?.reopen();
+      changeView("resources");
+      return;
+    }
     if (value === "open-skills" || value === "open-connectors") {
       event.preventDefault();
       changeView(value === "open-skills" ? "skills" : "connectors");
@@ -300,26 +376,49 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       props.menu.onLoadSkills();
     }
   });
+  const visitedResources = createMemo((visited = false) => visited || props.view === "resources");
+  const resources = createMemo(() =>
+    visitedResources() ? createComposerResourceMenu(props, changeView) : undefined,
+  );
   return (
     <Show
-      when={props.view === "root" || props.view.startsWith("plugin:")}
+      when={props.view === "root" || props.view.startsWith("plugin:") || props.view === "resources"}
       fallback={
-        <Subview
-          {...props}
-          searching={searching()}
-          query={query()}
-          searchHeight={searchHeight()}
-          expanded={expanded()}
-          onSearchingChange={setSearching}
-          onQueryChange={setQuery}
-          onSearchHeightChange={setSearchHeight}
-          onExpandedChange={setExpanded}
-          closeSearch={closeSearch}
-          changeView={changeView}
-        />
+        <Show
+          when={props.view === "microphone" && props.open && props.menu.microphoneOptions}
+          fallback={
+            <Subview
+              {...props}
+              searching={searching()}
+              query={query()}
+              searchHeight={searchHeight()}
+              expanded={expanded()}
+              onSearchingChange={setSearching}
+              onQueryChange={setQuery}
+              onSearchHeightChange={setSearchHeight}
+              onExpandedChange={setExpanded}
+              closeSearch={closeSearch}
+              changeView={changeView}
+            />
+          }
+        >
+          {(picker) => (
+            <MobileMicrophoneOptions {...props} picker={picker()} back={() => changeView("root")} />
+          )}
+        </Show>
       }
     >
-      <ChatComposerPlusMenuFrame {...props} items={items} select={select} />
+      <ChatComposerPlusMenuFrame
+        {...props}
+        items={() => (props.view === "resources" ? resources()!.items() : items())}
+        select={(item, event) => {
+          if (props.view === "resources") {
+            resources()?.select(item, event);
+          } else {
+            select(item, event);
+          }
+        }}
+      />
     </Show>
   );
 }

@@ -4,11 +4,18 @@ import type {
   AcpRuntimeTurnInput as AcpxRuntimeTurnInput,
 } from "acpx/runtime";
 import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
+  awaitAgentEndSideEffects,
+  buildAgentHookContextChannelFields,
+  buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
   emitAgentEvent,
+  formatErrorMessage,
   resolveBootstrapContextForRun,
+  resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
   type EmbeddedRunAttemptResult,
@@ -18,9 +25,12 @@ import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harne
 import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -38,6 +48,24 @@ export async function runAcpHarnessAttempt(params: {
   }
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
+  const startedAtMs = Date.now();
+  const hookContext = {
+    runId: input.runId,
+    config: input.config,
+    agentId,
+    sessionKey,
+    sessionId: input.sessionId,
+    workspaceDir: input.workspaceDir,
+    modelProviderId: input.provider,
+    modelId: input.modelId,
+    trigger: input.trigger,
+    inputProvenance: input.inputProvenance,
+    ...buildAgentHookContextChannelFields(input),
+    channelContext: input.channelContext,
+    contextTokenBudget: input.contextWindowInfo?.tokens ?? input.contextTokenBudget,
+    contextWindowSource: input.contextWindowInfo?.source,
+    contextWindowReferenceTokens: input.contextWindowInfo?.referenceTokens,
+  };
   const controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
@@ -125,17 +153,57 @@ export async function runAcpHarnessAttempt(params: {
       agentCommand: params.command,
       mode: "persistent" as const,
       bridgeSession: { agentId, sessionKey, native: true },
-      cwd: input.workspaceDir,
+      cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
     assertActive();
     const status = await runtime.getStatus({ handle });
     assertActive();
-    if (status.models?.currentModelId !== input.modelId) {
+    const modelChanged = status.models?.currentModelId !== input.modelId;
+    if (modelChanged) {
       await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
     }
     assertActive();
+    const compat = asOptionalRecord(input.model.compat);
+    const catalogDefault = compat?.defaultThinkingLevel;
+    const inheritedEffort =
+      typeof catalogDefault === "string" &&
+      Array.isArray(compat?.thinkingLevels) &&
+      compat.thinkingLevels.includes(catalogDefault)
+        ? catalogDefault
+        : undefined;
+    const effort =
+      params.agent === "antigravity" ? (input.requestedThinkLevel ?? inheritedEffort) : undefined;
+    if (effort !== undefined) {
+      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
+      if (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) {
+        const choices =
+          selected.models?.currentModelId === input.modelId && option?.values.length
+            ? ` Choose one of: ${option.values.join(", ")}.`
+            : " Choose a supported effort.";
+        throw new Error(
+          `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
+        );
+      }
+      if (option.currentValue !== effort) {
+        const accepted = await runtime.setConfigOption({
+          handle,
+          key: option.id,
+          value: effort,
+          signal,
+          assertActive,
+        });
+        assertActive();
+        const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
+        if (applied?.id !== option.id || applied.currentValue !== effort) {
+          throw new Error(
+            `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
+          );
+        }
+      }
+    }
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -168,9 +236,17 @@ export async function runAcpHarnessAttempt(params: {
     // A provider attempt can lose authority before committing its assistant row.
     // Correlate its admitted user without replaying that possibly cancelled request.
     const previousIndex = previousAssistantIndex >= 0 ? previousAssistantIndex : previousUserIndex;
-    const previous = buildSessionContext(
-      entries.slice(previousIndex + 1).filter((entry) => entry.id !== admission.entryId),
-    ).messages;
+    const previous = (
+      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+        ? await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
+        : buildSessionContext(
+            entries.slice(previousIndex + 1).filter((entry) => entry.id !== admission.entryId),
+          ).messages
+    ).filter(
+      (message) =>
+        !admission.idempotencyKey ||
+        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
+    );
     const bootstrap = !lastRequestId
       ? await resolveBootstrapContextForRun({
           workspaceDir: input.workspaceDir,
@@ -210,6 +286,54 @@ export async function runAcpHarnessAttempt(params: {
     if (built.toolsAllow) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
+    const promptParts = [
+      built.developerInstructions
+        ? `Conversation instructions:\n${built.developerInstructions}`
+        : undefined,
+      previous.length
+        ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
+        : undefined,
+      `Current turn:\n${built.prompt}`,
+    ].filter((part) => part !== undefined);
+    const images = [...(input.images ?? [])];
+    if (!lastRequestId && input.hostCapabilities.prepareContextMedia) {
+      const omitted = "[Earlier attachment contents omitted to fit the model context]";
+      const historyIndex = promptParts.length - 1;
+      let remaining = Math.max(
+        0,
+        (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4 -
+          Buffer.byteLength(promptParts.join("\n\n")) -
+          images.length * IMAGE_BLOCK_TOKENS * 4 -
+          omitted.length -
+          2,
+      );
+      let mediaOmitted = false;
+      for (const message of previous.toReversed()) {
+        const media = await input.hostCapabilities.prepareContextMedia({
+          message,
+          maxChars: Math.max(1, remaining - "Earlier attachment context:\n".length - 2),
+        });
+        const mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
+        const size =
+          (mediaText ? Buffer.byteLength(mediaText) + 2 : 0) +
+          media.images.reduce(
+            (sum, image) =>
+              sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+            0,
+          );
+        if (size > remaining) {
+          mediaOmitted = true;
+          continue;
+        }
+        remaining -= size;
+        promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
+        images.unshift(...media.images);
+      }
+      if (mediaOmitted) {
+        promptParts.splice(historyIndex, 0, omitted);
+      }
+    }
+    assertActive();
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
@@ -258,25 +382,15 @@ export async function runAcpHarnessAttempt(params: {
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
       handle,
-      text: [
-        built.developerInstructions
-          ? `Conversation instructions:\n${built.developerInstructions}`
-          : undefined,
-        previous.length
-          ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
-          : undefined,
-        `Current turn:\n${built.prompt}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      text: promptParts.join("\n\n"),
       mode: "prompt",
       requestId,
       signal,
       assertActive,
       onPermissionRequest,
-      ...(input.images?.length
+      ...(images.length
         ? {
-            attachments: input.images.map((image) => ({
+            attachments: images.map((image) => ({
               data: image.data,
               mediaType: image.mimeType,
             })),
@@ -408,7 +522,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
-  return {
+  const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
       : signal.aborted || cancelled
@@ -444,4 +558,35 @@ export async function runAcpHarnessAttempt(params: {
       activeCount: 0,
     },
   };
+  // Every terminal outcome of an admitted turn owes plugins one agent_end event.
+  const terminal = result.terminal;
+  const agentEnd = {
+    event: {
+      runId: input.runId,
+      messages: result.messagesSnapshot,
+      success: terminal.kind === "ok",
+      error:
+        terminal.kind === "failed"
+          ? formatErrorMessage(terminal.error)
+          : terminal.kind === "timeout"
+            ? "ACP turn timed out."
+            : undefined,
+      durationMs: Date.now() - startedAtMs,
+    },
+    ctx: {
+      ...hookContext,
+      foregroundPromptContext: buildEmbeddedForegroundPromptContext(
+        { ...input, agentId },
+        input.agentDir ?? resolveAgentDir(input.config ?? {}, agentId),
+      ),
+      compacted: false,
+    },
+    ...(terminalAnchor ? { completedTurnSource: terminalAnchor } : {}),
+  };
+  if (!input.messageChannel && !input.messageProvider) {
+    await awaitAgentEndSideEffects(agentEnd);
+  } else {
+    await runAgentEndSideEffectsAsync(agentEnd);
+  }
+  return result;
 }

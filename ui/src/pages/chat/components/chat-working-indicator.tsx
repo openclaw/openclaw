@@ -184,6 +184,15 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   );
 }
 
+/** A wait owned by the session, independent of any individual reply. */
+export function ChatTranscriptStatus(props: { label: string }) {
+  return (
+    <div class="chat-working-indicator" role="status" aria-live="off">
+      <span class="chat-working-indicator__status">{props.label}</span>
+    </div>
+  );
+}
+
 export function ChatWorkingIndicator(props: WorkingProps) {
   const branding = themeBrandingProjection;
   const attention = () => props.options.waitingApproval || props.options.retryAt !== undefined;

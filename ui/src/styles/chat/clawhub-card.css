@@ -6,14 +6,23 @@ openclaw-chat-clawhub-card {
   margin-block: 12px 20px;
 }
 
+/* The enclosing chat surface (including a side pane) sets the breakpoints for
+   recommendations. Template cards still wrap against their own width. */
+.chat-clawhub-install {
+  /* Keep the name and badge beside even a long action; Tab reveals it in the row. */
+  --listing-min: 6rem;
+  container-type: normal;
+  width: 440px;
+  min-width: 0;
+
+  & > .card {
+    overflow-x: auto;
+  }
+}
+
 .card.chat-clawhub-card {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
   min-height: 63px;
   padding: 9px 12px;
-  border-radius: 15px;
 
   @container (width < 384px) {
     gap: var(--space-2);
@@ -21,12 +30,15 @@ openclaw-chat-clawhub-card {
   }
 }
 
+.clawhub-wrap,
+.chat-clawhub-card:has(.chat-clawhub-card__reopen) {
+  flex-wrap: wrap;
+}
+
 .chat-clawhub-card__listing {
-  display: flex;
-  align-items: center;
   flex: 1 1 10rem;
   gap: inherit;
-  min-width: 0;
+  min-width: var(--listing-min, 0px);
   padding: 0;
   border: 0;
   background: none;
@@ -40,33 +52,27 @@ openclaw-chat-clawhub-card {
   padding: 6px;
   border-radius: 9px;
   background: var(--brand-logo-chip-bg);
-  place-items: center;
 
-  & img {
+  & > * {
     width: 100%;
     height: 100%;
-    object-fit: contain;
-    border-radius: var(--radius-sm);
   }
 
-  & > svg {
-    width: 20px;
-    height: 20px;
+  & img {
+    object-fit: contain;
+    border-radius: var(--radius-sm);
   }
 }
 
 .chat-clawhub-card__identity {
-  display: grid;
+  flex: 1;
+  min-width: 0;
   gap: 2px;
   overflow-wrap: anywhere;
 }
 
 .chat-clawhub-card__name {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: var(--space-1);
-  font-size: 15px;
   line-height: 22px;
 
   & .plugin-card-author {
@@ -76,25 +82,25 @@ openclaw-chat-clawhub-card {
 }
 
 .chat-clawhub-card__status {
-  min-height: 18px;
   font-size: 13px;
   line-height: 18px;
 
-  & > span {
-    display: flex;
-    align-items: center;
+  & .row {
     gap: var(--space-2);
+  }
+
+  &[data-approval-code] {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+    user-select: all;
   }
 }
 
 .chat-clawhub-card__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: end;
+  gap: var(--space-2);
+  justify-content: safe end;
   max-width: 100%;
   margin-inline-start: auto;
-  gap: var(--space-2);
 
   & .btn {
     min-height: 34px;
@@ -103,17 +109,22 @@ openclaw-chat-clawhub-card {
   }
 }
 
-/* The Template sign-in handoff changes two labels without moving the card. */
-.template-creator__sign-in {
-  & .chat-clawhub-card__identity {
-    flex: 1;
-    min-width: 0;
+.chat-clawhub-card__secondary {
+  & > svg {
+    display: none;
   }
 
-  & [data-approval-code] {
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
-    user-select: all;
+  @container (max-width: 480px) {
+    &.btn {
+      width: 34px;
+      padding-inline: 0;
+    }
+    & > svg {
+      display: block;
+    }
+    & > span {
+      display: none;
+    }
   }
 }
 

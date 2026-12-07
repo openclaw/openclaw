@@ -6,6 +6,7 @@ import {
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import * as boardStore from "../../boards/sqlite-board-store.kernel.js";
+import * as transcriptBackfillWorker from "../../gateway/session-row-transcript-backfill.worker.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -32,7 +33,12 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import {
+  resolveSqliteScope,
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
   captureCanonicalSessionReaderContinuation,
   markCanonicalSessionValidationPending,
@@ -160,16 +166,24 @@ it("hydrates only requested snapshots while retaining exact-read lifecycle and a
       }
       expect(read().entries[0]?.entry).toMatchObject(entry);
     });
+    let unrelatedReads = 0;
     const transported = await readSessionEntriesFromStoreInWorker({
       agentId: target.agentId,
       storePath: target.path,
-      env,
+      env: {
+        ...env,
+        get OPENCLAW_TEST_UNRELATED() {
+          unrelatedReads++;
+          return "padding";
+        },
+      },
       sessionKeys: [sessionKey],
       snapshotFields: ["sessionDiffBaseline"],
     });
     expect(transported.entries[0]?.entry).toMatchObject(lineage);
     expect(transported.entries[0]?.entry.sessionDiffBaseline).toEqual(entry.sessionDiffBaseline);
     expect(transported.entries[0]?.entry.skillsSnapshot).toBeUndefined();
+    expect(unrelatedReads).toBe(0);
     expect(transported.entries[0]?.entry.systemPromptReport).toBeUndefined();
   }));
 
@@ -647,6 +661,53 @@ it.each(["selected", "listing"] as const)(
     }),
 );
 
+it("returns only matching session summaries from the worker across key namespaces", () =>
+  withDatabase(async (database, env) => {
+    const supervision = "harness:codex:supervision:requested";
+    const keys = [
+      "agent:main:discord:channel:999",
+      "agent:other:discord:channel:111:thread:999:branch",
+      "agent:main:discord:channel:99900",
+      "agent:main:discord:channel:1999",
+      `agent:main:${supervision}`,
+      `agent:other:${supervision}`,
+      `agent:other:${supervision}:other`,
+      "global",
+      "agent:other:zalouser:group:peer",
+      "agent:other:zalouser:groups:peer",
+    ];
+    for (const sessionKey of keys) {
+      writeSessionEntry(database, sessionKey, { sessionId: sessionKey, updatedAt: 1 });
+    }
+    const scope = { agentId: "main", storePath: database.path, env };
+    const full = await readSessionEntrySummariesInWorker(scope);
+    expect(full.map(({ sessionKey }) => sessionKey)).toEqual(keys.toSorted());
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "segment", segment: "999" },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => /:999(?::|$)/i.test(sessionKey)));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "agent-rest", rests: [supervision] },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey.endsWith(`:${supervision}`)));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "agent-namespace", namespace: "zalouser:group" },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[8]));
+    await expect(
+      readSessionEntrySummariesInWorker({
+        ...scope,
+        keySelection: { kind: "exact", keys: [keys[4]!, "agent:main:absent", keys[4]!] },
+      }),
+    ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[4]));
+  }));
+
 it("reads retained headers and entries from one committed sharing snapshot", () =>
   withDatabase(async (database, env) => {
     const sessionKey = "agent:main:retained-snapshot";
@@ -680,6 +741,55 @@ it("reads retained headers and entries from one committed sharing snapshot", () 
       ]);
       expect(next.sharing?.placeholders).toEqual([]);
     });
+  }));
+
+it("settles header-only history without a bounded transcript read", () =>
+  withDatabase(async (database, env) => {
+    const sessions = [
+      { sessionKey: "agent:main:header-only", sessionId: "header-only", messages: false },
+      { sessionKey: "agent:main:messaged", sessionId: "messaged", messages: true },
+    ];
+    for (const { sessionKey, sessionId, messages } of sessions) {
+      writeSessionEntry(database, sessionKey, { sessionId, updatedAt: 1 });
+      runOpenClawAgentWriteTransaction(
+        (writer) =>
+          appendTranscriptEventsInTransaction(
+            writer,
+            resolveSqliteTranscriptScope({ agentId: "main", env, sessionKey, sessionId }),
+            [
+              { type: "session", version: 3, id: sessionId },
+              ...(messages
+                ? [
+                    {
+                      type: "message",
+                      id: "m1",
+                      parentId: null,
+                      message: { role: "user", content: "Hi" },
+                    },
+                  ]
+                : []),
+            ],
+          ),
+        { agentId: "main", env },
+      );
+    }
+    // Rows written before the cache existed carry no row transcript facts.
+    database.db.exec("UPDATE session_windows SET row_transcript_json = NULL");
+    const target = { agentId: database.agentId, path: database.path };
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    const derive = vi.spyOn(transcriptBackfillWorker, "readSessionRowTranscriptFieldsInDatabase");
+    const { rows } = readSessionRowDatabaseFacts({
+      kind: "session-row-facts",
+      database: target,
+      env,
+      sessionKeys: sessions.map((session) => session.sessionKey),
+      transcript: true,
+    });
+    expect(rows.map((row) => [row.sessionKey, row.transcriptHasMessages])).toEqual([
+      ["agent:main:header-only", false],
+      ["agent:main:messaged", true],
+    ]);
+    expect(derive.mock.calls.map(([, params]) => params.sessionId)).toEqual(["messaged"]);
   }));
 
 it.each(["unsettled marker", "missing window"] as const)(
