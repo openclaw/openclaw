@@ -31,9 +31,9 @@ actor IOSSourceResourceLoader {
 
     func loadAgentAvatar(_ source: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
         guard let connection = await connectionProvider(),
-              let context = await self.loadContext(ifCurrentRoute: route),
+              let context = await loadContext(ifCurrentRoute: route),
               let url = OpenClawSidebarAgentAvatarSource.resourceURL(source, context: context),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
                   connection: connection,
@@ -53,7 +53,7 @@ actor IOSSourceResourceLoader {
                   config: connection.config,
                   path: "api/users/\(id)/avatar",
                   queryItems: [URLQueryItem(name: "v", value: String(revision))]),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
                   connection: connection,
@@ -74,7 +74,7 @@ actor IOSSourceResourceLoader {
                   config: connection.config,
                   path: "__openclaw__/plugin-icon/" + id,
                   queryItems: []),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: Self.maximumPluginIconBytes,
                   connection: connection,
@@ -102,9 +102,9 @@ actor IOSSourceResourceLoader {
             .thumbnailURL
         let buildURL = original ? OpenClawChatInboundMedia.originalURL : previewURL
         guard let connection = await connectionProvider(),
-              let context = await self.loadContext(ifCurrentRoute: route),
+              let context = await loadContext(ifCurrentRoute: route),
               let url = buildURL(source, context, sessionKey, agentID),
-              let (data, response) = try? await self.request(
+              let (data, response) = try? await request(
                   url: url,
                   maximumBytes: original
                       ? OpenClawChatInboundMedia.maximumOriginalBytes
@@ -120,8 +120,25 @@ actor IOSSourceResourceLoader {
 
     func supportsVideoUpload(_ route: GatewayNodeSessionRoute) async -> Bool {
         guard let connection = await connectionProvider(),
-              connection.config.url.scheme?.lowercased() == "wss" else { return false }
-        return await self.isCurrent(connection: connection, route: route)
+              connection.config.url.scheme?.lowercased() == "wss",
+              await isCurrent(connection: connection, route: route),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "api/chat/video-upload",
+                  queryItems: [])
+        else { return false }
+        let headers = if let ingress = connection.config.ingressAuthorization {
+            try? await ingress.headers(url)
+        } else {
+            GatewayCustomHeaders.sanitized(connection.customHeaders)
+        }
+        guard let headers else { return false }
+        var request = URLRequest(url: url)
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        guard GatewayHTTPAuthorization.needsDedicatedHeader(request) else { return true }
+        return await self.gateway.supportsServerCapability(.gatewayHTTPAuthorization, ifCurrentRoute: route) == true
     }
 
     /// Keep the temporary file private and alive until the pinned HTTP request finishes. The
@@ -199,13 +216,18 @@ actor IOSSourceResourceLoader {
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }
-            request.setValue("Bearer " + ticket, forHTTPHeaderField: "Authorization")
+            request = try await GatewayHTTPAuthorization.authorize(
+                request,
+                credential: ticket,
+                dedicatedHeaderAvailable: self.gateway.supportsServerCapability(
+                    .gatewayHTTPAuthorization, ifCurrentRoute: route) == true)
             let session = GatewayTLSPinningSession(
                 params: GatewayTLSParams(
                     required: url.scheme == "https",
                     expectedFingerprint: tls.tlsFingerprint ?? connection.config.tls?.expectedFingerprint,
                     allowTOFU: false,
-                    storeKey: connection.config.tls?.storeKey),
+                    storeKey: connection.config.tls?.storeKey,
+                    requiresSystemTrust: connection.config.tls?.requiresSystemTrust == true),
                 allowsRedirects: false,
                 allowsStoredCredentials: false)
             defer { session.finishTasksAndInvalidate() }
@@ -238,8 +260,8 @@ actor IOSSourceResourceLoader {
         if let cached, cached.route == route, Self.sameConnection(cached.connection, connection) {
             return cached.loader
         }
-        if let previous = self.cached {
-            self.cached = nil
+        if let previous = cached {
+            cached = nil
             Task { await previous.loader.invalidate() }
         }
         let gateway = self.gateway
@@ -293,26 +315,46 @@ actor IOSSourceResourceLoader {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue("application/json, image/*", forHTTPHeaderField: "Accept")
-        if url.scheme?.lowercased() == "https" {
-            for (name, value) in GatewayCustomHeaders.sanitized(connection.customHeaders) {
-                request.setValue(value, forHTTPHeaderField: name)
-            }
+        let ingress = connection.config.ingressAuthorization
+        let headers: [String: String] = if let ingress {
+            try await ingress.headers(url)
+        } else {
+            url.scheme?.lowercased() == "https" ? GatewayCustomHeaders.sanitized(connection.customHeaders) : [:]
+        }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
         }
         let tls = GatewayTLSParams(
             required: url.scheme == "https",
             expectedFingerprint: authorization.tlsFingerprint ?? connection.config.tls?.expectedFingerprint,
             allowTOFU: false,
-            storeKey: connection.config.tls?.storeKey)
+            storeKey: connection.config.tls?.storeKey,
+            requiresSystemTrust: connection.config.tls?.requiresSystemTrust == true)
         let session = GatewayTLSPinningSession(
             params: tls, allowsRedirects: false, allowsStoredCredentials: false)
         defer { session.finishTasksAndInvalidate() }
-        return try await OpenClawChatSourceResources.performAuthenticatedRequest(
-            request, bearer: authorization.bearer)
+        let supportsDedicated = await gateway.supportsServerCapability(
+            .gatewayHTTPAuthorization, ifCurrentRoute: route) == true
+        return try await GatewayHTTPAuthorization.performRead(
+            request,
+            bearer: authorization.bearer,
+            dedicatedHeaderAvailable: supportsDedicated,
+            preserveProxyAuthorization: ingress?.basicLogin != nil)
         { request in
             guard await self.isCurrent(connection: connection, route: route) else {
                 throw CancellationError()
             }
-            let response = try await session.data(for: request, maximumBytes: maximumBytes)
+            let operation: GatewayIngressAuthorization.Request = { request in
+                try await session.data(for: request, maximumBytes: maximumBytes)
+            }
+            let response: (Data, URLResponse) = if let ingress {
+                try await ingress.load(request, operation)
+            } else {
+                try await operation(request)
+            }
+            if let http = response.1 as? HTTPURLResponse {
+                try await ingress?.checkResponse(http)
+            }
             guard await self.isCurrent(connection: connection, route: route) else {
                 throw CancellationError()
             }

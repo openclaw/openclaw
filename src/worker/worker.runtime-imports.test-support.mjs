@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import nodeModule from "node:module";
 import { setImmediate } from "node:timers/promises";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 const [mode, workspaceDir, runtimeUrl, launchDescriptorUrl, admissionUrl, websocketDataUrl] =
   process.argv.slice(2);
 const { WORKER_PROTOCOL_FEATURES, WORKER_PUBLIC_INGRESS_PATH, WORKER_RPC_SET_VERSION } =
@@ -105,6 +105,28 @@ const { runWorkerDescriptor } = await import(runtimeUrl);
 const controller = new AbortController();
 const connected = Promise.withResolvers();
 const disconnected = Promise.withResolvers();
+const helloWritten = Promise.withResolvers();
+// oxlint-disable-next-line typescript/unbound-method -- Every call supplies the actual socket via .call.
+const send = WebSocket.prototype.send;
+let releaseHelloWrite;
+if (mode === "accepted") {
+  WebSocket.prototype.send = function (data, options, callback) {
+    if (
+      typeof data === "string" &&
+      typeof options === "function" &&
+      JSON.parse(data).method === "connect"
+    ) {
+      return send.call(this, data, (error) => {
+        releaseHelloWrite = () => {
+          releaseHelloWrite = undefined;
+          options(error);
+        };
+        helloWritten.resolve();
+      });
+    }
+    return send.call(this, data, options, callback);
+  };
+}
 const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
 gateway.on("connection", (socket) => {
   socket.once("close", () => disconnected.resolve());
@@ -174,12 +196,22 @@ try {
   const runtimeStateDir = process.env.OPENCLAW_STATE_DIR;
   assert.notEqual(runtimeStateDir, previousStateDir);
   assert((await stat(runtimeStateDir)).isDirectory());
+  if (mode === "accepted") {
+    await helloWritten.promise;
+    await setImmediate();
+    assert.deepEqual(
+      importsRequested,
+      ["github"],
+      "Turn imports must wait for the hello write callback",
+    );
+    releaseHelloWrite();
+  }
+  await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
   assert.deepEqual(
     importsRequested.toSorted((a, b) => a.localeCompare(b)),
     names.toSorted((a, b) => a.localeCompare(b)),
     "Turn imports must start while hello is pending",
   );
-  await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
   assert.deepEqual(work, [], "Importing must not start turn work before hello");
   await githubStarted.promise;
   if (mode !== "import-error") {
@@ -317,6 +349,8 @@ try {
   await assert.rejects(stat(runtimeStateDir), { code: "ENOENT" });
   console.log(JSON.stringify({ mode, passed: true }));
 } finally {
+  releaseHelloWrite?.();
+  WebSocket.prototype.send = send;
   controller.abort();
   for (const name of names) {
     release(name);

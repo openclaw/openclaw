@@ -304,11 +304,15 @@ function readUsageOverviewSqlInDatabase(
       "foreign-keys",
       sql`SELECT count(*) AS count FROM ${windows} AND w.session_key LIKE 'agent:%' AND substr(w.session_key, 1, ${agentPrefix.length}) != ${agentPrefix}`,
     ],
-    [
+  ];
+  // Aliases sharing a session id (a cron job and its run) resolve through
+  // `buildUsageSessionOwners`; a restricted view resolves them among its visible rows only.
+  if (params.viewer) {
+    refusals.push([
       "shared-session-ids",
       sql`SELECT count(*) - count(DISTINCT current_session_id) AS count FROM session_nodes`,
-    ],
-  ];
+    ]);
+  }
   for (const [refusal, query] of refusals) {
     if (one(query) > 0) {
       return refusal;

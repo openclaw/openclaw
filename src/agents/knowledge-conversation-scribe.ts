@@ -9,6 +9,7 @@ export class ConversationScribeWork {
   private readonly readThrough = new Map<string, number>();
   private readonly published = new Map<string, number>();
   private readonly completeHistory = new Set<string>();
+  private readonly incompleteHistory = new Set<string>();
   private readonly previousCursors = new Map<string, number>();
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
@@ -119,6 +120,7 @@ export class ConversationScribeWork {
         const updatedAt = this.listed.get(row.sessionKey);
         if (updatedAt !== undefined && row.updatedAt === updatedAt) {
           this.covered.set(row.sessionKey, row.through);
+          this.incompleteHistory.delete(row.sessionKey);
         }
       }
     } else if (name === "sessions_history") {
@@ -130,6 +132,7 @@ export class ConversationScribeWork {
         const key = data.error.slice("No session found: ".length);
         if (this.listed.has(key)) {
           this.missing.add(key);
+          this.incompleteHistory.delete(key);
         }
       } else if (
         !error &&
@@ -137,8 +140,7 @@ export class ConversationScribeWork {
         data.view === undefined &&
         typeof data.sessionKey === "string" &&
         this.listed.has(data.sessionKey) &&
-        Array.isArray(data.messages) &&
-        data.truncated !== true
+        Array.isArray(data.messages)
       ) {
         const key = data.sessionKey;
         if (data.offset === 0) {
@@ -149,6 +151,16 @@ export class ConversationScribeWork {
         if (data.offset !== (this.nextHistoryOffset.get(key) ?? 0) || data.windowReset === true) {
           return;
         }
+        // A smaller complete page can report droppedMessages/truncated while its
+        // omitted rows remain behind nextOffset. Clipped content is not pagination.
+        if (
+          data.contentTruncated === true ||
+          (data.truncated === true && data.contentTruncated !== false)
+        ) {
+          this.incompleteHistory.add(key);
+          return;
+        }
+        this.incompleteHistory.delete(key);
         if (
           data.hasMore === true &&
           typeof data.nextOffset === "number" &&
@@ -216,7 +228,11 @@ export class ConversationScribeWork {
     return this.pending.get(key);
   }
 
-  check(): string | undefined {
+  check(allowIncomplete = false): string | undefined {
+    // Other attention states (for example, unavailable access) still end the run.
+    if (allowIncomplete && !this.incompleteHistory.size) {
+      return undefined;
+    }
     let hint: string | undefined;
     if (this.more) {
       hint = "Finish the in-scope sessions_list pagination before ending.";
@@ -232,6 +248,9 @@ export class ConversationScribeWork {
           hint =
             "The plan has not accounted for every scoped list row. Compare the original settings and checkpoint; submit the unplanned eligible rows with knowledge_plan_conversations. Never read outside the selected scope.";
           break;
+        }
+        if (this.incompleteHistory.has(key)) {
+          continue;
         }
         const through = this.readThrough.get(key);
         if (through === undefined || !this.completeHistory.has(key)) {
@@ -251,6 +270,10 @@ export class ConversationScribeWork {
           break;
         }
       }
+    }
+    if (!hint && this.incompleteHistory.size && !allowIncomplete) {
+      hint =
+        "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
     }
     if (!hint) {
       return undefined;

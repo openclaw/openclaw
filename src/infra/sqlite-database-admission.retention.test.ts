@@ -50,6 +50,7 @@ import {
   readSqliteDatabaseIntegrityVerification as readIntegrity,
   recordSqliteDatabaseIntegrity as recordIntegrity,
   readSqliteDatabaseWriteTokenForPath as pathToken,
+  retainSqliteDatabaseAdmissionForPath as retainAdmissionForPath,
   retireSqliteDatabaseAdmissionForPath as retireAdmission,
   retainPreparedSqliteDatabaseAdmissionLocation as retainPreparedLocation,
   revokeSqliteDatabaseAdmissions as revokeAdmissions,
@@ -651,6 +652,7 @@ it.each([false, true])(
       expect(await reply.promise).toEqual({ value: 42, admissionId });
       expect(worker.threadId).toBeGreaterThan(0);
       const descriptor = recordsFor(location)[0]!.descriptor;
+      const beforeSibling = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
       const siblingRelay = createSqliteDatabaseAdmissionRelay(() => {});
       const siblingWorker = new Worker(
         script,
@@ -659,8 +661,20 @@ it.each([false, true])(
       sibling = { worker: siblingWorker, relay: siblingRelay };
       trackWorker(siblingWorker);
       expect((await once(siblingWorker, "message"))[0]).toEqual({ value: 42, admissionId });
+      expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY) === beforeSibling).toBe(false);
       database.close();
       expect(recordsFor(location)).toHaveLength(1);
+      const published = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
+      for (let operation = 0; operation < 24; operation++) {
+        const borrow = retainAdmissionForPath(location)!;
+        try {
+          await command("read", { value: 42, admissionId });
+          expect(borrow.isCurrent()).toBe(true);
+        } finally {
+          borrow.release();
+        }
+      }
+      expect(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY) === published).toBe(true);
       await command("close");
       expect(recordsFor(location)).toHaveLength(1);
       await command("open", { value: 42, admissionId });
@@ -671,6 +685,11 @@ it.each([false, true])(
       await siblingWorker.terminate();
       await siblingRelay.finish();
       sibling = undefined;
+      expect(
+        readAdmissions(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY))?.some(
+          (record) => record.location === location,
+        ),
+      ).toBe(false);
       expect(recordsFor(location)).toEqual([]);
       const calls = new Map<string, number>();
       const originals = Object.getOwnPropertyDescriptors(fs);
