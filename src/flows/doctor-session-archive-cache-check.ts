@@ -3,6 +3,7 @@ import path from "node:path";
 import { root } from "@openclaw/fs-safe";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { sameFsObject } from "../infra/path-case.js";
 import { resolveExistingPreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -11,18 +12,21 @@ const CHECK_ID = "core/doctor/session-archive-read-cache";
 const CACHE_FILE =
   /^[a-f0-9]{32}-\d+-\d+\.jsonl(?:\.\d+\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.tmp)?$/;
 
-function resolveCanonicalPath(targetPath: string): string {
-  const resolved = path.resolve(targetPath);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
 function isPathInsideDir(targetPath: string, parentDir: string): boolean {
-  const rel = path.relative(resolveCanonicalPath(parentDir), resolveCanonicalPath(targetPath));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  try {
+    const parent = fs.statSync(fs.realpathSync(parentDir), { bigint: true });
+    // Directory identity also handles case-insensitive filesystems that preserve spelling.
+    for (let current = fs.realpathSync(targetPath); ; current = path.dirname(current)) {
+      if (sameFsObject(fs.statSync(current, { bigint: true }), parent)) {
+        return true;
+      }
+      if (path.dirname(current) === current) {
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  }
 }
 
 function isScopedStateRun(env: NodeJS.ProcessEnv): boolean {
@@ -35,14 +39,15 @@ function inspectCache(env: NodeJS.ProcessEnv = process.env) {
     return undefined;
   }
   const directory = path.join(tmp, "session-archive-read-cache");
+  const stateDir = isScopedStateRun(env) ? resolveStateDir(env) : undefined;
   // Scoped runs (OPENCLAW_STATE_DIR or named OPENCLAW_PROFILE) must not inspect or delete
   // files under the shared host temp root that may belong to another installation.
-  if (isScopedStateRun(env) && !isPathInsideDir(directory, resolveStateDir(env))) {
+  if (stateDir && !isPathInsideDir(directory, stateDir)) {
     return undefined;
   }
   const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (!stat) {
-    return { directory, stat, bytes: 0, files: [], remaining: 0 };
+    return { directory, stateDir, stat, bytes: 0, files: [], remaining: 0 };
   }
   if (
     !stat.isDirectory() ||
@@ -65,7 +70,7 @@ function inspectCache(env: NodeJS.ProcessEnv = process.env) {
       }
     }
   }
-  return { directory, stat, bytes, files, remaining: entries.length };
+  return { directory, stateDir, stat, bytes, files, remaining: entries.length };
 }
 
 export const sessionArchiveCacheCheck: HealthCheck = {
@@ -103,29 +108,27 @@ export const sessionArchiveCacheCheck: HealthCheck = {
       if (!cache?.stat) {
         return { changes };
       }
-      const assertCurrent = () => {
-        const current = fs.lstatSync(cache.directory);
+      const directory = await root(cache.directory, { mutationSymlinks: "reject" });
+      const assertCurrent = (targetPath = directory.rootReal) => {
+        const current = fs.lstatSync(targetPath);
         if (
           !current.isDirectory() ||
           current.isSymbolicLink() ||
-          current.dev !== cache.stat.dev ||
-          current.ino !== cache.stat.ino ||
-          current.uid !== cache.stat.uid
+          !sameFsObject(current, cache.stat) ||
+          current.uid !== cache.stat.uid ||
+          (cache.stateDir && !isPathInsideDir(targetPath, cache.stateDir))
         ) {
           throw new Error("Archive read-cache directory changed during cleanup.");
         }
       };
-      const directory = await root(cache.directory, {
-        mutationSymlinks: "reject",
-        assertBeforeMutation: assertCurrent,
-      });
+      assertCurrent();
       let removed = 0;
       for (const file of cache.files) {
         try {
           await directory.remove(file, {
             assertBeforeMutation: () => {
               assertCurrent();
-              if (!fs.lstatSync(path.join(cache.directory, file)).isFile()) {
+              if (!fs.lstatSync(path.join(directory.rootReal, file)).isFile()) {
                 throw new Error("Archive read-cache entry is no longer a regular file.");
               }
             },
@@ -141,8 +144,12 @@ export const sessionArchiveCacheCheck: HealthCheck = {
         );
       }
       assertCurrent();
-      if (fs.readdirSync(cache.directory).length === 0) {
-        fs.rmdirSync(cache.directory);
+      if (fs.readdirSync(directory.rootReal).length === 0) {
+        const parent = await root(path.dirname(directory.rootReal), { mutationSymlinks: "reject" });
+        const name = path.basename(directory.rootReal);
+        await parent.remove(name, {
+          assertBeforeMutation: () => assertCurrent(path.join(parent.rootReal, name)),
+        });
         changes.push(`Removed empty archive read-cache directory ${cache.directory}.`);
       }
     } catch (error) {
