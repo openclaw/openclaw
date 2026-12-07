@@ -165,8 +165,14 @@ describe("inference HTTP transport ownership", () => {
         res.writeHead(200, { "content-type": "text/event-stream" }).write(event);
       const upload = post();
       const response = await upload.response;
-      const [chunk] = await once(response, "data");
-      expect(chunk).toEqual(Buffer.from(event));
+      let received = "";
+      for await (const chunk of response.setEncoding("utf8").iterator({ destroyOnReturn: false })) {
+        received += chunk;
+        if (received.endsWith("\n\n")) {
+          break;
+        }
+      }
+      expect(received).toBe(event);
       if (side === "client") {
         response.destroy();
       } else {
