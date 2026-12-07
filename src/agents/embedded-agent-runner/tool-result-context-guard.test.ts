@@ -324,7 +324,10 @@ describe("installContextEngineLoopHook", () => {
   it("lets a projecting engine fold active-turn tool output and nothing else", async () => {
     const engine = makeEngine();
     const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
-    const call = makeAssistant("calling", { stopReason: "toolUse" });
+    // Host-only symbol keys do not survive the copy the engine receives.
+    const call = Object.assign(makeAssistant("calling", { stopReason: "toolUse" }), {
+      [Symbol("host")]: true,
+    });
     const output = makeToolResult("call_1", "raw output ".repeat(500));
     const history = makeUser("earlier turn");
     const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
@@ -343,10 +346,18 @@ describe("installContextEngineLoopHook", () => {
       ),
       estimatedTokens: 0,
     }));
-    expect(await run([history, user, call, output])).toEqual([history, user, call, folded]);
-    expect(engine.assemble).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messages: [history, user, call, output] }),
-    );
+    const view = await run([history, user, call, output]);
+    expect(view).toEqual([history, user, call, folded]);
+    expect(view[2]).toBe(call);
+    const offered = engine.assemble.mock.lastCall![0].messages;
+    expect(offered.map((message) => message.role)).toEqual([
+      "user",
+      "user",
+      "assistant",
+      "toolResult",
+    ]);
+    expect(offered[1]).toEqual(user);
+    expect(offered[1]).not.toBe(user);
     // Rewriting the admitted prompt, by replacement or in place, is refused; the
     // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];

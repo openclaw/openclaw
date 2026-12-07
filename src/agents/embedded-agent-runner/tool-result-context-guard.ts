@@ -179,23 +179,33 @@ function resolveMidTurnHistoryTokenBudget(params: {
 
 // An engine that projects the active turn returns it last and in order. The admitted
 // prompt, assistant tool calls and carriers stay host-owned; only tool output may change.
+// The engine saw a copy, so the outgoing turn is rebuilt from the host's own messages.
 function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMessage[]) {
   const projected = assembled.slice(assembled.length - activeTurn.length);
-  const valid =
-    projected.length === activeTurn.length &&
-    projected.every((message, index) => {
-      const original = activeTurn[index]!;
-      if (message.role !== "toolResult" || original.role !== "toolResult") {
-        return isDeepStrictEqual(message, original);
-      }
-      const { content: _projected, details: _projectedDetails, ...kept } = message;
-      const { content: _original, details: _originalDetails, ...expected } = original;
-      return Array.isArray(message.content) && isDeepStrictEqual(kept, expected);
-    });
-  if (!valid) {
+  const sent = structuredClone(activeTurn);
+  if (projected.length !== activeTurn.length) {
     throw new Error("context engine changed the active turn beyond tool result content");
   }
-  return projected;
+  return projected.map((message, index) => {
+    const original = activeTurn[index]!;
+    const expected = sent[index]!;
+    if (message.role !== "toolResult" || original.role !== "toolResult") {
+      if (!isDeepStrictEqual(message, expected)) {
+        throw new Error("context engine changed the active turn beyond tool result content");
+      }
+      return original;
+    }
+    const { content, details: _details, ...kept } = message;
+    const {
+      content: sentContent,
+      details: _sentDetails,
+      ...expectedKept
+    } = expected as typeof original;
+    if (!Array.isArray(content) || !isDeepStrictEqual(kept, expectedKept)) {
+      throw new Error("context engine changed the active turn beyond tool result content");
+    }
+    return isDeepStrictEqual(content, sentContent) ? original : { ...original, content };
+  });
 }
 
 /**
@@ -376,8 +386,13 @@ export function installContextEngineLoopHook(params: {
       if (!assembled || !Array.isArray(assembled.messages)) {
         throw new Error("context engine assembly returned invalid messages");
       }
+      let modelMessages =
+        pendingMessages.length && !projecting
+          ? [...assembled.messages, ...pendingMessages]
+          : assembled.messages;
       if (projecting) {
         const projected = readProjectedActiveTurn(assembled.messages, pendingMessages);
+        modelMessages = [...assembled.messages.slice(0, -projected.length), ...projected];
         // Tool output the previous request already carried changes its cached prefix.
         const sent = new Map(
           (lastSentView ?? []).flatMap((message) =>
@@ -396,10 +411,6 @@ export function installContextEngineLoopHook(params: {
         }
       }
       params.onCompactionRequest?.(assembled.requestCompaction === true);
-      const modelMessages =
-        pendingMessages.length && !projecting
-          ? [...assembled.messages, ...pendingMessages]
-          : assembled.messages;
       lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
       lastSentView = lastAssembledView;
       return lastAssembledView;
