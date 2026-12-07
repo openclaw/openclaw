@@ -277,6 +277,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.portals.permanent.*.title": "Title shown on the Portals page. Defaults to the port.",
   "gateway.portals.permanent.*.description": "Operator guidance shown beside the portal.",
   "gateway.portals.permanent.*.path": "Initial URL path. It must begin with /.",
+  "gateway.portals.permanent.*.icon":
+    "Base64 data URI (SVG, PNG or WebP, up to 32 KB) shown on the portal's rail pin and in the Pages menu instead of its first letter; usually the app's favicon.",
   "gateway.publicOrigin":
     "Externally reachable HTTPS origin of the Gateway. Also the default browser origin when gateway.controlUi.allowedOrigins is omitted. HTTP is allowed only for localhost, 127.0.0.1, or [::1]. Per-requester MCP OAuth uses it to build the callback URL at /oauth/mcp/callback; channel session links and plugin-generated viewer links use it to reach the web app and Gateway routes.",
   "mcp.apps":

@@ -82,6 +82,7 @@ export async function revealOriginalMessage(
   }
   const transcript = route?.searchParams.get("transcript");
   const currentTranscript = !transcript || transcript === state.currentSessionId;
+  let waitingForHistoryRetry = false;
   try {
     if (route) {
       const search = getTranscriptState(pane.presentationId).search;
@@ -98,7 +99,11 @@ export async function revealOriginalMessage(
         return;
       }
       if (!loaded && state.chatHistoryPagination.hasMore) {
-        if (route && !state.lastError) {
+        waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
+        if (waitingForHistoryRetry) {
+          // The inline retry lives at the start of the retained history, not at the tail.
+          pane.transcript.scrollToOffset(0);
+        } else if (route && !state.lastError) {
           state.lastError = t("chat.messages.originalUnavailable");
         }
         return;
@@ -206,7 +211,7 @@ export async function revealOriginalMessage(
       state.lastError = t("chat.messages.originalUnavailable");
     }
   } finally {
-    if (route && current()) {
+    if (route && !waitingForHistoryRetry && current()) {
       route.searchParams.delete("message");
       route.searchParams.delete("transcript");
       if (route.hash.startsWith("#hit=")) {

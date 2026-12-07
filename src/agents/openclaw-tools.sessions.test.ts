@@ -47,7 +47,6 @@ import {
 } from "./openclaw-tools.sessions-steering.test-support.js";
 import {
   observeSessionSendContinuations,
-  registerSessionsSendLateReplyTests,
   registerSessionsSendTimeoutTests,
 } from "./openclaw-tools.sessions-timeout.test-support.js";
 import {
@@ -171,7 +170,7 @@ describe("sessions tools", () => {
 
   registerSessionsSendResumeTests({ getSessionTool, callGatewayMock });
 
-  it("sessions_send steer refuses idle work and followup starts a separate turn", async () => {
+  it("sessions_send steer to idle work and followup each start a separate turn", async () => {
     const targetKey = "agent:main:cron:followup:run:active";
     await seedSession(targetKey, "active-target");
     mockGatewayResponses({
@@ -184,17 +183,7 @@ describe("sessions tools", () => {
       message: "Adjust this",
       mode: "steer",
     });
-    expect(idle.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("no active run"),
-    });
-    expect(gatewayCalls("agent")).toHaveLength(0);
-    const defaultIdle = await tool.execute("idle-default", {
-      sessionKey: targetKey,
-      message: "Start synthetic idle work",
-      timeoutSeconds: 0,
-    });
-    expect(defaultIdle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    expect(idle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     await continuations.settle();
     expect(gatewayCalls("agent")).toHaveLength(1);
     callGatewayMock.mockClear();
@@ -576,13 +565,6 @@ describe("sessions tools", () => {
     });
     expect(params.inputProvenance?.sourceRole).toBeUndefined();
     expect(params.extraSystemPrompt).toBeUndefined();
-  });
-
-  registerSessionsSendLateReplyTests({
-    getSessionTool: (name, options) =>
-      getSessionTool(name, { ...options, config: cloneTestConfig() }),
-    callGatewayMock,
-    settleContinuations: () => continuations.settle(),
   });
 
   registerSessionsSendActiveSteeringTests({

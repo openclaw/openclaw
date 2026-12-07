@@ -117,7 +117,7 @@ The Wear OS companion uses the paired Android phone's authenticated Gateway conn
 
 If you switch Gateways on the phone while typing or dictating on the watch, Send still uses the chat where you started. The watch confirms when the original chat accepts the message. If that Gateway is unavailable, the text stays in the original chat as a draft. Return to that chat to edit or send it; opening it does not send the draft.
 
-If a reply finishes without a message, or you stop it on another device, the watch may still show it as running. Refresh the chat. With both apps updated, you can send again once the phone confirms that reply finished or stopped.
+If a reply finishes silently, fails or times out before answering, or is stopped on another device, the watch may still show it as running. Refresh the chat. With both apps updated, you can send again once the phone confirms that reply has ended.
 
 With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. The first message may still arrive.
 
@@ -417,6 +417,7 @@ The app keeps a registry of every Gateway it has paired with, so you can keep op
 - **Settings → Gateway** lists paired Gateways in the **Gateways** section, with a checkmark beside the focused one. Tap another entry to focus it; the other enabled operator sessions remain connected.
 - Each switch controls whether that non-focused Gateway stays connected while the app is in the foreground. The focused Gateway remains enabled and owns the phone's node connection and device capabilities.
 - Credentials, device tokens, TLS trust, chat history, and queued offline messages are stored per Gateway. Changing focus never mixes state between Gateways, and messages queued while offline are delivered only to the Gateway they were written for.
+- If a previously connected Gateway using the device's certificate trust presents an untrusted certificate, Android warns that the connection may be intercepted. Verify the new fingerprint on the Gateway host before accepting it. A certificate renewal that still passes device trust connects normally.
 - **Forget** removes a Gateway's registry entry together with its credentials, device tokens, TLS pin, and cached chats.
 
 Opening or replying to a conversation notification reconnects its saved Gateway when needed. An already connecting or connected target is retained. Replies wait for that target connection to become ready, including required TLS approval. If the target is no longer available, opening the notification shows **Gateway unavailable** and opens Gateway settings without disconnecting another Gateway. Disconnect is checked again before a notification reply enters the durable send queue; already queued input keeps its normal recovery behavior.

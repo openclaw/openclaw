@@ -51,7 +51,7 @@ export async function startSessionsSendFollowup(
         targetAgentId: request.targetAgentId,
         requesterAgentId: request.requesterAgentId,
         requesterSessionKey: request.requesterSessionKey,
-        replyMode: replyContext.replyMode === "peer" ? "peer" : "one-way",
+        replyMode: replyContext.replyMode === "self" ? "self" : "one-way",
         notifyRequesterOnWaitFailure: true,
       });
       return {
@@ -150,7 +150,7 @@ export async function dispatchSessionsSendFollowup(
   // A queued self-send has no separate recipient to observe it with operator.write.
   // Keep the original run's result, without registering the session as its own child.
   const ownSessionCompletion =
-    replyContext.replyMode === "peer" &&
+    replyContext.replyMode === "self" &&
     options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
     options.requesterAgentId === params.sendParams.agentId &&
     getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;

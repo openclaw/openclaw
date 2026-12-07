@@ -432,46 +432,20 @@ describe("sidebar navigation lineage ownership", () => {
     expect(tree?.runningChildCount).toBe(1);
   });
 
-  it("promotes an explicitly categorized dashboard child to a sidebar section root", () => {
-    const categorizedChild = {
-      ...child,
-      key: "agent:main:dashboard:child",
-      category: "P1 issues from beta feedback",
-    };
+  it("keeps a categorized dashboard child under its visible navigation parent", () => {
+    const categorized = { ...child, category: "Research" };
+    const rows = [categorized, navigationParent];
     const projected = projectSessionTree({
-      roots: [navigationParent, categorizedChild],
-      rowsByKey: collectSidebarSessionRowsByKey({
-        rows: [navigationParent, categorizedChild],
-        childRowsByParent: {},
-      }),
+      grouping: "none",
+      roots: rows,
+      rowsByKey: collectSidebarSessionRowsByKey({ rows, childRowsByParent: {} }),
       loadingChildKeys: new Set(),
       resolveAttention: () => ({ kind: "none" }),
-      toSidebarSession: (row, isChild) =>
-        ({
-          key: row.key,
-          category: row.category,
-          isChild,
-          attention: { kind: "none" },
-          runningChildCount: 0,
-        }) as SidebarRecentSession,
+      toSidebarSession: (row) => projectSidebarSession(row),
     });
 
-    expect(
-      projected.map((row) => ({
-        key: row.key,
-        category: row.category,
-        isChild: row.isChild,
-        children: row.children.map((entry) => entry.key),
-      })),
-    ).toEqual([
-      { key: navigationParent.key, category: undefined, isChild: false, children: [] },
-      {
-        key: categorizedChild.key,
-        category: categorizedChild.category,
-        isChild: false,
-        children: [],
-      },
-    ]);
+    expect(projected.map((row) => row.key)).toEqual([navigationParent.key]);
+    expect(projected[0]?.children.map((row) => row.key)).toEqual([categorized.key]);
   });
 
   it.each([

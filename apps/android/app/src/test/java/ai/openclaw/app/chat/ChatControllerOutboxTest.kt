@@ -77,6 +77,7 @@ class ChatControllerOutboxTest {
     var claimGate: CompletableDeferred<Unit>? = null
     var deleteFailure: Throwable? = null
     var beforeDeleteIfQueued: (suspend () -> Unit)? = null
+    var beforeStoppedWrite: (suspend () -> Unit)? = null
     var deleteOnFailedStatus = false
     var loadGate: LoadGate? = null
     var onStatusUpdated: ((ChatOutboxStatus) -> Unit)? = null
@@ -171,6 +172,7 @@ class ChatControllerOutboxTest {
     ): Int {
       val current = rows()[id] ?: return 0
       if (current.attemptVersion != expectedAttemptVersion || (expectedStatus != null && current.status != expectedStatus)) return 0
+      if (status == ChatOutboxStatus.Stopped) beforeStoppedWrite?.invoke()
       if (status == ChatOutboxStatus.Failed && deleteOnFailedStatus) {
         store.delete(id)
         return 0
@@ -237,6 +239,7 @@ class ChatControllerOutboxTest {
     private val deliveredSends = mutableListOf<DeliveredSend>()
     private val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
+    var pendingInputsJson = "[]"
     val historyMessagesByAgent = mutableMapOf<String, String>()
     var metadataModelsJson = "[]"
 
@@ -319,7 +322,7 @@ class ChatControllerOutboxTest {
               put("sessionId", JsonPrimitive("session-1"))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
-          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]}"""
+          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}],"pendingInputs":{"items":$pendingInputsJson}}"""
         }
 
         "models.list" -> {
@@ -1012,6 +1015,51 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       assertEquals(listOf(ambiguous.id, ambiguous.id), gateway.sentIdempotencyKeys)
       assertTrue(restarted.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun stoppedInputsStayVisibleWithoutResending() =
+    outboxTest {
+      seed("in-history", "in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
+      outbox.load("gateway-test")
+      outbox.confirmBranchChange("gateway-test", ChatOutboxScope("main", "main"), "new-leaf", OUTBOX_BRANCH_CHANGED_ERROR)
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      assertTrue(
+        chat.outboxItems.value
+          .single()
+          .parkedWasAccepted,
+      )
+
+      seed("not-in-history", "not-in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+      val writingStop = CompletableDeferred<Unit>()
+      val releaseStop = CompletableDeferred<Unit>()
+      outbox.beforeStoppedWrite = {
+        writingStop.complete(Unit)
+        releaseStop.await()
+      }
+      gateway.pendingInputsJson = """[{"runId":"in-history","state":"cancelled","endCause":"user-stop"}]"""
+      chat.refresh()
+      writingStop.await()
+      chat.retryOutboxCommand("in-history")
+      runCurrent()
+      releaseStop.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.rows().getValue("in-history").status)
+      assertEquals(ChatOutboxStatus.Failed, outbox.statusFor("not-in-history"))
+
+      gateway.sendFailureAfterDispatch =
+        GatewayRequestRejected(
+          ErrorShape("INVALID_REQUEST", "cancelled", GatewayErrorDetails(null, false, null, reason = "chat-input-cancelled", endCause = "user-stop")),
+        )
+      chat.retryOutboxCommand("not-in-history")
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("not-in-history"))
+      chat.outboxItems.value.forEach { chat.retryOutboxCommand(it.id) }
+      advanceUntilIdle()
+      assertEquals(listOf("not-in-history"), gateway.sentIdempotencyKeys)
     }
 
   @Test
@@ -2876,6 +2924,31 @@ class ChatControllerOutboxTest {
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue("queued-a").lastError)
       assertEquals(ChatOutboxStatus.Failed, outbox.rows().getValue("queued-b").status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue("queued-b").lastError)
+    }
+
+  @Test
+  fun watchdogPersistsStopDiscoveredAfterLostAck() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      chat.send("stopped elsewhere")
+      runCurrent()
+      val id = gateway.sentIdempotencyKeys.single()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      assertEquals(1, chat.pendingRunCount.value)
+
+      // Earlier recovery reads see no stop; only the watchdog at the deadline sees it.
+      advanceTimeBy(120_000)
+      gateway.pendingInputsJson = """[{"runId":"$id","state":"cancelled","endCause":"user-stop"}]"""
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Stopped, outbox.singleStatus())
+      assertEquals(ChatOutboxStatus.Stopped, chat.singleOutboxStatus())
+      assertEquals(0, chat.pendingRunCount.value)
     }
 
   @Test

@@ -512,6 +512,7 @@ private fun projectHistory(source: JsonObject): JsonObject =
         when (sessionInfo.stringOrNull("status")) {
           "done" -> put("completedRunId", runId)
           "killed" -> put("abortedRunId", runId)
+          "failed", "timeout" -> put("failedRunId", runId)
           else -> Unit
         }
       }

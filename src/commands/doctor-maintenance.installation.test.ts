@@ -578,6 +578,11 @@ async function runInstallationCase(params: {
         },
         runtime,
       });
+      if (params.updateInProgress) {
+        await expect(admission).rejects.toThrow(oldRoot);
+        expectOriginal([], true);
+        return;
+      }
       if (pairedDeviceDatabasePath && authWorkerRun) {
         const usedAuthPools = () =>
           authWorkerRun.mock.contexts.filter(
@@ -899,6 +904,7 @@ it.each<InstallationCase>([
   { platform: "linux", tokenRecovery: "writer-unavailable", installFails: false },
   { platform: "linux", tokenRecovery: "no-consent", installFails: false },
   { platform: "linux", initiallyStopped: true },
+  { platform: "linux", updateInProgress: true, nativePolicy: "disabled-before" },
   { platform: "linux", restorationInspectionFailure: "unknown-runtime" },
   { platform: "linux", inspectionScenario: "slow-admission" },
   { platform: "linux", stopFailsWithPairedDevice: true },

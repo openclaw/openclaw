@@ -393,7 +393,22 @@ export async function createServiceChildRelayAdapter(
     // additionally needs kernel group disappearance after its anchor exits.
     cleanupDeadline.begin();
     if (!lineage?.readableEnded) {
-      await Promise.race([lineageEnd.promise, cleanup.completion.promise]);
+      // Like expiry, let one I/O poll deliver a queued EOF before giving up.
+      const lineageBound = createDeferredCore();
+      const lineageWaitMs = cleanupDeadline.lineageWaitMs;
+      const boundTimer =
+        lineageWaitMs === undefined
+          ? undefined
+          : setTimeout(() => setImmediate(() => lineageBound.resolve()), lineageWaitMs);
+      await Promise.race([
+        lineageEnd.promise,
+        cleanup.completion.promise,
+        lineageBound.promise,
+      ]).finally(() => clearTimeout(boundTimer));
+      if (!lineage?.readableEnded && state === "closing") {
+        expireCleanup();
+        return;
+      }
     }
     if (state !== "closing") {
       return;

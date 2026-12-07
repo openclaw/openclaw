@@ -1,3 +1,4 @@
+import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
 import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
@@ -49,16 +50,29 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         });
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
+        const signal = getAsyncWorkSignal();
+        let mime: "audio/webm" | undefined;
+        if (
+          audio &&
+          cfg.tools?.media?.audio?.enabled !== false &&
+          mimeTypeFromFilePath(filePath) === "video/webm"
+        ) {
+          const { probeAudioWebmMime } = await import("../../media/media-probe.js");
+          const { withCommandProcessScope } = await import("../../process/exec-spawn.js");
+          mime = await withCommandProcessScope(() => probeAudioWebmMime(filePath), signal);
+          // A best-effort probe returns no MIME hint even when its child was canceled.
+          signal?.throwIfAborted();
+        }
         // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
+          mime,
           cfg,
           agentId,
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
         };
-        const signal = getAsyncWorkSignal();
         const execution = signal
           ? { signal, assertCurrent: () => signal.throwIfAborted() }
           : undefined;

@@ -17,6 +17,7 @@ describe("worker runtime imports during admission", () => {
     ["cancelled", "cancels hello without preparing the turn runtime"],
     ["import-error", "surfaces import failure and joins pending imports and workspace reads"],
     ["accepted", "prepares runtimes and workspace files after accepted hello before the turn"],
+    ["prepared", "loads the turn runtime without the Gateway model-profile registry"],
   ])("%s: %s", async (mode) => {
     const root = tempDirs.make("worker-runtime-imports-");
     const workspace = path.join(root, "workspace");
@@ -25,13 +26,24 @@ describe("worker runtime imports during admission", () => {
       (workerArgv) => [
         "--unhandled-rejections=strict",
         ...workerArgv(runtimeUrl).slice(0, -1),
-        fileURLToPath(new URL("./worker.runtime-imports.test-support.mjs", import.meta.url)),
-        mode,
-        workspace,
-        runtimeUrl.href,
-        resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.launchDescriptor).href,
-        resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.admission).href,
-        resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.websocketData).href,
+        fileURLToPath(
+          new URL(
+            mode === "prepared"
+              ? "./worker-turn-imports.test-support.mjs"
+              : "./worker.runtime-imports.test-support.mjs",
+            import.meta.url,
+          ),
+        ),
+        ...(mode === "prepared"
+          ? [runtimeUrl.href]
+          : [
+              mode,
+              workspace,
+              runtimeUrl.href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.launchDescriptor).href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.admission).href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.websocketData).href,
+            ]),
       ],
       {
         PATH: process.env.PATH,

@@ -120,6 +120,7 @@ export function createPdfTool(options?: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   activeModel?: PdfToolActiveModel;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
@@ -237,6 +238,7 @@ export function createPdfTool(options?: {
         workspaceDir: options?.workspaceDir,
         cwd: options?.cwd,
         fsPolicy: options?.fsPolicy,
+        mediaHostReadAllowed: options?.mediaHostReadAllowed,
         sandbox: sandboxConfig,
       });
       if (resolvedPath === null) {
