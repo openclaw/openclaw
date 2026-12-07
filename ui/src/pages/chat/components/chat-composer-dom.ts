@@ -521,7 +521,7 @@ export function observeTextareaOverflow(
     observer: null,
     adjustmentFrame: null,
     overflowFrame: null,
-    height: el.clientHeight,
+    height: 0,
     nativeInputPending: false,
     hasScrollbarGutter: false,
     scrollbarWidth: null,
@@ -529,11 +529,14 @@ export function observeTextareaOverflow(
     getTranscriptElement,
     getContext,
   };
-  let width = el.getBoundingClientRect().width;
-  state.observer = new ResizeObserver(() => {
+  // Measuring during the mount commit would force a layout before its other
+  // writes land. Read the width with the frame's other layout reads; the
+  // observer's first delivery then measures the overflow before the paint.
+  let width: number | undefined;
+  const observer = new ResizeObserver(() => {
     state.cappedValue = undefined;
     const nextWidth = el.getBoundingClientRect().width;
-    if (nextWidth !== width) {
+    if (width !== undefined && nextWidth !== width) {
       width = nextWidth;
       if (composerTextareaResizeObservers.get(el) === state && state.adjustmentFrame === null) {
         state.adjustmentFrame = requestAnimationFrame(() => {
@@ -545,11 +548,15 @@ export function observeTextareaOverflow(
       }
       return;
     }
+    width = nextWidth;
     updateTextareaOverflow(el, false);
   });
+  scheduleLayout(observer, () => {
+    width ??= el.getBoundingClientRect().width;
+  });
+  state.observer = observer;
   composerTextareaResizeObservers.set(el, state);
-  state.observer?.observe(composerInputElement(el));
-  updateTextareaOverflow(el);
+  observer.observe(composerInputElement(el));
 }
 
 // Native caret edits stay unfaded until pointer browsing or blur restores the fades.
@@ -598,7 +605,10 @@ export function disconnectTextareaOverflowObserver(el: HTMLTextAreaElement) {
   if (!state) {
     return;
   }
-  state.observer?.disconnect();
+  if (state.observer) {
+    state.observer.disconnect();
+    cancelLayout(state.observer);
+  }
   state.stopPaneLayout?.();
   for (const frame of [state.adjustmentFrame, state.overflowFrame]) {
     if (frame !== null) {

@@ -105,3 +105,22 @@ it("remeasures a capped draft after replacement or a scheduled layout change", a
     textarea.remove();
   }
 });
+
+it("measures a mounted field in the layout frame, not during the mount commit", async () => {
+  const textarea = document.createElement("textarea");
+  document.body.append(textarea);
+  const clientHeight = vi.fn(() => 36);
+  Object.defineProperty(textarea, "clientHeight", { get: clientHeight });
+  const rect = vi.spyOn(textarea, "getBoundingClientRect");
+  observeTextareaOverflow(textarea);
+  try {
+    expect(clientHeight).not.toHaveBeenCalled();
+    expect(rect).not.toHaveBeenCalled();
+    await new Promise(requestAnimationFrame);
+    // A field mounted hidden still needs its width to adjust on reveal.
+    expect(rect).toHaveBeenCalled();
+  } finally {
+    disconnectTextareaOverflowObserver(textarea);
+    textarea.remove();
+  }
+});
