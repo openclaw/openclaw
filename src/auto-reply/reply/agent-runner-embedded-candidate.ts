@@ -242,10 +242,8 @@ export async function runEmbeddedFallbackCandidate(
               triggerCompaction: async (request) => {
                 attemptCompactionTraceparent = request.traceparent;
                 const operatorAuthority = turn.followupRun.operatorAuthority;
-                const assertCompactionSourceActive = () => {
-                  params.runAbortSignal?.throwIfAborted();
-                  operatorAuthority?.assertCurrent();
-                };
+                // A started run finishes: only its abort ends a requested compaction (#204155).
+                const assertCompactionSourceActive = () => params.runAbortSignal?.throwIfAborted();
                 try {
                   const { compactQueuedEmbeddedAgentSession: compactEmbeddedAgentSession } =
                     await import("../../agents/embedded-agent-runner/compact.queued.js");

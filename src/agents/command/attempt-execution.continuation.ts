@@ -88,10 +88,8 @@ export function startAttemptContinuation(params: AttemptContinuationParams) {
                 model: params.modelOverride,
               }),
             triggerCompaction: async (request: RequestCompactionInvocation) => {
-              const assertCompactionSourceActive = () => {
-                params.opts.abortSignal?.throwIfAborted();
-                params.opts.operatorAuthority?.assertCurrent();
-              };
+              // A started run finishes: only its abort ends a requested compaction (#204155).
+              const assertCompactionSourceActive = () => params.opts.abortSignal?.throwIfAborted();
               try {
                 const { compactQueuedEmbeddedAgentSession: compactEmbeddedAgentSession } =
                   await import("../embedded-agent-runner/compact.queued.js");
