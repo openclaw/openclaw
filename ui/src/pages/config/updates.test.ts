@@ -401,42 +401,40 @@ describe("renderUpdates", () => {
     expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
       "Updated to 2026.9.2, but some plugins need attention",
     );
+    expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
     expect(entry.textContent).toContain("discord: install failed");
     // One recent attempt: the full history stays one link away.
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
-  it("keeps a follow-up's retry unless its output names its own commands", async () => {
-    const retry = { check: "plugins", code: "plugin-maintenance-retry" };
-    const runs = [
-      "exited 1",
-      'Plugin "linear" needs --accept-capabilities: run `openclaw plugins update linear --accept-capabilities`.',
-    ].map((detail, index) =>
-      createUpdateRunFixture({
-        runId: `6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e1${index}`,
-        status: "succeeded",
-        phase: "finished",
-        after: { version: "2026.9.2" },
-        steps: [
-          { step: "requested", status: "completed" },
-          {
-            step: "plugins",
-            status: "failed",
-            detail,
-            failureFacts: [{ ...retry, message: "Run `openclaw plugins update linear` to retry." }],
-          },
-        ],
-      }),
+  it("shows a follow-up's retry once and never its code", async () => {
+    const run = createUpdateRunFixture({
+      status: "succeeded",
+      phase: "finished",
+      after: { version: "2026.9.2" },
+      steps: [
+        { step: "requested", status: "completed" },
+        {
+          step: "plugins",
+          status: "failed",
+          detail: "exited 1",
+          failureFacts: [
+            {
+              check: "plugins",
+              code: "plugin-maintenance-retry",
+              message: "Run `openclaw plugins update linear` to retry.",
+            },
+          ],
+        },
+      ],
+    });
+    renderUpdates({ historyClient: { request: async () => ({ runs: [run] }) } as never });
+    await waitForSolid(() =>
+      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
     );
-    renderUpdates({ historyClient: { request: async () => ({ runs }) } as never });
-    const entry = (run: (typeof runs)[number]) =>
-      container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`);
-    await waitForSolid(() => expect(entry(runs[1]!)).not.toBeNull());
-    expect(entry(runs[0]!)!.textContent).toContain(
-      "Run `openclaw plugins update linear` to retry.",
-    );
-    expect(entry(runs[1]!)!.textContent).not.toContain("to retry.");
-    expect(entry(runs[0]!)!.textContent).not.toContain("plugin-maintenance-retry");
+    const text = container.querySelector(`[data-run-id="${run.runId}"]`)!.textContent!;
+    expect(text.split("Run `openclaw plugins update linear` to retry.")).toHaveLength(2);
+    expect(text).not.toContain("plugin-maintenance-retry");
   });
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {

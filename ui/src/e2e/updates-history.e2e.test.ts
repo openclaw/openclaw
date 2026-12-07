@@ -621,7 +621,7 @@ suite.define(() => {
         expect(await entry.locator(".updates-event__title").textContent()).toBe(
           "Updated to 2026.12.3 (bbbbbbb), but some plugins need attention",
         );
-        expect(await entry.textContent()).not.toMatch(/plugin-maintenance-retry|to retry\./u);
+        expect(await entry.textContent()).not.toContain("plugin-maintenance-retry");
         const layout = await page.evaluate(() => {
           const right = document.querySelector(".updates-layout")!.getBoundingClientRect().right;
           return {

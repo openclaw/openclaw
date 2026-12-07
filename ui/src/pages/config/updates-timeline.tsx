@@ -261,15 +261,17 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
       text(steps.find(text))
     );
   };
-  // A follow-up's generated retry can disagree with the commands its own output names.
+  // The summary above already shows the run's next action.
+  const next = props.run.origin.nextAction;
   const facts = () =>
-    props.run.status === "succeeded" && output()?.includes("openclaw ")
-      ? []
-      : failed().flatMap((step) =>
-          (step.failureFacts ?? []).filter(
-            (fact) => fact.message && !output()?.includes(fact.message),
-          ),
-        );
+    failed().flatMap((step) =>
+      (step.failureFacts ?? []).filter(
+        (fact) =>
+          fact.message &&
+          !output()?.includes(fact.message) &&
+          !(next && fact.message.includes(next)),
+      ),
+    );
   return (
     <>
       <Show when={facts().length}>
@@ -503,7 +505,11 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
         <p class="updates-event__body">{describeUpdateFailure(run()).summary}</p>
       </Show>
       <Show when={partial()}>
-        <p class="updates-event__body">{t("updates.history.partial")}</p>
+        <p class="updates-event__body">
+          {run().origin.nextAction
+            ? t("updates.history.partialNext", { next: run().origin.nextAction! })
+            : t("updates.history.partial")}
+        </p>
       </Show>
       <p class="updates-event__meta">
         <For each={meta()}>{(part) => <span>{part}</span>}</For>

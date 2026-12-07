@@ -18,6 +18,7 @@ const enUpdateHistory = {
       skipped: "Update to {version} skipped",
       partialTitle: "Updated to {version}, but some plugins need attention",
       partial: "OpenClaw is running the new version. Show details to see which plugins to fix.",
+      partialNext: "OpenClaw is running the new version. Next: {next}",
       untargeted: {
         succeeded: "Updated OpenClaw",
         "rolled-back": "Update rolled back",
