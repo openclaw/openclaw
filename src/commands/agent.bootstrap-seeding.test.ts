@@ -39,11 +39,17 @@ describe("agent command bootstrap seeding", () => {
   afterEach(closeOpenClawStateDatabaseForTest);
 
   it.for([
-    { oneShotCliRun: true, seeded: false },
-    { oneShotCliRun: false, seeded: true },
+    { name: "one-shot run", oneShotCliRun: true, seeded: false },
+    { name: "persistent run", oneShotCliRun: false, seeded: true },
+    {
+      name: "child completion wake",
+      oneShotCliRun: false,
+      inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
+      seeded: false,
+    },
   ])(
-    "seeds the bootstrap ritual only when a later turn can finish it: oneShotCliRun=$oneShotCliRun",
-    async ({ oneShotCliRun, seeded }) => {
+    "seeds the bootstrap ritual only on a user turn a later turn can finish: $name",
+    async ({ oneShotCliRun, inputProvenance, seeded }) => {
       await withTempHome(async (home) => {
         const workspace = path.join(home, "openclaw");
         const cfg: OpenClawConfig = {
@@ -59,7 +65,13 @@ describe("agent command bootstrap seeding", () => {
         configIoMocks.loadConfig.mockReturnValue(cfg);
 
         await prepareAgentCommandExecution(
-          { message: "hi", agentId: "main", sessionId: "first-run", oneShotCliRun },
+          {
+            message: "hi",
+            agentId: "main",
+            sessionId: "first-run",
+            oneShotCliRun,
+            inputProvenance,
+          },
           runtime,
         );
 
