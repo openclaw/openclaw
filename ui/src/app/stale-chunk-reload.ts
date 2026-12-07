@@ -61,6 +61,7 @@ let importReachability: Promise<boolean> | undefined;
 let inFlightDocumentProbe: Promise<{ sameBuild: boolean } | null> | null = null;
 let failedAssets: PerformanceObserver | undefined;
 const failedAssetUrls = new Set<string>();
+let assetRefresh: Promise<void> = Promise.resolve();
 
 // These browser errors identify failed assets, not whether the deployed build changed.
 export function isStaleChunkImportError(error: unknown): error is Error {
@@ -394,18 +395,25 @@ async function waitForReachableControlUiDocument(
 }
 
 // Chromium keeps a cached asset error even across reloads; the serving Gateway can replace it.
-async function refreshFailedAssets(): Promise<void> {
+// Every recovery caller joins one refresh, which settles once each body is in the HTTP cache.
+function refreshFailedAssets(): Promise<void> {
   for (const entry of failedAssets?.takeRecords() ?? []) {
     recordFailedAsset(entry);
   }
   const urls = [...failedAssetUrls];
   failedAssetUrls.clear();
-  // Bounded like the document probe: a stalled asset must not hold recovery.
-  await Promise.allSettled(
-    urls.map((url) =>
-      fetch(url, { cache: "reload", signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS) }),
-    ),
-  );
+  const refresh = Promise.allSettled(
+    urls.map(async (url) => {
+      // Bounded like the document probe: a stalled asset must not hold recovery.
+      const response = await fetch(url, {
+        cache: "reload",
+        signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
+      });
+      await response.arrayBuffer();
+    }),
+  ).then(() => {});
+  assetRefresh = Promise.all([assetRefresh, refresh]).then(() => {});
+  return assetRefresh;
 }
 
 function recordFailedAsset(entry: PerformanceEntry): void {

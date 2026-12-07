@@ -97,24 +97,29 @@ suite.define(() => {
             target
               .locator("openclaw-modal-dialog")
               .getByRole("button", { name: "Update and restart", exact: true });
-          // While the previous release serves, the first failure reloads once; the next shows guidance.
+          // While the previous release serves, each failure shows guidance and schedules a
+          // guarded document reload, so read the message in the same poll that clicks.
           await page.goto(`${proxy.baseUrl}settings/updates`);
           const alert = page.locator(".updates-layout [role=alert]");
+          let message = "";
           await expect
             .poll(
               async () => {
-                await clickUpdate(page).catch(() => undefined);
-                return alert.isVisible();
+                if (!(await alert.isVisible())) {
+                  await clickUpdate(page).catch(() => undefined);
+                }
+                message = (await alert.textContent({ timeout: 1_000 }).catch(() => null)) ?? "";
+                if (message) {
+                  await page.screenshot({
+                    path: path.join(suite.artifactDir, "update-chunk-missing.png"),
+                    animations: "disabled",
+                  });
+                }
+                return message;
               },
               { timeout: 30_000 },
             )
-            .toBe(true);
-          await page.screenshot({
-            path: path.join(suite.artifactDir, "update-chunk-missing.png"),
-            animations: "disabled",
-          });
-          const message = (await alert.textContent()) ?? "";
-          expect(message).toContain("Some interface files could not be downloaded.");
+            .toContain("Some interface files could not be downloaded.");
           expect(message).not.toContain("/assets/");
           expect(proxy.misses.size).toBeGreaterThan(0);
 
