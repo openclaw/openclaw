@@ -371,6 +371,12 @@ describe("scribes catalog", () => {
   it("reads a status line tolerantly", () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
+      [
+        "All sources processed. Scribe status: done — 3 files read. No duplicates.",
+        "done",
+        "3 files read. No duplicates.",
+      ],
+      ["Waiting for Scribe status: done."],
       ["**Scribe status:** Done – 12 saved", "done", "12 saved"],
       ["`Scribe status: failed - not writable`", "failed", "not writable"],
       ["_Scribe status: on — next run America/Los_Angeles_", "on", "next run America/Los_Angeles"],
