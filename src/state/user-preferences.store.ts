@@ -48,6 +48,8 @@ const personalPinPreferenceKeys: readonly string[] = [
   UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
   UI_PERSONAL_SESSION_GROUPS_PREFERENCE_KEY,
 ];
+const NEW_SESSION_PREFERENCE_KEY_PREFIX = "new-session.v1:";
+const NEW_SESSION_PALETTE_PREFERENCE_KEY = "new-session.palette.v1";
 
 export const ensureUserPreferencesSchema = createOpenClawStateSchemaEnsurer({
   table: "user_preferences",
@@ -435,4 +437,87 @@ export function writeUserPreferences(
     keys: [...deletionKeys, ...serialized.map((row) => row.prefKey)],
   });
   return ok(undefined);
+}
+
+function clearRemovedDeviceFromWhere(
+  value: unknown,
+  removedDeviceIds: ReadonlySet<string>,
+): Record<string, unknown> | undefined {
+  if (!isRecord(value) || !isRecord(value.where) || value.where.kind !== "device") {
+    return undefined;
+  }
+  const deviceId = normalizeOptionalString(value.where.id);
+  if (!deviceId || !removedDeviceIds.has(deviceId)) {
+    return undefined;
+  }
+  return { ...value, where: { kind: "local" } };
+}
+
+/** Reset saved new-session device placements pointing at deleted/unpaired devices. */
+export function clearDeletedDeviceFromNewSessionPreferences(
+  database: EngineConnection,
+  removedDeviceIds: readonly string[],
+): Array<{ profileId: string; keys: string[] }> {
+  const removedIds = new Set(removedDeviceIds.map((id) => id.trim()).filter(Boolean));
+  if (removedIds.size === 0 || !tableExists(database, "user_preferences")) {
+    return [];
+  }
+  const db = getNodeSqliteKysely<UserPreferencesDatabase>(database);
+  const rows = executeSqliteQuerySync(
+    database,
+    db
+      .selectFrom("user_preferences")
+      .select(["profile_id", "pref_key", "value_json"])
+      .where((eb) =>
+        eb.or([
+          eb("pref_key", "like", `${NEW_SESSION_PREFERENCE_KEY_PREFIX}%`),
+          eb("pref_key", "=", NEW_SESSION_PALETTE_PREFERENCE_KEY),
+        ]),
+      )
+      .orderBy("profile_id", "asc")
+      .orderBy("pref_key", "asc"),
+  ).rows;
+  if (rows.length === 0) {
+    return [];
+  }
+  const updatedAtMs = Date.now();
+  const changedByProfile = new Map<string, string[]>();
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.value_json);
+    } catch {
+      continue;
+    }
+    let nextValue: Record<string, unknown> | undefined;
+    if (row.pref_key.startsWith(NEW_SESSION_PREFERENCE_KEY_PREFIX)) {
+      nextValue = clearRemovedDeviceFromWhere(parsed, removedIds);
+    } else if (row.pref_key === NEW_SESSION_PALETTE_PREFERENCE_KEY && isRecord(parsed)) {
+      const nextSelection = clearRemovedDeviceFromWhere(parsed.selection, removedIds);
+      if (nextSelection) {
+        nextValue = { ...parsed, selection: nextSelection };
+      }
+    }
+    if (!nextValue) {
+      continue;
+    }
+    executeSqliteQuerySync(
+      database,
+      db
+        .updateTable("user_preferences")
+        .set({ value_json: JSON.stringify(nextValue), updated_at_ms: updatedAtMs })
+        .where("profile_id", "=", row.profile_id)
+        .where("pref_key", "=", row.pref_key),
+    );
+    const keys = changedByProfile.get(row.profile_id);
+    if (keys) {
+      keys.push(row.pref_key);
+    } else {
+      changedByProfile.set(row.profile_id, [row.pref_key]);
+    }
+  }
+  for (const [profileId, keys] of changedByProfile) {
+    publishUserPreferencesChange(database, { profileId, keys });
+  }
+  return Array.from(changedByProfile, ([profileId, keys]) => ({ profileId, keys }));
 }

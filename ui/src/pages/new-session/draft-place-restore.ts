@@ -302,9 +302,24 @@ export function restoreDraftPlacePreferences(params: {
         state.cloudProfileId = "";
         persistPreference({ where: { kind: "local" } });
       }
+    } else if (preferredWhere.kind === "device") {
+      const knownDevice = (gateway.environments ?? []).some(
+        (environment) =>
+          environment.type === "node" &&
+          environment.id.startsWith("node:") &&
+          environment.id.slice("node:".length).trim() === preferredWhere.id,
+      );
+      state.autoDevice = false;
+      state.cloudProfileId = "";
+      if (knownDevice) {
+        state.deviceId = preferredWhere.id;
+      } else {
+        state.deviceId = "";
+        persistPreference({ where: { kind: "local" } });
+      }
     } else {
-      state.autoDevice = preferredWhere.kind === "auto-device";
-      state.deviceId = preferredWhere.kind === "device" ? preferredWhere.id : "";
+      state.autoDevice = true;
+      state.deviceId = "";
       state.cloudProfileId = "";
     }
     state.preferredWhereRestore = null;
