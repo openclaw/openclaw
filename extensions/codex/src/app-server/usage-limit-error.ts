@@ -147,14 +147,14 @@ export function resolveCodexPromptError(
     return new AgentHarnessModelRequestPolicyError();
   }
   if (isChatGptModelVersionError(source.message, info)) {
-    const version = runtime.serverVersion ? ` than ${runtime.serverVersion}` : "";
-    embeddedAgentLog.warn("codex app-server model requires a newer Codex", {
+    const codex = runtime.serverVersion ? `Codex ${runtime.serverVersion}` : "this Codex";
+    embeddedAgentLog.warn("codex app-server model unavailable on this ChatGPT account", {
       ...runtime,
       nativeMessage: source.message,
     });
     return Object.assign(
       new AgentHarnessRuntimeUpdateRequiredError(
-        `${runtime.model} needs a newer Codex${version}. ${formatCodexUpdateInstruction(runtime)} Or choose another model.`,
+        `${runtime.model} isn't available to this ChatGPT account on ${codex}. If the model name is right, it may need a newer Codex: ${formatCodexUpdateInstruction(runtime)} Or choose another model.`,
       ),
       { nativeMessage: source.message, ...(status === undefined ? {} : { status }) },
     );

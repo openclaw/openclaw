@@ -30,9 +30,11 @@ not query npm or depend on the bundled or installed Codex version. An empty list
 from ChatGPT counts as a failed listing, so the last listed models stay.
 
 New OpenAI models can require a newer Codex version than the binary your
-Codex harness runs. For example, GPT-6.2 requires Codex `0.166.0`. A Codex-harness
-turn on such a model fails and tells you to update your global Codex with
-`npm i -g @openai/codex` and restart the Gateway; OpenClaw then
+Codex harness runs. For example, GPT-6.2 requires Codex `0.166.0`. ChatGPT answers
+such a model and a model that doesn't exist on the account with the same refusal, so a
+Codex-harness turn on either fails and says the model isn't available to the account,
+adding that a correct model name may need a newer Codex: update your global Codex with
+`npm i -g @openai/codex` and restart the Gateway. OpenClaw then
 [selects the newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
 In Control UI, **Start a new session** on that failure opens a session on the
 OpenClaw harness that asks the agent to run the update. The OpenClaw harness

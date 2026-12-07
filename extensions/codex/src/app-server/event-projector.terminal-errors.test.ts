@@ -178,7 +178,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     },
   );
 
-  it("explains outdated Codex only for ChatGPT model-not-found failures", async () => {
+  it("explains an unavailable model, and a possible Codex update, only for ChatGPT model-not-found failures", async () => {
     const nativeMessage =
       "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.";
     const body = {
@@ -186,26 +186,26 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       error: { type: "invalid_request_error", code: "model_not_found", message: nativeMessage },
     };
     const update =
-      'Update your global Codex with "npm i -g @openai/codex", then restart the Gateway. Or choose another model.';
+      'If the model name is right, it may need a newer Codex: Update your global Codex with "npm i -g @openai/codex", then restart the Gateway. Or choose another model.';
     const httpMessage = `unexpected status 400 Bad Request: ${JSON.stringify(body)}`;
     for (const testCase of [
       {
         message: nativeMessage,
         codexErrorInfo: "modelNotFound",
         version: "0.164.0",
-        expected: `gpt-6.2-sol needs a newer Codex than 0.164.0. ${update}`,
+        expected: `gpt-6.2-sol isn't available to this ChatGPT account on Codex 0.164.0. ${update}`,
       },
       {
         message: httpMessage,
         codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 400 } },
         version: "0.164.0",
-        expected: `gpt-6.2-sol needs a newer Codex than 0.164.0. ${update}`,
+        expected: `gpt-6.2-sol isn't available to this ChatGPT account on Codex 0.164.0. ${update}`,
       },
       {
         message: nativeMessage,
         codexErrorInfo: "modelNotFound",
         version: undefined,
-        expected: `gpt-6.2-sol needs a newer Codex. ${update}`,
+        expected: `gpt-6.2-sol isn't available to this ChatGPT account on this Codex. ${update}`,
       },
       {
         message: "The requested model does not exist.",
@@ -246,6 +246,21 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     }
   });
 
+  it("does not tell an operator that a model which doesn't exist needs a newer Codex", () => {
+    const error = resolveCodexPromptError(
+      {
+        message:
+          "The 'does-not-exist' model is not supported when using Codex with a ChatGPT account.",
+        codexErrorInfo: "modelNotFound",
+      },
+      { model: "does-not-exist", serverVersion: "0.172.0", source: "global" },
+    );
+    expect(error).toMatchObject({
+      message: expect.stringContaining("does-not-exist isn't available to this ChatGPT account"),
+    });
+    expect((error as Error).message).not.toMatch(/needs a newer Codex/);
+  });
+
   it("points the update at the Codex install the turn ran", () => {
     const source = {
       message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
@@ -280,7 +295,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
           ...facts,
         }),
       ).toMatchObject({
-        message: `gpt-6.2-sol needs a newer Codex than 0.164.0. ${instruction} Or choose another model.`,
+        message: `gpt-6.2-sol isn't available to this ChatGPT account on Codex 0.164.0. If the model name is right, it may need a newer Codex: ${instruction} Or choose another model.`,
         code: "harness_update_required",
       });
     }
