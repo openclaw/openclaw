@@ -114,6 +114,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let modelReportsSupported = false;
+  let transcriptCommitFailed = false;
   const toolOperations = new Set<string>();
   const connectionToolLifetime = new AbortController();
   const cleanup = () => {
@@ -467,6 +468,9 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       payload?: unknown,
       error?: Parameters<Parameters<typeof dispatchWorkerRequest>[0]["respond"]>[2],
     ) => {
+      if (!ok && parsed.method === "worker.transcript.commit") {
+        transcriptCommitFailed = true;
+      }
       if (!canSend()) {
         diagnostics?.response("suppressed");
         return;
@@ -481,6 +485,12 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         result.kind === "sent" ? result.bytes : undefined,
       );
     };
+    // FIFO settles the commit first; a rejected input must not buy provider work.
+    if (transcriptCommitFailed && parsed.method === WORKER_INFERENCE_METHODS[0]) {
+      respond(false, undefined, workerProtocolError("gateway-unavailable"));
+      diagnostics?.finish("rejected");
+      return;
+    }
     const dispatch = (signal?: AbortSignal) => {
       const invoke = () =>
         dispatchWorkerRequest({

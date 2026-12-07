@@ -704,7 +704,19 @@ export class GatewayClient {
       this.transportValidated = true;
       handlers.open();
     });
-    ws.on("message", (data) => handlers.message(rawDataToString(data)));
+    ws.on("message", (data) => {
+      if (this.opts.role === "node") {
+        this.logDebug(
+          `gateway node socket message received: ${JSON.stringify({
+            atMs: Date.now(),
+            bytes: Array.isArray(data)
+              ? data.reduce((total, part) => total + part.byteLength, 0)
+              : data.byteLength,
+          })}`,
+        );
+      }
+      handlers.message(rawDataToString(data));
+    });
     ws.on("close", (code, reason) => {
       const reasonText = reason.toString();
       if (this.ws === ws) {

@@ -1153,15 +1153,15 @@
       "count": 1,
       "kind": "html-text",
       "name": "text",
-      "path": "ui/src/pages/config/updates-history.tsx",
+      "path": "ui/src/pages/config/updates-timeline.tsx",
       "text": "(npm"
     },
     {
       "count": 1,
       "kind": "html-text",
       "name": "text",
-      "path": "ui/src/pages/config/updates-recorded-attempt.tsx",
-      "text": "openclaw triage"
+      "path": "ui/src/pages/config/updates.tsx",
+      "text": "OpenClaw"
     },
     {
       "count": 1,

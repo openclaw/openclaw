@@ -4,7 +4,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
-import { countRunningBackgroundProcesses } from "../agents/bash-process-observation.js";
+import { readBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { resolveModelContextTokenProjection } from "../agents/context.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
@@ -600,7 +600,7 @@ export function presentSessionRow(
   options: Partial<ReturnType<typeof readSessionRowInputs>["presentation"]> & {
     now: number;
     childActivity?: SessionChildActivity;
-    backgroundProcessCount?: number;
+    backgroundProcessActivity?: ReturnType<typeof readBackgroundProcessActivity>;
     preparedRunState?: ReturnType<typeof projectGatewaySessionRunState>;
   },
 ): GatewaySessionRow {
@@ -611,11 +611,14 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const backgroundProcessCount =
-    options.backgroundProcessCount ??
-    countRunningBackgroundProcesses(source.backgroundProcessScope);
-  if (backgroundProcessCount > 0) {
-    row.backgroundProcessCount = backgroundProcessCount;
+  const background =
+    options.backgroundProcessActivity ??
+    readBackgroundProcessActivity(source.backgroundProcessScope);
+  if (background.count > 0) {
+    row.backgroundProcessCount = background.count;
+  }
+  if (background.waiting) {
+    row.waitingForBackgroundProcess = true;
   }
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });

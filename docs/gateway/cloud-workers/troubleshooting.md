@@ -38,6 +38,8 @@ Each record contains a phase, a Unix timestamp in milliseconds (`atMs`), and a p
 Compare `connect-start`, `socket-open`, `hello-sent`, and `hello-ok-received` to isolate connection and admission latency.
 For process-hosted turns, the device prepares the upstream connection while the child starts.
 The child's connection records cover attachment to that private relay and any remaining upstream wait.
+The node also logs `Worker Gateway proxy phase` at `upstream-open` and `upstream-adopted`, with `atMs` and a shared `proxyId`.
+Compare those timestamps with the child's connection records to separate upstream opening from local relay attachment.
 Container-hosted turns connect directly to the Gateway.
 Then compare `turn-runtime-imported`, `prompt-tools-ready`, and `turn-admit-sent` to locate local preparation time.
 The node forwards up to 32 startup records per turn to its `node/worker` debug logs, including successful turns.
