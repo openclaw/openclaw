@@ -1944,6 +1944,13 @@ EOF
       const packageDir = join(tmp, "lib", "node_modules", "openclaw");
       mkdirSync(join(packageDir, "dist"), { recursive: true });
       mkdirSync(bin, { recursive: true });
+      if (launcher === "valid") {
+        writeFileSync(
+          join(bin, "openclaw"),
+          '#!/bin/sh\nexec "$(dirname "$0")/../lib/node_modules/openclaw/openclaw.mjs" "$@"\n',
+          { mode: 0o755 },
+        );
+      }
       if (launcher !== "invalid") {
         writeFileSync(
           join(packageDir, "dist", "entry.js"),

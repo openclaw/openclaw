@@ -715,17 +715,22 @@ begin_openclaw_bin_backup() {
 }
 
 is_npm_openclaw_shim() {
-    local target="$1" launcher="$2"
+    local target="$1" launcher="$2" staged_launcher="${3:-}"
     if [[ -L "$target" ]]; then
         local link_target=""
         link_target="$(readlink "$target" 2>/dev/null || true)"
         [[ "$link_target" == "$launcher" ]] && return 0
+        if [[ -z "$staged_launcher" ]]; then
+            [[ "$link_target" == *"/node_modules/openclaw/openclaw.mjs" ]]
+            return
+        fi
         [[ "$link_target" == /* ]] || link_target="${target%/*}/$link_target"
         [[ "$link_target" == */openclaw/openclaw.mjs &&
             "${link_target%/openclaw/openclaw.mjs}" -ef "${launcher%/openclaw/openclaw.mjs}" ]]
         return
     fi
-    [[ -f "$target" ]] && grep -Fq -- "$launcher" "$target"
+    # npm creates symlinks on macOS. A regular wrapper may add its own flags.
+    [[ -z "$staged_launcher" && -f "$target" ]] && grep -Fq "/node_modules/openclaw/openclaw.mjs" "$target"
 }
 
 restore_openclaw_bin_backup() {
@@ -2570,9 +2575,7 @@ ensure_openclaw_bin_link() {
     mkdir -p "$npm_bin" || return 1
     local target="${npm_bin}/openclaw" temp=""
     if [[ ! -L "$target" || "$(readlink "$target")" != "$launcher" ]]; then
-        # npm creates symlinks on macOS. A regular wrapper may add its own flags.
-        if [[ -e "$target" || -L "$target" ]] &&
-            { [[ -n "$staged_launcher" && ! -L "$target" ]] || ! is_npm_openclaw_shim "$target" "$launcher"; }; then
+        if [[ -e "$target" || -L "$target" ]] && ! is_npm_openclaw_shim "$target" "$launcher" "$staged_launcher"; then
             [[ -n "$staged_launcher" ]] && cleanup_openclaw_bin_conflict "$target" || return 1
             [[ ! -e "$target" && ! -L "$target" ]] || return 1
         fi
