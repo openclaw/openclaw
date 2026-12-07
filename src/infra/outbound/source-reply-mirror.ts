@@ -89,6 +89,18 @@ function resolveDeliveredThreadPlacement(
   }
   const deliveredReplyToId = normalizeOptionalString(receipt.replyToId);
   if (deliveredReplyToId) {
+    const plugin = getChannelPlugin(params.channel as ChannelId);
+    // Quotes on non-threaded transports do not change a send's destination.
+    if (
+      params.action === "send" &&
+      !currentThreadId &&
+      plugin &&
+      plugin.threading?.threadAddressing !== "message" &&
+      !plugin.capabilities.threads &&
+      !plugin.capabilities.chatTypes.includes("thread")
+    ) {
+      return "match";
+    }
     const currentMessageId = normalizeMessageIdValue(params.toolContext?.currentMessageId);
     return deliveredReplyToId === currentThreadId || deliveredReplyToId === currentMessageId
       ? "match"
