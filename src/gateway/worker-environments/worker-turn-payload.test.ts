@@ -82,7 +82,8 @@ const runtimeIdentityToken = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../agent-runtime-identity-token.js", () => ({
+vi.mock("../agent-runtime-identity-token.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-runtime-identity-token.js")>()),
   measureAgentRuntimeIdentityTokenBytes: runtimeIdentityToken.measure,
 }));
 
