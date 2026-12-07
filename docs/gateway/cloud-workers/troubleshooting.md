@@ -31,6 +31,15 @@ unchanged. See [setup secret migration](/gateway/doctor/config-migrations#cloud-
 Existing leases remain releasable, and retained-checkpoint maintenance continues
 while a legacy profile awaits repair.
 
+## Slow first reply
+
+Cloud devices emit `worker-startup` debug records on worker stderr, including when application debug logging is disabled.
+Each record contains a phase, a Unix timestamp in milliseconds (`atMs`), and a process ID (`pid`).
+Compare `connect-start`, `socket-open`, `hello-sent`, and `hello-ok-received` to isolate connection and admission latency.
+Then compare `turn-runtime-imported`, `prompt-tools-ready`, and `turn-admit-sent` to locate local preparation time.
+The node forwards up to 32 startup records per turn to its `node/worker` debug logs, including successful turns.
+Enable debug logging on the node to retain them. These records contain no prompts, credentials, endpoints, or message content.
+
 ## Troubleshooting
 
 - **`lease <id> claim changed; retry`** — Concurrent preparation commands can race while Crabbox 0.83.2 records the local lease claim. OpenClaw retries this exact exit-2 refusal up to three attempts within the existing command deadline. The refusal happens before the remote script runs. Each retry logs an info line. If all attempts fail, check the lease with `crabbox inspect --provider <backend> --id <lease> --json`, then retry your session.

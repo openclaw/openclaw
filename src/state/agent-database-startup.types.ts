@@ -31,7 +31,9 @@ export type AgentDatabaseStartupActivation = {
     recoverInputs?: AgentRestartInputRecovery;
   }>;
   /** Admission may fail after publication; its publisher owns withdrawal of retained inputs. */
-  publishAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<void | (() => void)>;
+  publishAgent: (
+    input: AgentDatabaseStartupPreparationInput & { ifMissing?: boolean },
+  ) => Promise<void | (() => void)>;
   captureReadAdmission?: (input: AgentDatabaseStartupPreparationInput) => () => void;
   /** The Gateway owns full verification after bounded current-schema admission. */
   verifyIntegrity?: AgentDatabaseStartupVerifier;

@@ -1,13 +1,18 @@
 // Built-worker startup through real WebSocket hello and turn admission, without provider work.
 // node --import ./scripts/tsx.mjs scripts/perf/worker-boot-measure.mts <output-root> <bundle> [bundle...]
+// --rtt-ms 170 adds a TCP proxy with one RTT of dial latency and RTT/2 in each direction.
+// --tls adds a pinned self-signed TLS hop (requires openssl); neither mode models DNS or loss.
 // --workspace <fixed checkout> uses the same read-only workspace for all samples; default is empty.
 // --fs-counts records JS filesystem calls in a separate instrumented pass (not kernel syscalls).
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
 // Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import https from "node:https";
+import net from "node:net";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +27,13 @@ import { projectAgentToolDefinition } from "../../src/agents/prepared-tool-defin
 import { createWorkerPlacementTools } from "../../src/worker/worker-placement-tools.js";
 
 const args = process.argv.slice(2);
+const tls = args.includes("--tls");
+const rttIndex = args.indexOf("--rtt-ms");
+const rttMs = rttIndex < 0 ? 0 : Number(args[rttIndex + 1]);
+assert(Number.isFinite(rttMs) && rttMs >= 0, "Pass --rtt-ms <nonnegative milliseconds>");
+if (rttIndex >= 0) {
+  args.splice(rttIndex, 2);
+}
 const profile = args.includes("--profile");
 const countFs = args.includes("--fs-counts");
 assert(!(profile && countFs), "Run CPU profiles and filesystem counts separately");
@@ -32,11 +44,37 @@ if (workspaceIndex >= 0) {
   args.splice(workspaceIndex, 2);
 }
 const [output, ...entries] = args
-  .filter((arg) => arg !== "--profile" && arg !== "--fs-counts")
+  .filter((arg) => arg !== "--profile" && arg !== "--fs-counts" && arg !== "--tls")
   .map((arg) => path.resolve(arg));
 assert(output && entries.length, "Pass an output directory and built worker entrypoints");
 await mkdir(output, { recursive: true });
-const rows: Record<string, number | string | number[]>[] = [];
+const tlsOptions = tls
+  ? await (async () => {
+      const keyPath = path.join(output, "tls-key.pem");
+      const certPath = path.join(output, "tls-cert.pem");
+      execFileSync(
+        "openssl",
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-keyout",
+          keyPath,
+          "-out",
+          certPath,
+          "-subj",
+          "/CN=localhost",
+          "-days",
+          "1",
+        ],
+        { stdio: "ignore" },
+      );
+      return { key: await readFile(keyPath), cert: await readFile(certPath) };
+    })()
+  : undefined;
+const rows: Record<string, number | string | boolean | number[]>[] = [];
 let admissionBytes: string | undefined;
 for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
   for (const entry of sample % 2 === 0 ? entries.toReversed() : entries) {
@@ -44,10 +82,62 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     const root = path.join(output, `${label}-${sample}`);
     const workspaceDir = workspace ?? root;
     await mkdir(root, { recursive: true });
-    const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    await once(gateway, "listening");
-    const address = gateway.address();
+    const httpsServer = tlsOptions ? https.createServer(tlsOptions) : undefined;
+    const gateway = httpsServer
+      ? new WebSocketServer({ server: httpsServer })
+      : new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    if (httpsServer) {
+      httpsServer.listen(0, "127.0.0.1");
+    }
+    await once(httpsServer ?? gateway, "listening");
+    const address = (httpsServer ?? gateway).address();
     assert(address && typeof address === "object");
+    const peers = new Set<net.Socket>();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const delay = (ms: number, action: () => void) => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        action();
+      }, ms);
+      timers.add(timer);
+    };
+    const proxy = net.createServer((client) => {
+      peers.add(client);
+      // Model the remote TCP handshake as well as application/TLS flight latency.
+      client.pause();
+      delay(rttMs, () => {
+        if (client.destroyed) {
+          return;
+        }
+        const upstream = net.connect(address.port, "127.0.0.1");
+        peers.add(upstream);
+        for (const [from, to] of [
+          [client, upstream],
+          [upstream, client],
+        ] as const) {
+          from.on("data", (chunk: Buffer) =>
+            delay(rttMs / 2, () => {
+              if (!to.destroyed) {
+                to.write(chunk);
+              }
+            }),
+          );
+          from.on("end", () => delay(rttMs / 2, () => to.end()));
+          from.on("error", () => to.destroy());
+          from.on("close", () => {
+            peers.delete(from);
+            to.destroy();
+          });
+        }
+        upstream.once("connect", () => client.resume());
+      });
+    });
+    if (rttMs > 0) {
+      await once(proxy.listen(0, "127.0.0.1"), "listening");
+    }
+    const proxyAddress = proxy.address();
+    const port =
+      proxyAddress && typeof proxyAddress === "object" ? proxyAddress.port : address.port;
     const policy = {
       workspaceOnly: true,
       readOnly: false,
@@ -74,7 +164,10 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
       version: 4,
       connectionEndpoint: {
         kind: "websocket",
-        url: `ws://127.0.0.1:${address.port}${WORKER_PUBLIC_INGRESS_PATH}`,
+        url: `${tls ? "wss" : "ws"}://127.0.0.1:${port}${WORKER_PUBLIC_INGRESS_PATH}`,
+        ...(tlsOptions
+          ? { tlsFingerprint: new X509Certificate(tlsOptions.cert).fingerprint256 }
+          : {}),
       },
       admission: {
         environmentId: "boot-environment",
@@ -111,11 +204,15 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
         },
       },
     };
+    const preAdmissionRequests: string[] = [];
     let helloAt = 0;
     let admitAt = 0;
     gateway.on("connection", (socket) =>
       socket.on("message", (data) => {
         const frame = JSON.parse(rawDataToString(data));
+        if (!admitAt) {
+          preAdmissionRequests.push(frame.method);
+        }
         let payload;
         if (frame.method === "connect") {
           helloAt = performance.timeOrigin + performance.now();
@@ -217,10 +314,15 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       assert.equal(code, 0, stderr);
       assert.match(stdout, /"status":"completed"/);
       assert(admitAt > helloAt);
+      assert.deepEqual(preAdmissionRequests, ["connect", "worker.turn.admit"]);
+      await writeFile(path.join(root, "stderr.log"), stderr);
       const usage = JSON.parse(await readFile(metrics, "utf8"));
       const row = {
         label,
         sample,
+        rttMs,
+        tls,
+        preAdmissionRequests: preAdmissionRequests.length,
         load: loadavg(),
         entryToHelloMs: helloAt - usage.entry,
         helloToAdmitMs: admitAt - helloAt,
@@ -237,16 +339,32 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       }
     } finally {
       child.kill();
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+      for (const peer of peers) {
+        peer.destroy();
+      }
+      if (proxy.listening) {
+        await new Promise<void>((resolve) => {
+          proxy.close(() => resolve());
+        });
+      }
       for (const client of gateway.clients) {
         client.terminate();
       }
       await new Promise<void>((resolve) => {
         gateway.close(() => resolve());
       });
+      if (httpsServer) {
+        await new Promise<void>((resolve) => {
+          httpsServer.close(() => resolve());
+        });
+      }
     }
   }
 }
 await writeFile(
   path.join(output, "results.json"),
-  JSON.stringify({ entries, workspace, rows }, null, 2),
+  JSON.stringify({ entries, workspace, rttMs, tls, rows }, null, 2),
 );
