@@ -58,7 +58,6 @@ import {
   logReplyCronOwnerWithoutAuthority,
 } from "./get-reply-run.cron-requester.js";
 import { hasInboundAudio } from "./inbound-media.js";
-import * as managedDeliveryTurn from "./managed-delivery-turn-lifecycle.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
@@ -102,7 +101,6 @@ export async function executePreparedReplyRun(
     isActive,
     authProfileId,
     authProfileIdSource,
-    refreshSystemEventPromptBodies,
   } = state;
   // The text bodies are re-read below after the system-event refresh.
   const { media: promptMedia, inboundMediaIndexes } = state.promptBodies;
@@ -223,9 +221,9 @@ export async function executePreparedReplyRun(
   );
   // Continuation: system-event bodies refresh here, after admission, and managed-delivery turn
   // adoption binds in managed-delivery-turn-lifecycle.ts.
-  const refreshed = await refreshSystemEventPromptBodies();
+  const refreshed = await state.refreshSystemEventPromptBodies();
   const { prefixedCommandBody, queuedBody, transcriptBody, transcriptCommandBody } = refreshed;
-  const { currentInboundContext, managedSystemEventDeliveries } = refreshed;
+  const { currentInboundContext, managedDeliveries } = refreshed;
   const sourceMessageId =
     normalizeOptionalString(sessionCtx.MessageSidFull) ??
     normalizeOptionalString(sessionCtx.MessageSid);
@@ -330,7 +328,7 @@ export async function executePreparedReplyRun(
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
-          ...managedDeliveryTurn.resolveContinuationTurnInput(managedSystemEventDeliveries, opts),
+          ...managedDeliveries.turnInput(opts),
           ...(inputProvenance ? { provenance: inputProvenance } : {}),
           ...(Object.keys(transport).length > 0 ? { transport } : {}),
           ...(userTurnMediaForPersistence.length > 0 ? { media: userTurnMediaForPersistence } : {}),
@@ -692,12 +690,7 @@ export async function executePreparedReplyRun(
   // (e.g. a provider plugin hook) leaves the adoption claims unbound: they lapse with
   // their lease and the pending sweep replays each row once. Accepted edge: up to one
   // lease of delay after a visible turn failure.
-  const managedTurn = managedDeliveryTurn.bindManagedDeliveryReplyTurn({
-    deliveries: managedSystemEventDeliveries,
-    opts,
-    getPersistedMessage: () => userTurnTranscriptRecorder?.getPersistedMessage?.(),
-  });
-  followupRun.turnAdoptionLifecycle = managedTurn.lifecycle;
+  const managedTurn = managedDeliveries.bind(followupRun, opts, userTurnTranscriptRecorder);
   const execute = () =>
     runReplyAgent({
       ...params,

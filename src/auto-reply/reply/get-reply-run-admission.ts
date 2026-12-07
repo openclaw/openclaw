@@ -50,6 +50,7 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { prepareManagedDeliveryTurn } from "./managed-delivery-turn-lifecycle.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
@@ -603,7 +604,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   // actually runs adopts managed deliveries (session-system-event-adoption.ts).
   const refreshSystemEventPromptBodies = async () => {
     await traceRunPhase("reply.drain_system_events", () => drainSystemEventBlocks());
-    return { ...(await rebuildPromptBodies()), managedSystemEventDeliveries };
+    const managedDeliveries = prepareManagedDeliveryTurn(managedSystemEventDeliveries);
+    return { ...(await rebuildPromptBodies()), managedDeliveries };
   };
 
   return {

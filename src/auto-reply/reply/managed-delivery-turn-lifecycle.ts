@@ -152,3 +152,29 @@ export function bindManagedDeliveryReplyTurn(params: {
     },
   };
 }
+
+/**
+ * A turn's managed deliveries after admission: the transcript input it records, then the binding
+ * of its queued run and runner opts once nothing but the run remains.
+ */
+export function prepareManagedDeliveryTurn(
+  deliveries: ReadonlyMap<string, PreparedManagedSystemEventDelivery>,
+) {
+  return {
+    turnInput: (opts: InternalGetReplyOptions | undefined) =>
+      resolveContinuationTurnInput(deliveries, opts),
+    bind: (
+      followupRun: { turnAdoptionLifecycle?: TurnAdoptionLifecycle },
+      opts: InternalGetReplyOptions | undefined,
+      recorder: { getPersistedMessage?: () => unknown } | undefined,
+    ) => {
+      const turn = bindManagedDeliveryReplyTurn({
+        deliveries,
+        opts,
+        getPersistedMessage: () => recorder?.getPersistedMessage?.(),
+      });
+      followupRun.turnAdoptionLifecycle = turn.lifecycle;
+      return turn;
+    },
+  };
+}
