@@ -249,7 +249,10 @@ export function mountComposerEditor(
               return false;
             },
             blur(event) {
-              forward(event);
+              // Destroying a focused editor blurs it; the composer it belonged to is retiring.
+              if (!destroyed) {
+                forward(event);
+              }
               return false;
             },
             mousedown(event) {
