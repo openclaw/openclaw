@@ -25,12 +25,12 @@ export async function runBoundedPackGit(
   args: string[],
   options: NonNullable<Parameters<typeof git.runGit>[2]>,
 ) {
-  // The Linux child and its descendants inherit a hard address-space ceiling.
+  // Bound writable data on Linux while allowing Git to map whole read-only indexes.
   const limit =
     process.platform === "linux"
       ? [
           "-c",
-          'alias.openclaw-pack-limit=!f() { ulimit -v 524288 || { echo "Cannot set Git pack memory limit" >&2; return 1; }; exec git "$@"; }; f',
+          'alias.openclaw-pack-limit=!f() { ulimit -d 524288 || { echo "Cannot set Git pack memory limit" >&2; return 1; }; exec git "$@"; }; f',
           "openclaw-pack-limit",
         ]
       : [];
@@ -105,7 +105,7 @@ export async function writeConsolidatedPack(
       },
     );
     if (!result) {
-      return undefined;
+      throw new Error("Git pack writer reached its memory limit or could not set it");
     }
     retainStaging = result.cleanup === "uncertain";
     if (

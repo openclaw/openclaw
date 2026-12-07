@@ -467,7 +467,7 @@ async function consolidatePacks(
       const selected = batch.map((pack) => pack.name);
       // Validate only selected inputs. The streaming writer does not check source CRCs.
       if (!(await verify(selected))) {
-        continue;
+        throw new Error("Git pack verification reached its memory limit or could not set it");
       }
       const hash = await writeConsolidatedPack(
         repoRoot,

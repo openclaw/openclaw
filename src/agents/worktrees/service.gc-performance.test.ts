@@ -773,6 +773,41 @@ describe("worktree Git maintenance", () => {
     },
   );
 
+  it.each(["verify-pack", "openclaw-consolidate"])(
+    "suspends a memory-rejected fold without retiring or retrying it (%s)",
+    async (command) => {
+      const logs = captureWarnings("worktree-pack-memory-suspension");
+      const repo = await initRepo(tempDirs.make("worktree-pack-memory-suspension-"));
+      await packBlobs(repo, ["small-a", "small-b"]);
+      await git(repo, "prune-packed");
+      await register(repo, "pack-memory-suspension", { branch: "main" });
+      const original = await packNames(repo);
+      const execute = gitExec.executeGitCommand;
+      let attempts = 0;
+      vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+        if (args.includes(command)) {
+          attempts++;
+          return execute(cwd, args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+          });
+        }
+        return execute(cwd, args, options);
+      });
+      const maintain = createWorktreeGitMaintenance(env);
+      for (let pass = 0; pass < 2; pass++) {
+        const progress = new WorktreeGcProgress();
+        await maintain({ checkBacklog: true, progress });
+        expect(progress.result.gitMaintenance?.stage).toBe("suspended");
+        expect(await packNames(repo)).toEqual(original);
+      }
+      expect(attempts).toBe(1);
+      expect(
+        await logs.findText("Git memory limit reached or unavailable; inputs retained"),
+      ).toBeDefined();
+    },
+  );
+
   it("keeps a memory-rejected retirement's packs and folds unrelated packs", async () => {
     const logs = captureWarnings("worktree-retirement-memory");
     const repo = await initRepo(tempDirs.make("worktree-retirement-memory-"));
