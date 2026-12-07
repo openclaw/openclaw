@@ -496,6 +496,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/channels/message/ingress-queue.claim-ownership.test.ts",
   "src/channels/message/ingress-queue.pruning.test.ts",
   "src/channels/message/ingress-queue.test.ts",
+  "src/auto-reply/reply/commands-login.ingress.test.ts",
   "src/auto-reply/reply/dispatch-from-config.command-refusal.test.ts",
   "src/auto-reply/reply/dispatch-from-config.ingress-retry.test.ts",
   "src/auto-reply/reply/dispatch-from-config.reply-dispatch-scope.test.ts",

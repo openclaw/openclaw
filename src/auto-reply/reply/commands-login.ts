@@ -223,7 +223,12 @@ async function runChannelProviderLogin(
   }
 
   const flowSignal = reservation.record.signal;
+  let adopted = false;
   try {
+    // Adopt durable ingress before the async device wait so `/login cancel` is not stalled behind it.
+    commandParams.opts?.turnAdoptionLifecycle?.abortSignal?.throwIfAborted();
+    await commandParams.opts?.turnAdoptionLifecycle?.onAdopted();
+    adopted = true;
     const loginResult = await runProviderChannelLoginFlow({
       choice,
       agentId: commandParams.agentId,
@@ -258,6 +263,9 @@ async function runChannelProviderLogin(
       text: [terminalMessage, loginResult.modelAccess?.message].filter(Boolean).join(" "),
     };
   } catch (error) {
+    if (!adopted) {
+      throw error;
+    }
     return {
       text: formatProviderLoginFailure(choice, error),
     };

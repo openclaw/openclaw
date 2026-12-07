@@ -26,12 +26,12 @@ import { waitForReplyOperationSourceRelease } from "../../sessions/session-contr
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import {
+  isExplicitCommandTurn,
   isNativeCommandTurn,
   isExplicitFollowupCommandTurn,
-  resolveCommandTurnContext,
   resolveCommandTurnTargetSessionKey,
 } from "../command-turn-context.js";
-import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
+import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import {
@@ -217,7 +217,7 @@ export function createDispatchReplyOperationCoordinator(
       input?.sourceAdapter?.authority?.assertCurrent?.();
       params.replyOptions?.internalEventExecution?.assertCurrent?.();
     };
-    const commandTurn = resolveCommandTurnContext(params.ctx);
+    const commandTurn = resolveDetectedCommandTurnContext(params.ctx, params.cfg);
     const activeRunSafe = isActiveRunSafeCommandTurn({
       commandTurn,
       cfg: params.cfg,
@@ -310,8 +310,7 @@ export function createDispatchReplyOperationCoordinator(
     const explicitQueueCommandTurn =
       isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
-      (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
-        isUnauthorizedTextSlashCommand(params.ctx)) &&
+      (isExplicitCommandTurn(commandTurn) || isUnauthorizedTextSlashCommand(params.ctx)) &&
       !activeRunSafe &&
       !explicitQueueCommandTurn;
     const queueEligible =

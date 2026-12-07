@@ -1,5 +1,7 @@
 /** Tests command-turn context normalization and source/kind conversions. */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   createCommandTurnContext,
   isAuthorizedTextSlashCommandTurn,
@@ -11,7 +13,10 @@ import {
   type CommandTurnContext,
   type CommandTurnContextInput,
 } from "./command-turn-context.js";
-import { isExplicitCommandTurnContext } from "./command-turn-detection.js";
+import {
+  isExplicitCommandTurnContext,
+  resolveDetectedCommandTurnContext,
+} from "./command-turn-detection.js";
 
 const isExplicit = (input: CommandTurnContextInput) => isExplicitCommandTurnContext(input, {});
 function normalTurn(body: string, visible = body): CommandTurnContextInput {
@@ -154,5 +159,94 @@ describe("resolveCommandTurnContext", () => {
     expect(isExplicitFollowupCommandTurn({ Body: "/followup untrusted text" })).toBe(false);
     expect(targetSession(followup, " active-direct-session ")).toBe("active-direct-session");
     expect(isExplicitCommandTurn(undefined)).toBe(false);
+  });
+});
+
+describe("resolveDetectedCommandTurnContext", () => {
+  afterEach(() => {
+    setActivePluginRegistry(createTestRegistry([]));
+  });
+
+  it("promotes authorized unmarked control commands including bot-targeted forms", () => {
+    expect(
+      resolveDetectedCommandTurnContext(
+        {
+          ...normalTurn("/login cancel"),
+          Provider: "irc",
+          Surface: "irc",
+        },
+        {},
+      ),
+    ).toEqual({
+      kind: "text-slash",
+      source: "text",
+      authorized: true,
+      commandName: "login",
+      body: "/login cancel",
+    });
+
+    expect(
+      resolveDetectedCommandTurnContext(
+        {
+          ...normalTurn("/login@openclaw cancel"),
+          BotUsername: "openclaw",
+          Provider: "irc",
+          Surface: "irc",
+        },
+        {},
+      ),
+    ).toEqual({
+      kind: "text-slash",
+      source: "text",
+      authorized: true,
+      commandName: "login",
+      body: "/login cancel",
+    });
+  });
+
+  it("keeps unauthorized, hidden-body, and native-channel text-disabled turns normal", () => {
+    expect(
+      resolveDetectedCommandTurnContext(
+        {
+          CommandAuthorized: false,
+          CommandBody: "/login cancel",
+          Provider: "irc",
+          Surface: "irc",
+        },
+        {},
+      ),
+    ).toMatchObject({ kind: "normal", source: "message", authorized: false });
+
+    expect(
+      resolveDetectedCommandTurnContext(normalTurn("/think high through this", "through this"), {}),
+    ).toMatchObject({ kind: "normal", source: "message", authorized: false });
+
+    const discordPlugin = createChannelTestPluginBase({
+      id: "discord",
+      capabilities: { chatTypes: ["direct"], nativeCommands: true },
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
+    );
+    expect(
+      resolveDetectedCommandTurnContext(
+        {
+          ...normalTurn("/login cancel"),
+          Provider: "discord",
+          Surface: "discord",
+        },
+        { commands: { text: false } },
+      ),
+    ).toMatchObject({ kind: "normal", source: "message", authorized: false });
+    expect(
+      resolveDetectedCommandTurnContext(
+        {
+          ...normalTurn("/login cancel"),
+          Provider: "irc",
+          Surface: "irc",
+        },
+        { commands: { text: false } },
+      ),
+    ).toMatchObject({ kind: "text-slash", source: "text", authorized: true, commandName: "login" });
   });
 });

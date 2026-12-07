@@ -47,6 +47,7 @@ function commandFixture(source: "text" | "native", target: boolean) {
     replyResolver: Resolver,
     overrides: Partial<MsgContext> = {},
     replyOptions?: DispatchFromConfigParams["replyOptions"],
+    cfgOverrides?: Partial<DispatchFromConfigParams["cfg"]>,
   ) => {
     const dispatcher = createDispatcher();
     const authorized = overrides.CommandAuthorized ?? true;
@@ -73,7 +74,11 @@ function commandFixture(source: "text" | "native", target: boolean) {
       dispatcher,
       replyResolver,
       replyOptions,
-      cfg: { diagnostics: { enabled: true }, session: { sendPolicy: { default: "allow" } } },
+      cfg: {
+        diagnostics: { enabled: true },
+        session: { sendPolicy: { default: "allow" } },
+        ...cfgOverrides,
+      },
     });
     pending.push(work);
     return { work, dispatcher };
@@ -257,4 +262,92 @@ it("delivers directive output without claiming the active turn", async () => {
     expect(getSessionControllerOperation(key)).toBe(operation);
     expect(operation.result).toBeNull();
   });
+});
+
+it("admits unmarked authorized /login cancel beside an active run while blocking unauthorized or text-disabled ones", async ({
+  signal,
+}) => {
+  const { key, start, close } = commandFixture("text", false);
+  const release = createDeferred();
+  const loginStarted = createDeferred();
+  const cancelStarted = createDeferred();
+  const unauthorizedEntered = vi.fn();
+  const textDisabledEntered = vi.fn();
+  const unmarked = (overrides: Partial<MsgContext> = {}) => ({
+    Provider: "irc",
+    Surface: "irc",
+    CommandSource: undefined,
+    CommandTurn: createCommandTurnContext("message", {
+      authorized: false,
+      commandName: "login",
+      body: "/login cancel",
+    }),
+    ...overrides,
+  });
+  const cancelReply = markCommandReplyForDelivery({
+    text: "Provider login cancelled for this chat.",
+  });
+
+  const login = start(
+    "/login openrouter",
+    async () => {
+      loginStarted.resolve();
+      await release.promise;
+      return markCommandReplyForDelivery({ text: "Login ended." });
+    },
+    { Provider: "irc", Surface: "irc", MessageSid: "login-active" },
+  ).work;
+  try {
+    await awaitGateBeforeSettlement(
+      loginStarted.promise,
+      login,
+      "login settled before its resolver",
+    );
+    void start(
+      "/login cancel",
+      async () => {
+        unauthorizedEntered();
+        return cancelReply;
+      },
+      unmarked({ CommandAuthorized: false, MessageSid: "cancel-unauthorized" }),
+    ).work;
+    void start(
+      "/login cancel",
+      async () => {
+        textDisabledEntered();
+        return cancelReply;
+      },
+      unmarked({
+        Provider: "discord",
+        Surface: "discord",
+        CommandAuthorized: true,
+        MessageSid: "cancel-text-disabled",
+      }),
+      undefined,
+      { commands: { text: false } },
+    ).work;
+    const { work: allowed, dispatcher } = start(
+      "/login cancel",
+      async () => {
+        cancelStarted.resolve();
+        return cancelReply;
+      },
+      unmarked({ CommandAuthorized: true, MessageSid: "cancel-authorized" }),
+    );
+    await awaitGateBeforeSettlement(
+      cancelStarted.promise,
+      allowed,
+      "cancel settled before its resolver",
+    );
+    await expect(withinTest(allowed, signal)).resolves.toMatchObject({ queuedFinal: true });
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(cancelReply);
+    expect(unauthorizedEntered).not.toHaveBeenCalled();
+    expect(textDisabledEntered).not.toHaveBeenCalled();
+    expect(isSessionRunActiveForKey(key)).toBe(true);
+  } finally {
+    release.resolve();
+    await close();
+  }
+  expect(unauthorizedEntered).toHaveBeenCalledOnce();
+  expect(textDisabledEntered).toHaveBeenCalledOnce();
 });
