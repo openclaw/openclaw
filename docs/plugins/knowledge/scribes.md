@@ -320,13 +320,14 @@ recent pages with their outcome. A page that fails three times is left until it
 changes again, and that run reports `needs attention`. After each later change
 it is read once more.
 
-When Notion keeps failing (it still asks to retry later after two retries, a
-search fails twice, or three pages in a row can't be read), the run stops with
-`Scribe status: failed`, says what failed and that nothing was lost, and says
-what to do: run the scribe again later (**Run now**, or **Start again…** for a
-once scribe), and, when Notion answered with errors, check that the Notion
-connection is still signed in. The three pages of such an outage are not
-counted as failed.
+When Notion keeps failing (a search still asks to retry later after two
+retries or fails twice, or three pages in a row can't be read), the run stops
+with `Scribe status: failed`, says what failed and that nothing was lost, and
+says what to do: run the scribe again later (**Run now**, or **Start again…**
+for a once scribe), and, when Notion answered with errors, check that the
+connection is still signed in (**Plugins → Notion**, or
+`openclaw mcp login <name>` for a connection you added by hand). The three
+pages of such an outage are not counted as failed.
 
 A scribe stays with one workspace and one Notion user. If its connection is
 later signed in to another workspace, or as another person, runs stop and say

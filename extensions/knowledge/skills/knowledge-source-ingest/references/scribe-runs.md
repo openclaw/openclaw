@@ -451,9 +451,11 @@ that is cut short.
    - Problem `notion-error` or `bad-result`: search the window it names once
      more and save it again. If the problem is still there, stop with, for
      `notion-error`,
-     `Scribe status: failed — Notion answered a search with an error twice; nothing was lost: check that the Notion connection <name> is still signed in (Scribes tab), then run the scribe again (Run now, or Start again… for a once scribe)`,
+     `Scribe status: failed — Notion answered a search with an error twice; nothing was lost: check that the Notion connection <name> is still signed in (<where>), then run the scribe again (Run now, or Start again… for a once scribe)`,
      and for `bad-result`
      `Scribe status: failed — a Notion search result could not be saved in a form the scribe reads, twice; nothing was lost: run the scribe again (Run now, or Start again… for a once scribe)`.
+     `<where>` is where that connection signs in: `Plugins → Notion` for the
+     connection `notion`, `openclaw mcp login <name>` for any other.
    - `over_budget` (the listing needs more than 40 searches): go on with the
      candidates the script printed; they come from the dates in `covered`.
      For `edited` pages the next run continues from there. For `created`
@@ -519,7 +521,8 @@ that is cut short.
      those three lines back to what they were before this run, so the outage
      is not counted against them (`Edited through` has not moved past them:
      step 8; a count that went back is no reason for step 10), and stop with
-     `Scribe status: failed — Notion could not be read for three pages in a row; nothing was counted against them: run the scribe again later (Run now, or Start again… for a once scribe), and if it fails the same way, check that the Notion connection <name> is still signed in (Scribes tab)`.
+     `Scribe status: failed — Notion could not be read for three pages in a row; nothing was counted against them: run the scribe again later (Run now, or Start again… for a once scribe), and if it fails the same way, check that the Notion connection <name> is still signed in (<where>)`,
+     with `<where>` as in step 3.
 6. **Source check.** `knowledge_source_check` with provider `notion`, the
    script's `key` and `sha256`.
    - `unchanged`: these exact bytes were ingested and bound before. Check
