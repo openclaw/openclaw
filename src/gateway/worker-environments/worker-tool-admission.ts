@@ -46,6 +46,8 @@ type WorkerPlacementToolAdmissionScope = Readonly<{
   toolOwnerPluginIds: ReadonlyMap<string, string>;
 }>;
 
+const MAX_WORKER_TOOL_ADMISSIONS_PER_TURN = 10_000;
+
 const blockedFailure = (reason: string): WorkerToolAdmissionResult => ({
   outcome: "failure",
   deniedReason: "plugin-before-tool-call",
@@ -155,6 +157,9 @@ function prepareWorkerToolAdmission(params: {
             if (seenAttemptIds.has(request.attemptId)) {
               return blockedFailure("Duplicate worker tool attempt admission rejected");
             }
+            if (seenAttemptIds.size >= MAX_WORKER_TOOL_ADMISSIONS_PER_TURN) {
+              return blockedFailure("Worker tool admission limit exceeded for this turn");
+            }
             seenAttemptIds.add(request.attemptId);
           }
           const inputParams = isPlainObject(request.params) ? request.params : {};
@@ -178,10 +183,11 @@ function prepareWorkerToolAdmission(params: {
           );
           assertCurrent();
           if (outcome.blocked) {
-            const reason = truncateCodePoints(
-              outcome.reason,
-              WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
-            );
+            const reason =
+              truncateCodePoints(
+                outcome.reason,
+                WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,
+              ) || "Tool call blocked by Gateway policy";
             const deniedReason = outcome.deniedReason ? { deniedReason: outcome.deniedReason } : {};
             if (outcome.kind === "veto") {
               if (outcome.genericDecision) {

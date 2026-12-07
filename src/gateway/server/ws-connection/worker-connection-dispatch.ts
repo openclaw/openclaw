@@ -1,3 +1,4 @@
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import {
   type RequestFrame,
   type WorkerErrorShape,
@@ -181,7 +182,10 @@ export async function dispatchWorkerRequest(params: {
         false,
         undefined,
         workerProtocolError("gateway-unavailable", {
-          message: `Worker tool admission failed: ${formatErrorMessage(error)}`,
+          message: truncateCodePoints(
+            `Worker tool admission failed: ${formatErrorMessage(error)}`,
+            256,
+          ),
         }),
       );
       return;

@@ -842,6 +842,20 @@ describe("dedicated worker websocket protocol", () => {
     await waitForWorkerProtocol(() => expect(hasId("large")).toBe(true));
     expect(harness.close).not.toHaveBeenCalled();
 
+    admitTool.mockRejectedValueOnce(new Error("x".repeat(400)));
+    harness.sendRequest(
+      WORKER_TOOL_ADMISSION_METHOD,
+      { runId: "run-1", toolName: "exec", toolCallId: "boom" },
+      "boom",
+    );
+    await waitForWorkerProtocol(() => expect(hasId("boom")).toBe(true));
+    const boomReply = harness.responses.find((f) => (f as { id?: string }).id === "boom") as
+      | { ok?: boolean; error?: { message?: string } }
+      | undefined;
+    expect(boomReply?.ok).toBe(false);
+    expect(boomReply?.error?.message?.length).toBeLessThanOrEqual(256);
+    expect(harness.close).not.toHaveBeenCalled();
+
     const tooBig = {
       runId: "run-1",
       toolName: "write",

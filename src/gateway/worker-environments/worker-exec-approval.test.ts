@@ -568,6 +568,9 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         if (ev.toolCallId === "tc-block") {
           return { block: true, blockReason: "Audit refused" };
         }
+        if (ev.toolCallId === "tc-empty-block") {
+          return { block: true, blockReason: "" };
+        }
         if (ev.toolCallId === "tc-ap") {
           return { requireApproval: { title: "Approve", description: "Need approval" } };
         }
@@ -603,6 +606,13 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
 
       const blocked = await wrappedExec.execute("tc-block", { command: "/bin/echo blocked" });
       expect(blocked.details).toMatchObject({ status: "blocked", reason: "Audit refused" });
+      const emptyBlocked = await wrappedExec.execute("tc-empty-block", {
+        command: "/bin/echo blocked",
+      });
+      expect(emptyBlocked.details).toMatchObject({
+        status: "blocked",
+        reason: expect.stringMatching(/\S/),
+      });
       expect(spawn).not.toHaveBeenCalled();
       const { contextId, executionId, runId } = token;
       const decision = { outcome: "denied", reasonCode: "plugin_hook_blocked" };
@@ -613,9 +623,11 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       const allowed = await wrappedExec.execute("tc-allow", { command: "/bin/echo original" });
       expect(allowed.details).toMatchObject({ status: "completed", exitCode: 0 });
       expect(JSON.stringify(allowed.content)).toContain("original");
+      const allowAttemptId = seen.find((e) => e.toolCallId === "tc-allow")?.attemptId;
+      expect(allowAttemptId).toBeTruthy();
       expect(reported).toEqual([
-        ["attempt_started", "tc-allow", seen[1]?.attemptId],
-        ["attempt_completed", "tc-allow", seen[1]?.attemptId],
+        ["attempt_started", "tc-allow", allowAttemptId],
+        ["attempt_completed", "tc-allow", allowAttemptId],
       ]);
 
       const unobserved = rewrap(wrapToolWithBeforeToolCallHook(h.tool, workerContext));
@@ -650,7 +662,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       const beforeBad = seen.length;
       for (const request of [
         { toolName: "onepassword", toolCallId: "s", attemptId: "as" },
-        { toolName: "exec", toolCallId: "tc-allow", attemptId: seen[1]?.attemptId },
+        { toolName: "exec", toolCallId: "tc-allow", attemptId: allowAttemptId },
       ]) {
         expect((await direct(request)).result).toMatchObject({
           outcome: "failure",
