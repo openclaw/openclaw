@@ -49,7 +49,8 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
 vi.mock("../infra/update-runner-git-node-preflight.js", () => ({
   prepareGitCandidateNodeRuntime: mocks.nodeRuntime,
 }));
-vi.mock("../state/openclaw-database-preflight.js", () => ({
+vi.mock("../state/openclaw-database-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/openclaw-database-preflight.js")>()),
   preflightOpenClawDatabaseSchemas: vi.fn(async () => ({ incompatible: [], indeterminate: [] })),
 }));
 
