@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
@@ -20,8 +21,8 @@ const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 export function sessionLineageFailure(error: unknown): "rejected" | "retryable" {
   return error instanceof GatewayProtocolRequestError &&
-    error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
-    !error.retryable
+    !error.retryable &&
+    (error.gatewayCode === ErrorCodes.INVALID_REQUEST || isGatewayAccessDeniedError(error))
     ? "rejected"
     : "retryable";
 }

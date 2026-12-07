@@ -69,49 +69,52 @@ function selectChat(sidebar: SidebarLifecycleState, key: string) {
   sidebar.sessionKey = key;
 }
 
-it("stops retrying a rejected lineage read and reads it again after navigation", async () => {
-  vi.useFakeTimers();
-  const key = "agent:main:unavailable";
-  const nextKey = "agent:main:available";
-  const row = mainRow(key, "restored-session", 1);
-  let visible = false;
-  const describe = vi.fn((params: Params) => {
-    if (params.key !== key) {
-      return { session: null };
-    }
-    if (!visible) {
-      throw new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: `Session "${key}" was not found.`,
-      });
-    }
-    return { session: row };
-  });
-  const { sidebar, provider, sessions, data } = await mountRoster(
-    lineageRequest(() => sessionsResult([], 1), describe),
-    mainAgents,
-  );
-  const reads = () => describe.mock.calls.filter(([params]) => params.key === key).length;
-  try {
-    selectChat(sidebar, key);
-    await data.loadActiveSessionLineage(key);
-    expect(reads()).toBe(1);
-    await vi.advanceTimersByTimeAsync(15_000);
-    await data.loadActiveSessionLineage(key);
-    expect(reads()).toBe(1);
+it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
+  "stops retrying a %s lineage read and reads it again after navigation",
+  async (code) => {
+    vi.useFakeTimers();
+    const key = "agent:main:unavailable";
+    const nextKey = "agent:main:available";
+    const row = mainRow(key, "restored-session", 1);
+    let visible = false;
+    const describe = vi.fn((params: Params) => {
+      if (params.key !== key) {
+        return { session: null };
+      }
+      if (!visible) {
+        throw new GatewayRequestError({
+          code,
+          message: code === "FORBIDDEN" ? "Session read denied" : `Session "${key}" was not found.`,
+        });
+      }
+      return { session: row };
+    });
+    const { sidebar, provider, sessions, data } = await mountRoster(
+      lineageRequest(() => sessionsResult([], 1), describe),
+      mainAgents,
+    );
+    const reads = () => describe.mock.calls.filter(([params]) => params.key === key).length;
+    try {
+      selectChat(sidebar, key);
+      await data.loadActiveSessionLineage(key);
+      expect(reads()).toBe(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await data.loadActiveSessionLineage(key);
+      expect(reads()).toBe(1);
 
-    selectChat(sidebar, nextKey);
-    await data.loadActiveSessionLineage(nextKey);
-    visible = true;
-    selectChat(sidebar, key);
-    await data.loadActiveSessionLineage(key);
-    expect(reads()).toBe(2);
-    expect(data.activeSessionLineageSelectedRow?.sessionId).toBe(row.sessionId);
-  } finally {
-    disposeRoster({ provider, sessions });
-    vi.useRealTimers();
-  }
-});
+      selectChat(sidebar, nextKey);
+      await data.loadActiveSessionLineage(nextKey);
+      visible = true;
+      selectChat(sidebar, key);
+      await data.loadActiveSessionLineage(key);
+      expect(reads()).toBe(2);
+      expect(data.activeSessionLineageSelectedRow?.sessionId).toBe(row.sessionId);
+    } finally {
+      disposeRoster({ provider, sessions });
+      vi.useRealTimers();
+    }
+  },
+);
 
 function sessionTree(sidebar: SidebarLifecycleState, selected: string) {
   const row = (key: string) => rowElement(sidebar, key);
