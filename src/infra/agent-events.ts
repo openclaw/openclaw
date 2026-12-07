@@ -440,6 +440,8 @@ function enrichAgentEvent(
     seq: nextSeq,
     ts: Date.now(),
   };
+  // Producer fields cannot claim parentage; only this run's registered host context can.
+  Reflect.deleteProperty(enriched, "execSourceRunId");
   if (event.stream === "lifecycle") {
     // A listener can synchronously emit a terminal before this event reaches the publisher.
     // Internal settlement observers consume the event without claiming publication.
@@ -475,6 +477,17 @@ function enrichAgentEvent(
   Object.defineProperty(enriched, "assistantSource", metadata);
   metadata.value = assistantProjection;
   Object.defineProperty(enriched, "assistantProjection", metadata);
+  if (
+    context?.execSourceRunId &&
+    event.stream === "lifecycle" &&
+    data.phase === "start" &&
+    sessionKey === context.sessionKey &&
+    sessionId === context.sessionId &&
+    agentId === context.agentId
+  ) {
+    metadata.value = context.execSourceRunId;
+    Object.defineProperty(enriched, "execSourceRunId", metadata);
+  }
   if (lifecycleGeneration) {
     // Persistence needs restart ownership, but agent events are also spread into
     // public payloads. Keep the internal generation readable without serializing it.
