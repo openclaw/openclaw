@@ -82,21 +82,15 @@ export function createSessionRowRefresh(
           }),
         );
         if (selected.size > 0) {
-          await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
-          // Consuming cached selection facts is not a display read; read what those rows still owe.
-          const owed = new Set(
-            [...selected].filter((id) => {
-              const row = owner.rows.get(id);
-              return row && !row.pendingDatabaseFacts && owesTranscriptFacts(row);
-            }),
-          );
-          if (owed.size > 0) {
-            // Consuming those facts cleaned the row; its display read must still be accepted.
-            for (const id of owed) {
+          // Cached selection facts that owe display facts are not this read's answer.
+          for (const id of selected) {
+            const row = owner.rows.get(id)!;
+            if (row.pendingDatabaseFacts && owesTranscriptFacts(row)) {
+              row.pendingDatabaseFacts = undefined;
               owner.dirty.add(id);
             }
-            await owner.runAsOwner(() => readRows(owed, { materializeCold: true }));
           }
+          await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
           for (;;) {
             // Wake each key once its accepted slice finishes, not every page after every slice.
             for (const [id, read] of batch) {
