@@ -220,6 +220,7 @@ describe("openai completions stream", () => {
     { finishReason: "function_call", emitsTool: true, stopReason: "toolUse" },
     { finishReason: "unknown", emitsTool: true, stopReason: "error" },
     { finishReason: "STOP", emitsTool: false, stopReason: "stop" },
+    { finishReason: "eos", emitsTool: false, stopReason: "stop" },
     { finishReason: "MAX_TOKENS", emitsTool: false, stopReason: "length" },
     { finishReason: "SAFETY", emitsTool: false, stopReason: "error" },
   ])(
