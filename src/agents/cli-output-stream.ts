@@ -485,7 +485,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const preservedCandidate = assistantText.slice(preserveFrom).trim();
       const keepStreamed = preferStreamedClaudeTextOverResult({
         streamedText: preservedCandidate,
-        finalMessageText: assistantText.slice(currentMessageStart).trim(),
+        finalMessageText: assistantText.slice(currentMessageStart).trimEnd(),
         resultText: result.text,
       });
       const nextText = (
@@ -525,7 +525,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       // The result envelope carries the final message when present.
-      output = withCliRawFinalText(output, result.text?.trim() || finalStreamedMessageText());
+      output = withCliRawFinalText(output, result.text || finalStreamedMessageText());
       if (
         parsed.openclaw_interim_result === true &&
         completedText &&
