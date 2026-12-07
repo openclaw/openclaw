@@ -33,6 +33,101 @@ describe("application placement delivery recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["reply-first", "store-first"] as const)(
+    "keeps the first prompt when an early describe misses the dispatching session (%s)",
+    async (order) => {
+      vi.useFakeTimers();
+      const dispatch = createDeferred<unknown>();
+      const active = createStartupPlacement("active", 5);
+      const request = startupRequest({
+        "sessions.dispatch": () => dispatch.promise,
+        "sessions.describe": () => Promise.resolve({ session: null }),
+        "chat.send": (payload) =>
+          Promise.resolve({ runId: payload.idempotencyKey, status: "started" }),
+      });
+      const { startup, input, key, state, client, chatSubmissions } =
+        createPlacementStartupHarness(request);
+      // New Session has not yet learned the physical ID from placement.
+      input.recovery = { ...input.recovery, sessionId: undefined };
+      writeSessionPlacementRecovery(input.recovery);
+      startup.start(input);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(startup.get(key)?.initialTurn?.text).toBe(input.recovery.message);
+      expect(readStartupRecovery(input.recovery)?.messageId).toBe(input.recovery.messageId);
+      const updateStore = () => {
+        state.result.sessions[0]!.placement = active;
+        startup.resumeRecovery();
+      };
+      if (order === "store-first") {
+        updateStore();
+      }
+      dispatch.resolve({ placement: active, sessionId: "physical-startup-session" });
+      await vi.advanceTimersByTimeAsync(0);
+      if (order === "reply-first") {
+        updateStore();
+      }
+      startup.resumeRecovery();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(startupCalls(request, "chat.send")).toHaveLength(1);
+      expect(startupCalls(request, "chat.send")[0]?.[1]).toMatchObject({
+        sessionId: "physical-startup-session",
+        message: input.recovery.message,
+        idempotencyKey: input.recovery.messageId,
+      });
+      expect(chatSubmissions.readInitial(key, client)?.pendingRunId).toBe(input.recovery.messageId);
+      expect(startup.get(key)).toBeNull();
+    },
+  );
+
+  // Pending registration precedes send acceptance; the ACTIVE event precedes its store update.
+  it.each(["PAES", "PEAS", "PESA", "EPAS", "EPSA", "ESPA"])(
+    "sends once across pending registration / send acceptance / ACTIVE / store ordering %s",
+    async (order) => {
+      vi.useFakeTimers();
+      const ack = createDeferred<unknown>();
+      const active = createStartupPlacement("active", 5);
+      let placement = createStartupPlacement("requested", 1);
+      const request = startupRequest({
+        "agents.list": () =>
+          Promise.resolve({
+            sessionPlacement: { requiredProfile: { id: "aws", providerId: "crabbox" } },
+          }),
+        "sessions.describe": () =>
+          Promise.resolve({ session: { sessionId: "physical-startup-session", placement } }),
+        "chat.send": () => ack.promise,
+      });
+      const { startup, input, key, state, chatSubmissions, client } =
+        createPlacementStartupHarness(request);
+      for (const event of order) {
+        if (event === "P") {
+          startup.start({
+            ...input,
+            recovery: {
+              ...input.recovery,
+              target: { kind: "profile", profileId: "aws", required: true },
+            },
+          });
+        } else if (event === "A") {
+          ack.resolve({ runId: input.recovery.messageId, status: "started" });
+        } else if (event === "E") {
+          placement = active;
+        } else {
+          state.result.sessions[0]!.placement = active;
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      startup.resumeRecovery();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(startupCalls(request, "chat.send")).toHaveLength(1);
+      expect(startupCalls(request, "sessions.dispatch")).toHaveLength(0);
+      expect(chatSubmissions.readInitial(key, client)?.pendingRunId).toBe(input.recovery.messageId);
+      expect(startup.get(key)).toBeNull();
+    },
+  );
+
   it("restarts each explicit provisioning Retry clock while retaining the prompt timestamp", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
