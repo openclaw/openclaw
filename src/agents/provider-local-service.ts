@@ -58,21 +58,23 @@ const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
 
-// Metadata header names from openai@7.65.0 and @anthropic-ai/sdk@0.137.0.
-const SDK_METADATA_HEADER_NAMES = [
-  "x-stainless-arch",
-  "x-stainless-custom-poll-interval",
-  "x-stainless-helper",
-  "x-stainless-helper-method",
-  "x-stainless-lang",
-  "x-stainless-os",
-  "x-stainless-package-version",
-  "x-stainless-poll-helper",
-  "x-stainless-retry-count",
-  "x-stainless-runtime",
-  "x-stainless-runtime-version",
-  "x-stainless-timeout",
-];
+const SDK_PLATFORM_NAMES = new Map([
+  ["android", "Android"],
+  ["darwin", "MacOS"],
+  ["freebsd", "FreeBSD"],
+  ["linux", "Linux"],
+  ["openbsd", "OpenBSD"],
+  ["win32", "Windows"],
+]);
+const SDK_ARCH_NAMES = new Map([
+  ["x32", "x32"],
+  ["x86_64", "x64"],
+  ["x64", "x64"],
+  ["arm", "arm"],
+  ["aarch64", "arm64"],
+  ["arm64", "arm64"],
+  ["", "unknown"],
+]);
 
 const MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL = Symbol.for("openclaw.modelProviderLocalService");
 
@@ -128,13 +130,20 @@ export async function ensureModelProviderLocalService(
   const service = getModelProviderLocalService(model);
   const diagnosticHeaders = service ? new Headers(headers) : undefined;
   if (diagnosticHeaders) {
-    // Provider plugin headers outside model.headers can be excluded as SDK metadata.
-    // Keyless custom sessions' models.json-only headers can be excluded as SDK metadata.
-    const configuredNames = new Set(
-      Object.keys(model.headers ?? {}).map((name) => name.toLowerCase()),
-    );
-    for (const name of SDK_METADATA_HEADER_NAMES) {
-      if (!configuredNames.has(name)) {
+    const platform = process.platform.toLowerCase();
+    const arch = process.arch;
+    const sdkHeaderValues = {
+      "x-stainless-arch": SDK_ARCH_NAMES.get(arch) ?? `other:${arch}`,
+      "x-stainless-lang": "js",
+      "x-stainless-os": platform.includes("ios")
+        ? "iOS"
+        : (SDK_PLATFORM_NAMES.get(platform) ?? (platform ? `Other:${platform}` : "Unknown")),
+      "x-stainless-retry-count": "0",
+      "x-stainless-runtime": "node",
+    };
+    // Exact SDK values are public. Keep differing configured or runtime values for redaction.
+    for (const [name, value] of Object.entries(sdkHeaderValues)) {
+      if (diagnosticHeaders.get(name) === value) {
         diagnosticHeaders.delete(name);
       }
     }
@@ -247,7 +256,12 @@ async function acquireProviderLocalService(
     if (owned) {
       owned.issuedLeases += 1;
     }
-    return createLocalServiceLease(release, owned ? managed.diagnostics : undefined, outputHeaders);
+    return createLocalServiceLease(
+      release,
+      owned ? managed.diagnostics : undefined,
+      healthHeaders,
+      outputHeaders,
+    );
   };
 
   try {

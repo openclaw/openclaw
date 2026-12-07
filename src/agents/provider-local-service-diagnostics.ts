@@ -111,6 +111,7 @@ export function createLocalServiceLease(
   release: () => void,
   diagnostics?: LocalServiceDiagnostics,
   headers?: HeadersInit,
+  diagnosticHeaders: HeadersInit | undefined = headers,
 ): ProviderLocalServiceLease {
   const lease = { release };
   if (diagnostics) {
@@ -118,7 +119,7 @@ export function createLocalServiceLease(
     for (const value of collectRequestHeaderSecretValues(headers ?? {})) {
       registerSecretValueForRedaction(value);
     }
-    leaseDiagnostics.set(lease, { diagnostics, headers });
+    leaseDiagnostics.set(lease, { diagnostics, headers: diagnosticHeaders });
   }
   return lease;
 }

@@ -7,11 +7,16 @@ import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import {
+  captureSecretRedactionRegistrySnapshot,
+  installSecretRedactionRegistrySnapshot,
+  isSecretValueRegisteredForRedaction,
+} from "../logging/secret-redaction-registry.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
@@ -850,23 +855,51 @@ describe("provider local service", () => {
   });
 
   describe("request headers in local service diagnostics", () => {
-    const sdkHeaders = { "x-stainless-retry-count": "0", "x-stainless-lang": "js" };
+    beforeEach(() => {
+      const registrySnapshot = captureSecretRedactionRegistrySnapshot();
+      installSecretRedactionRegistrySnapshot({ values: [] });
+      onTestFinished(() => installSecretRedactionRegistrySnapshot(registrySnapshot));
+    });
+
+    const sdkOs =
+      new Map([
+        ["android", "Android"],
+        ["darwin", "MacOS"],
+        ["freebsd", "FreeBSD"],
+        ["ios", "iOS"],
+        ["linux", "Linux"],
+        ["openbsd", "OpenBSD"],
+        ["win32", "Windows"],
+      ]).get(process.platform) ?? `Other:${process.platform}`;
+    const sdkArch = new Set(["x32", "x64", "arm", "arm64"]).has(process.arch)
+      ? process.arch
+      : `other:${process.arch}`;
+    const sdkHeaders = {
+      "X-Stainless-Arch": sdkArch,
+      "x-stainless-lang": "js",
+      "X-Stainless-OS": sdkOs,
+      "x-stainless-retry-count": "0",
+      "x-stainless-runtime": "node",
+    };
+    const sdkPlatformLine = `SDK platform: ${sdkOs} ${sdkArch} node`;
     const bearer = "synthetic-local-service-bearer";
     const authHeaders = { Authorization: `Bearer ${bearer}` };
     const diagnosticLines = "port: 8080\nfailed to load model config.json";
     const configuredOs = "synthetic-local-service-os";
     const configuredHeaders = { "X-Stainless-OS": configuredOs };
+    const shortOs = "q7Zp4";
+    const shortOsHeaders = { "X-Stainless-OS": shortOs };
 
     it.each<{
       name: string;
-      modelHeaders: Record<string, string>;
+      modelHeaders: Record<string, string> | undefined;
       probeHeaders: Record<string, string>;
       stderr: string;
       expected: string;
       hidden: string[];
     }>([
       {
-        name: "unconfigured SDK headers and a bearer credential",
+        name: "matching SDK header values and a bearer credential",
         modelHeaders: {},
         probeHeaders: { ...sdkHeaders, ...authHeaders },
         stderr: `${diagnosticLines}\nechoed bearer: ${bearer}`,
@@ -874,11 +907,11 @@ describe("provider local service", () => {
         hidden: [bearer],
       },
       {
-        name: "only unconfigured SDK headers",
-        modelHeaders: {},
+        name: "matching SDK header values also present in model headers",
+        modelHeaders: sdkHeaders,
         probeHeaders: sdkHeaders,
-        stderr: diagnosticLines,
-        expected: diagnosticLines,
+        stderr: `${diagnosticLines}\n${sdkPlatformLine}`,
+        expected: `${diagnosticLines}\n${sdkPlatformLine}`,
         hidden: [],
       },
       {
@@ -889,6 +922,14 @@ describe("provider local service", () => {
         stderr: `echoed OS: ${configuredOs}\nechoed bearer: ${bearer}`,
         expected: "echoed OS: [redacted]\nechoed bearer: [redacted]",
         hidden: [configuredOs, bearer],
+      },
+      {
+        name: "a short runtime OS override absent from model headers",
+        modelHeaders: undefined,
+        probeHeaders: shortOsHeaders,
+        stderr: `echoed OS: ${shortOs}`,
+        expected: "echoed OS: [redacted]",
+        hidden: [shortOs],
       },
     ])(
       "reports startup stderr with $name",
@@ -964,7 +1005,10 @@ describe("provider local service", () => {
       expect(tail).not.toContain(bearer);
     });
 
-    it("redacts a short configured credential supplied by a reused lease", async () => {
+    it.each([
+      { name: "configured", modelHeaders: shortOsHeaders },
+      { name: "runtime", modelHeaders: undefined },
+    ])("redacts a short $name credential supplied by a reused lease", async ({ modelHeaders }) => {
       const port = await fixture.claimPort();
       const model = {
         ...serviceModel(port, "local-header-lease", diagnosticService(port)),
@@ -977,22 +1021,36 @@ describe("provider local service", () => {
       onTestFinished(first.release);
 
       // Only the reused lease receives this value, which is too short for the registry.
-      const shortOs = "q7Zp4";
-      const headers = { "X-Stainless-OS": shortOs };
       const lease = expectDefined(
         await ensureModelProviderLocalService(
-          { ...model, headers },
-          { ...authHeaders, ...headers },
+          { ...model, headers: modelHeaders },
+          { ...authHeaders, ...shortOsHeaders },
         ),
         "Expected a reused lease with credentials",
       );
       onTestFinished(lease.release);
 
       const tail = await readLeaseTail(port, lease);
-      expect(tail).toContain("echoed OS: ***\n");
       expect(tail).not.toContain(shortOs);
+      expect(tail).toContain("echoed OS: ***\n");
       expect(tail).not.toContain("echoed bearer: absent\n");
       expect(tail).not.toContain(bearer);
+    });
+
+    it("registers a runtime OS override when the owned service lease is issued", async () => {
+      const port = await fixture.claimPort();
+      const model = { ...serviceModel(port, "local-header-registry"), headers: undefined };
+      const runtimeOs = "synthetic-os-value";
+      const probeHeaders = { "X-Stainless-OS": runtimeOs };
+      expect(isSecretValueRegisteredForRedaction(runtimeOs)).toBe(false);
+
+      const lease = expectDefined(
+        await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model, probeHeaders)),
+        "Expected a ready lease",
+      );
+      onTestFinished(lease.release);
+
+      expect(isSecretValueRegisteredForRedaction(runtimeOs)).toBe(true);
     });
 
     it("sends SDK retry metadata on the health probe", async () => {
