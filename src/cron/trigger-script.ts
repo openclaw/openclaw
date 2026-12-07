@@ -130,6 +130,7 @@ type PreparedTriggerRuntime = {
     admitted: AdmittedRunContext,
     signal: AbortSignal,
     messageActionTurnCapability: string | undefined,
+    assertInvocationCurrent: () => void,
     authority?: ScriptToolAuthority,
   ) => Promise<AnyAgentTool[]>;
   /** Starts this evaluation's own MCP runtime for servers its toolsAllow names by prefix. */
@@ -293,6 +294,7 @@ async function prepareTriggerRuntime(
         admitted,
         signal,
         messageActionTurnCapability,
+        assertInvocationCurrent,
         authority,
       ) => {
         const assertSource = resolveAdmittedRunActiveAssertion(admitted, signal);
@@ -305,6 +307,7 @@ async function prepareTriggerRuntime(
               messageActionTurnCapability,
               requireExplicitMessageTarget: authority?.pluginExecutionAuthority ? true : undefined,
               abortSignal: signal,
+              assertInvocationCurrent,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
               // A short yieldMs still waits: no later turn collects that handle.
               // With the process tool, explicit background: true stays detached and survives
@@ -618,6 +621,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           admitted,
           evaluationScope.signal,
           admission?.messageActionTurnCapability,
+          assertActive,
           toolAuthority,
         ),
       );
