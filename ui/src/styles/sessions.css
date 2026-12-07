@@ -207,6 +207,7 @@
 .session-list {
   display: flex;
   flex-direction: column;
+  margin-block-start: 12px;
 }
 
 .session-list__group:first-child .session-list__heading {
@@ -1096,10 +1097,37 @@
     display: none;
   }
 
+  openclaw-sessions-page .content-header.hub-page-header--stacked {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title title"
+      "tabs actions";
+    align-items: center;
+  }
+
+  openclaw-sessions-page .content-header.hub-page-header--stacked .hub-page-header__tabs {
+    min-width: 0;
+    padding-block: 0;
+    justify-self: stretch;
+  }
+
+  openclaw-sessions-page .hub-tabs {
+    box-shadow: none;
+  }
+
   openclaw-sessions-page .hub-page-header .agent-select__label,
   openclaw-sessions-page .hub-page-header .agent-select__badge,
   openclaw-sessions-page .hub-page-header .agent-select__chevron {
     display: none;
+  }
+
+  /* The agent picker collapses to its avatar; it still opens the picker. */
+  openclaw-sessions-page .hub-page-header .agent-select__trigger {
+    justify-content: center;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    padding: 0;
   }
 
   .sessions-controls {

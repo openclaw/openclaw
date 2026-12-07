@@ -177,7 +177,7 @@ describe("sessions page lifecycle", () => {
     },
   );
 
-  it("keeps the message query and expanded row when reconnect replaces the client, not the viewer", async () => {
+  it("keeps the message query when reconnect replaces the client, not the viewer", async () => {
     const connection = createGateway();
     connection.emit({ selfUser: { id: "reader", name: "Reader" } });
     const row = sessionRow("harbor");
@@ -186,7 +186,6 @@ describe("sessions page lifecycle", () => {
       sessionsResult([row], 1),
     );
     page.updateTranscriptSearchQuery("west pier checklist");
-    page.onToggleDetails(row.key);
     page.onToggleSelect(row.key);
     expect(page.selectedKeys.has(row.key)).toBe(true);
 
@@ -197,12 +196,10 @@ describe("sessions page lifecycle", () => {
     });
     connection.emit({ phase: "connected", hello: sessionMutationGatewayHello() });
     expect(page.transcriptSearchQuery).toBe("west pier checklist");
-    expect(page.expandedSessionKey).toBe(row.key);
     expect(page.selectedKeys.size).toBe(0);
 
     connection.emit({ selfUser: { id: "another-reader", name: "Another reader" } });
     expect(page.transcriptSearchQuery).toBe("");
-    expect(page.expandedSessionKey).toBeNull();
   });
 
   it("retries a retained agent identity on roster publication after reconnect backoff", async () => {
@@ -469,7 +466,7 @@ describe("sessions page lifecycle", () => {
       connection.emit({ phase: "connected" });
       let mountedPage: Awaited<ReturnType<typeof createPage>> | undefined;
       try {
-        expect(routeData).toEqual({ expandedSessionKey: null, statusFilter: "active" });
+        expect(routeData).toEqual({ linkedSessionKey: null, statusFilter: "active" });
         const page = await createPage(context, routeData);
         mountedPage = page;
         await waitForFast(() => expect(page.result?.sessions[0]?.key).toBe("agent:main:current-1"));
@@ -531,19 +528,19 @@ describe("sessions page lifecycle", () => {
       });
       connection.emit({ sessionKey: target.key });
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
-      const selectRow = () => {
+      const selectRow = async () => {
+        page.querySelector<HTMLButtonElement>(".sessions-select")?.click();
+        await page.updateComplete;
         const checkbox = page.querySelector<HTMLInputElement>(
-          '.session-data-row input[type="checkbox"]',
+          '.session-row input[type="checkbox"]',
         );
         expect(checkbox).not.toBeNull();
         checkbox!.click();
       };
       try {
-        selectRow();
+        await selectRow();
         await page.updateComplete;
-        const button = [
-          ...page.querySelectorAll<HTMLButtonElement>(".data-table-bulk-bar button"),
-        ].find((entry) => entry.textContent?.trim() === "Delete");
+        const button = page.querySelector<HTMLButtonElement>(".sessions-selection__delete");
         expect(button).toBeDefined();
         button!.click();
         await started.promise;
@@ -558,7 +555,7 @@ describe("sessions page lifecycle", () => {
           await sessions.refreshList({ ...query, force: true });
           await page.updateComplete;
           expect(page.result?.sessions).toEqual([replacement]);
-          selectRow();
+          await selectRow();
           await page.updateComplete;
           expect(page.selectedSessions.get(target.key)?.sessionId).toBe(replacement.sessionId);
         }
