@@ -19,6 +19,8 @@ export type SessionsPageState = TranscriptSearchState & {
   sortColumn: "key" | "updated";
   sortDir: "asc" | "desc";
   groupBy: SessionsGroupBy;
+  /** Top-level rows the list renders; grows by one step per Load more. */
+  visibleRows: number;
   result: SessionsListResult | null;
   roster: Promise<null> | null;
   loading: boolean;

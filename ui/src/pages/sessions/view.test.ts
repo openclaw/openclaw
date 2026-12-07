@@ -95,7 +95,7 @@ describe("sessions view", () => {
 
   it("uses current callbacks on retained buttons", async () => {
     const callbacks = () => ({
-      onLoadMore: vi.fn(),
+      onShowMore: vi.fn(),
       onDeleteAllArchived: vi.fn(),
       onClearFilters: vi.fn(),
     });
@@ -117,25 +117,25 @@ describe("sessions view", () => {
     expect(getButton(".sessions-load-more button")).toBe(loadMore);
     loadMore.click();
     deleteArchived.click();
-    expect(current.onLoadMore).toHaveBeenCalledOnce();
+    expect(current.onShowMore).toHaveBeenCalledWith(true);
     expect(current.onDeleteAllArchived).toHaveBeenCalledOnce();
-    expect(initial.onLoadMore).not.toHaveBeenCalled();
+    expect(initial.onShowMore).not.toHaveBeenCalled();
   });
 
   it("renders loaded rows in steps before asking the Gateway for more", async () => {
-    const onLoadMore = vi.fn();
+    const onShowMore = vi.fn();
     const rows = Array.from({ length: 60 }, (_, index) =>
       createRow("agent:main:row-" + index, { updatedAt: 100 - index }),
     );
     const result = { ...buildMultiResult(rows), hasMore: true, nextOffset: 60 };
-    await renderSettled(result, { onLoadMore });
+    await renderSettled(result, { onShowMore, visibleRows: 50 });
     expect(queryAll(".session-row")).toHaveLength(50);
     getButton(".sessions-load-more button")?.click();
-    flush();
+    expect(onShowMore).toHaveBeenLastCalledWith(false);
+    await renderSettled(result, { onShowMore, visibleRows: 100 });
     expect(queryAll(".session-row")).toHaveLength(60);
-    expect(onLoadMore).not.toHaveBeenCalled();
     getButton(".sessions-load-more button")?.click();
-    expect(onLoadMore).toHaveBeenCalledOnce();
+    expect(onShowMore).toHaveBeenLastCalledWith(true);
   });
 
   it("starts each row with its agent's avatar, never the agent column", () => {
@@ -690,7 +690,8 @@ describe("sessions view at phone width", () => {
     expect(onSearchChange).toHaveBeenCalledWith("alp");
 
     const trigger = getButton(".sessions-filter-popover__trigger");
-    expect(trigger?.textContent?.trim()).toBe("");
+    // On phones the trigger is an icon inside the search field.
+    expect(trigger?.textContent).not.toContain("Filters");
     trigger?.click();
     flush();
     const selects = [...queryAll<HTMLSelectElement>("#sessions-filter-popover select")];

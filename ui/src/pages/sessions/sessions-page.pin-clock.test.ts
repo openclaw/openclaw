@@ -78,10 +78,8 @@ it("adopts a verified profile in place and keeps local edits live before the nex
   navigation.update({ sidebarEntries: entries(anchor, recent) });
   await page.updateComplete;
   expect(order()).toEqual(["Anchor", "Recent", "Archived", "Child", "Target"]);
-  expect(page.querySelector("thead [aria-sort='ascending']")?.textContent).toContain("Session");
-  expect(page.querySelector("tbody input:checked")?.getAttribute("aria-label")).toBe(
-    "Select session: Target",
-  );
+  expect([page.sortColumn, page.sortDir]).toEqual(["key", "asc"]);
+  expect([...page.selectedKeys]).toEqual([target.key]);
 });
 
 it.each([

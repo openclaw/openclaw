@@ -51,6 +51,8 @@ registerSessionOrganizationEnglish();
 
 const SESSION_SEARCH_DEBOUNCE_MS = 200;
 const GROUP_BY_STORAGE_KEY = "openclaw:sessions:group-by";
+// Rows render in steps of the default server page, so a large limit never floods the DOM.
+const SESSION_LIST_STEP = 50;
 
 // Without a stored choice, sessions read as days: Today, Yesterday, This week, Older.
 function storedGroupBy() {
@@ -81,6 +83,7 @@ export function createSessionsPage(
     sortColumn: "updated",
     sortDir: "desc",
     groupBy: storedGroupBy(),
+    visibleRows: SESSION_LIST_STEP,
     result: null,
     roster: null,
     loading: false,
@@ -358,6 +361,7 @@ export function createSessionsPage(
       state.result = null;
       state.error = null;
       state.selectedSessions = new Map();
+      state.visibleRows = SESSION_LIST_STEP;
       listBinding = { sessions, query, key, transcriptKey };
       appliedListResult = undefined;
       rosterReadiness.restart(captureRequestScope() !== null);
@@ -610,10 +614,11 @@ export function createSessionsPage(
       onAssignCategory: groups.assign,
       onRequestNewCategory: (sessionKey?: string): void =>
         void actions.requestNewCategory(sessionKey),
-      onLoadMore: () => {
+      onShowMore: (loadedAll: boolean) => {
+        state.visibleRows += SESSION_LIST_STEP;
         const binding = listBinding;
         const offset = state.result?.nextOffset;
-        if (binding && state.result?.hasMore && offset != null && !state.loading) {
+        if (loadedAll && binding && state.result?.hasMore && offset != null && !state.loading) {
           void loadSessionList(binding, { offset, append: true });
         }
       },
