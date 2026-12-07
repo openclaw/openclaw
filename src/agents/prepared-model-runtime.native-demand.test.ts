@@ -17,7 +17,7 @@ import {
   readPreparedGatewayModelCatalogOwnerSnapshot,
 } from "../gateway/server-model-catalog.js";
 import { createSessionActivitySummaries } from "../gateway/session-activity-summaries.js";
-import { activitySummaryModelRef } from "../gateway/session-activity-summary-state.js";
+import { prepareSessionUtilityRoute } from "../gateway/session-utility-route.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
@@ -159,10 +159,13 @@ it("admits a recap when native discovery makes the retained utility catalog auth
 
     expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
     expect(catalog.authoritative).not.toBe(false);
-    expect(activitySummaryModelRef(config, agentId, entry)).toBe("custom/vendor/small");
+    expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
     const completion = service.beginCompletion(target, entry);
     expect(completion).toBeDefined();
     completion?.release();
+
+    setGatewayPluginMetadataSnapshot(createPluginMetadataSnapshotFixture(), { config });
+    expect(service.beginCompletion(target, entry)).toBeUndefined();
   } finally {
     await service.dispose();
     await scheduler.stop();
