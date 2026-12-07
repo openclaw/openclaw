@@ -1,5 +1,6 @@
 // Moonshot policy module exposes model routes and thinking controls before runtime registration.
 import type {
+  ProviderModelRouteCandidate,
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
@@ -7,6 +8,8 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const MOONSHOT_BASE_URL = "https://api.moonshot.ai/v1";
 export const MOONSHOT_CN_BASE_URL = "https://api.moonshot.cn/v1";
+/** Official endpoints that serve the same model catalog. */
+const NATIVE_BASE_URLS = [MOONSHOT_BASE_URL, MOONSHOT_CN_BASE_URL];
 /** The only transport this provider's native endpoints serve. */
 const NATIVE_API = "openai-completions";
 
@@ -31,9 +34,7 @@ function canonicalNativeMoonshotBaseUrl(baseUrl: unknown): string | null {
   }
   const trimmed = baseUrl.trim();
   return (
-    [MOONSHOT_BASE_URL, MOONSHOT_CN_BASE_URL].find(
-      (official) => trimmed === official || trimmed === `${official}/`,
-    ) ?? null
+    NATIVE_BASE_URLS.find((official) => trimmed === official || trimmed === `${official}/`) ?? null
   );
 }
 
@@ -52,8 +53,7 @@ function canonicalNativeMoonshotBaseUrl(baseUrl: unknown): string | null {
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
-  const modelId = context.modelId?.trim();
-  if (context.provider !== "moonshot" || context.capability || !modelId) {
+  if (context.provider !== "moonshot" || context.capability) {
     return null;
   }
   // This provider owns one transport; an explicitly configured different API keeps its own route.
@@ -67,17 +67,25 @@ export function resolveModelRoutes(
   if (!baseUrl) {
     return null;
   }
-  return {
-    kind: "routes",
-    routes: [
-      {
-        api: NATIVE_API,
-        baseUrl,
-        authRequirement: "api-key",
-        requestTransportOverrides: context.requestTransportOverrides ?? "none",
-      },
-    ],
-  };
+  const route = (nativeBaseUrl: string): ProviderModelRouteCandidate => ({
+    api: NATIVE_API,
+    baseUrl: nativeBaseUrl,
+    authRequirement: "api-key",
+    requestTransportOverrides: context.requestTransportOverrides ?? "none",
+  });
+  // A model-less probe with no observed facts canonicalizes endpoint spelling: both official
+  // regions serve the same catalog, so a row on one native endpoint backs a selected route on
+  // the sibling instead of losing its metadata donor.
+  if (!context.modelId?.trim()) {
+    if (context.observedRoutes?.length || context.routeIntent) {
+      return null;
+    }
+    return {
+      kind: "routes",
+      routes: [route(MOONSHOT_BASE_URL), route(MOONSHOT_CN_BASE_URL)],
+    };
+  }
+  return { kind: "routes", routes: [route(baseUrl)] };
 }
 
 /**

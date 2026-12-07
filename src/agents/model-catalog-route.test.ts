@@ -232,3 +232,39 @@ it("retains Moonshot catalog metadata when the selected route names its native e
   expect(entry).not.toHaveProperty("compat");
   expect(runtimeEntry.compat).toEqual({ supportsTools: true });
 });
+
+it("retains Moonshot catalog metadata when the selected route is the sibling native endpoint", () => {
+  vi.mocked(openAIModelCatalogRoutePolicy.resolveIdentity).mockRestore();
+  vi.mocked(openAIModelCatalogRoutePolicy.matchesRoute).mockRestore();
+  const route = {
+    api: "openai-completions",
+    baseUrl: "https://api.moonshot.cn/v1",
+    authRequirement: "api-key",
+    requestTransportOverrides: "none",
+  } as const;
+  // The bundled catalog row names the global endpoint; the operator selected the China endpoint.
+  const source: ModelCatalogEntry = {
+    provider: "moonshot",
+    id: "kimi-k3",
+    name: "Kimi K3",
+    api: "openai-completions",
+    baseUrl: "https://api.moonshot.ai/v1",
+    contextWindow: 1_048_576,
+    reasoning: true,
+    input: ["text", "image", "video"],
+    compat: { supportsTools: true },
+  };
+  const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+    entry: source,
+    projection: { kind: "selected", route },
+  });
+  expect(entry).toMatchObject({
+    id: "kimi-k3",
+    baseUrl: "https://api.moonshot.cn/v1",
+    contextWindow: 1_048_576,
+    reasoning: true,
+    input: ["text", "image", "video"],
+  });
+  expect(entry).not.toHaveProperty("compat");
+  expect(runtimeEntry.compat).toEqual({ supportsTools: true });
+});
