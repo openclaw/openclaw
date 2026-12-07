@@ -104,7 +104,7 @@ it.skipIf(process.env.OPENCLAW_BENCH_SESSION_UTILITY_ROUTE !== "1")(
       const profiler = new Session();
       profiler.connect();
       let notifyRecap: () => void;
-      using _source = vi
+      const source = vi
         .spyOn(recapSource, "readActivitySummarySource")
         .mockImplementation(async (params) => {
           params.assertCurrent();
@@ -241,6 +241,7 @@ it.skipIf(process.env.OPENCLAW_BENCH_SESSION_UTILITY_ROUTE !== "1")(
           }
         }
       } finally {
+        source.mockRestore();
         profiler.disconnect();
         clearRuntimeConfigSnapshot();
         await resetPreparedModelRuntimeSnapshotsForTest();
