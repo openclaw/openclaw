@@ -43,12 +43,64 @@ import type { CronJob, CronJobCreate } from "./types.js";
 const SKILL_COLLECTION_REVIEW_EVERY_MS = 7 * 24 * 60 * 60_000;
 const SKILL_COLLECTION_REVIEW_NO_ROOTED_RUNTIME_REASON = "no-rooted-runtime";
 
-/** Returns undefined when static config cannot prove the full runtime chain. */
-function hasEligibleSkillCollectionReviewRuntime(
+/** Classifies whether a single candidate's runtime can enforce the cron execution root. */
+function classifyCandidateCronExecutionRoot(
+  cfgWithAgentDefaults: OpenClawConfig,
+  agentId: string,
+  candidate: { provider: string; model: string },
+): "supported" | "unsupported" | "ambiguous" {
+  const policy = resolveAvailableAgentHarnessPolicy({
+    mode: "projection",
+    config: cfgWithAgentDefaults,
+    provider: candidate.provider,
+    modelId: candidate.model,
+    agentId,
+  });
+  // Implicit/auto runtime selection can still fall back to embedded execution after
+  // harness preparation; projection cannot prove rejection here.
+  if (policy.runtimeSource === "implicit" || policy.runtime === "auto") {
+    return "ambiguous";
+  }
+  const executionProvider =
+    resolveCliRuntimeExecutionProvider({
+      cfg: cfgWithAgentDefaults,
+      provider: candidate.provider,
+      modelId: candidate.model,
+      agentId,
+    }) ?? candidate.provider;
+  return supportsCronExecutionRoot(
+    policy.runtime,
+    isCliProvider(executionProvider, cfgWithAgentDefaults),
+  )
+    ? "supported"
+    : "unsupported";
+}
+
+type SkillReviewChainClassification = {
+  eligibility: boolean | undefined;
+  candidates?: ReturnType<typeof resolveModelCandidateChain>;
+  supports?: ReturnType<typeof classifyCandidateCronExecutionRoot>[];
+};
+
+type SkillCollectionReviewRuntimeProjection = {
+  /** true: a configured candidate can enforce the root; false: none can; undefined: cannot prove statically. */
+  eligibility: boolean | undefined;
+  /**
+   * Model (provider/model) to pin the job onto when the configured primary provably
+   * cannot enforce the execution root and a later candidate may. Without this the
+   * weekly review starts on the non-rooted primary (e.g. a Codex-runtime model), is
+   * refused admission by assertCronExecutionRootRuntime, and only reaches a rooted
+   * runtime via model failover — which is correct but fires a failover every run.
+   */
+  executionModel?: string;
+};
+
+/** Returns eligibility undefined when static config cannot prove the full runtime chain. */
+function resolveSkillCollectionReviewRuntimeProjection(
   cfg: OpenClawConfig,
   agentId: string,
   manifestPlugins: ManifestModelIdNormalizationSource,
-): boolean | undefined {
+): SkillCollectionReviewRuntimeProjection {
   const normalization = { manifestPlugins, allowPluginNormalization: false } as const;
   const agentConfig = resolveAgentConfig(cfg, agentId);
   const { cfgWithAgentDefaults } = resolveCronAgentConfigFromSnapshot({
@@ -90,7 +142,7 @@ function hasEligibleSkillCollectionReviewRuntime(
       })?.ref
     : defaultRef;
   if (!selected) {
-    return undefined;
+    return { eligibility: undefined };
   }
 
   const agentModel = agentConfig?.model;
@@ -115,67 +167,73 @@ function hasEligibleSkillCollectionReviewRuntime(
     { selected, fallbacksOverride },
     { selected: defaultRef, fallbacksOverride: defaultFallbacks },
   ];
-  const eligibility = new Set(
-    chains.map((chain) => {
-      // A plugin-owned or otherwise unresolved ref may become runnable after runtime preparation.
-      // Keep the job enabled unless every configured candidate can be classified now.
-      if (
-        chain.fallbacksOverride.some(
-          (raw) =>
-            !resolveModelRefFromString({
-              cfg: cfgWithAgentDefaults,
-              agentId,
-              aliasIndex,
-              ...normalization,
-              raw,
-              defaultProvider: chain.selected.provider,
-            }),
-        )
-      ) {
-        return undefined;
-      }
-
-      const candidates = resolveModelCandidateChain({
-        cfg: cfgWithAgentDefaults,
-        ...normalization,
-        agentId,
-        provider: chain.selected.provider,
-        model: chain.selected.model,
-        requestedRouteResolution: "resolved",
-        fallbacksOverride: chain.fallbacksOverride,
-      });
-      if (candidates.length === 0) {
-        return undefined;
-      }
-      return candidates.some((candidate) => {
-        const policy = resolveAvailableAgentHarnessPolicy({
-          mode: "projection",
-          config: cfgWithAgentDefaults,
-          provider: candidate.provider,
-          modelId: candidate.model,
-          agentId,
-        });
-        const executionProvider =
-          resolveCliRuntimeExecutionProvider({
+  const classifyChain = (chain: (typeof chains)[number]): SkillReviewChainClassification => {
+    // A plugin-owned or otherwise unresolved ref may become runnable after runtime preparation.
+    // Keep the job enabled unless every configured candidate can be classified now.
+    if (
+      chain.fallbacksOverride.some(
+        (raw) =>
+          !resolveModelRefFromString({
             cfg: cfgWithAgentDefaults,
-            provider: candidate.provider,
-            modelId: candidate.model,
             agentId,
-          }) ?? candidate.provider;
-        // Implicit/auto runtime selection can still fall back to embedded
-        // execution after harness preparation; it cannot prove rejection here.
-        return (
-          policy.runtimeSource === "implicit" ||
-          policy.runtime === "auto" ||
-          supportsCronExecutionRoot(
-            policy.runtime,
-            isCliProvider(executionProvider, cfgWithAgentDefaults),
-          )
-        );
-      });
-    }),
-  );
-  return eligibility.has(true) ? true : eligibility.has(undefined) ? undefined : false;
+            aliasIndex,
+            ...normalization,
+            raw,
+            defaultProvider: chain.selected.provider,
+          }),
+      )
+    ) {
+      return { eligibility: undefined as boolean | undefined };
+    }
+
+    const candidates = resolveModelCandidateChain({
+      cfg: cfgWithAgentDefaults,
+      ...normalization,
+      agentId,
+      provider: chain.selected.provider,
+      model: chain.selected.model,
+      requestedRouteResolution: "resolved",
+      fallbacksOverride: chain.fallbacksOverride,
+    });
+    if (candidates.length === 0) {
+      return { eligibility: undefined as boolean | undefined };
+    }
+    const supports = candidates.map((candidate) =>
+      classifyCandidateCronExecutionRoot(cfgWithAgentDefaults, agentId, candidate),
+    );
+    return {
+      eligibility: supports.some((support) => support !== "unsupported") as boolean | undefined,
+      candidates,
+      supports,
+    };
+  };
+
+  const classified = chains.map(classifyChain);
+  const eligibilitySet = new Set(classified.map((entry) => entry.eligibility));
+  const eligibility = eligibilitySet.has(true)
+    ? true
+    : eligibilitySet.has(undefined)
+      ? undefined
+      : false;
+
+  // Pin from the configured (advisory) chain only, and only when its primary provably
+  // cannot enforce the root. Pin to the first candidate that is not proven-unsupported
+  // — i.e. where model failover would land anyway once the non-rooted primary is
+  // refused — so the job starts there directly instead of failing over every run. A
+  // root-capable or ambiguous primary is left as-is, preserving normal model precedence;
+  // configured fallbacks still apply, so a pinned ambiguous candidate degrades no worse
+  // than today if it too cannot enforce the root at runtime.
+  let executionModel: string | undefined;
+  const primary = classified[0];
+  if (primary?.candidates && primary.supports && primary.supports[0] === "unsupported") {
+    const rootedIndex = primary.supports.findIndex((support) => support !== "unsupported");
+    const rooted = rootedIndex >= 0 ? primary.candidates[rootedIndex] : undefined;
+    if (rooted) {
+      executionModel = `${rooted.provider}/${rooted.model}`;
+    }
+  }
+
+  return { eligibility, executionModel };
 }
 
 export function skillCollectionReviewMonitorAgentId(job: CronJob): string | undefined {
@@ -222,11 +280,8 @@ export function* resolveSkillCollectionReviewMonitorSpecs(
   const manifestPlugins =
     getCurrentPluginMetadataSnapshot({ config: cfg, allowWorkspaceScopedSnapshot: true }) ?? [];
   for (const agentId of listAgentIds(cfg)) {
-    const configuredEligibility = hasEligibleSkillCollectionReviewRuntime(
-      cfg,
-      agentId,
-      manifestPlugins,
-    );
+    const { eligibility: configuredEligibility, executionModel } =
+      resolveSkillCollectionReviewRuntimeProjection(cfg, agentId, manifestPlugins);
     const existing = retained.get(agentId);
     // Config cannot prove the execution chain while a stored session can select
     // a different model or runtime. Leave preference validation to the runner.
@@ -242,6 +297,7 @@ export function* resolveSkillCollectionReviewMonitorSpecs(
       input: {
         declarationKey: `${SKILL_COLLECTION_REVIEW_DECLARATION_PREFIX}${agentId}`,
         name: `skill-collection-review-${agentId}`,
+        ...(executionModel ? { model: executionModel } : {}),
         displayName:
           workshopEnabled && hasEligibleRuntime === false
             ? `[${SKILL_COLLECTION_REVIEW_NO_ROOTED_RUNTIME_REASON}] Skill collection review (${agentId})`

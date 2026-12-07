@@ -145,6 +145,57 @@ describe("resolveSkillCollectionReviewMonitorSpecs", () => {
     }
   });
 
+  it("pins the review job to a rooted-runtime fallback when the primary cannot enforce the root", () => {
+    const cfg = {
+      agents: {
+        defaults: { model: "anthropic/claude-sonnet-4-6" },
+        list: [
+          {
+            id: "codex-primary",
+            model: {
+              primary: "openai/gpt-blocked",
+              fallbacks: ["anthropic/claude-sonnet-4-6"],
+            },
+            models: { "openai/gpt-blocked": { agentRuntime: { id: "codex" } } },
+          },
+          { id: "rooted-primary", model: "anthropic/claude-sonnet-4-6" },
+          {
+            id: "no-rooted",
+            model: {
+              primary: "openai/gpt-blocked",
+              fallbacks: ["openai/gpt-still-blocked"],
+            },
+            models: {
+              "openai/gpt-blocked": { agentRuntime: { id: "codex" } },
+              "openai/gpt-still-blocked": { agentRuntime: { id: "codex" } },
+            },
+          },
+        ],
+      },
+      skills: { workshop: { autonomous: { mode: "auto" } } },
+    } as OpenClawConfig;
+
+    const byAgent = new Map(
+      Array.from(resolveSkillCollectionReviewMonitorSpecs(cfg, []), (spec) => [
+        spec.agentId,
+        spec.input,
+      ]),
+    );
+
+    // Non-rooted primary + rooted fallback: pin to the fallback so the job never starts
+    // on a runtime that assertCronExecutionRootRuntime will refuse.
+    expect(byAgent.get("codex-primary")).toMatchObject({
+      enabled: true,
+      model: "anthropic/claude-sonnet-4-6",
+    });
+    // Primary already enforces the root: no pin, inherit normal model precedence.
+    expect(byAgent.get("rooted-primary")?.enabled).toBe(true);
+    expect(byAgent.get("rooted-primary")?.model).toBeUndefined();
+    // No candidate can enforce the root: disabled, and nothing to pin.
+    expect(byAgent.get("no-rooted")).toMatchObject({ enabled: false });
+    expect(byAgent.get("no-rooted")?.model).toBeUndefined();
+  });
+
   it("does not create session storage while projecting an existing monitor", async () => {
     const testState = await createOpenClawTestState({ label: "skill-review-projection" });
     try {
