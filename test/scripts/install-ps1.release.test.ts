@@ -65,7 +65,7 @@ const path = require("node:path");
 const root = __dirname;
 const [kind, ...args] = process.argv.slice(2);
 const command = kind + " " + args.join(" ");
-fs.appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({ kind, args, update: process.env.OPENCLAW_UPDATE_IN_PROGRESS }) + "\n");
+fs.appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({ kind, args }) + "\n");
 const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
@@ -83,7 +83,7 @@ if (Object.hasOwn(outputs, command)) {
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "entry.js"), "// installed package\n");
   if (process.env.OPENCLAW_TEST_USABLE_COMMAND !== "1") fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
-} else if (!["openclaw gateway install --force --port 19437", "openclaw gateway restart", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
+} else if (!["openclaw gateway install --force --port 19437", "openclaw gateway start", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
   throw new Error("Unexpected fixture command: " + command);
 }
 `,
@@ -116,7 +116,6 @@ if (Object.hasOwn(outputs, command)) {
     TEMP: root,
     TMP: root,
     OPENCLAW_STATE_DIR: join(root, "state"),
-    OPENCLAW_UPDATE_IN_PROGRESS: "0",
     APPDATA: join(root, "appdata"),
     LOCALAPPDATA: join(root, "localappdata"),
     NPM_CONFIG_USERCONFIG: join(root, "npmrc"),
@@ -1596,7 +1595,7 @@ try {
             const calls = readFileSync(join(root, "commands.jsonl"), "utf8")
               .trim()
               .split("\n")
-              .map((line) => JSON.parse(line) as { kind: string; args: string[]; update?: string });
+              .map((line) => JSON.parse(line) as { kind: string; args: string[] });
             expect(
               calls.some((call) => call.kind === "npm" && call.args[0] === "install"),
               label,
@@ -1610,15 +1609,11 @@ try {
               expect(cliCalls, label).toEqual([
                 "daemon status --json",
                 "gateway install --force --port 19437",
-                "gateway restart",
+                "gateway start",
                 "gateway status --json",
                 "doctor --fix --non-interactive",
                 "--version",
               ]);
-              expect(
-                calls.filter((call) => call.kind === "openclaw").map((call) => call.update),
-                label,
-              ).toEqual(["0", "0", "1", "0", "1", "0"]);
             } else {
               expect(output, label).toContain(
                 "OpenClaw was installed, but its command is not on PATH.",

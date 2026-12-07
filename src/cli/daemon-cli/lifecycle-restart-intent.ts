@@ -65,29 +65,15 @@ export function createServiceRestartIntent(params: {
         reason: "gateway.restart",
         ...(params.intent ? { intent: params.intent } : {}),
       };
-      if (service) {
-        recorded = writeGatewayServiceRestartIntentSync({
-          ...options,
-          service,
-          legacyProcess,
-          nativeStopped: runtime?.status === "stopped" && runtime.pid === undefined,
-          assertCurrent: assertGatewayServiceUpdateCurrent,
-        });
-      } else {
-        const waitForMaintenance =
-          process.platform === "win32" && env.OPENCLAW_UPDATE_IN_PROGRESS === "1";
-        const writeIntent = () =>
-          writeGatewayRestartIntentSync({
+      recorded = service
+        ? writeGatewayServiceRestartIntentSync({
             ...options,
-            targetPid: runtime?.pid,
-            ...(waitForMaintenance ? { propagateOfflineMaintenance: true } : {}),
-          });
-        recorded = waitForMaintenance
-          ? await (
-              await import("./service-start-maintenance.js")
-            ).readServiceStartupState(writeIntent, "repair")
-          : writeIntent();
-      }
+            service,
+            legacyProcess,
+            nativeStopped: runtime?.status === "stopped" && runtime.pid === undefined,
+            assertCurrent: assertGatewayServiceUpdateCurrent,
+          })
+        : writeGatewayRestartIntentSync({ ...options, targetPid: runtime?.pid });
       await releaseOpenClawStateDatabaseCustody();
     },
     clear: () => {
