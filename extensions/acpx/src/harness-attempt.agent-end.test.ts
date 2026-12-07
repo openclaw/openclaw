@@ -277,6 +277,78 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: true });
   });
+
+  it("bounds oversized prior transcript history in the first ACP turn prompt", async () => {
+    const priorEntries = Array.from({ length: 60 }, (_, idx) => ({
+      id: `entry-${idx}`,
+      parentId: idx > 0 ? `entry-${idx - 1}` : null,
+      type: "message" as const,
+      message:
+        idx % 2 === 0
+          ? {
+              role: "user" as const,
+              content: [
+                {
+                  type: "text" as const,
+                  text: `Historical user turn ${idx}: ${"u".repeat(3_000)}`,
+                },
+                { type: "image" as const, data: "B".repeat(50_000), mimeType: "image/png" },
+              ],
+              timestamp: idx,
+            }
+          : {
+              role: "assistant" as const,
+              content: [
+                { type: "thinking" as const, thinking: `private thought ${"t".repeat(10_000)}` },
+                {
+                  type: "text" as const,
+                  text: `Historical assistant turn ${idx}: ${"a".repeat(3_000)}`,
+                },
+              ],
+              timestamp: idx,
+            },
+    }));
+    sessionMock.openModelContext.mockResolvedValueOnce({
+      getBranch: () => priorEntries,
+      buildSessionContext: () => ({ messages: priorEntries.map((entry) => entry.message) }),
+    });
+    let capturedPrompt = "";
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { text: string };
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        capturedPrompt = params.turn.text;
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "assistant",
+          text: "Bounded OK",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(makeInput({ prompt: "Latest user question" }));
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    const sections = capturedPrompt.split(
+      /\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u,
+    );
+    const contextSection = sections.find((s) =>
+      s.startsWith("Conversation context before this turn:\n"),
+    );
+    expect(contextSection).toBeDefined();
+    const jsonPayload = contextSection!.slice("Conversation context before this turn:\n".length);
+    expect(jsonPayload).not.toContain("\n");
+    expect(jsonPayload.length).toBeLessThanOrEqual(80_000);
+    expect(jsonPayload).not.toContain("private thought");
+    expect(jsonPayload).not.toContain("BBBBBB");
+    expect(jsonPayload).toContain("Historical assistant turn 59:");
+    expect(jsonPayload).not.toContain("Historical user turn 0:");
+    expect(JSON.parse(jsonPayload)[0]).toEqual({
+      note: "Earlier conversation messages were omitted to stay within the context budget.",
+    });
+  });
 });
 
 it("sends saved images to a fresh native session without replaying them on continuation", async () => {

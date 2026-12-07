@@ -106,6 +106,35 @@ export function resolveAcpPreviousContextMaxChars(options?: {
   return DEFAULT_ACP_PREVIOUS_CONTEXT_MAX_CHARS;
 }
 
+function fitEncodedMessage(
+  role: string,
+  content: string,
+  maxEncodedChars: number,
+): CompactPreviousMessage | undefined {
+  const emptyLen = JSON.stringify({ role, content: "" }).length;
+  if (maxEncodedChars <= emptyLen) {
+    return undefined;
+  }
+  const full: CompactPreviousMessage = { role, content };
+  if (JSON.stringify(full).length <= maxEncodedChars) {
+    return full;
+  }
+  let low = 1;
+  let high = content.length;
+  let best: CompactPreviousMessage | undefined;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const candidate: CompactPreviousMessage = { role, content: truncateText(content, mid) };
+    if (JSON.stringify(candidate).length <= maxEncodedChars) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
 /**
  * Formats prior OpenClaw messages for an ACP harness handoff turn while keeping
  * the serialized payload bounded and free of thinking/usage/binary bloat.
@@ -149,17 +178,14 @@ export function formatAcpPreviousContext(
     if (usedChars + encodedLen > budget) {
       omitted = true;
       if (selectedReversed.length === 0) {
-        const availableForContent = Math.max(
-          16,
-          maxChars -
-            noticeOverhead -
-            JSON.stringify({ role: compacted.role, content: "" }).length -
-            4,
+        const fitted = fitEncodedMessage(
+          compacted.role,
+          compacted.content,
+          Math.max(0, maxChars - 2 - noticeOverhead),
         );
-        selectedReversed.push({
-          role: compacted.role,
-          content: truncateText(compacted.content, availableForContent),
-        });
+        if (fitted) {
+          selectedReversed.push(fitted);
+        }
       }
       break;
     }

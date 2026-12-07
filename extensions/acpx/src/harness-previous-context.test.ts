@@ -90,6 +90,17 @@ describe("formatAcpPreviousContext", () => {
     expect(formatted).toContain("…");
   });
 
+  it("strictly enforces the encoded JSON budget even when content is heavily escaped", () => {
+    const messages = [
+      { role: "user", content: '"\\\n\t\u0000'.repeat(1_000), timestamp: 1 },
+    ] as AgentMessage[];
+
+    const formatted = formatAcpPreviousContext(messages, { maxChars: 300 });
+    expect(formatted).toBeDefined();
+    expect(formatted!.length).toBeLessThanOrEqual(300);
+    expect(() => JSON.parse(formatted!)).not.toThrow();
+  });
+
   it("scales the default budget down for smaller context windows and caps it for large windows", () => {
     expect(resolveAcpPreviousContextMaxChars({ contextTokenBudget: 16_000 })).toBe(12_800);
     expect(resolveAcpPreviousContextMaxChars({ contextTokenBudget: 4_000 })).toBe(8_000);
