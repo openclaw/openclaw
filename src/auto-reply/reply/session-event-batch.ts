@@ -1,11 +1,13 @@
 /** Producer occurrences that arrive while the session's previous one runs share its next turn. */
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
-import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
+import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { postSessionNotice } from "../../sessions/session-notice.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
   claimSessionEventOccurrenceInput,
@@ -20,6 +22,7 @@ import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
+import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
 type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   options: SessionEventOptions & {
@@ -37,9 +40,8 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
 const lanes = new Map<string, HeldOccurrence[]>();
 
 /**
- * Waiting occurrences already sat behind a whole turn. Exits spread about a second apart
- * often straddle its end (measured: 2 of 6 real-agent trials split), so give stragglers
- * this long to join. A first or lone occurrence never waits.
+ * Exits spread about a second apart often straddle a turn's start or end (measured: 2 of 6
+ * real-agent trials split), so every turn of a lane waits this long for others to join.
  */
 const BATCH_SETTLE_MS = 1_000;
 
@@ -50,9 +52,20 @@ const BATCH_SETTLE_MS = 1_000;
 const BATCH_MAX_CHARS = 8_000;
 
 /**
- * Admit one producer occurrence. With no turn of this lane in flight it starts at once,
- * like enqueueSessionEventForHost. Otherwise it waits, and every compatible occurrence still
- * waiting shortly after that turn settles starts one shared turn.
+ * A command whose completion turn starts another command can wake its chat forever. After this
+ * many turns since the last human message, results wait for the next one. A spawned worker is
+ * bounded by its own run timeout instead. Accepted edge: one small entry per woken chat stays
+ * in memory until the Gateway restarts.
+ */
+const MAX_TURNS_PER_MESSAGE = 20;
+
+/** Turns started per lane since its chat's last human interaction; process-local. */
+const budgets = new Map<string, { since?: number; turns: number }>();
+const PAUSED = `Paused automatic follow-ups: ${MAX_TURNS_PER_MESSAGE} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
+
+/**
+ * Admit one producer occurrence. It waits shortly, or until the lane's turn in flight settles
+ * and shortly after, and every compatible occurrence still waiting then starts one shared turn.
  *
  * Accepted edges: waiting occurrences start after the in-flight turn settles, so a human
  * message queued in followup or collect mode meanwhile may run first; once a shared turn is
@@ -68,11 +81,10 @@ export function enqueueBatchedSessionEventForHost(
     return enqueueSessionEventForHost(text, options);
   }
   const key = JSON.stringify([options.agentId, options.sessionKey]);
-  const held = lanes.get(key);
-  if (!held) {
-    const receipt = enqueueSessionEventForHost(text, options);
-    track(key, [], receipt);
-    return receipt;
+  const held = lanes.get(key) ?? [];
+  if (!lanes.has(key)) {
+    lanes.set(key, held);
+    setTimeout(() => flush(key, held), BATCH_SETTLE_MS).unref?.();
   }
   options.assertCurrent?.();
   target.assertCurrent?.();
@@ -168,6 +180,63 @@ function flush(key: string, held: HeldOccurrence[]) {
     lanes.delete(key);
     return;
   }
+  const { agentId, sessionKey, expectedTarget } = first.options;
+  // An unreadable chat keeps its wake: the budget never drops a result on a read failure.
+  void readSessionEntryReadOnlyInWorker({
+    agentId,
+    sessionKey,
+    storePath: expectedTarget.storePath,
+  })
+    .then((entry) => {
+      const since = entry?.lastInteractionAt;
+      const budget = budgets.get(key);
+      const turns = budget && budget.since === since ? budget.turns + 1 : 1;
+      budgets.set(key, { since, turns });
+      if (turns <= MAX_TURNS_PER_MESSAGE || isSubagentSessionKey(sessionKey)) {
+        return startGroup(key, held);
+      }
+      const group = held.splice(0);
+      for (const member of group) {
+        member.ownership.release();
+      }
+      // The results stay in the chat, shown as not run; `process log` keeps their output.
+      refuseSharedTurn(
+        key,
+        held,
+        group,
+        group.map((member) => member.occurrence),
+        PAUSED,
+      );
+      if (turns === MAX_TURNS_PER_MESSAGE + 1 && entry?.sessionId && expectedTarget.storePath) {
+        void postSessionNotice({
+          config: getSessionEventRuntimeConfig(),
+          pluginId: "exec",
+          generation: {
+            agentId,
+            sessionKey,
+            storePath: expectedTarget.storePath,
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision ?? null,
+          },
+          notice: {
+            type: "system-notice",
+            text: PAUSED,
+            data: {},
+          },
+          idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,
+          deliver: {},
+        }).catch(() => {});
+      }
+    })
+    .catch(() => startGroup(key, held));
+}
+
+function startGroup(key: string, held: HeldOccurrence[]) {
+  const first = held[0];
+  if (!first) {
+    lanes.delete(key);
+    return;
+  }
   const group = [first];
   let target = first.options.expectedTarget;
   let chars = first.occurrence.text.length;
@@ -239,7 +308,7 @@ function refuseSharedTurn(
       error: String(error),
     });
   }
-  flush(key, held);
+  startGroup(key, held);
 }
 
 function startSharedTurn(
