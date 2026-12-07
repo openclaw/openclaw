@@ -1,7 +1,14 @@
 import { getDefaultHighWaterMark } from "node:stream";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 
+/** Largest decoded body forwarded upstream; the relay refuses anything larger. */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
+/**
+ * Largest decoded body the relay reads from native Codex. Bodies between the two
+ * limits are accepted only so the request-local image budget can reduce them below
+ * MAX_BODY_BYTES; anything still too large after that is refused.
+ */
+export const MAX_INBOUND_BODY_BYTES = 2 * MAX_BODY_BYTES;
 export const CODEX_INFERENCE_REQUEST_TOO_LARGE = `Request exceeds the maximum size accepted by the Codex inference relay (${MAX_BODY_BYTES} bytes).`;
 export const MAX_UPLOADS = 16;
 export const MAX_PENDING_REQUESTS = MAX_UPLOADS;

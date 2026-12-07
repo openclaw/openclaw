@@ -22,7 +22,9 @@ native compaction settings.
 
 Native token-based compaction does not enforce the inference relay's request-byte
 limit. Inline images can exceed that limit before token pressure triggers, and
-the compaction request itself can be too large. See
+the compaction request itself can be too large. The relay's request-local image
+budget omits older inline images from oversized sampling and compaction requests
+without changing saved history. See
 [image-heavy conversation troubleshooting](/plugins/codex-harness/troubleshooting#image-heavy-conversations-exceed-the-request-size-limit).
 
 An incognito thread has no persisted resume source, so its creation-time
