@@ -68,6 +68,7 @@ suite.define(() => {
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        // Inline show_widget results render in the thread without a tool disclosure.
         const widget = page.locator(".chat-thread openclaw-canvas-widget-view").first();
         const error = widget.getByRole("alert");
         await error.waitFor();

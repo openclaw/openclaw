@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 it.each(["idle target", "missing", "different", "different account"] as const)(
-  "explicit sessions_send steering starts a turn for %s requester identity instead of refusing",
+  "explicit sessions_send steering never refuses %s requester identity",
   async (identity) => {
     const targetKey = "agent:leasing-ops:dashboard:active-target";
     const {
@@ -150,10 +150,17 @@ it.each(["idle target", "missing", "different", "different account"] as const)(
           timeoutSeconds: 0,
         }),
     );
-    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    // Mail carries no requester authority: another requester's steer joins the running turn.
+    const joins = identity === "different" || identity === "different account";
+    expect(result.details).toMatchObject({
+      status: "accepted",
+      targetDisposition: joins ? "steered" : "queued",
+    });
     const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
-    expect(admissions).toHaveLength(1);
-    expect(admissions[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+    expect(admissions).toHaveLength(joins ? 0 : 1);
+    if (!joins) {
+      expect(admissions[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+    }
     if (identity === "missing") {
       expect(queue).not.toHaveBeenCalled();
     }

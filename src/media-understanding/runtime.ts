@@ -479,15 +479,19 @@ export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
   };
 }
 
-function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides {
+type AudioFileRequest = TranscribeAudioFileParams &
+  Pick<MediaRequestOverrides, "resolveModelBearerToken">;
+
+function audioRequest(params: AudioFileRequest): MediaRequestOverrides {
   return {
     prompt: params.prompt?.trim() || params.prompt || undefined,
     language: params.language || undefined,
+    resolveModelBearerToken: params.resolveModelBearerToken,
   };
 }
 
 export async function transcribeAudioFile(
-  params: TranscribeAudioFileParams,
+  params: AudioFileRequest,
   execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
@@ -495,7 +499,7 @@ export async function transcribeAudioFile(
 
 /** `infer audio transcribe` / `infer video describe --model`: only the requested model receives the file. */
 export async function runMediaFileWithModel(
-  params: TranscribeAudioFileParams & {
+  params: AudioFileRequest & {
     capability: "audio" | "video";
     modelOverride: ProviderModelRef;
   },

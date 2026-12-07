@@ -108,7 +108,7 @@ class NodeWorkerSupervisor {
       isRecoveryActive: () => !this.closed,
     });
     this.children = new NodeWorkerChildLifecycle({
-      gatewayProxyEnv: options.gatewayProxyEnv,
+      gatewayProxyEnv: containerEngine ? undefined : env,
       onProcessesChanged: options.onProcessesChanged,
       bundleRoot,
       ...startup,
