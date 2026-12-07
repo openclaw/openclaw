@@ -316,15 +316,20 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
-  it.each([true, false, undefined])(
-    "stages an idle Gateway without replaying login (RunAtLoad=%s)",
-    async (runAtLoad) => {
+  it.each([
+    [true, false],
+    [true, undefined],
+    [false, false],
+    [undefined, false],
+  ] as const)(
+    "stages an idle Gateway without replaying login and preserves its triggers on start (RunAtLoad=%s, KeepAlive=%s)",
+    async (runAtLoad, keepAlive) => {
       setLegacyGatewayLaunchAgentPlist(PLIST, [
         ...(runAtLoad === undefined ? [] : [`<key>RunAtLoad</key><${runAtLoad}/>`]),
         ...(!runAtLoad
           ? ["<key>WatchPaths</key><array><string>/fixture/incoming</string></array>"]
           : []),
-        "<key>KeepAlive</key><false/>",
+        ...(keepAlive === undefined ? [] : ["<key>KeepAlive</key><false/>"]),
       ]);
       Object.assign(state, {
         serviceLoaded: runAtLoad !== undefined,
@@ -339,9 +344,15 @@ describe("launchd install", () => {
       expect(plist?.ProgramArguments).toEqual(defaultProgramArguments);
       expect(plist?.RunAtLoad).toBe(runAtLoad);
       expect(plist?.WatchPaths).toEqual(runAtLoad ? undefined : ["/fixture/incoming"]);
-      expect(plist?.KeepAlive).toBe(false);
+      expect(plist?.KeepAlive).toBe(keepAlive);
       expect(state.serviceLoaded).toBe(false);
       expect(launchctlCommandNames()).not.toContain("bootstrap");
+
+      await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+      const started = await decodeLaunchdPlistMetadata(await fs.readFile(PLIST));
+      expect(started?.WatchPaths).toEqual(plist?.WatchPaths);
+      expect(started?.RunAtLoad).toBe(plist?.RunAtLoad);
+      expect(started?.KeepAlive).toBe(plist?.KeepAlive);
     },
   );
 

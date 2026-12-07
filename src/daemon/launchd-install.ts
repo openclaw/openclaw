@@ -181,7 +181,7 @@ export async function installLaunchAgent(
           );
           const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
           captured.files.hooks.preservePolicy = keys;
-          customRunAtLoad = keys.includes("RunAtLoad");
+          customRunAtLoad = keys.length > 0 && plist?.RunAtLoad !== true;
         }
         if (wasLoaded && !wasRestorable) {
           args.warn?.(

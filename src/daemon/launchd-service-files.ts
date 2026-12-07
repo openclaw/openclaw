@@ -17,6 +17,7 @@ import {
   rethrowCaMigrationAuthorityError,
 } from "./launchd-legacy-ca-migration.js";
 import {
+  LAUNCH_AGENT_ACTIVATION_KEYS,
   LAUNCH_AGENT_ENV_WRAPPER_SHELL,
   buildLaunchAgentPlist,
   decodeLaunchdPlistMetadata,
@@ -293,9 +294,19 @@ async function prepareLaunchAgentPlist(
   const { preserveServicePolicyXml, rebindLaunchAgentCommandXml } =
     await import("./service-policy-xml.js");
   const previous = await normalizeLaunchdPlistXml(await fs.readFile(params.plistPath));
-  return params.parkIdleLaunchAgent
-    ? rebindLaunchAgentCommandXml(previous, plist)
-    : preserveServicePolicyXml(plist, previous, params.preservePolicy ?? [], "plist");
+  if (params.parkIdleLaunchAgent) {
+    return rebindLaunchAgentCommandXml(previous, plist);
+  }
+  const keys = params.preservePolicy ?? [];
+  return preserveServicePolicyXml(
+    plist,
+    previous,
+    keys,
+    "plist",
+    keys.some((key) => LAUNCH_AGENT_ACTIVATION_KEYS.has(key))
+      ? LAUNCH_AGENT_ACTIVATION_KEYS
+      : undefined,
+  );
 }
 
 export function resolveLaunchAgentPlistPath(env: GatewayServiceEnv): string {

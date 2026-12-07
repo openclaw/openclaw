@@ -28,6 +28,22 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
+const LAUNCH_AGENT_TRIGGERS = [
+  "StartCalendarInterval",
+  "StartInterval",
+  "StartOnMount",
+  "WatchPaths",
+  "QueueDirectories",
+  "MachServices",
+  "Sockets",
+  "LaunchEvents",
+];
+export const LAUNCH_AGENT_ACTIVATION_KEYS: ReadonlySet<string> = new Set([
+  "RunAtLoad",
+  "KeepAlive",
+  ...LAUNCH_AGENT_TRIGGERS,
+]);
+
 type LaunchAgentCommand = GatewayServiceCommandConfig & {
   program?: string;
   preservePolicy?: string[];
@@ -375,9 +391,14 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
 }
 
 export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
-  return ["RunAtLoad", "KeepAlive"].filter(
-    (key) => plist?.[key] !== undefined && plist[key] !== true,
-  );
+  if (!plist) {
+    return [];
+  }
+  const triggers = LAUNCH_AGENT_TRIGGERS.filter((key) => Object.hasOwn(plist, key));
+  if (plist.RunAtLoad === true && plist.KeepAlive === true) {
+    return triggers;
+  }
+  return [...["RunAtLoad", "KeepAlive"].filter((key) => Object.hasOwn(plist, key)), ...triggers];
 }
 
 /** Resolve captured plist metadata through the same generated environment owner as file reads. */
@@ -421,16 +442,7 @@ export async function resolveLaunchAgentProgramArguments(
   options?.onManualLaunchAgent?.(
     plist?.RunAtLoad === false &&
       plist.KeepAlive === false &&
-      ![
-        "StartCalendarInterval",
-        "StartInterval",
-        "StartOnMount",
-        "WatchPaths",
-        "QueueDirectories",
-        "MachServices",
-        "Sockets",
-        "LaunchEvents",
-      ].some((key) => Object.hasOwn(plist, key)),
+      !LAUNCH_AGENT_TRIGGERS.some((key) => Object.hasOwn(plist, key)),
   );
   return {
     ...(preservePolicy.length ? { preservePolicy } : {}),
