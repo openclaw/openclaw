@@ -8,13 +8,11 @@ import {
   type NodeWorkerBundleInstallResult,
 } from "../../worker/node-bundle-install-protocol.js";
 import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
-import type {
-  NodeWorkerSupervisorNodeProof,
-  NodeWorkerSupervisorTransport,
-} from "../node-registry-private.js";
+import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { workerBootstrapOperationTimeoutMs } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { NodeWorkerBundleTransferService } from "./node-worker-bundle-transfer-service.js";
+import { withNodeWorkerProvisioningReconnect } from "./node-worker-provisioning-reconnect.js";
 
 export type GatewayNodeWorkerBundleInstallObservation = {
   nodeId: string;
@@ -55,20 +53,6 @@ type ActiveInstall = {
 
 const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
-function sameNodeAuthority(
-  left: NodeWorkerSupervisorNodeProof,
-  right: NodeWorkerSupervisorNodeProof,
-): boolean {
-  return (
-    left.nodeId === right.nodeId &&
-    left.pairingIdentity === right.pairingIdentity &&
-    left.pairingGeneration === right.pairingGeneration &&
-    left.clientId === right.clientId &&
-    left.clientMode === right.clientMode &&
-    left.protocolFeature === right.protocolFeature
-  );
-}
-
 export function createGatewayNodeWorkerBundleInstaller(options: {
   gatewayNamespace: string;
   getTransport: () => NodeWorkerSupervisorTransport | undefined;
@@ -98,7 +82,12 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
         throw new Error("Device worker node transport is unavailable");
       }
       const node = await racePromiseWithAbortSignal(
-        transport.getCurrentNode(params.deviceId),
+        transport.getCurrentNode(
+          params.deviceId,
+          params.reason === "provision" && params.signal
+            ? { signal: params.signal, assertCurrent: () => params.assertCurrent?.() }
+            : undefined,
+        ),
         params.signal,
       );
       params.signal?.throwIfAborted();
@@ -112,12 +101,12 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
         throw new Error("Device worker node does not support bundle prefetch");
       }
       const { artifact } = params;
-      const isAuthorized = () => {
+      const isAuthorized = (currentNode = node) => {
         params.assertCurrent?.();
         return (
           !params.signal?.aborted &&
           options.getTransport() === transport &&
-          transport.isCurrent(node)
+          transport.isCurrent(currentNode)
         );
       };
       if (!isAuthorized()) {
@@ -173,125 +162,116 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       const currentEntry = entry;
       startedAtMs = currentEntry.observation.startedAtMs;
       let prepared: ReturnType<NodeWorkerBundleTransferService["prepare"]> | undefined;
-      let serve: ActiveInstall["serve"];
       try {
-        prepared = options.transfer.prepare({
-          gatewayNamespace: options.gatewayNamespace,
-          artifact,
-          ...(bundlePrewarm ? { bundlePrewarm } : {}),
-          ...(params.reason === "prefetch" ? { prefetch: 1 } : {}),
-          isAuthorized,
-          signal: params.signal,
-          onProgress: (servedBytes, { representation, totalBytes }) => {
-            if (representation === "manifest") {
-              return;
-            }
-            const updatedAtMs = Date.now();
-            if (serve?.interrupted) {
-              serve = undefined;
-            } else if (serve && currentEntry.serve !== serve) {
-              return;
-            }
-            if (totalBytes !== currentEntry.observation.totalBytes) {
-              serve = undefined;
-            }
-            serve ??= { startedAtMs: updatedAtMs, interrupted: false };
-            const serveChanged = currentEntry.serve !== serve;
-            if (serveChanged) {
-              if (currentEntry.serve?.interrupted) {
-                options.log.info(`${prefix} transfer restarted`);
-              }
-              currentEntry.serve = serve;
-              currentEntry.lastProgressLogAtMs = updatedAtMs;
-            }
-            const observation = currentEntry.observation;
-            const transferredBytes = Math.min(totalBytes, servedBytes);
-            // A retry or queued invoke can serve a fresh archive after its predecessor fails.
-            // Progress belongs to that serve, not the maximum of all attempts.
-            if (!serveChanged && transferredBytes <= observation.transferredBytes) {
-              return;
-            }
-            const transferSeconds = Math.max(0, (updatedAtMs - serve.startedAtMs) / 1_000);
-            const phase = transferredBytes === totalBytes ? "installing" : "transferring";
-            const phaseChanged = phase !== observation.phase;
-            currentEntry.observation = {
-              ...observation,
-              totalBytes,
-              transferredBytes,
-              updatedAtMs,
-              phase,
-            };
-            version++;
-            if (phase === "installing" && (phaseChanged || serveChanged)) {
-              options.log.info(
-                `${prefix} transfer complete after ${transferSeconds.toFixed(1)}s; node is installing`,
-              );
-            } else if (updatedAtMs - currentEntry.lastProgressLogAtMs >= 30_000) {
-              currentEntry.lastProgressLogAtMs = updatedAtMs;
-              const bytesPerSecond = transferredBytes / Math.max(1, transferSeconds);
-              const rate =
-                bytesPerSecond >= 1_000_000
-                  ? `${megabytes(bytesPerSecond)} MB/s`
-                  : `${(bytesPerSecond / 1_000).toFixed(1)} KB/s`;
-              options.log.info(
-                `${prefix} ${megabytes(transferredBytes)}/${megabytes(totalBytes)} MB (${Math.round((transferredBytes / totalBytes) * 100)}%) ${rate}`,
-              );
-            }
-            if (
-              serveChanged ||
-              phaseChanged ||
-              updatedAtMs - currentEntry.lastPublicationAtMs >= 2_000
-            ) {
-              publish(currentEntry);
-            }
-          },
-          onInterrupted: (servedBytes, reason, { representation, totalBytes }) => {
-            if (representation === "manifest") {
-              return;
-            }
-            if (serve?.interrupted) {
-              return;
-            }
-            serve ??= { startedAtMs: Date.now(), interrupted: false };
-            serve.interrupted = true;
-            currentEntry.serve ??= serve;
-            options.log.warn(
-              `${prefix} transfer interrupted at ${megabytes(Math.min(totalBytes, servedBytes))}/${megabytes(totalBytes)} MB: ${reason}`,
-            );
-          },
-        });
-        const result = await transport.invoke({
+        const result = await withNodeWorkerProvisioningReconnect({
           node,
-          command: NODE_WORKER_BUNDLE_INSTALL_COMMAND,
-          params: prepared.input,
+          transport,
           timeoutMs: workerBootstrapOperationTimeoutMs(artifact),
-          idempotencyKey: `${options.gatewayNamespace}:${artifact.bundleHash}`,
-          isDispatchAuthorized: isAuthorized,
-          ...(params.signal ? { signal: params.signal } : {}),
+          signal: params.signal,
+          retry: params.reason === "provision",
+          assertCurrent: () => params.assertCurrent?.(),
+          operation: async (currentNode, signal, timeoutMs) => {
+            if (prepared) {
+              options.transfer.revoke(prepared.token);
+            }
+            const authorized = () => isAuthorized(currentNode);
+            let serve: ActiveInstall["serve"];
+            prepared = options.transfer.prepare({
+              gatewayNamespace: options.gatewayNamespace,
+              artifact,
+              ...(bundlePrewarm ? { bundlePrewarm } : {}),
+              ...(params.reason === "prefetch" ? { prefetch: 1 } : {}),
+              isAuthorized: authorized,
+              signal,
+              onProgress: (servedBytes, { representation, totalBytes }) => {
+                if (representation === "manifest") {
+                  return;
+                }
+                const updatedAtMs = Date.now();
+                if (serve?.interrupted) {
+                  serve = undefined;
+                } else if (serve && currentEntry.serve !== serve) {
+                  return;
+                }
+                if (totalBytes !== currentEntry.observation.totalBytes) {
+                  serve = undefined;
+                }
+                serve ??= { startedAtMs: updatedAtMs, interrupted: false };
+                const serveChanged = currentEntry.serve !== serve;
+                if (serveChanged) {
+                  if (currentEntry.serve?.interrupted) {
+                    options.log.info(`${prefix} transfer restarted`);
+                  }
+                  currentEntry.serve = serve;
+                  currentEntry.lastProgressLogAtMs = updatedAtMs;
+                }
+                const observation = currentEntry.observation;
+                const transferredBytes = Math.min(totalBytes, servedBytes);
+                // A retry or queued invoke can serve a fresh archive after its predecessor fails.
+                // Progress belongs to that serve, not the maximum of all attempts.
+                if (!serveChanged && transferredBytes <= observation.transferredBytes) {
+                  return;
+                }
+                const transferSeconds = Math.max(0, (updatedAtMs - serve.startedAtMs) / 1_000);
+                const phase = transferredBytes === totalBytes ? "installing" : "transferring";
+                const phaseChanged = phase !== observation.phase;
+                currentEntry.observation = {
+                  ...observation,
+                  totalBytes,
+                  transferredBytes,
+                  updatedAtMs,
+                  phase,
+                };
+                version++;
+                if (phase === "installing" && (phaseChanged || serveChanged)) {
+                  options.log.info(
+                    `${prefix} transfer complete after ${transferSeconds.toFixed(1)}s; node is installing`,
+                  );
+                } else if (updatedAtMs - currentEntry.lastProgressLogAtMs >= 30_000) {
+                  currentEntry.lastProgressLogAtMs = updatedAtMs;
+                  const bytesPerSecond = transferredBytes / Math.max(1, transferSeconds);
+                  const rate =
+                    bytesPerSecond >= 1_000_000
+                      ? `${megabytes(bytesPerSecond)} MB/s`
+                      : `${(bytesPerSecond / 1_000).toFixed(1)} KB/s`;
+                  options.log.info(
+                    `${prefix} ${megabytes(transferredBytes)}/${megabytes(totalBytes)} MB (${Math.round((transferredBytes / totalBytes) * 100)}%) ${rate}`,
+                  );
+                }
+                if (
+                  serveChanged ||
+                  phaseChanged ||
+                  updatedAtMs - currentEntry.lastPublicationAtMs >= 2_000
+                ) {
+                  publish(currentEntry);
+                }
+              },
+              onInterrupted: (servedBytes, reason, { representation, totalBytes }) => {
+                if (representation === "manifest") {
+                  return;
+                }
+                if (serve?.interrupted) {
+                  return;
+                }
+                serve ??= { startedAtMs: Date.now(), interrupted: false };
+                serve.interrupted = true;
+                currentEntry.serve ??= serve;
+                options.log.warn(
+                  `${prefix} transfer interrupted at ${megabytes(Math.min(totalBytes, servedBytes))}/${megabytes(totalBytes)} MB: ${reason}`,
+                );
+              },
+            });
+            return await transport.invoke({
+              node: currentNode,
+              command: NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+              params: prepared.input,
+              timeoutMs,
+              idempotencyKey: `${options.gatewayNamespace}:${artifact.bundleHash}`,
+              isDispatchAuthorized: authorized,
+              signal,
+            });
+          },
         });
-        if (!isAuthorized()) {
-          if (params.signal?.aborted) {
-            throw new Error("Device worker installation connection is no longer current");
-          }
-          params.assertCurrent?.();
-          const replacement =
-            options.getTransport() === transport
-              ? await racePromiseWithAbortSignal(
-                  transport.getCurrentNode(params.deviceId),
-                  params.signal,
-                )
-              : undefined;
-          params.signal?.throwIfAborted();
-          params.assertCurrent?.();
-          if (
-            options.getTransport() !== transport ||
-            replacement === undefined ||
-            !sameNodeAuthority(node, replacement) ||
-            !transport.isCurrent(replacement)
-          ) {
-            throw new Error("Device worker installation connection is no longer current");
-          }
-        }
         if (!result.ok) {
           throw new Error(
             result.error?.message

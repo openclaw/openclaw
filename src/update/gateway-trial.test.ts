@@ -480,7 +480,8 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
       "tsx",
       "--input-type=module",
       "--eval",
-      `import ${JSON.stringify(new URL("./gateway-trial.ts", import.meta.url).href)};
+      `import { captureGatewayInstallationTrial } from ${JSON.stringify(new URL("../gateway/stale-install.ts", import.meta.url).href)};
+       await captureGatewayInstallationTrial(Object.assign(() => ({ ready: true }), { prepare: async () => ({}) }));
        process.send("loaded");`,
     ],
     {
@@ -1143,7 +1144,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   const prefix = resolvePrefix();
   const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
   const publish = async (id: string) => {
-    const staging = await allocateStaging({ kind: "package", id }, prefix);
+    const staging = await allocateStaging({ id }, prefix);
     await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });
     await fs.writeFile(path.join(staging.releaseRoot, "package.json"), manifest);
     await fs.writeFile(

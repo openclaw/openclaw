@@ -149,22 +149,6 @@ export function schedulePluginMaintenance(): void {
   );
 }
 
-// IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
-if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
-  process.on("message", (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.stop"
-    ) {
-      process.kill(process.pid, "SIGTERM");
-    }
-  });
-  // The listener must receive stop requests without keeping a settled Gateway alive.
-  process.channel?.unref();
-}
-
 /** Both trial formats attach only after the candidate has established core readiness. */
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
   // Point at the resident launcher, not this release, so rollback keeps the CLI in sync.

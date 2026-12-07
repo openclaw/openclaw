@@ -237,12 +237,12 @@ async function runFileInScope(
 }
 
 export async function describeImageFile(
-  params: DescribeImageFileParams & Pick<MediaRequestOverrides, "resolveModelHeaders">,
+  params: DescribeImageFileParams & Pick<MediaRequestOverrides, "resolveModelRequest">,
   execution?: MediaExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile(
     { ...params, capability: "image" },
-    { prompt: params.prompt?.trim() || undefined, resolveModelHeaders: params.resolveModelHeaders },
+    { prompt: params.prompt?.trim() || undefined, resolveModelRequest: params.resolveModelRequest },
     execution,
   );
 }
@@ -322,7 +322,7 @@ export async function prepareImageDescriptionInput(
 }
 
 export async function describePreparedImageWithModel(
-  params: DescribePreparedImageWithModelParams & Pick<MediaRequestOverrides, "resolveModelHeaders">,
+  params: DescribePreparedImageWithModelParams & Pick<MediaRequestOverrides, "resolveModelRequest">,
   execution?: MediaExecutionContext,
 ) {
   assertMediaExecutionCurrent(execution);
@@ -359,7 +359,7 @@ export async function describePreparedImageWithModel(
   const requestEndpoint = await resolveImageRequestEndpoint(
     params.cfg.tools?.media?.image,
     entry,
-    params.resolveModelHeaders,
+    params.resolveModelRequest,
   );
   assertMediaExecutionCurrent(execution);
   return await describeImage({

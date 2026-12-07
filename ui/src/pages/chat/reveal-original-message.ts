@@ -99,6 +99,11 @@ export async function revealOriginalMessage(
         return;
       }
       if (!loaded && state.chatHistoryPagination.hasMore) {
+        if (route && document.visibilityState === "hidden" && !pane.history.olderError) {
+          // The history owner resumes this route when the document returns.
+          waitingForHistoryRetry = true;
+          return;
+        }
         waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
         if (waitingForHistoryRetry) {
           // The inline retry lives at the start of the retained history, not at the tail.

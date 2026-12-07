@@ -177,7 +177,10 @@ async function syncWorkboardLifecycleEvent(params: {
 
 export async function syncWorkboardSubagentEnded(params: {
   store: WorkboardStore;
-  worktrees?: WorkboardWorktreeCleanupRuntime;
+  runtime?: {
+    worktrees: WorkboardWorktreeCleanupRuntime;
+    subagent: Pick<OpenClawPluginApi["runtime"]["subagent"], "waitForRun">;
+  };
   event: {
     targetSessionKey: string;
     runId?: string;
@@ -198,13 +201,18 @@ export async function syncWorkboardSubagentEnded(params: {
     now,
     ...(params.onMatched ? { onMatched: params.onMatched } : {}),
   });
-  if (params.worktrees) {
+  if (params.runtime) {
     for (const matched of synced.cards) {
       const card = await params.store.get(matched.id);
-      if (card) {
+      if (card && isWorkboardWorktreeCleanupCandidate(card)) {
+        // The end hook can precede command cleanup. Gateway replay waits for the
+        // command to release its worktree lease; removal still checks custody.
+        if (params.event.runId) {
+          await params.runtime.subagent.waitForRun({ runId: params.event.runId });
+        }
         await cleanupWorkboardCardWorktree({
           store: params.store,
-          worktrees: params.worktrees,
+          worktrees: params.runtime.worktrees,
           card,
         });
       }

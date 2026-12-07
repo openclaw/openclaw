@@ -544,7 +544,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
 <AccordionGroup>
   <Accordion title="Rules">
     - The requested model is first unless rate-limit session stickiness temporarily tries a fallback ahead of it.
-    - Explicit configured fallbacks are deduplicated but not filtered by the model allowlist. They are treated as explicit operator intent.
+    - Explicit configured fallbacks are deduplicated by provider, model, and named account, but not filtered by the model allowlist. They are treated as explicit operator intent. A same-model fallback such as `anthropic/claude-sonnet-4-6@anthropic:backup` remains separate from a primary without a named account.
     - If the current run is already on a configured fallback in the same provider family, OpenClaw keeps using the full configured chain.
     - When no explicit fallback override is supplied, configured fallbacks are tried before the configured primary even if the requested model uses a different provider.
     - When no explicit fallback override is supplied to the fallback runner, the configured primary is appended at the end. The chain can then settle back onto the normal default once earlier candidates are exhausted.

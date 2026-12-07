@@ -911,7 +911,6 @@ fn reply_recovery_candidate(
                 &user_key,
             )?
         {
-            reject_incomplete_history_message(message)?;
             if anchor.is_some_and(|(previous, value)| {
                 previous.id != position.id
                     || previous.raw_seq != position.raw_seq
@@ -2836,7 +2835,11 @@ mod tests {
                     anchor.clone(),
                 ];
             }
-            "anchor-truncated" => messages[0]["__openclaw"]["truncated"] = json!(true),
+            "anchor-display-clipped" => {
+                messages[0]["content"] = json!("Long prompt\n...(truncated)...");
+                messages[0]["__openclaw"]["truncated"] = json!(true);
+                messages[0]["__openclaw"]["reason"] = json!("display-cap");
+            }
             "reply-truncated" => messages[2]["__openclaw"]["truncated"] = json!(true),
             "placeholder" => {
                 messages[2]["content"] = json!("[chat.history omitted: message too large]");
@@ -2885,7 +2888,7 @@ mod tests {
         }
         let success = matches!(
             case,
-            "recent" | "length" | "two-page" | "injected" | "stopped"
+            "recent" | "length" | "two-page" | "injected" | "stopped" | "anchor-display-clipped"
         );
         let mut page = history_page(
             json!(messages),
@@ -2974,7 +2977,14 @@ mod tests {
 
     #[tokio::test]
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
-        for case in ["recent", "length", "two-page", "injected", "stopped"] {
+        for case in [
+            "recent",
+            "length",
+            "two-page",
+            "injected",
+            "stopped",
+            "anchor-display-clipped",
+        ] {
             assert_anchor_recovery_case(case).await;
         }
     }
@@ -2992,7 +3002,6 @@ mod tests {
             "wrong-final",
             "before-anchor",
             "split",
-            "anchor-truncated",
             "reply-truncated",
             "placeholder",
             "source-drift",

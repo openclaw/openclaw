@@ -16,6 +16,7 @@ export type SkillsRouteData = {
   gateway: ApplicationContext["gateway"];
   gatewaySnapshot: ApplicationGatewaySnapshot;
   agents: ApplicationContext["agents"];
+  requestedAgentId: string | null;
   selectedAgentId: string | null;
   selectionIntentRevision: number;
   /** An admitted prefetch adopted by the mounted Skills request owner. */

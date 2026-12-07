@@ -574,13 +574,20 @@ export async function compactEmbeddedAgentSessionDirect(
         const resolvedPrimaryCandidate = candidates[0];
         const sameRoute = (left: Route, right: Route) =>
           left.provider === right.provider && left.model === right.model;
-        const runCandidate = async ({ provider, model }: Route) => {
+        const runCandidate = async (
+          { provider, model }: Route,
+          configuredFallbackProfileId?: string,
+        ) => {
           const isPrimaryCandidate =
+            !configuredFallbackProfileId &&
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
           const preservesPrimaryAuth =
-            isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider));
-          const authProfileId = preservesPrimaryAuth ? params.authProfileId : undefined;
+            (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
+            (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
+          const authProfileId = preservesPrimaryAuth
+            ? params.authProfileId
+            : configuredFallbackProfileId;
           return await compactEmbeddedAgentSessionDirectOnce({
             ...params,
             provider,
@@ -588,7 +595,11 @@ export async function compactEmbeddedAgentSessionDirect(
             agentHarnessId: isPrimaryCandidate ? params.agentHarnessId : undefined,
             requestedRouteResolution: isPrimaryCandidate ? undefined : "resolved",
             authProfileId,
-            authProfileIdSource: preservesPrimaryAuth ? params.authProfileIdSource : undefined,
+            authProfileIdSource: preservesPrimaryAuth
+              ? params.authProfileIdSource
+              : configuredFallbackProfileId
+                ? "user"
+                : undefined,
             // The primary attempt retains its already prepared atomic plan. An
             // actual fallback may change runtime/auth class and must rebuild it.
             runtimeAuthPlan: isPrimaryCandidate ? params.runtimeAuthPlan : undefined,
@@ -630,7 +641,8 @@ export async function compactEmbeddedAgentSessionDirect(
             const failoverError = coerceToFailoverError(failureError, { provider, model });
             return failoverError ? { error: failoverError } : null;
           },
-          run: async (provider, model) => await runCandidate({ provider, model }),
+          run: async (provider, model, options) =>
+            await runCandidate({ provider, model }, options?.configuredFallbackProfileId),
         });
         return fallbackResult.result;
       };
