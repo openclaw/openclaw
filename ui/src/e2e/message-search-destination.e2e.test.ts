@@ -96,6 +96,60 @@ async function results(page: Page, source: string) {
   return palette.getByRole("option");
 }
 suite.define(() => {
+  it("reveals a loaded reply original without leaving Dashboard", async () => {
+    const context = await suite.newBrowserContext({ viewport, colorScheme: "light" });
+    const page = await context.newPage();
+    const original = earlier[1]!;
+    const messages = [
+      original,
+      ...later,
+      {
+        ...entry("budget-reply", 51, "I will reserve the vans within that budget.", "user"),
+        __openclaw: {
+          id: "budget-reply",
+          seq: 51,
+          replyToId: original["__openclaw"].id,
+          replyToMessage: { ok: true, message: original },
+        },
+      },
+    ];
+    await installMockGateway(page, {
+      sessionKey: key,
+      sessions: [{ ...row, boardFace: "dashboard" }],
+      historyMessages: messages,
+      featureMethods: ["board.get", "chat.startup"],
+      methodResponses: {
+        "chat.startup": { messages, sessionId, hasMore: false },
+        "board.get": {
+          revision: 1,
+          sessionKey: key,
+          tabs: [{ tabId: "main", title: "Field trip planning", position: 0, chatDock: "right" }],
+          widgets: [],
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "dashboard/main/field-planning");
+    const pane = page.locator(".chat-pane-cache__pane--active");
+    await pane
+      .locator('[data-entry-id="budget-reply"] .chat-reply-attribution--inline')
+      .getByRole("button")
+      .click();
+    const target = pane.locator('[data-entry-id="budget-decision-17"].chat-bubble--reply-target');
+    await target.waitFor();
+    expect(
+      await target.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const thread = element.closest(".chat-thread")!.getBoundingClientRect();
+        return box.top >= thread.top && box.bottom <= thread.bottom;
+      }),
+    ).toBe(true);
+    await expect
+      .poll(() => {
+        const url = new URL(page.url());
+        return [url.pathname, url.searchParams.get("message"), url.searchParams.get("transcript")];
+      })
+      .toEqual(["/dashboard/main/field-planning", null, null]);
+  });
   it.each(["sessions", "palette"])("opens the older message from %s", async (source) => {
     const context = await suite.newBrowserContext({
       viewport,
