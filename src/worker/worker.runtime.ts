@@ -25,7 +25,6 @@ import {
 import type { NativeRuntime, NativeRuntimeResolved } from "./native-runtime.js";
 import type { NodeExecutionContext } from "./node-execution-context.js";
 import { WorkerAdmissionDeadlineExceededError } from "./worker-connection-contract.js";
-import type { WorkerConnectionSocket } from "./worker-connection-socket.js";
 import { createWorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
 import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 import type { WorkerLocalMcpCall } from "./worker-local-mcp.js";
@@ -139,7 +138,6 @@ export async function runWorkerDescriptor(
   descriptor: WorkerLaunchDescriptor,
   options: {
     signal?: AbortSignal;
-    initialSocket?: WorkerConnectionSocket;
     onConnectionFailure?: (cause: string | undefined) => void;
     browserRuntime?: WorkerBrowserRuntime;
     localMcp?: WorkerLocalMcpCall;
@@ -197,7 +195,6 @@ export async function runWorkerDescriptor(
   >;
   const connection = createWorkerConnection({
     endpoint: descriptor.connectionEndpoint,
-    initialSocket: options.initialSocket,
     connectParams: buildWorkerConnectParams(descriptor),
     heartbeatParams: () => (githubGeneration === undefined ? {} : { githubGeneration }),
     onHeartbeat: async (result, assertCurrent) => {

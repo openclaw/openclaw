@@ -1,9 +1,11 @@
 import { flushCompileCache } from "node:module";
 import "./worker-deploy-runtime.js";
+import { formatCliOperatorError } from "../cli/failure-output.js";
 import { assertSupportedRuntime } from "../infra/runtime-guard.js";
 import { releaseProcessStdin } from "../process/release-stdin.js";
 import workerDeployBrowserRuntime from "./worker-deploy-browser-runtime.js";
 import { runWorkerProcess } from "./worker-process.js";
+import { loadWorkerTurnRuntime } from "./worker.runtime.js";
 
 try {
   await assertSupportedRuntime();
@@ -31,19 +33,16 @@ try {
   }
 
   if (internalWorkerPrewarm) {
-    const { loadWorkerTurnRuntime } = await import("./worker.runtime.js");
     await loadWorkerTurnRuntime();
     flushCompileCache();
   } else {
     await runWorkerProcess({
-      connectEarly: true,
       internalWorkerIpc,
       managed,
       browserRuntime: workerDeployBrowserRuntime,
     });
   }
 } catch (error) {
-  const { formatCliOperatorError } = await import("../cli/failure-output.js");
   process.stderr.write(`${formatCliOperatorError(error)}\n`);
   process.exitCode = 1;
 } finally {

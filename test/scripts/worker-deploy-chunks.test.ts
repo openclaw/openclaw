@@ -24,27 +24,11 @@ it("loads startup dependencies together while keeping optional worker imports de
        ${name === "shared0" ? "export const nested = () => import('./shared1.ts');" : ""}`,
     );
   }
-  const commandNames = names.map((name) => `command-${name}`);
-  for (const name of commandNames) {
-    await writeFile(
-      path.join(source, `${name}.ts`),
-      `export const value = ${JSON.stringify(name)};`,
-    );
-  }
-  await writeFile(
-    path.join(source, "worker-command.runtime.ts"),
-    `
-    ${commandNames.map((name, i) => `import {value as value${i}} from './${name}.ts';`).join("\n")}
-    globalThis.commandLoaded = true;
-    export const values = [${commandNames.map((_, i) => `value${i}`).join(",")}];
-  `,
-  );
   await writeFile(
     path.join(source, "worker-deploy-entry.ts"),
     `
     ${names.map((name) => `import {value as ${name}} from './${name}.ts';`).join("\n")}
     export const boot = [${names.join(",")}];
-    export const command = () => import('./worker-command.runtime.ts');
     export const turn = () => import('./embedded-agent.runtime.ts');
     export const optional = () => import('./optional.ts');
   `,
@@ -54,9 +38,6 @@ it("loads startup dependencies together while keeping optional worker imports de
     path.join(source, "embedded-agent.runtime.ts"),
     `
     import { value } from './turn-only.ts';
-    export const commandValues = () => Promise.all([
-      ${commandNames.map((name) => `import('./${name}.ts').then(m => m.value)`).join(",")}
-    ]);
     export const expectedOnly = value;
     export const only = () => import('./turn-only.ts').then(m => m.value);
     globalThis.turnLoaded = true;
@@ -112,27 +93,19 @@ it("loads startup dependencies together while keeping optional worker imports de
     } });
     const worker = await import(${JSON.stringify(pathToFileURL(path.join(output, "worker.mjs")).href)});
     const boot = worker.boot;
-    const commandDeferred = globalThis.commandLoaded === undefined;
-    const beforeCommand = loads;
-    const command = await worker.command();
-    const commandLoads = loads - beforeCommand;
     const turnDeferred = globalThis.turnLoaded === undefined;
     const turnFileDeferred = turnFileLoads === 0;
     const turn = await worker.turn();
     const values = await turn.values();
-    const commandValues = await turn.commandValues();
     const only = await turn.only();
-    const startupLoads = loads - commandLoads;
+    const startupLoads = loads;
     const deferred = globalThis.optionalLoaded === undefined;
     const optional = (await worker.optional()).value;
-    console.log(JSON.stringify({boot, values, commandValues, commandDeferred, commandLoads, startupLoads, turnDeferred, turnFileDeferred, only, deferred, optional}));
+    console.log(JSON.stringify({boot, values, startupLoads, turnDeferred, turnFileDeferred, only, deferred, optional}));
   `,
   ]);
   expect(JSON.parse(stdout)).toEqual({
     boot: names,
-    commandValues: commandNames,
-    commandDeferred: true,
-    commandLoads: 2,
     values: names,
     // Adding static/dynamic dependencies must not add one startup load per file.
     startupLoads: 6,

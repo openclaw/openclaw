@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
+import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import {
@@ -19,7 +20,7 @@ import {
 } from "../infra/exec-request-context.js";
 import { createBoundedLineFramer } from "../process/bounded-line-framer.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
-import type { WorkerLaunchDescriptor } from "./launch-descriptor.js";
+import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import {
   takeNativeInferenceStartup,
   type NativeInferenceStartup,
@@ -29,22 +30,17 @@ import {
   parseNodeExecutionContext,
   type NodeExecutionContext,
 } from "./node-execution-context.js";
-import type { WorkerConnectionSocket } from "./worker-connection-socket.js";
-import { readWorkerLaunchDescriptor, workerInputBytes } from "./worker-input.js";
 import { createWorkerLocalMcpClient } from "./worker-local-mcp.js";
 import { WorkerProcessRequesterSchema } from "./worker-process-observation.js";
 import {
   parseWorkerProcessRequest,
-  type WorkerProcessInput,
   type WorkerProcessMessage,
   type WorkerProcessResult,
 } from "./worker-process-protocol.js";
 import { createWorkerRuntimeEnvironment, runWorkerDescriptor } from "./worker.runtime.js";
 
-export type RunWorkerCommandOptions = {
+type RunWorkerCommandOptions = {
   input: Readable;
-  initialInput?: { descriptor: WorkerLaunchDescriptor } | { request: WorkerProcessInput };
-  initialSocket?: WorkerConnectionSocket;
   lifetime?: WorkerCommandLifetime;
   output: Writable;
   browserRuntime?: WorkerBrowserRuntime;
@@ -60,6 +56,13 @@ export type WorkerCommandLifetime = {
   started: Promise<boolean>;
   terminateOwnedTree: () => void;
 };
+
+function workerInputBytes(raw: unknown, label: string): Buffer {
+  if (typeof raw === "string" || raw instanceof Uint8Array) {
+    return Buffer.from(raw);
+  }
+  throw new Error(`${label} input must be bytes`);
+}
 
 async function runManagedWorkerCommand(
   options: RunWorkerCommandOptions,
@@ -146,9 +149,7 @@ async function runManagedWorkerCommand(
         } catch {
           throw new Error("managed worker request is not valid JSON");
         }
-        onRequest(parseWorkerProcessRequest(value));
-      };
-      const onRequest = (request: WorkerProcessInput) => {
+        const request = parseWorkerProcessRequest(value);
         if (request.type === "mcp-result") {
           if (request.turnId === active?.turnId) {
             active.mcp.receive(request);
@@ -308,7 +309,6 @@ async function runManagedWorkerCommand(
             },
             {
               environmentStateDir: environment.stateDir,
-              initialSocket: options.initialSocket,
               localMcp: current.mcp.call,
               ...(assertWorkspaceCurrent ? { assertWorkspaceCurrent } : {}),
               nativeInference: options.nativeInference,
@@ -415,17 +415,8 @@ async function runManagedWorkerCommand(
       };
       if (signal.aborted) {
         onAbort();
-      } else {
-        try {
-          if (options.initialInput && "request" in options.initialInput) {
-            onRequest(options.initialInput.request);
-          }
-          if (options.input.readableEnded || options.input.destroyed) {
-            onEnd();
-          }
-        } catch (error) {
-          finish(error);
-        }
+      } else if (options.input.readableEnded || options.input.destroyed) {
+        onEnd();
       }
     });
   } finally {
@@ -439,6 +430,26 @@ async function runManagedWorkerCommand(
       removeListeners();
     }
   }
+}
+
+async function readLaunchDescriptor(input: Readable): Promise<WorkerLaunchDescriptor> {
+  const bytes = await readByteStreamWithLimit(
+    input.map((chunk: unknown) => workerInputBytes(chunk, "worker launch descriptor")),
+    {
+      maxBytes: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
+      onOverflow: () => new Error("worker launch descriptor exceeds the protocol payload limit"),
+    },
+  );
+  if (bytes.length === 0) {
+    throw new Error("worker launch descriptor is required on stdin");
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(bytes.toString("utf8"));
+  } catch (error) {
+    throw new Error("worker launch descriptor is not valid JSON", { cause: error });
+  }
+  return parseWorkerLaunchDescriptor(decoded);
 }
 
 /** Process shell for `openclaw worker`: stdin descriptor in, JSON result out, signals abort the run. */
@@ -462,11 +473,7 @@ export async function runWorkerCommand(input: RunWorkerCommandOptions): Promise<
   };
   try {
     const [descriptor, started] = await Promise.all([
-      options.initialInput && "descriptor" in options.initialInput
-        ? options.initialInput.descriptor
-        : options.managed
-          ? undefined
-          : readWorkerLaunchDescriptor(options.input),
+      options.managed ? undefined : readLaunchDescriptor(options.input),
       options.lifetime?.started ?? true,
     ]);
     if (!started) {
@@ -483,7 +490,6 @@ export async function runWorkerCommand(input: RunWorkerCommandOptions): Promise<
       return;
     }
     const result = await runWorkerDescriptor(descriptor, {
-      initialSocket: options.initialSocket,
       nativeInference: options.nativeInference,
       nodeExecution: options.nodeExecution,
       signal: abortController.signal,

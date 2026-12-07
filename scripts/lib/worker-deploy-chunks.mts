@@ -8,9 +8,9 @@ export function createWorkerDeployChunking(): {
   codeSplitting: CodeSplitting;
   plugin: TsdownPlugin;
 } {
-  const requiredGroups: Array<{ phase: number; members: Set<string> }> = [];
+  const requiredGroups: Array<{ bootstrap: boolean; members: Set<string> }> = [];
   const startupRoot =
-    /(?:^|[\\/])src[\\/]worker[\\/](?:worker-deploy-entry|worker-command\.runtime|(?:embedded-agent|inference-stream)\.runtime)\.ts$/u;
+    /(?:^|[\\/])src[\\/]worker[\\/](?:worker-deploy-entry|(?:embedded-agent|inference-stream)\.runtime)\.ts$/u;
   return {
     plugin: {
       name: "openclaw:worker-startup-chunks",
@@ -33,7 +33,7 @@ export function createWorkerDeployChunking(): {
               const seen = new Set<string>();
               const pending = [...info.importers];
               let required = false;
-              let phase = 2;
+              let bootstrap = false;
               for (const importer of pending) {
                 if (seen.has(importer)) {
                   continue;
@@ -41,21 +41,14 @@ export function createWorkerDeployChunking(): {
                 seen.add(importer);
                 if (startupRoot.test(importer)) {
                   required = true;
-                  phase = Math.min(
-                    phase,
-                    importer.endsWith("worker-deploy-entry.ts")
-                      ? 0
-                      : importer.endsWith("worker-command.runtime.ts")
-                        ? 1
-                        : 2,
-                  );
+                  bootstrap ||= importer.endsWith("worker-deploy-entry.ts");
                   continue;
                 }
                 pending.push(...(context.getModuleInfo(importer)?.importers ?? []));
               }
               if (required) {
                 let groupIndex = requiredGroups.findIndex((group) => {
-                  if (group.phase !== phase) {
+                  if (group.bootstrap !== bootstrap) {
                     return false;
                   }
                   for (const member of group.members) {
@@ -70,7 +63,7 @@ export function createWorkerDeployChunking(): {
                 });
                 if (groupIndex < 0) {
                   groupIndex = requiredGroups.length;
-                  requiredGroups.push({ phase, members: new Set() });
+                  requiredGroups.push({ bootstrap, members: new Set() });
                 }
                 requiredGroups[groupIndex]!.members.add(id);
                 return `worker-required-${groupIndex}`;
@@ -83,10 +76,6 @@ export function createWorkerDeployChunking(): {
         {
           name: "worker-bootstrap",
           test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
-        },
-        {
-          name: "worker-command",
-          test: /(?:^|[\\/])src[\\/]worker[\\/]worker-command\.runtime\.ts$/u,
         },
         {
           name: "worker-turn",
