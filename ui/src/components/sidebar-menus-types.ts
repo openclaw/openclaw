@@ -100,4 +100,13 @@ export interface SidebarMenusOwner extends SidebarRouteView {
     agentId: string,
     resolveKey: typeof import("./sidebar-agent-menu-session-key.ts").resolveAgentMenuSessionKey,
   ): void;
+  /** Ordered, keyed DOM refs for every visible sidebar session row — the menu
+   *  uses this to hand focus to a surviving neighbor after Archive/Delete
+   *  without walking Solid-owned markup. */
+  readonly rosterRowRefs: import("./roster-row-refs.ts").RosterRowRefs;
+  /** Heading DOM ref for the removed row's section; null when every visible
+   *  section is empty. Passed as the sidebar handoff's fallback. */
+  rosterFallbackHeadFor?(sectionId: string): HTMLElement | null;
+  /** Sort-control DOM ref — the sidebar's final focus fallback. */
+  readonly rosterFallbackSort: HTMLElement | null;
 }

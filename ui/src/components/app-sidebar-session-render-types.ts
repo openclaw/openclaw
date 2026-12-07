@@ -157,6 +157,15 @@ export interface SessionListHost {
   setVisibleSessionLimit(sectionId: string, limit: number): void;
   resetVisibleSessionLimit(sectionId: string): void;
   clearSessionSelection(): void;
+  /** Ordered, keyed DOM refs for every visible sidebar session row — registered
+   *  by the row renderer via its Solid ref callback so menu owners can hand focus
+   *  to a surviving neighbor without querying Solid-owned markup. */
+  readonly rosterRowRefs: import("./roster-row-refs.ts").RosterRowRefs;
+  /** Section heading DOM ref — the sidebar handoff falls back here when the
+   *  removed row's section no longer contains any visible rows. */
+  rosterFallbackHeadFor?(sectionId: string): HTMLElement | null;
+  /** Sort-control DOM ref — the final fallback when every section is empty. */
+  readonly rosterFallbackSort: HTMLElement | null;
 }
 
 export type SessionCatalogRenderSnapshot = {

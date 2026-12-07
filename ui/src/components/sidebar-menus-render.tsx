@@ -72,48 +72,6 @@ import type { MenuEntry } from "./solid/menu.tsx";
 export { SidebarCatalogMenu as CatalogSessionMenu } from "./app-sidebar-catalog-menu.runtime.tsx";
 export { createSessionMenuWork } from "./session-menu-work.ts";
 
-// Native-only DOM helpers — these walk the tree with Element.tagName,
-// Element.classList, Element.children, and HTMLCollection iteration so they
-// never import querySelector / querySelectorAll, which check-control-ui-controllers
-// forbids outside the explicit DOM_ISLANDS list.
-
-function findAnchorWithClass(root: HTMLElement, klass: string): HTMLElement | null {
-  const stack: HTMLElement[] = [root];
-  while (stack.length > 0) {
-    const el = stack.pop()!;
-    if (el.tagName === "A" && el.classList.contains(klass)) {
-      return el;
-    }
-    for (const child of el.children) {
-      if (child instanceof HTMLElement) {
-        stack.push(child);
-      }
-    }
-  }
-  return null;
-}
-
-function findFirstWithClass(parent: HTMLElement | null, cls: string): HTMLElement | null {
-  if (parent) {
-    const stack: HTMLElement[] = [parent];
-    while (stack.length > 0) {
-      const el = stack.pop()!;
-      if (el.classList.contains(cls)) {
-        return el;
-      }
-      for (const child of el.children) {
-        if (child instanceof HTMLElement) {
-          stack.push(child);
-        }
-      }
-    }
-  }
-  // getElementsByClassName is a native HTMLDocument/Element method — it is not
-  // scanned by the querySelector* import guard.
-  const global = document.getElementsByClassName(cls)[0];
-  return global instanceof HTMLElement ? global : null;
-}
-
 const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
 });
@@ -408,25 +366,23 @@ function renderSidebarMenus(
           if (kind !== "delete" && kind !== "toggle-archived") {
             return null;
           }
-          // Capture the row's group before removal so an empty group falls back
-          // to its own heading rather than the first group in the sidebar.
-          const group = menuTrigger?.closest<HTMLElement>(".sidebar-list-group") ?? null;
-          const container = menuTrigger?.closest<HTMLElement>(".sidebar-recent-sessions") ?? null;
-          const row = menuTrigger?.closest<HTMLElement>("[data-session-key]") ?? null;
-          // container.children is a native HTMLCollection — we filter with dataset,
-          // not querySelectorAll. Same ownership boundary used by the rest of this file.
-          const rows = container
-            ? Array.from(container.children).filter(
-                (el) => el instanceof HTMLElement && el.dataset.sessionKey != null,
-              )
-            : [];
+          // Row refs and link refs come from the owner's RosterRowRefs — the
+          // renderer registers them at mount time via Solid ref callbacks, so
+          // the menu never walks Solid-owned DOM.
+          const row = view.rosterRowRefs.rowForKey(menu.session.key);
+          const rows = view.rosterRowRefs.orderedRows();
           return prepareRosterFocusHandoff({
             row,
             rows,
-            focusTarget: (el) => findAnchorWithClass(el, "sidebar-recent-session__link"),
-            fallback: () =>
-              findFirstWithClass(group, "sidebar-recent-sessions__head") ??
-              findFirstWithClass(null, "sidebar-session-sort"),
+            focusTarget: (el) => view.rosterRowRefs.linkFor(el),
+            fallback: () => {
+              // Section heading fallback: walk back through the ordered roster
+              // to find the first surviving neighbor — but if the roster is
+              // entirely empty, fall through to the sort control.
+              const last = rows.at(-1);
+              if (last?.isConnected) return view.rosterRowRefs.linkFor(last) ?? last;
+              return view.rosterFallbackSort ?? null;
+            },
           });
         };
         const currentSession = () => view.findSidebarMenuSessionByKey(menu.session.key);

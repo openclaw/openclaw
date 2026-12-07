@@ -38,6 +38,7 @@ import {
   type SidebarRecentSession,
   type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
+import { RosterRowRefs } from "./roster-row-refs.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
@@ -101,6 +102,25 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
+  /** Ordered, keyed DOM refs for sidebar session rows — populated by the row
+   *  renderer so menu owners can hand focus to surviving neighbors without
+   *  querying Solid-owned markup. */
+  readonly rosterRowRefs = new RosterRowRefs();
+  private readonly rosterFallbackHeads = new Map<string, HTMLElement | null>();
+  rosterFallbackHeadFor(sectionId: string): HTMLElement | null {
+    return this.rosterFallbackHeads.get(sectionId) ?? null;
+  }
+  rosterFallbackSort: HTMLElement | null = null;
+  registerRosterRow(key: string, row: HTMLElement, link: HTMLElement | null): void {
+    this.rosterRowRefs.register(key, { row, link });
+  }
+  unregisterRosterRow(key: string): void {
+    this.rosterRowRefs.register(key, null);
+  }
+  registerRosterFallbackHead(sectionId: string, ref: HTMLElement | null): void {
+    if (ref) this.rosterFallbackHeads.set(sectionId, ref);
+    else this.rosterFallbackHeads.delete(sectionId);
+  }
   // Native sidebar custody outlives provider/view roots.
   override readonly sidebarMenus = createSidebarMenus({
     host: this,

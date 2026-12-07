@@ -207,7 +207,23 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   // Always reserve the lead so every title shares the section-label text line.
   let rowElement: HTMLDivElement;
   let previousFocus: Element | null;
-  onSettled(() => display()?.rowRef?.(rowElement, controls, previousFocus));
+  onSettled(() => {
+    display()?.rowRef?.(rowElement, controls, previousFocus);
+    const owner = host();
+    const key = session().key;
+    if (rowElement instanceof HTMLElement) {
+      owner.rosterRowRefs.register(key, { row: rowElement, link: controls.link ?? null });
+    }
+    // Teardown runs before the next onSettled (Solid re-render) as well as on
+    // component unmount. Only actually remove the registration when the row
+    // has detached from the document — keyed `<For>` keeps the same DOM node
+    // across re-renders, so isConnected remains true there.
+    return () => {
+      if (!(rowElement instanceof HTMLElement) || !rowElement.isConnected) {
+        owner.rosterRowRefs.register(key, null);
+      }
+    };
+  });
   const row = (
     <div
       ref={(element) => {
