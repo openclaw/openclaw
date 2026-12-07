@@ -32,6 +32,7 @@ import {
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
@@ -40,6 +41,7 @@ import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-pro
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../../../infra/plugin-approvals.js";
 import { rawDataByteLength } from "../../../infra/ws.js";
 import {
   getGatewaySuspendAdmissionPhase,
@@ -91,6 +93,7 @@ const workerMethods = new Set<string>([
   ...WORKER_INFERENCE_METHODS,
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
 ]);
 
@@ -122,7 +125,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let disposed = false;
   let modelReportsSupported = false;
   const toolOperations = new Set<string>();
-  const toolAdmissionOperations = new Set<string>();
+  const toolAdmissionOperations = new Map<string, (reason: "cancelled" | "timed_out") => boolean>();
   const connectionToolLifetime = new AbortController();
   const cleanup = () => {
     if (disposed) {
@@ -132,7 +135,9 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     connectionToolLifetime.abort(new Error("Worker tool connection closed"));
     clearTimeout(expiryTimer);
     toolOperations.clear();
-    toolAdmissionOperations.clear();
+    for (const cancel of toolAdmissionOperations.values()) {
+      cancel("cancelled");
+    }
     params.socket.off("message", onMessage);
   };
   const closeWorker = (code: number, reason: WorkerProtocolCloseReason) => {
@@ -472,11 +477,19 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     const diagnostics = createWorkerRpcDiagnostics(parsed.method, timing);
     const canSend = () =>
       !disposed && !params.isClosed() && params.getClient() === client && !client.invalidated;
+    let replied = false;
     const respond = (
       ok: boolean,
       payload?: unknown,
       error?: Parameters<Parameters<typeof dispatchWorkerRequest>[0]["respond"]>[2],
     ) => {
+      // An admission can answer cancellation before a slow policy returns.
+      if (parsed.method === WORKER_TOOL_ADMISSION_METHOD) {
+        if (replied) {
+          return;
+        }
+        replied = true;
+      }
       if (!canSend()) {
         diagnostics?.response("suppressed");
         return;
@@ -504,6 +517,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
             }
           },
           respond,
+          cancelToolAdmission: (id) => toolAdmissionOperations.get(id)?.("cancelled") ?? false,
           close: closeWorker,
           warn: (message) => params.logGateway.warn(message),
           ...(signal ? { signal } : {}),
@@ -533,20 +547,46 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         diagnostics?.finish("rejected");
         return;
       }
-      detachedOperations.add(parsed.id);
+      let signal = connectionToolLifetime.signal;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      if (detachedOperations === toolAdmissionOperations) {
+        const controller = new AbortController();
+        signal = controller.signal;
+        const cancel = (disposition: "cancelled" | "timed_out") => {
+          if (replied) {
+            return false;
+          }
+          clearTimeout(deadline);
+          controller.abort();
+          respond(true, {
+            outcome: "failure",
+            disposition,
+            reason:
+              disposition === "timed_out"
+                ? "Worker tool admission timed out"
+                : "Worker tool admission cancelled",
+          });
+          return true;
+        };
+        toolAdmissionOperations.set(parsed.id, cancel);
+        deadline = setTimeout(() => cancel("timed_out"), WORKER_TOOL_ADMISSION_TIMEOUT_MS);
+        deadline.unref();
+      } else {
+        toolOperations.add(parsed.id);
+      }
       let outcome: "returned" | "threw" = "returned";
       // Desktop input, live reads, and tool admission belong to this socket; durable session work
       // survives response-transport loss. Neither may block the heartbeat queue.
       void params.connectionWork.track(() =>
-        runWithGatewayIndependentRootWorkContinuation(
-          () => dispatch(connectionToolLifetime.signal),
-          "worker:dispatch",
-        )
+        runWithGatewayIndependentRootWorkContinuation(() => dispatch(signal), "worker:dispatch")
           .catch(() => {
             outcome = "threw";
             respond(false, undefined, workerProtocolError("gateway-unavailable"));
           })
           .finally(() => {
+            // Hold the slot and request ID until the operation actually settles,
+            // even if its caller has cancelled and already received a reply.
+            clearTimeout(deadline);
             detachedOperations.delete(parsed.id);
             // A socket abort can follow successful execution. Record the actual
             // dispatch settlement separately from suppressed/unavailable delivery.

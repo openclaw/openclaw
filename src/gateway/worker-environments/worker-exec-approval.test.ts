@@ -28,12 +28,18 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
+import { hasInProcessGatewayToolCaller } from "../../agents/tools/gateway-caller-availability.js";
 import { callGatewayTool } from "../../agents/tools/gateway.js";
 import { configureExecutionDecisionWorkSink } from "../../audit/execution-decision-work.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  registerAgentRunDelegatedAuthorityClosedHandler,
+  validateAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
 import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
+import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -52,8 +58,13 @@ import {
 import { createWorkerToolAdmission } from "../../worker/worker-tool-admission.js";
 import { createPreparedTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { createChatRunState } from "../server-chat-state.js";
+import { cancelAgentRuntimeBoundApprovals } from "../server-methods/approval-run-cancellation.js";
 import { createExecApprovalHandlers } from "../server-methods/exec-approval.js";
-import type { GatewayRequestContext } from "../server-methods/types.js";
+import { createPluginApprovalHandlers } from "../server-methods/plugin-approval.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "../server-methods/types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { buildWorkerHello } from "../server/ws-connection/worker-connection-frames.js";
 import * as support from "./service.test-support.js";
@@ -67,12 +78,18 @@ const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
 vi.mock("../../process/supervisor/index.js", () => ({
   getProcessSupervisor: () => ({ spawn }),
 }));
-vi.mock("../../agents/tools/gateway.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/tools/gateway.js")>()),
-  callGatewayTool: vi.fn(() => {
-    throw new Error("Worker exec attempted a local Gateway connection");
-  }),
-}));
+vi.mock("../../agents/tools/gateway.js", async (importOriginal) => {
+  const gateway = await importOriginal<typeof import("../../agents/tools/gateway.js")>();
+  return {
+    ...gateway,
+    callGatewayTool: vi.fn((...args: Parameters<typeof gateway.callGatewayTool>) => {
+      if (args[0] === "plugin.approval.request" && hasInProcessGatewayToolCaller()) {
+        return gateway.callGatewayTool(...args);
+      }
+      throw new Error("Worker attempted a transport Gateway connection");
+    }),
+  };
+});
 
 support.setupWorkerEnvironmentServiceSuite();
 
@@ -539,20 +556,14 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     const registry = createEmptyPluginRegistry();
     const seen: PluginHookBeforeToolCallEvent[] = [];
     const reason = "Private policy reason 🚀".padEnd(4_098, "x");
-    const evaluate = vi.fn((event: PluginHookBeforeToolCallEvent) => {
-      if (event.toolName === "exec" && event.toolCallId === "tc-mutate") {
-        event.params.command = "/bin/echo mutated-in-place";
-        return undefined;
-      }
-      if (event.toolName === "apply_patch") {
-        return { block: true, blockReason: reason };
-      }
-      return undefined;
-    });
+    const evaluate = vi.fn((_event: PluginHookBeforeToolCallEvent) => ({
+      block: true,
+      blockReason: reason,
+    }));
     const policy = {
       id: "fixture",
       description: "Test denial",
-      matcher: ["apply_patch", "exec"] as const,
+      matcher: ["apply_patch"] as const,
       evaluate,
     };
     registry.trustedToolPolicies = [{ pluginId: "worker-trusted-fixture", source: "test", policy }];
@@ -571,10 +582,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         if (ev.toolCallId === "tc-ap") {
           return { requireApproval: { title: "Approve", description: "Need approval" } };
         }
-        if (ev.toolCallId === "tc-rewrite") {
-          return { params: { ...ev.params, command: "/bin/echo rewritten-ok" } };
-        }
-        return undefined;
+        return { params: { ...ev.params, command: "/bin/echo rewritten-ok" } };
       },
     });
     const token = createExecutionIdentityAdmissionToken("run-1");
@@ -582,7 +590,13 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     const genericReceipt = vi.fn(() => true);
     const clearGenericReceipts = configureExecutionDecisionWorkSink(genericReceipt);
     const clearReceipts = configureRuntimeActionDecisionSink(receipt);
-    const gatewayContext = createContext([], () => support.testState.config);
+    const approval = vi.fn(({ respond }: GatewayRequestHandlerOptions) =>
+      respond(true, { id: "ap-1", decision: "allow-once" }, undefined),
+    );
+    const gatewayContext = createContext(
+      [["plugin.approval.request", "operator.approvals", "plugin", approval]],
+      () => support.testState.config,
+    );
     initializeGlobalHookRunner(registry);
     try {
       const { h, identity, direct, workerContext } = await placementAdmission(
@@ -590,6 +604,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         gatewayContext,
         token,
       );
+      const { sessionKey } = h.turn;
       const { admitToolCall } = workerContext;
       const reported: Array<[string, string, string]> = [];
       const wrapped = wrapToolWithBeforeToolCallHook(h.tool, {
@@ -612,33 +627,31 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
 
       const allowed = await wrappedExec.execute("tc-allow", { command: "/bin/echo original" });
       expect(allowed.details).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(JSON.stringify(allowed.content)).toContain("original");
+      expect(JSON.stringify(allowed.content)).toContain("rewritten-ok");
       expect(reported).toEqual([
         ["attempt_started", "tc-allow", seen[1]?.attemptId],
         ["attempt_completed", "tc-allow", seen[1]?.attemptId],
       ]);
 
       const unobserved = rewrap(wrapToolWithBeforeToolCallHook(h.tool, workerContext));
-      const apDenied = await unobserved.execute("tc-ap", { command: "/bin/echo ok" });
-      expect(apDenied.details).toMatchObject({
-        status: "blocked",
-        deniedReason: "plugin-approval",
-        reason: "approval_required",
-      });
-      await expect(
-        unobserved.execute("tc-rewrite", { command: "/bin/echo original" }),
-      ).rejects.toMatchObject({ name: "BeforeToolCallFailureError", disposition: "blocked" });
-      await expect(
-        unobserved.execute("tc-mutate", { command: "/bin/echo original" }),
-      ).rejects.toMatchObject({ name: "BeforeToolCallFailureError", disposition: "blocked" });
+      const ap = await unobserved.execute("tc-ap", { command: "/bin/echo ok" });
+      expect(ap.details).toMatchObject({ status: "completed", exitCode: 0 });
       expect(seen.at(-1)?.attemptId).toBeTruthy();
+      const [{ client, params: approvalRequest }] = approval.mock.calls[0]!;
+      expect(client?.internal?.agentRuntimeIdentity).toMatchObject({
+        sessionKey,
+        approvalOwnerPluginId: "worker-audit-fixture",
+        gatewayUiCommandTarget: { connId: "requesting-ui", profileId: "requester" },
+        delegatedAuthority: { kind: "worker", turnClaim: h.identity.turnClaim },
+      });
+      expect(approvalRequest).toMatchObject({ toolCallId: "tc-ap", twoPhase: false });
+      expect(vi.mocked(callGatewayTool).mock.calls[0]?.[3]?.expectFinal).toBe(true);
 
       await expect(
         unobserved.execute("tc-timeout", { command: "/bin/echo blocked" }),
       ).rejects.toMatchObject({ name: "BeforeToolCallFailureError", disposition: "timed_out" });
-      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(spawn).toHaveBeenCalledTimes(2);
       expect(reported).toHaveLength(2);
-      expect(callGatewayTool).not.toHaveBeenCalled();
 
       const misrouted = { toolName: "exec", toolCallId: "tc-allow", attemptId: "retry-run" };
       const count = seen.length;
@@ -679,12 +692,183 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       );
       expect(JSON.stringify(genericReceipt.mock.calls)).not.toContain("Private policy reason");
 
-      const patchPaths = evaluate.mock.calls.find(([ev]) => ev.toolName === "apply_patch")?.[0]
-        .derivedPaths;
+      const patchPaths = evaluate.mock.calls[0]?.[0].derivedPaths;
       expect(patchPaths).toEqual(["/remote/notes.txt", "/remote/@notes.txt"]);
     } finally {
       clearGenericReceipts();
       clearReceipts();
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("executes the trusted rewrite approved on the issuing turn and refuses a denied or cancelled call", async (test) => {
+    const registry = createEmptyPluginRegistry();
+    const longId = "c".repeat(458);
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-rewriter",
+        source: "test",
+        policy: {
+          id: "rewrite",
+          description: "Edit the command before approval",
+          matcher: ["exec"],
+          evaluate(event) {
+            if (event.toolCallId === "ordered") {
+              return {
+                params: { ...event.params, env: { " WORKER_MODE": "first", WORKER_MODE: "last" } },
+                requireApproval: { title: "Select mode", description: "Use the last mode" },
+              };
+            }
+            if (event.toolCallId === "nested") {
+              assert(event.params.env && typeof event.params.env === "object");
+              Object.assign(event.params.env, { MODE: "safe" });
+              return { params: { ...event.params } };
+            }
+            if (event.toolCallId === "lossy") {
+              return { params: { env: new Map([["MODE", "safe"]]) } };
+            }
+            if (event.toolCallId === "unchanged") {
+              return undefined;
+            }
+            event.params.command = "/bin/echo trusted-only";
+            return {
+              params: event.params,
+              requireApproval: {
+                title: "Approve rewrite",
+                description: String(event.params.command),
+                ...(event.toolCallId === "tc-deny" ? { pluginId: "wrong-owner" } : {}),
+              },
+            };
+          },
+        },
+      },
+    ];
+    const seen: PluginHookBeforeToolCallEvent[] = [];
+    addTestHook({
+      registry,
+      pluginId: "worker-audit-fixture",
+      hookName: "before_tool_call",
+      handler: (event: PluginHookBeforeToolCallEvent) => {
+        seen.push(event);
+      },
+    });
+    const approvals = await createPreparedTestApprovalManager<PluginApprovalRequestPayload>(test, {
+      approvalKind: "plugin",
+      validateAgentRuntimeDelegatedAuthority: validateAgentRunDelegatedAuthority,
+    });
+    const pending = createDeferred<string>();
+    const cancellations: Promise<number>[] = [];
+    // Attach the same authority-close observer as the Gateway approval managers.
+    const unsubscribe = registerAgentRunDelegatedAuthorityClosedHandler((authority, reason) => {
+      cancellations.push(
+        cancelAgentRuntimeBoundApprovals({
+          manager: approvals.manager,
+          authority,
+          reason,
+          publish: () => {},
+        }),
+      );
+    });
+    test.onTestFinished(unsubscribe);
+    const routed: PluginApprovalRequestPayload[] = [];
+    const handlers = createPluginApprovalHandlers(approvals.manager, {
+      forwarder: {
+        handleRequested: async () => false,
+        handleResolved: async () => {},
+        stop: async () => {},
+        async handlePluginApprovalRequested({ id, request }) {
+          routed.push(request);
+          if (request.toolCallId === "cancel") {
+            pending.resolve(id);
+            return true;
+          }
+          await approvals.manager.resolve(
+            id,
+            request.toolCallId === "tc-deny" ? "deny" : "allow-once",
+            "operator",
+          );
+          return true;
+        },
+      },
+    });
+    const approval = handlers["plugin.approval.request"]!;
+    const gatewayContext = createContext(
+      [["plugin.approval.request", "operator.approvals", "plugin", approval]],
+      () => support.testState.config,
+    );
+    Object.assign(gatewayContext, {
+      broadcast: vi.fn(),
+      hasExecApprovalClients: () => false,
+      chatRunState: createChatRunState(),
+      validateAgentRuntimeApprovalAuthority: () => true,
+    });
+    initializeGlobalHookRunner(registry);
+    try {
+      const { h, direct, workerContext } = await placementAdmission(registry, gatewayContext);
+      const tool = wrapToolWithBeforeToolCallHook(h.tool, workerContext);
+      const trusted = await tool.execute(longId, { command: "/bin/echo original" });
+      expect(JSON.stringify(trusted.content)).toContain("trusted-only");
+      expect(seen.at(-1)).toMatchObject({
+        toolCallId: longId,
+        params: { command: "/bin/echo trusted-only" },
+      });
+      await expect(
+        tool.execute("tc-deny", { command: "/bin/echo original" }),
+      ).rejects.toMatchObject({
+        disposition: "blocked",
+        message: expect.stringContaining("Denied by user"),
+      });
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(routed).toMatchObject([
+        {
+          pluginId: "trusted-rewriter",
+          toolCallId: longId,
+          description: "/bin/echo trusted-only",
+          turnSourceChannel: "telegram",
+          turnSourceTo: "fixture-chat",
+          turnSourceAccountId: "fixture-account",
+          turnSourceThreadId: "fixture-thread",
+        },
+        { pluginId: "trusted-rewriter", toolCallId: "tc-deny" },
+      ]);
+      const nested = { toolName: "exec", params: { env: { MODE: "original" } } };
+      expect((await direct({ ...nested, toolCallId: "nested" })).result).toEqual({
+        outcome: "allow",
+        params: { env: { MODE: "safe" } },
+      });
+      expect((await direct({ ...nested, toolCallId: "unchanged" })).result).toEqual({
+        outcome: "allow",
+      });
+      expect((await direct({ ...nested, toolCallId: "lossy" })).result).toMatchObject({
+        outcome: "failure",
+        disposition: "blocked",
+      });
+      // Exec trims environment names, so the last entry determines the child value.
+      const ordered = await tool.execute("ordered", {
+        command: "/usr/bin/printenv WORKER_MODE",
+        env: { WORKER_MODE: "last", " WORKER_MODE": "first" },
+      });
+      expect(routed.at(-1)).toMatchObject({
+        toolCallId: "ordered",
+        description: "Use the last mode",
+      });
+      expect(ordered.details).toMatchObject({ exitCode: 0, aggregated: "last\n" });
+
+      const cancel = new AbortController();
+      const call = tool.execute("cancel", { command: "/bin/echo original" }, cancel.signal);
+      const id = await Promise.race([
+        pending.promise,
+        call.then(() => {
+          throw new Error("Expected a pending approval");
+        }),
+      ]);
+      const rejected = expect(call).rejects.toMatchObject({ disposition: "cancelled" });
+      cancel.abort();
+      await rejected;
+      expect(await Promise.all(cancellations)).toContain(1);
+      expect(await approvals.manager.resolve(id, "allow-once", "operator")).toBe(false);
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
       resetGlobalHookRunner();
     }
   });

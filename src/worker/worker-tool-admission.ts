@@ -125,8 +125,9 @@ export function createWorkerToolAdmission(
       }
       // Only reuse the prepared object if it still matches what the Gateway received.
       if (
-        !isDeepStrictEqual(request.params, prepared.params) ||
-        JSON.stringify(request.params) !== JSON.stringify(prepared.params)
+        !payload.params &&
+        (!isDeepStrictEqual(request.params, prepared.params) ||
+          JSON.stringify(request.params) !== JSON.stringify(prepared.params))
       ) {
         return fail(
           "Tool call parameters changed during Gateway admission",
@@ -136,7 +137,7 @@ export function createWorkerToolAdmission(
       }
       return {
         blocked: false,
-        params: request.params,
+        params: payload.params ?? request.params,
         assertAdmissionCurrent: assertAuthority,
       };
     } catch (error) {
