@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSystemdCommandQuery } from "../daemon/systemd-command-query.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
@@ -284,4 +285,31 @@ it("refuses new quarantine with a cold reader and unchanged ledger bytes", () =>
   });
   expect(() => admission()).toThrow("fresh quarantine refusal");
   expect(family()).toEqual(before);
+});
+
+it("rechecks admission beside a live Gateway without copying or hashing the database", async () => {
+  using context = fixture(true);
+  const { env, admission } = context;
+  const gateway = await acquireGatewayLock({
+    env,
+    role: "gateway",
+    listenerMode: "supervised",
+    supervisor: { kind: "systemd", name: "synthetic-supervisor" },
+    port: 1,
+    allowInTests: true,
+  });
+  try {
+    const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
+    const hashes = vi.spyOn(snapshots, "readSqliteSourceContentVersionSync");
+    // Native service inspection rechecks admission on every systemd query.
+    for (let check = 0; check < 3; check += 1) {
+      admission();
+    }
+    const competing = createUpdateRun({ trigger: "cli" }, { env });
+    expect(() => admission()).toThrow(competing.runId);
+    expect(copies).not.toHaveBeenCalled();
+    expect(hashes).not.toHaveBeenCalled();
+  } finally {
+    await gateway!.release();
+  }
 });
