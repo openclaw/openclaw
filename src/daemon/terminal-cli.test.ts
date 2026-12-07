@@ -306,6 +306,23 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     );
   });
 
+  it("makes the CLI discoverable through a symlinked HOME", async () => {
+    const f = await fixture();
+    await fs.rename(f.home, f.home + " real");
+    await fs.symlink(f.home + " real", f.home);
+    await f.install();
+    expect(f.warnings).toEqual([]);
+    for (const startup of [".bashrc", ".profile"]) {
+      const output = f.execute("/bin/bash", [
+        "--noprofile",
+        "--norc",
+        "-c",
+        '. "$HOME/' + startup + '"; openclaw qr',
+      ]);
+      expect(JSON.parse(output)).toEqual({ profile: "default", args: ["qr"] });
+    }
+  });
+
   it("does not follow a launcher replaced by an operator symlink after inspection", async () => {
     const f = await fixture();
     await f.install();
