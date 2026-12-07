@@ -215,7 +215,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             params.mobileSheet &&
             event.button === 0 &&
             event.target instanceof Element &&
-            !event.target.closest("[data-chat-model-search]")
+            !event.target.closest('[data-chat-model-search], input[type="range"]')
           ) {
             event.preventDefault();
           }

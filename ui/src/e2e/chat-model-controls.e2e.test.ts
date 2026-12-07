@@ -705,6 +705,36 @@ suite.define(() => {
             await expect
               .poll(() => menu.getByRole("radio", { name: "Fast", exact: true }).isVisible())
               .toBe(true);
+            if (route === "chat" && width === 393) {
+              const slider = menu.getByRole("slider");
+              const box = await slider.boundingBox();
+              if (!box) {
+                throw new Error("Compact effort slider must be visible");
+              }
+              const y = box.y + box.height / 2;
+              await page.mouse.click(box.x + 8, y);
+              await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("Low");
+              expect(
+                (
+                  await gateway.waitForRequest("sessions.patch", {
+                    match: { thinkingLevel: "low" },
+                  })
+                ).params,
+              ).toMatchObject({ key: "agent:main:main", thinkingLevel: "low" });
+
+              await page.mouse.move(box.x + 8, y);
+              await page.mouse.down();
+              await page.mouse.move(box.x + box.width - 8, y, { steps: 12 });
+              await page.mouse.up();
+              await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("High");
+              expect(
+                (
+                  await gateway.waitForRequest("sessions.patch", {
+                    match: { thinkingLevel: "high" },
+                  })
+                ).params,
+              ).toMatchObject({ key: "agent:main:main", thinkingLevel: "high" });
+            }
             await menu.getByRole("tab", { name: "Models" }).click();
             await menu.getByRole("button", { name: "Search models" }).click();
           }
