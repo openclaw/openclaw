@@ -22,6 +22,7 @@ import {
   telegramReplyId,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
+import { resolveProviderObservedTelegramThreadSpec } from "./message-cache-codec.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { reactMessageTelegram } from "./send.js";
@@ -579,6 +580,66 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
       await expect(wasSentByBot("-1001", 1, { session: { store: storePath } })).resolves.toBe(true);
     });
   });
+
+  it.each([
+    { scope: "forum", chatId: -1001 },
+    { scope: "dm", chatId: 123 },
+  ] as const)(
+    "caches a $scope topic block reply with Telegram's topic",
+    async ({ scope, chatId }) => {
+      await withOpenClawTestState({ prefix: `telegram-${scope}-topic-block-` }, async (state) => {
+        const storePath = path.join(state.stateDir, "sessions.json");
+        const context = createContext();
+        Object.assign(context, {
+          chatId,
+          isGroup: scope === "forum",
+          isForum: scope === "forum",
+          replyThreadId: 77,
+          threadSpec: { scope, id: 77 },
+        });
+        const chat =
+          scope === "forum"
+            ? ({ id: chatId, type: "supergroup", title: "Forum", is_forum: true } as const)
+            : ({ id: chatId, type: "private", first_name: "Fixture" } as const);
+        context.msg = { ...context.msg, chat, message_thread_id: 77, is_topic_message: true };
+        const target = `telegram:${chatId}:topic:77`;
+        Object.assign(context.ctxPayload, {
+          ChatType: scope === "forum" ? "group" : "direct",
+          To: target,
+          OriginatingTo: target,
+          MessageThreadId: 77,
+        });
+        await dispatchProgressTurn(
+          async (options) => {
+            await options?.onBlockReply?.({ text: "The topic block." });
+          },
+          {
+            mode: "off",
+            toolProgress: false,
+            context,
+            finalReply: { text: "Done." },
+            cfg: {
+              session: { store: storePath },
+              messages: { groupChat: { visibleReplies: "automatic" } },
+            },
+          },
+        );
+        const [messageId] =
+          [...visibleMessages].find(([, text]) => text === "The topic block.") ?? [];
+        const cache = createTelegramMessageCache({
+          scope: resolveTelegramMessageCacheScope(storePath),
+        });
+        const node = await cache.get({
+          accountId: "default",
+          chatId,
+          messageId: String(messageId),
+        });
+        expect(node?.body).toBe("The topic block.");
+        // Reaction updates carry no topic; the reaction handler recovers it with this lookup.
+        expect(resolveProviderObservedTelegramThreadSpec(node)).toEqual({ scope, id: 77 });
+      });
+    },
+  );
 
   it("keeps accepted quoted delivery visible when history finalization fails", async () => {
     await withOpenClawTestState({ prefix: "telegram-history-failure-" }, async (state) => {
