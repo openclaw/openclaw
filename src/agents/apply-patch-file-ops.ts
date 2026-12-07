@@ -10,10 +10,6 @@ import {
   writeHostFile,
   type HostFileMutationPreparer,
 } from "./host-file-write.js";
-import {
-  type MemoryWriteProvenanceObserver,
-  withMemoryWriteProvenance,
-} from "./memory-write-provenance.js";
 import { toRelativeSandboxPath } from "./path-policy.js";
 import { isPathBoundaryEscapeError, markHostRootEscape } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
@@ -39,7 +35,6 @@ export type ApplyPatchFileOptions = {
   /** Restrict patch paths to the workspace root (cwd). Host default: false; sandbox default: true. */
   workspaceOnly?: boolean;
   strictWorkspaceRoot?: boolean;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
   prepareHostFileMutation?: HostFileMutationPreparer;
 };
 
@@ -71,7 +66,7 @@ export async function createPatchTarget(params: {
 export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promise<PatchFileOps> {
   if (options.sandbox) {
     const { root, bridge } = options.sandbox;
-    return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
+    return {
       readFile: async (filePath) => {
         const buf = await bridge.readFile({ filePath, cwd: root });
         options.signal?.throwIfAborted();
@@ -100,11 +95,11 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
         options.signal?.throwIfAborted();
         await bridge.remove({ filePath, cwd: root, force: false, signal: options.signal });
       },
-    });
+    };
   }
 
   if (options.workspaceOnly === false) {
-    return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
+    return {
       readFile: async (filePath) => {
         const buffer = await fs.readFile(filePath);
         options.signal?.throwIfAborted();
@@ -145,7 +140,7 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
         effect.assertCurrent();
         await fs.mkdir(dir, { recursive: true });
       },
-    });
+    };
   }
 
   const containmentRoot = options.root ?? options.cwd;
@@ -182,7 +177,7 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
   };
   // Rebase only the admitted root spelling. Root owns parent-alias resolution;
   // absolute paths keep a literal "~" component from becoming home expansion.
-  return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
+  return {
     readFile: async (filePath) => {
       const selectedRoot = await resolveHostRootAsync(
         containmentRoot,
@@ -222,7 +217,7 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
     remove: async (filePath) => {
       await mutate(filePath, { type: "remove" }).catch(rethrowHostMutationError);
     },
-  });
+  };
 }
 
 function rethrowHostMutationError(error: unknown): never {
@@ -241,44 +236,6 @@ function rethrowHostMutationError(error: unknown): never {
   throw error;
 }
 
-class PatchCreateExistsSignal extends Error {}
-
-function withPatchMemoryWriteProvenance(
-  observer: MemoryWriteProvenanceObserver | undefined,
-  operations: PatchFileOps,
-): PatchFileOps {
-  const observedOperations = withMemoryWriteProvenance(operations, observer);
-  if (!observer) {
-    return observedOperations;
-  }
-  return {
-    ...observedOperations,
-    createFileExclusive: async (filePath, content) => {
-      if (!(await observer.classifies(filePath))) {
-        return operations.createFileExclusive(filePath, content);
-      }
-      try {
-        await observer.write({
-          absolutePath: filePath,
-          contentBefore: "",
-          contentAfter: content,
-          commit: async () => {
-            if ((await operations.createFileExclusive(filePath, content)) === "exists") {
-              throw new PatchCreateExistsSignal();
-            }
-          },
-        });
-        return "created";
-      } catch (error) {
-        if (error instanceof PatchCreateExistsSignal) {
-          return "exists";
-        }
-        throw error;
-      }
-    },
-  };
-}
-
 function assertBoundaryRead(
   opened: RootFileOpenResult,
   targetPath: string,
@@ -295,7 +252,7 @@ function assertBoundaryRead(
       ? opened.error.code
       : undefined;
   if (sourceCode === "ENOENT" || sourceCode === "ENOTDIR") {
-    // Preserve the producer's classification so provenance observers do not parse messages.
+    // Preserve the producer's error classification.
     error.code = sourceCode;
   }
   if (

@@ -1,9 +1,9 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   withAssistantTurnTaint,
   withToolResultContentSource,
 } from "../../../packages/agent-core/src/turn-taint.js";
+import type { ToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import {
@@ -26,7 +26,7 @@ type CliDispatchTranscriptToolEvent = {
   args?: Record<string, unknown>;
   result?: unknown;
   isError?: boolean;
-  resultContentSource?: ObservedToolResultContentSource;
+  resultContentSource?: ToolResultContentSource;
 };
 
 // The CLI writes no OpenClaw transcript. Mirror tools immediately for live readers,

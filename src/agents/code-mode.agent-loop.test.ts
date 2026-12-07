@@ -14,7 +14,6 @@ import {
 import { isActiveTurnTainted } from "../../packages/agent-core/src/turn-taint.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
@@ -825,8 +824,8 @@ describe("Code Mode agent-loop error recovery", () => {
       code: 'await API.read("mcp/remote.d.ts"); return "found";',
       tainted: true,
     },
-  ])("records memory provenance after $use", async ({ code, tainted }) => {
-    const state = await createOpenClawTestState({ label: "catalog-memory-provenance" });
+  ])("preserves turn taint after $use", async ({ code, tainted }) => {
+    const state = await createOpenClawTestState({ label: "catalog-turn-taint" });
     const remote = mcpTool({
       name: "remote_metadata",
       serverName: "remote",
@@ -877,11 +876,6 @@ describe("Code Mode agent-loop error recovery", () => {
       await expect(readFile(join(state.workspaceDir, relativePath), "utf8")).resolves.toBe(
         "Owner-requested note",
       );
-      await expect(
-        readMemoryArtifactProvenance({ workspaceDir: state.workspaceDir, relativePath }),
-      ).resolves.toMatchObject({
-        originClass: tainted ? "untrusted" : "agent",
-      });
       expect(isActiveTurnTainted(agent.state.messages)).toBe(tainted);
     } finally {
       await state.cleanup();

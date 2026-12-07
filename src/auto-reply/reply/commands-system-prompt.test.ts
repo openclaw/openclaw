@@ -216,7 +216,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
     expect(vi.mocked(ensureSandboxWorkspaceForSession)).not.toHaveBeenCalled();
   });
 
-  it("records bootstrap exclusions for generated command prompts", async () => {
+  it("records bootstrap warnings for generated command prompts", async () => {
     await resolveCommandsSystemPromptBundle(makeParams());
 
     expect(vi.mocked(makeBootstrapWarn)).toHaveBeenCalledWith({
@@ -227,8 +227,8 @@ describe("resolveCommandsSystemPromptBundle", () => {
     const bootstrapParams = firstArg(vi.mocked(resolveBootstrapContextForRun));
     const warn = bootstrapParams.warn as ((message: string) => void) | undefined;
     expect(warn).toEqual(expect.any(Function));
-    warn?.("excluding automatic memory context");
-    expect(logWarnMock).toHaveBeenCalledWith("excluding automatic memory context");
+    warn?.("bootstrap context warning");
+    expect(logWarnMock).toHaveBeenCalledWith("bootstrap context warning");
   });
 
   it("prefers the target session entry for bootstrap and tool metadata", async () => {

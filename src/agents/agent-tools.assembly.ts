@@ -66,11 +66,9 @@ import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
-import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -191,25 +189,6 @@ export function* assembleOpenClawCodingTools(
   const codingRoot = sandboxRoot ?? runtimeRoot;
   const permissionRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
-  const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
-    mutationRoot: sandboxRoot ?? workspaceRoot,
-    workspaceDir: sandboxRoot ?? workspaceRoot,
-    resolvePath: sandboxFsBridge
-      ? (filePath) =>
-          resolveSandboxFileIdentity({
-            bridge: sandboxFsBridge,
-            filePath,
-            cwd: sandboxRoot,
-            signal: options?.abortSignal,
-          })
-      : undefined,
-    resolveOriginClass: () =>
-      options?.senderIsOwner === false || options?.isTurnTainted?.() === true
-        ? "untrusted"
-        : "agent",
-    sessionId: options?.sessionId,
-    sessionKey: options?.runSessionKey ?? options?.sessionKey,
-  });
   const includeCoreTools = options?.includeCoreTools !== false;
   const toolConstructionPlan = options?.toolConstructionPlan ?? {
     includeBaseCodingTools: includeCoreTools,
@@ -265,7 +244,6 @@ export function* assembleOpenClawCodingTools(
             skillReadResources,
             skillInstructionPaths: options?.skillUsagePaths?.map((entry) => entry.readPath),
             skillInstructionDeliveryCache: options?.skillInstructionDeliveryCache,
-            memoryWriteProvenance,
             execDefaults: {
               ...options?.exec,
               ...effectiveExecPolicy,
@@ -575,7 +553,6 @@ export function* assembleOpenClawCodingTools(
       ? {
           root: sandboxRoot ?? workspaceRoot,
           relativePath: memoryFlushWritePath,
-          memoryWriteProvenance,
           containerWorkdir: sandbox?.containerWorkdir,
           sandbox:
             sandboxRoot && sandboxFsBridge

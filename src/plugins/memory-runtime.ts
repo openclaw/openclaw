@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -51,9 +49,6 @@ import type { PluginRegistry } from "./registry-types.js";
 
 type MemorySearchAuthorization = Parameters<
   NonNullable<MemoryPluginRuntime["authorizeSearchHits"]>
->[0];
-type WorkspaceMemoryPathClassification = Parameters<
-  NonNullable<MemoryPluginRuntime["classifyWorkspaceMemoryPaths"]>
 >[0];
 type MemoryRuntimeOwner = {
   runtime?: MemoryPluginRuntime;
@@ -398,68 +393,6 @@ export async function getActiveMemoryProviderCore(
     }
   }
   return { ...result, providerId, adapter };
-}
-
-/** Classifies workspace memory paths through the selected memory plugin's provenance owner. */
-export async function classifyActiveMemoryWorkspacePaths(
-  params: WorkspaceMemoryPathClassification,
-): Promise<
-  | { status: "unavailable" }
-  | { status: "unsupported" }
-  | {
-      status: "classified";
-      classifications: Array<{ relativePath: string; originClass: string }>;
-    }
-> {
-  const owner = ensureMemoryRuntime(params);
-  if (!owner?.runtime) {
-    return { status: "unavailable" };
-  }
-  if (
-    !owner.runtime.classifyWorkspaceMemoryPaths ||
-    (params.readSources !== undefined && !owner.runtime.supportsWorkspaceMemoryReadSources)
-  ) {
-    // Workspace provenance belongs to the host even when the selected search
-    // plugin does not implement classification. Missing support must not hide USER.md.
-    const { normalizeMemoryArtifactRelativePath, readMemoryArtifactProvenance } =
-      await import("../memory/memory-artifact-provenance.js");
-    const workspaceRoot =
-      params.readSources === undefined
-        ? await fs.realpath(params.workspaceDir).catch(() => undefined)
-        : undefined;
-    const classifications = await Promise.all(
-      params.relativePaths.map(async (relativePath) => {
-        let sourcePath = params.readSources?.find(
-          (source) => source.relativePath === relativePath,
-        )?.canonicalRelativePath;
-        if (params.readSources === undefined && workspaceRoot) {
-          const filePath = await fs
-            .realpath(path.resolve(params.workspaceDir, relativePath))
-            .catch(() => undefined);
-          if (filePath) {
-            sourcePath = path.relative(workspaceRoot, filePath).replaceAll(path.sep, "/");
-          }
-        }
-        const memoryPath = sourcePath && normalizeMemoryArtifactRelativePath(sourcePath);
-        if (
-          !memoryPath ||
-          memoryPath.includes("\0") ||
-          memoryPath !== sourcePath ||
-          path.posix.normalize(memoryPath) !== memoryPath
-        ) {
-          return { relativePath, originClass: "untrusted" };
-        }
-        const provenance = await readMemoryArtifactProvenance({
-          workspaceDir: params.workspaceDir,
-          relativePath: memoryPath,
-        });
-        return { relativePath, originClass: provenance?.originClass ?? "agent" };
-      }),
-    );
-    return { status: "classified", classifications };
-  }
-  const classifications = await owner.runtime.classifyWorkspaceMemoryPaths(params);
-  return { status: "classified", classifications };
 }
 
 /** Resolves current memory backend config without constructing a manager. */

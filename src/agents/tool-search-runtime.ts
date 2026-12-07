@@ -201,7 +201,6 @@ export class ToolSearchRuntime {
   completedReadCalls = 0;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
-  private readonly recalledMemory = new Set<string>();
   private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
   private readonly valueDeliveryImages: {
     images: AgentToolResult<unknown>["content"];
@@ -347,14 +346,9 @@ export class ToolSearchRuntime {
       : this.networkInvocations.size > 0;
   }
 
-  hasRecalledMemory(id?: string): boolean {
-    return id ? this.recalledMemory.has(id) : this.recalledMemory.size > 0;
-  }
-
   /** Structured controls settle in one reply. Code Mode can still resume a cell. */
   clearControlInvocation(parentToolCallId: string): void {
     this.networkInvocations.delete(parentToolCallId);
-    this.recalledMemory.delete(parentToolCallId);
     this.terminalTargetBatchByParent.delete(parentToolCallId);
   }
 
@@ -497,8 +491,6 @@ export class ToolSearchRuntime {
       const source = getInternalToolResultContentSource(rawResult);
       if (source === "network") {
         this.observeNetworkContent(parentToolCallId);
-      } else if (source === "untrusted-memory") {
-        this.recalledMemory.add(parentToolCallId);
       }
       let candidate = rawResult;
       // Projection failure cannot revoke delivery already committed by the producer.
@@ -724,8 +716,6 @@ export function formatToolSearchControlResult<T>(
   if (networkContent) {
     // The control tool has no static source; finalization reads this per-call fact.
     attachInternalToolResultContentSource(result, "network");
-  } else if (runtime?.hasRecalledMemory(options.parentToolCallId)) {
-    attachInternalToolResultContentSource(result, "untrusted-memory");
   }
   const terminal =
     options.terminalBatchStatus !== "waiting" &&

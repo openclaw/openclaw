@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -291,31 +289,6 @@ function buildDailySnippetChunks(lines: string[], limit: number): DailySnippetCh
   return chunks.slice(0, limit);
 }
 
-function resolveDailyFileProvenance(params: {
-  currentHash: string;
-  defaultObservedAt: number;
-  recorded?: { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number };
-}): { originClass: "agent" | "untrusted"; observedAt: number } {
-  // Untracked workspace notes are operator-trusted; filesystem writers already
-  // own the host, while explicit flush quarantine stays sticky across edits.
-  if (params.recorded?.originClass === "untrusted") {
-    return { originClass: "untrusted", observedAt: params.recorded.observedAt };
-  }
-  if (params.recorded?.fileHash === params.currentHash) {
-    return { originClass: params.recorded.originClass, observedAt: params.recorded.observedAt };
-  }
-  return { originClass: "agent", observedAt: params.defaultObservedAt };
-}
-
-async function readDailyFileProvenance(workspaceDir: string) {
-  return new Map(
-    (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => [
-      entry.relativePath,
-      entry.provenance,
-    ]),
-  );
-}
-
 function findManagedDailyDreamingHeadingIndex(
   lines: string[],
   startIndex: number,
@@ -387,13 +360,7 @@ function buildDailyIngestionResults(params: {
   path: string;
   limit: number;
   defaultObservedAt: number;
-  recorded?: { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number };
 }): Array<MemorySearchResult & { identitySnippet?: string }> {
-  const provenance = resolveDailyFileProvenance({
-    currentHash: createHash("sha256").update(params.raw).digest("hex"),
-    defaultObservedAt: params.defaultObservedAt,
-    ...(params.recorded ? { recorded: params.recorded } : {}),
-  });
   return buildDailySnippetChunks(
     stripManagedDailyDreamingLines(params.raw.split(/\r?\n/)),
     params.limit,
@@ -406,7 +373,11 @@ function buildDailyIngestionResults(params: {
         score: DAILY_INGESTION_SCORE,
         snippet: chunk.snippet,
         source: "memory" as const,
-        provenance: { ...provenance, sessionKind: "unknown" as const },
+        provenance: {
+          originClass: "agent" as const,
+          observedAt: params.defaultObservedAt,
+          sessionKind: "unknown" as const,
+        },
       },
       chunk.identitySnippet ? { identitySnippet: chunk.identitySnippet } : {},
     ),
@@ -627,7 +598,6 @@ async function collectDailyIngestionBatches(params: {
   ingestionDreamingDay: string;
   state: DailyIngestionState;
 }): Promise<DailyIngestionCollectionResult> {
-  const provenanceByPath = await readDailyFileProvenance(params.workspaceDir);
   const memoryDir = path.join(params.workspaceDir, "memory");
   const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
   const entries = await listWorkspaceDirectory(params.workspaceDir, memoryDir).catch(
@@ -695,16 +665,11 @@ async function collectDailyIngestionBatches(params: {
     if (!raw) {
       continue;
     }
-    const recordedProvenance = provenanceByPath.get(relativePath);
-    // Workspace daily notes are owner-controlled and default to 'agent' (hand
-    // edits, imports, and pre-existing notes must stay promotable), except a
-    // file the flush explicitly quarantined remains untrusted across edits.
     const results = buildDailyIngestionResults({
       raw,
       path: relativePath,
       limit: Math.min(perFileCap, totalCap - total),
       defaultObservedAt: fingerprint.mtimeMs,
-      ...(recordedProvenance ? { recorded: recordedProvenance } : {}),
     });
     if (results.length === 0) {
       continue;
@@ -758,8 +723,6 @@ export async function seedHistoricalDailyMemorySignals(params: {
     };
   }
   return await withMemoryWorkspaceLock(params.workspaceDir, async () => {
-    const provenanceByPath = await readDailyFileProvenance(params.workspaceDir);
-
     const resolved = normalizedPaths
       .map((filePath) => ({ filePath, file: parseDailyMemoryFileName(path.basename(filePath)) }))
       .toSorted((a, b) => {
@@ -801,15 +764,11 @@ export async function seedHistoricalDailyMemorySignals(params: {
         continue;
       }
       const relativePath = resolveWorkspaceMemoryRelativePath(params.workspaceDir, entry.filePath);
-      const recordedProvenance = provenanceByPath.get(relativePath);
-      // Same owner-controlled default as live daily ingestion above: workspace
-      // notes are 'agent' unless the flush explicitly recorded a downgrade.
       const results = buildDailyIngestionResults({
         raw,
         path: relativePath,
         limit: Math.min(perFileCap, totalCap - importedSignalCount),
         defaultObservedAt: params.nowMs,
-        ...(recordedProvenance ? { recorded: recordedProvenance } : {}),
       });
       if (results.length === 0) {
         continue;

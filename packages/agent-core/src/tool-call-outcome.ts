@@ -14,7 +14,6 @@ import { ToolArgumentValidationError } from "./errors.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
-  type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
@@ -25,6 +24,7 @@ import type {
   AgentToolCall,
   AgentToolResult,
   ToolPreExecutionErrorKind,
+  ToolResultContentSource,
 } from "./types.js";
 
 type ToolOutcomeContext = {
@@ -62,7 +62,7 @@ export type FinalizedToolCallOutcome = {
   executionStarted: boolean;
   errorKind?: ToolPreExecutionErrorKind;
   hideFromChannelProgress?: boolean;
-  resultContentSource?: ObservedToolResultContentSource;
+  resultContentSource?: ToolResultContentSource;
 };
 
 function applyToolResultUpdate(

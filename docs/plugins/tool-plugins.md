@@ -496,8 +496,8 @@ If your tool can return content from a network service, set
 `resultContentSource: "network"` on the tool object you pass to `api.registerTool`.
 With `defineToolPlugin`, set it on the object returned by `factory`. The static
 `tool({ execute })` declaration does not forward this field. Without the marker,
-OpenClaw does not classify the result as network-sourced for
-[curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine).
+OpenClaw does not count the result as network-sourced, so it does not set
+[`ctx.turnTainted`](/plugins/hooks/prompt-and-session) for the turn.
 
 ## Deliver the reply directly
 

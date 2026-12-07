@@ -8,7 +8,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -55,11 +54,6 @@ const { skillLocator, fullSkillResult, skillReadTool } = fsHelpers.createSkillRe
 function sandboxReadTool(root: string) {
   return createSandboxedReadTool({ root, bridge: createHostSandboxFsBridge(root) });
 }
-const provenance = (workspaceDir: string, relativePath: string) =>
-  expect(readMemoryArtifactProvenance({ workspaceDir, relativePath })).resolves;
-const addPatch = (file: string, content: string) => ({
-  input: `*** Begin Patch\n*** Add File: ${file}\n+${content}\n*** End Patch`,
-});
 async function fileFixture(relativePath: string, content: string | Uint8Array) {
   const root = tempDirs.make("openclaw-tool-file-");
   const filePath = path.join(root, relativePath);
@@ -850,108 +844,6 @@ describe("createOpenClawCodingTools", () => {
 
     await expect(fs.readFile(workspaceMemoryFile, "utf8")).resolves.toBe("seed\nnew durable note");
     await expect(fs.stat(taskMemoryFile)).rejects.toThrow();
-    await provenance(workspaceDir, memoryRelativePath).toMatchObject({ originClass: "untrusted" });
-  });
-
-  it("records turn taint and source-session lineage for memory writes, edits, and patches", async () => {
-    const workspaceDir = tempDirs.make("openclaw-memory-write-taint-");
-    let tainted = false;
-    const tools = createOpenClawCodingTools({
-      workspaceDir,
-      config: { tools: { fs: { workspaceOnly: true } } },
-      sessionId: "source-session",
-      sessionKey: "agent:main:policy-session",
-      runSessionKey: "agent:main:durable-session",
-      senderIsOwner: true,
-      isTurnTainted: () => tainted,
-    });
-    const write = requireTool(tools, "write").execute;
-    const edit = requireTool(tools, "edit").execute;
-    const applyPatch = requireTool(tools, "apply_patch").execute;
-
-    await write("write-memory", {
-      path: "memory/2026-07-29.md",
-      content: "owner-requested note\n",
-    });
-    tainted = true;
-    await edit("edit-memory", {
-      path: "memory/2026-07-29.md",
-      edits: [{ oldText: "note", newText: "network-derived note" }],
-    });
-    await applyPatch("patch-memory", addPatch("memory/project.md", "network project note"));
-
-    for (const relativePath of ["memory/2026-07-29.md", "memory/project.md"]) {
-      await provenance(workspaceDir, relativePath).toMatchObject({
-        originClass: "untrusted",
-        sessionId: "source-session",
-        sessionKey: "agent:main:durable-session",
-      });
-    }
-    await expect(
-      applyPatch("patch-existing-memory", addPatch("memory/project.md", "replacement")),
-    ).rejects.toThrow(/file already exists/i);
-    await provenance(workspaceDir, "memory/project.md").toMatchObject({ originClass: "untrusted" });
-    await expect(fs.readFile(path.join(workspaceDir, "memory/project.md"), "utf8")).resolves.toBe(
-      "network project note\n",
-    );
-  });
-
-  it("records agent provenance after an untainted same-turn delete and recreate", async () => {
-    const { root: workspaceDir } = await fileFixture("memory/recreated.md", "old\n");
-    const applyPatch = requireTool(
-      createOpenClawCodingTools({
-        workspaceDir,
-        senderIsOwner: true,
-        isTurnTainted: () => false,
-      }),
-      "apply_patch",
-    ).execute;
-    await applyPatch("delete-memory", {
-      input: "*** Begin Patch\n*** Delete File: memory/recreated.md\n*** End Patch",
-    });
-    await applyPatch("recreate-memory", addPatch("memory/recreated.md", "recreated"));
-    await provenance(workspaceDir, "memory/recreated.md").toMatchObject({ originClass: "agent" });
-  });
-
-  it("records sandbox-backed relative memory writes before mutation", async () => {
-    const workspaceDir = tempDirs.make("openclaw-memory-sandbox-taint-");
-    const sandboxRoot = path.join(workspaceDir, "private");
-    await fs.mkdir(sandboxRoot);
-    const sandbox = createAgentToolsSandboxContext({
-      workspaceDir: sandboxRoot,
-      agentWorkspaceDir: workspaceDir,
-      fsBridge: createContainerWorkspaceSandboxFsBridge(sandboxRoot),
-      workspaceAccess: "none",
-    });
-    const tools = createOpenClawCodingTools({
-      workspaceDir,
-      sandbox,
-      senderIsOwner: true,
-      isTurnTainted: () => true,
-    });
-    await requireTool(tools, "write").execute("sandbox-project", {
-      path: "project.txt",
-      content: "before\n",
-    });
-    await requireTool(tools, "edit").execute("sandbox-edit", {
-      path: "project.txt",
-      edits: [{ oldText: "before", newText: "after" }],
-    });
-    await expect(fs.readFile(path.join(sandboxRoot, "project.txt"), "utf8")).resolves.toBe(
-      "after\n",
-    );
-    await requireTool(tools, "write").execute("sandbox-memory", {
-      path: "memory/2026-07-29.md",
-      content: "sandbox network note\n",
-    });
-    await requireTool(tools, "apply_patch").execute(
-      "sandbox-patch",
-      addPatch("memory/nested/project.md", "project note"),
-    );
-    for (const file of ["memory/nested/project.md", "memory/2026-07-29.md"]) {
-      await provenance(sandboxRoot, file).toMatchObject({ originClass: "untrusted" });
-    }
-    await provenance(workspaceDir, "memory/2026-07-29.md").toBeUndefined();
   });
 });
 

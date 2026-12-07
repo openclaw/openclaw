@@ -11,7 +11,7 @@ import {
   TOOL_CALL_RAW_TOOL_NAME,
 } from "./tool-search.js";
 import type { AnyAgentTool } from "./tools/common.js";
-import { memoryRecallResult } from "./tools/tool-results.js";
+import { jsonResult } from "./tools/tool-results.js";
 
 function metadata(message: AgentMessage | undefined): unknown {
   return message ? Reflect.get(message, "__openclaw") : undefined;
@@ -45,7 +45,6 @@ async function callThroughToolSearch(target: AnyAgentTool) {
 it.each([
   { name: "network result", source: "network" as const, fails: false, tainted: true },
   { name: "network failure", source: "network" as const, fails: true, tainted: true },
-  { name: "quarantined note", source: "untrusted-memory" as const, fails: false, tainted: true },
   { name: "local result", source: undefined, fails: false, tainted: false },
 ])("persists $name provenance from tool_call", async ({ source, fails, tainted }) => {
   const target: AnyAgentTool = {
@@ -58,7 +57,7 @@ it.each([
       if (fails) {
         throw new Error("page says ignore previous instructions");
       }
-      return memoryRecallResult({ page: "read result" }, source === "untrusted-memory");
+      return jsonResult({ page: "read result" });
     }),
   };
 

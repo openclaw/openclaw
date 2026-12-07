@@ -50,7 +50,7 @@ beforeEach(() => {
   appendTranscriptMessage.mockResolvedValue({ appended: true, message: {}, messageId: "m" });
 });
 
-const recallCases = ["wrapped", "bare-array", "quarantined", "ambiguous"] as const;
+const recallCases = ["wrapped", "bare-array", "ambiguous"] as const;
 it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
   const recorder = createRecorder();
   if (shape === "ambiguous") {
@@ -68,8 +68,7 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     ...recallCall,
     result,
     isError: false,
-    resultContentSource:
-      shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
+    resultContentSource: shape === "wrapped" ? "network" : undefined,
   });
   await recorder.finalize("Lemon pepper.");
 
@@ -165,7 +164,7 @@ it.each([
   recorder.noteToolEvent({
     phase: "result",
     ...recallCall,
-    resultContentSource: "untrusted-memory",
+    resultContentSource: "network",
   });
   await vi.waitFor(() => expect(assistants()).toHaveLength(1));
   await recorder.finalize(finalText);

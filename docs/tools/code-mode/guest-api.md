@@ -164,8 +164,7 @@ An unused search result does not mark the cell as external content. Reading an
 MCP or client handle's metadata does, even if the program discards that text;
 returning or emitting the handle also exposes its metadata. Reading MCP API
 declarations and executing network tools retain their external-content marking.
-This marking taints the current turn, so later memory writes remain untrusted.
-The distinction does not restore trust to previously quarantined memory files.
+This marking taints the current turn.
 
 MCP handles invoke the existing namespace path with one object argument, including
 its input defaults, policy checks, approvals, and native MCP result projection.

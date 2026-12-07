@@ -17,7 +17,6 @@ import {
 } from "./agent-tools.params.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { assertNewMemoryFlushContent } from "./memory-flush-content.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import { resolveToolPathAgainstWorkspaceRoot } from "./path-policy.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
@@ -166,7 +165,6 @@ export function assertMemoryFlushPersistenceToolAvailable(
 type MemoryFlushAppendOnlyWriteOptions = {
   root: string;
   relativePath: string;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
   containerWorkdir?: string;
   sandbox?: {
     root: string;
@@ -297,30 +295,14 @@ function wrapToolMemoryFlushAppendOnlyWrite(
       });
       signal?.throwIfAborted();
       assertNewMemoryFlushContent(contentBefore, content);
-      const separator =
-        contentBefore.length > 0 && !contentBefore.endsWith("\n") && !content.startsWith("\n")
-          ? "\n"
-          : "";
-      const commit = () =>
-        appendMemoryFlushContent({
-          absolutePath: allowedAbsolutePath,
-          root: options.root,
-          relativePath: options.relativePath,
-          content,
-          sandbox: options.sandbox,
-          signal,
-        });
-      const memoryWriteProvenance = options.memoryWriteProvenance;
-      if (memoryWriteProvenance && (await memoryWriteProvenance.classifies(allowedAbsolutePath))) {
-        await memoryWriteProvenance.write({
-          absolutePath: allowedAbsolutePath,
-          contentBefore,
-          contentAfter: `${contentBefore}${separator}${content}`,
-          commit,
-        });
-      } else {
-        await commit();
-      }
+      await appendMemoryFlushContent({
+        absolutePath: allowedAbsolutePath,
+        root: options.root,
+        relativePath: options.relativePath,
+        content,
+        sandbox: options.sandbox,
+        signal,
+      });
       // This wrapper inherits the write tool's output schema, so report only
       // the authoritative `changed`; deriving `created` before append is racy.
       return {

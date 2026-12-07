@@ -87,7 +87,6 @@ export {
 } from "./workspace-bootstrap-policy.js";
 export {
   loadWorkspaceBootstrapFiles,
-  getWorkspaceFileSourceRelativePath,
   workspaceFilesShareSourceIdentity,
 } from "./workspace-file-read.js";
 export { WORKSPACE_VANISHED_ERROR_CODE } from "./workspace-state-identity.js";

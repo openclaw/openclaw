@@ -29,7 +29,8 @@ export type MemoryIndexMeta = {
   provenanceVersion?: number;
 };
 
-export const MEMORY_INDEX_PROVENANCE_VERSION = 1;
+// Memory files no longer carry write-time trust records; reclassify indexed chunks.
+export const MEMORY_INDEX_PROVENANCE_VERSION = 2;
 
 export type MemoryIndexProviderIdentity = {
   provider: string;

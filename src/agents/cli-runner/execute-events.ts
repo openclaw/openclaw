@@ -1,5 +1,5 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import type { ToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
@@ -103,7 +103,7 @@ export function createCliEventHandlers(params: {
   const emitToolEvent = (
     data: Parameters<typeof projectAgentToolActivity>[0] & {
       result?: unknown;
-      resultContentSource?: ObservedToolResultContentSource;
+      resultContentSource?: ToolResultContentSource;
       followsAssistantText?: true;
     },
     execution?: { args: unknown; requestedArgs?: unknown },

@@ -125,13 +125,6 @@ path lookup is not sufficient. Configured extra-file globs also require
 also reads `AGENTS.md` through the binding; an unavailable host never selects a
 stale local copy.
 
-For automatic Memory context, the same read also returns `workspaceRelativePath`
-for files within the workspace mount. Memory Core classifies that source using
-its existing rules and Gateway provenance records, without checking Gateway-local
-files. Other Memory plugins must declare `supportsWorkspaceMemoryReadSources`
-and consume the classifier's `readSources` input; otherwise automatic remote
-Memory context is excluded. Missing source metadata cannot select a local copy.
-
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and
 Gateway-installed plugin roots stay on Gateway. The callback returns native

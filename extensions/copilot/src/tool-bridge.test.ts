@@ -15,7 +15,6 @@ import {
   textToolResult,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -215,7 +214,7 @@ describe("createCopilotToolBridge", () => {
     ).rejects.toThrow("duplicate tool names: alpha, beta");
   });
 
-  it("quarantines owner memory writes, edits, and patches after a network tool", async () => {
+  it("preserves turn taint across owner writes, edits, and patches after a network tool", async () => {
     await withTempDir("openclaw-copilot-memory-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "memory"));
       let turnTainted = false;
@@ -276,12 +275,6 @@ describe("createCopilotToolBridge", () => {
       const freshBridge = await createMemoryBridge("copilot-fresh-session", () => false);
       await run(freshBridge, "write", { path: "memory/fresh.md", content: "fresh owner note\n" });
 
-      const provenance = (relativePath: string) =>
-        readMemoryArtifactProvenance({ workspaceDir, relativePath: `memory/${relativePath}.md` });
-      for (const name of ["trusted", "network", "patched"]) {
-        await expect(provenance(name)).resolves.toMatchObject({ originClass: "untrusted" });
-      }
-      await expect(provenance("fresh")).resolves.toMatchObject({ originClass: "agent" });
       const read = (name: string) =>
         fs.readFile(path.join(workspaceDir, `memory/${name}.md`), "utf8");
       await expect(read("trusted")).resolves.toBe("network edit\n");

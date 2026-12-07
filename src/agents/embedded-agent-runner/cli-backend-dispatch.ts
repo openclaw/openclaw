@@ -166,9 +166,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       toolCallId,
       result: evt.data.result,
       isError,
-      ...(resultContentSource === "network" || resultContentSource === "untrusted-memory"
-        ? { resultContentSource }
-        : {}),
+      ...(resultContentSource === "network" ? { resultContentSource } : {}),
     });
     onAgentToolResult?.({
       toolName,

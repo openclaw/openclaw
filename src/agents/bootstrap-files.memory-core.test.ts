@@ -1,21 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { callAgentHandler } from "../gateway/server-methods/agents-mutate.test-support.js";
-import { agentsHandlers } from "../gateway/server-methods/agents.js";
-import { recordMemoryArtifactWriteProvenance } from "../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
-import { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import type { MemoryPluginRuntime } from "../plugins/memory-state.js";
 import { clearMemoryPluginState, registerMemoryCapability } from "../plugins/memory-state.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveBootstrapContextForRun } from "./bootstrap-files.js";
-import {
-  createMemoryWriteProvenanceObserver,
-  withMemoryWriteProvenance,
-} from "./memory-write-provenance.js";
 
 // Load the real public plugin API without pulling bundled implementation into core type graphs.
 const { createMemoryRuntime } = await vi.importActual<{
@@ -29,18 +21,8 @@ afterEach(() => {
   resetPluginStateStoreForTests();
 });
 
-const refuseSearch = async () => {
-  throw new Error("Bootstrap must not open search");
-};
-const noSearchRuntime = (): MemoryPluginRuntime => ({
-  getMemorySearchManager: refuseSearch,
-  resolveMemoryBackendConfig: () => ({ backend: "builtin" }),
-});
-
-type MemoryPath = [path: string, origin: "agent" | "untrusted", source?: string | null];
-
 it.each(["agent", "worktree", "roster-less worktree"] as const)(
-  "loads configured personal instructions in %s sessions and quarantines untrusted writes",
+  "loads configured personal instructions in %s sessions",
   (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       registerMemoryCapability("memory-core", {
@@ -91,20 +73,6 @@ it.each(["agent", "worktree", "roster-less worktree"] as const)(
       };
       expect(await load()).toEqual(["Shared preferences", "Personal preferences"]);
       expect(warnings).toEqual([]);
-      const operations = withMemoryWriteProvenance(
-        {
-          readFile: (file, signal?: AbortSignal) => fs.readFile(file, { signal }),
-          writeFile: (file, content, signal?: AbortSignal) =>
-            fs.writeFile(file, content, { signal }),
-        },
-        createMemoryWriteProvenanceObserver({
-          mutationRoot: workspaceDir,
-          workspaceDir,
-          resolveOriginClass: () => "untrusted",
-        }),
-      );
-      await operations.writeFile(personalFile, "Untrusted preferences");
-      expect(await load()).toEqual(["Shared preferences"]);
     }),
 );
 it("loads the shared USER.md only for agents that opt in", () =>
@@ -151,130 +119,30 @@ it("loads the shared USER.md only for agents that opt in", () =>
       "gamma workspace preferences",
     ]);
   }));
-it("restores USER.md to automatic context when the owner saves an edit", () =>
+it("loads MEMORY.md that the write tool saved after a network read in the same turn", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     registerMemoryCapability("memory-core", {
       runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
     });
     const workspaceDir = state.statePath("workspace");
-    const userFile = path.join(workspaceDir, "USER.md");
     await fs.mkdir(workspaceDir, { recursive: true });
-    const config = { agents: { defaults: { workspace: workspaceDir } } };
-    const load = async () =>
-      (await resolveBootstrapContextForRun({ workspaceDir, config, agentId: "main" })).contextFiles
-        .filter((file) => file.path.endsWith("USER.md"))
-        .map((file) => file.content);
-    let origin: "agent" | "untrusted" = "agent";
-    const agentWrite = withMemoryWriteProvenance(
-      {
-        readFile: (file, signal?: AbortSignal) => fs.readFile(file, { signal }),
-        writeFile: (file, content, signal?: AbortSignal) => fs.writeFile(file, content, { signal }),
-      },
-      createMemoryWriteProvenanceObserver({
-        mutationRoot: workspaceDir,
-        workspaceDir,
-        resolveOriginClass: () => origin,
-      }),
-    ).writeFile;
-    const controlUiSave = async (content: string) => {
-      const respond = await callAgentHandler(
-        agentsHandlers["agents.files.set"]!,
-        "agents.files.set",
-        { agentId: "main", name: "USER.md", content },
-        { context: { getRuntimeConfig: () => config, broadcast: () => {} } as never },
-      );
-      expect(respond.mock.calls[0]?.[0]).toBe(true);
-    };
-
-    // A Control UI save between two owner writes leaves a stale record, not quarantine.
-    await agentWrite(userFile, "Prefers tea");
-    await controlUiSave("Prefers green tea");
-    await agentWrite(userFile, "Prefers green tea at 9");
-    expect(await load()).toEqual(["Prefers green tea at 9"]);
-
-    origin = "untrusted";
-    await agentWrite(userFile, "Injected preference");
-    expect(await load()).toEqual([]);
-    // Tracked writes on top of untrusted bytes keep the file excluded.
-    origin = "agent";
-    await agentWrite(userFile, "Injected preference, kept");
-    expect(await load()).toEqual([]);
-    await controlUiSave("Reviewed preference");
-    expect(await load()).toEqual(["Reviewed preference"]);
+    const write = createOpenClawCodingTools({
+      workspaceDir,
+      config: { tools: { fs: { workspaceOnly: true } } },
+      senderIsOwner: true,
+      isTurnTainted: () => true,
+    }).find((tool) => tool.name === "write");
+    await write!.execute("save-memory", { path: "MEMORY.md", content: "Saved from a page" });
+    const warnings: string[] = [];
+    const { contextFiles } = await resolveBootstrapContextForRun({
+      workspaceDir,
+      config: { agents: { defaults: { workspace: workspaceDir } } },
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      warn: (message) => warnings.push(message),
+    });
+    expect(
+      contextFiles.filter((file) => file.path.endsWith("MEMORY.md")).map((file) => file.content),
+    ).toEqual(["Saved from a page"]);
+    expect(warnings).toEqual([]);
   }));
-it.each(["local", "remote", "legacy"] as const)(
-  "classifies %s paths without trusting aliases, missing files, or local decoys",
-  (mode) =>
-    withStateDirEnv("bootstrap-memory-paths-", async ({ tempRoot }) => {
-      const remote = mode !== "local";
-      const workspaceDir = path.join(tempRoot, remote ? "gateway-decoy" : "workspace");
-      const file = (name: string) => path.join(workspaceDir, name);
-      await fs.mkdir(workspaceDir);
-      await fs.writeFile(file("MEMORY.md"), remote ? "Local decoy" : "Trusted memory");
-      let paths: MemoryPath[];
-      if (remote) {
-        await fs.writeFile(file("USER.md"), "Local decoy");
-        const invalid = [
-          "../USER.md",
-          "/USER.md",
-          "C:\\USER.md",
-          "memory/./note.md",
-          "memory/bad\0.md",
-          "memory/dreaming/note.md",
-        ];
-        paths = [
-          ["USER.md", "agent", "USER.md"],
-          ["MEMORY.md", "untrusted"],
-          ["alias/MEMORY.md", "untrusted", "memory/tainted.md"],
-          ["missing/MEMORY.md", "untrusted", null],
-          ...invalid.map((name): MemoryPath => [name, "untrusted", name]),
-        ];
-      } else {
-        const outside = path.join(tempRoot, "USER.md");
-        await fs.mkdir(file("memory"));
-        await fs.writeFile(file("memory/tainted.md"), "Untrusted fixture");
-        await fs.writeFile(outside, "Outside profile");
-        await fs.symlink(file("memory/tainted.md"), file("USER.md"));
-        await fs.symlink(outside, file("memory/escape.md"));
-        paths = [
-          ["USER.md", "untrusted"],
-          ["MEMORY.md", "agent"],
-          ["memory/escape.md", "untrusted"],
-          ["memory/missing.md", "untrusted"],
-        ];
-      }
-      await recordMemoryArtifactWriteProvenance({
-        workspaceDir,
-        relativePath: "memory/tainted.md",
-        contentBefore: "",
-        contentAfter: "Untrusted fixture",
-        originClass: "untrusted",
-        observedAt: 1,
-      });
-      const runtime = noSearchRuntime();
-      if (mode === "legacy") {
-        runtime.classifyWorkspaceMemoryPaths = refuseSearch;
-      }
-      registerMemoryCapability("memory-fixture", { runtime });
-      const readSources = remote
-        ? paths
-            .filter((entry) => entry[2] !== null)
-            .map(([relativePath, , canonicalRelativePath]) => ({
-              relativePath,
-              canonicalRelativePath: canonicalRelativePath ?? undefined,
-            }))
-        : undefined;
-      const result = await classifyActiveMemoryWorkspacePaths({
-        cfg: {},
-        agentId: "main",
-        workspaceDir,
-        relativePaths: paths.map(([relativePath]) => relativePath),
-        readSources,
-      });
-      const classifications = paths.map(([relativePath, originClass]) => ({
-        relativePath,
-        originClass,
-      }));
-      expect(result).toEqual({ status: "classified", classifications });
-    }),
-);

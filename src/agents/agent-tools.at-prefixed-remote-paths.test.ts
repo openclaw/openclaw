@@ -1,11 +1,7 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
-import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
-import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { projectMemoryFlushWriteTool } from "./agent-tools.memory-flush.test-support.js";
 import {
   createSandboxedEditTool,
@@ -16,8 +12,6 @@ import {
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { extractResolvedApplyPatchTargetPaths } from "./apply-patch-paths.js";
 import { createApplyPatchTool } from "./apply-patch.js";
-import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createRemoteShellSandboxFsBridge } from "./sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
@@ -193,57 +187,6 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   await expectMissing("replace-absent.md");
   await expectFile("@replace-present.md", "new literal\n");
   await expectFile("replace-present.md", "sibling");
-  await withStateDirEnv("openclaw-remote-provenance-", async () => {
-    const relativePath = "memory/quarantine.md";
-    const memoryPath = path.posix.join(containerWorkdir, relativePath);
-    const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
-      mutationRoot: hostRoot,
-      workspaceDir: hostRoot,
-      resolvePath: (filePath) => resolveSandboxFileIdentity({ bridge, cwd: hostRoot, filePath }),
-      resolveOriginClass: () => "untrusted",
-    });
-    const toolOptions = { root: hostRoot, bridge, memoryWriteProvenance };
-    const memoryWrite = guard(createSandboxedWriteTool(toolOptions));
-    const expectQuarantine = async (content: string) => {
-      await expect(
-        readMemoryArtifactProvenance({ workspaceDir: hostRoot, relativePath }),
-      ).resolves.toMatchObject({
-        originClass: "untrusted",
-        fileHash: createHash("sha256").update(content).digest("hex"),
-      });
-      await expectFile(relativePath, content);
-    };
-    try {
-      await write(memoryPath, "written", memoryWrite);
-      await expectQuarantine("written");
-      await edit(memoryPath, "written", "edited", guard(createSandboxedEditTool(toolOptions)));
-      await expectQuarantine("edited");
-      await patch(updateFile(memoryPath, "edited", "patched"), {
-        ...patchOptions,
-        memoryWriteProvenance,
-      });
-      await expectQuarantine("patched");
-      await projectMemoryFlushWriteTool(memoryWrite, {
-        root: hostRoot,
-        relativePath,
-        containerWorkdir,
-        sandbox: patchSandbox,
-        memoryWriteProvenance,
-      }).execute("remote-memory-flush", { path: memoryPath, content: "flushed" });
-      await expectQuarantine("patched\nflushed");
-      if (fixture === "Linux shell") {
-        await fs.symlink(remoteFile("memory"), remoteFile("journal-alias"));
-        await write(
-          path.posix.join(containerWorkdir, "journal-alias/quarantine.md"),
-          "aliased",
-          memoryWrite,
-        );
-        await expectQuarantine("aliased");
-      }
-    } finally {
-      resetPluginStateStoreForTests();
-    }
-  });
   await expectMissing("@notes.md", hostRoot);
   await expect(fs.readdir(hostRoot)).resolves.toEqual([]);
 });
