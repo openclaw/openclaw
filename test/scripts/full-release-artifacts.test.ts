@@ -179,6 +179,12 @@ process.stdout.write(response.fixtureOutput ?? JSON.stringify(response));
     preloadPath,
     `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const { responses, downloads } = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
+if (process.env.FIXTURE_CAPTURE_GH_BACKOFF === "true") {
+  Atomics.wait = (_array, _index, _value, delay) => {
+    appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(["gh-backoff", String(delay)]) + "\\n");
+    return "timed-out";
+  };
+}
 if (process.env.FIXTURE_STOP_ON_WAIT === "true") {
   globalThis.setTimeout = () => { throw new Error("Fixture reached another artifact poll"); };
 } else if (process.env.FIXTURE_ADVANCE_RETRY_CLOCK === "true") {
@@ -1318,29 +1324,59 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       "unexpected end of JSON input",
       2,
     ],
+    [
+      "one GitHub server error",
+      { fixtureErrorOnce: "gh: Server Error (HTTP 502)" },
+      "Fixture reached another artifact poll",
+      2,
+      [500],
+    ],
+    [
+      "persistent network failure",
+      { fixtureError: "read tcp: connection reset by peer" },
+      "connection reset by peer",
+      3,
+      [500, 1000],
+    ],
     ["authorization failure", { fixtureError: "gh: Forbidden (HTTP 403)" }, "HTTP 403", 1],
+    ["rate limit", { fixtureError: "gh: API rate limit exceeded (HTTP 429)" }, "HTTP 429", 1],
     ["malformed successful response", { fixtureOutput: "{" }, "JSON", 1],
-  ] as const)("handles a queued producer's jobs read with %s", (_name, response, error, reads) => {
-    const test = fixture();
-    const dispatchId = "full-release-validation-51-1-artifacts-docker";
-    test.runApi("81", { status: "queued", display_title: `Full Release Artifacts ${dispatchId}` });
-    const path = "actions/runs/81/attempts/1/jobs?per_page=100&page=1";
-    test.api(path, { total_count: 0, jobs: [], ...response });
-    const result = test.wait("receipt", {
-      ARTIFACT_STAGE: "docker",
-      ARTIFACT_DISPATCH_ID: dispatchId,
-      FIXTURE_STOP_ON_WAIT: "true",
-    });
-    expectRejected(result, error);
-    expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
-  });
+  ] as const)(
+    "handles a queued producer's jobs read with %s",
+    (_name, response, error, reads, delays = []) => {
+      const test = fixture();
+      const dispatchId = "full-release-validation-51-1-artifacts-docker";
+      test.runApi("81", {
+        status: "queued",
+        display_title: `Full Release Artifacts ${dispatchId}`,
+      });
+      const path = "actions/runs/81/attempts/1/jobs?per_page=100&page=1";
+      test.api(path, { total_count: 0, jobs: [], ...response });
+      const result = test.wait("receipt", {
+        ARTIFACT_STAGE: "docker",
+        ARTIFACT_DISPATCH_ID: dispatchId,
+        FIXTURE_STOP_ON_WAIT: "true",
+        FIXTURE_CAPTURE_GH_BACKOFF: "true",
+      });
+      expectRejected(result, error);
+      expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
+      expect(result.calls.filter(([kind]) => kind === "gh-backoff")).toEqual(
+        delays.map((delay) => ["gh-backoff", String(delay)]),
+      );
+    },
+  );
 
-  it.each([false, true])(
-    "keeps incomplete live job pages pending without hiding identity changes: %s",
-    (changedIdentity) => {
+  it.each([
+    [2, false],
+    [0, false],
+    [2, true],
+    [0, true],
+  ] as const)(
+    "keeps inconsistent live job pages pending (count %i, changed identity %s)",
+    (totalCount, changedIdentity) => {
       const test = fixture();
       test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
-        total_count: 2,
+        total_count: totalCount,
         jobs: [{ ...test.jobs[0], ...(changedIdentity ? { head_sha: "c".repeat(40) } : {}) }],
       });
       test.collect(
