@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "tsdown";
 import { afterEach, expect, it } from "vitest";
@@ -68,7 +69,7 @@ it("loads startup dependencies together while keeping optional worker imports de
     import { registerHooks } from 'node:module';
     let loads = 0;
     registerHooks({ load(url, context, next) { if(url.endsWith('.mjs')) loads++; return next(url, context); } });
-    const worker = await import(${JSON.stringify(path.join(output, "worker.mjs"))});
+    const worker = await import(${JSON.stringify(pathToFileURL(path.join(output, "worker.mjs")).href)});
     const boot = worker.boot;
     const turnDeferred = globalThis.turnLoaded === undefined;
     const values = await (await worker.turn()).values();
