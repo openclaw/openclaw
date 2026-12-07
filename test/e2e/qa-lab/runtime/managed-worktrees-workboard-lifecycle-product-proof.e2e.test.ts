@@ -223,7 +223,9 @@ async function waitForWorktreeState(params: {
     }
     await sleep(50);
   }
-  throw new Error(`timed out waiting for managed worktree state ${params.id}`);
+  throw new Error(
+    `timed out waiting for managed worktree state ${params.id}; last=${JSON.stringify({ present: Boolean(record), removedAt: record?.removedAt, snapshotRef: record?.snapshotRef, runEndCleanup: record?.runEndCleanup })}`,
+  );
 }
 
 describe("managed worktrees Workboard-owner product proof", () => {

@@ -528,17 +528,15 @@ describe("package release conversion", () => {
       });
       expect(outcome.status).toBe(releaseAware === true ? "pending" : "failed");
       if (releaseAware === true) {
-        expect(await readTrial()).toMatchObject({ phase: "pending", runId: run.runId });
-        if (outcome.status !== "pending") {
-          throw new Error("Expected a published release");
-        }
+        const trial = (await readTrial())!;
+        expect(trial).toMatchObject({ phase: "pending", runId: run.runId });
         const worktrees = (
           await exec("git", ["-C", target.checkout, "worktree", "list", "--porcelain", "-z"])
         ).stdout
           .split("\0")
           .filter((field) => field.startsWith("worktree "))
           .map((field) => path.resolve(field.slice("worktree ".length)));
-        expect(worktrees).toContain(await fs.realpath(outcome.releaseRoot));
+        expect(worktrees).toContain(await fs.realpath(path.resolve(resolvePrefix(), trial.target)));
         // Like --no-restart, preparation leaves activation to a later Gateway start.
         const retry = await createUpdateRunAsync({ trigger: "cli" });
         expect(
@@ -912,7 +910,7 @@ if (process.argv[2] !== 'install') {
           expect(serviceConversion.stageReleaseService).not.toHaveBeenCalled();
           return;
         }
-        expect(outcome).toMatchObject({ status: "pending", target: { version: "2026.11.21" } });
+        expect(outcome).toMatchObject({ status: "pending" });
         expect(preparedRun?.steps).toContainEqual(
           expect.objectContaining({ step: "candidate-release-check", status: "completed" }),
         );

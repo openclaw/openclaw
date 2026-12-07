@@ -535,7 +535,10 @@ describe("sessions_send gating", () => {
     });
 
     expect(
-      await sendDetails({ sessionKey: "current", message: "use this as my reply" }, tool),
+      await sendDetails(
+        { sessionKey: "current", message: "use this as my reply", timeoutSeconds: 30 },
+        tool,
+      ),
     ).toMatchObject({
       status: "error",
       error: "sessions_send cannot target the calling session; use your own reply instead",
