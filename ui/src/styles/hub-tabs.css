@@ -323,6 +323,7 @@
 /* The agent picker keeps its frame: it changes the whole page. */
 .sessions-hub-header .agent-scope-control .agent-select__trigger {
   gap: 8px;
+  width: auto;
   height: 36px;
   min-height: 36px;
   padding: 0 10px 0 6px;
@@ -357,10 +358,6 @@
 .sessions-hub-header openclaw-agent-select {
   width: auto;
   min-width: 0;
-}
-
-.sessions-hub-header .agent-scope-control .agent-select__trigger {
-  width: auto;
 }
 
 @media (max-width: 640px) {

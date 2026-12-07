@@ -1051,7 +1051,8 @@
   grid-template-columns: 108px minmax(0, 1fr);
 }
 
-.oc-sheet :is(.sessions-filter-popover__select, .sessions-filter-popover__input) {
+.oc-sheet .sessions-filter-popover__select,
+.oc-sheet .sessions-filter-popover__input {
   --settings-control-height: 40px;
 
   font-size: 16px;
