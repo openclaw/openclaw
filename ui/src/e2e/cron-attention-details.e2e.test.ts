@@ -125,7 +125,7 @@ suite.define(() => {
           "cron.list",
           cronListResponseFixture(cronList([recovered], "garden-recovered")),
         );
-        await gateway.emitGatewayEvent("cron", { jobId: job.id, action: "updated" });
+        await gateway.emitGatewayEvent("cron.inventory.changed", undefined);
         await expect.poll(() => recovery.count()).toBe(0);
         await expect.poll(() => row.textContent()).not.toContain("Reauthorization required");
         expect(await history.textContent()).toContain(
