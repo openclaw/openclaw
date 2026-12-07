@@ -41,7 +41,7 @@ function approvalConversation(input: ApprovalActor): string | undefined {
 function groupDenial(input: ApprovalActor) {
   return {
     authorized: false,
-    reason: `❌ You are not authorized to approve ${input.approvalKind} requests in this WhatsApp group.`,
+    reason: `❌ You are not authorized to approve ${input.approvalKind} requests in this WhatsApp group. Ask an authorized group approver to review the pending request.`,
   };
 }
 
