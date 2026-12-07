@@ -2,7 +2,6 @@ import type {
   WorkerExecApprovalParams,
   WorkerExecApprovalResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
-import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 
 export type WorkerApprovalTurnSource = {
   turnSourceChannel?: string;
@@ -10,17 +9,6 @@ export type WorkerApprovalTurnSource = {
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
 };
-
-export function workerApprovalTurnSource(
-  turn: SessionPlacementTurnParams,
-): WorkerApprovalTurnSource {
-  return {
-    turnSourceChannel: turn.messageChannel ?? turn.messageProvider,
-    turnSourceTo: turn.currentMessagingTarget ?? turn.currentChannelId,
-    turnSourceAccountId: turn.agentAccountId,
-    turnSourceThreadId: turn.currentThreadTs,
-  };
-}
 
 export type WorkerExecApprovalOwner = (
   request: WorkerExecApprovalParams,

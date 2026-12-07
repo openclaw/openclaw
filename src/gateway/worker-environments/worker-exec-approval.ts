@@ -25,10 +25,10 @@ import {
   getWorkerTurnExecApproval,
   assertWorkerTurnInputAdmitted,
 } from "./placement-turn-claim-events.js";
-import {
-  workerApprovalTurnSource,
-  type WorkerExecApprovalOwner,
-  type WorkerApprovalTurnSource,
+import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
+import type {
+  WorkerApprovalTurnSource,
+  WorkerExecApprovalOwner,
 } from "./worker-exec-approval-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 

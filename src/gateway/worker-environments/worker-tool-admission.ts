@@ -36,7 +36,7 @@ import {
   getWorkerTurnToolAdmission,
   type WorkerTurnExecutionIdentityStore,
 } from "./placement-turn-claim-events.js";
-import { workerApprovalTurnSource } from "./worker-exec-approval-contract.js";
+import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
