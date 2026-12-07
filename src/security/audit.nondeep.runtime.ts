@@ -6,6 +6,7 @@ export {
 } from "./audit-extra.summary.js";
 
 export {
+  collectDelegatedAdministrationFindings,
   collectExposureMatrixFindings,
   collectGatewayHttpNoAuthFindings,
   collectGatewayHttpSessionKeyOverrideFindings,

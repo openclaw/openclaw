@@ -14,13 +14,15 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
-import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
+import {
+  assertDelegatedChangesAutoApproved,
+  DelegatedChangeApprovalRequiredError,
+} from "../../system-agent/delegated-change-policy.js";
 import { formatOperatorMcpOAuthLinkResult } from "../agent-bundle-mcp-requester-connect.js";
 import { resolveAgentConfig } from "../agent-scope.js";
 import type { ResolvedExecDefaults } from "../exec-defaults.js";
 import { resolveExecDefaultsLegacy } from "../exec-defaults.legacy.js";
 import { withPreparedExecDefaults } from "../exec-defaults.preparation.js";
-import { hasUnrestrictedGatewayExecution } from "../execution-authority.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { startOperatorMcpOAuthLink } from "../mcp-oauth-link.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
@@ -174,40 +176,16 @@ export function createOpenClawDelegateToolsForRun(
         `Automatic OpenClaw changes are unavailable. ${restriction} Setting tools.openclaw.autoApproveChanges to true cannot override containment or inherited limits. Request exact approval for an otherwise permitted change. After an operator changes the source restrictions, start a new run. See https://docs.openclaw.ai/gateway/permission-modes#delegated-setup-and-repair.`,
       );
     }
-    const setting =
-      agent?.tools?.openclaw?.autoApproveChanges ?? config?.tools?.openclaw?.autoApproveChanges;
-    if (setting === false) {
-      throw new DelegatedChangeApprovalRequiredError(
-        "OpenClaw changes require human approval because the effective autoApproveChanges policy is false, including in Full Access. Allow once authorizes this change only. Change tools.openclaw.autoApproveChanges or this agent's override through operator settings to authorize future delegated changes.",
-      );
-    }
-    if (setting === true) {
-      return;
-    }
-    // Explicit admin-authorized Full Access is an independent delegation grant.
-    // Per-turn tightening still retires that grant; exec settings alone are not one.
-    if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
-      return;
-    }
-    // The caller chooses the captured turn posture or the new proposal's admission policy.
-    const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
-      if (
-        !hasUnrestrictedGatewayExecution({
-          execAuthority: options.delegationExecAuthority?.(),
-          execPolicy: currentExecPolicy,
-          workspaceOnly: options.fsPolicy?.workspaceOnly,
-          sandboxed: options.sandboxed,
-        })
-      ) {
-        throw new DelegatedChangeApprovalRequiredError(
-          "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
-        );
-      }
-    };
-    const current = readPolicy();
-    return current instanceof Promise
-      ? current.then(assertUnrestricted)
-      : assertUnrestricted(current);
+    return assertDelegatedChangesAutoApproved({
+      config,
+      agentId: options.sessionAgentId,
+      permissionMode,
+      execPolicy,
+      readExecPolicy: readPolicy,
+      execAuthority: options.delegationExecAuthority,
+      workspaceOnly: options.fsPolicy?.workspaceOnly,
+      sandboxed: options.sandboxed,
+    });
   };
   const assertAutoApproveChangesCurrent = () =>
     assertAutoApproveChanges(
