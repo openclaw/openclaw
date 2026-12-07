@@ -24,14 +24,16 @@ it("preconnects before a worker arrives, preserves buffered frames, and closes u
   const cleanup: Array<() => void> = [];
   try {
     for (const adopt of [true, false]) {
-      const connected = once(ws, "connection");
+      const connected = new Promise<WebSocket>((resolve) => {
+        ws.once("connection", resolve);
+      });
       const relay = await openNodeWorkerGatewayProxy({ kind: "websocket", url }, {});
       expect(relay).toBeDefined();
       if (!relay) {
         throw new Error("Worker did not receive a prepared route");
       }
       cleanup.push(relay.close);
-      const [remote] = await connected;
+      const remote = await connected;
       expect(remote.extensions).toBe("permessage-deflate");
       const closed = once(remote, "close");
       if (adopt) {
