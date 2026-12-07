@@ -78,7 +78,9 @@ env:
   allow:
     - CI
     - NODE_OPTIONS
-    - OPENCLAW_*
+    - OPENCLAW_TESTBOX
+    - OPENCLAW_TESTBOX_REMOTE_RUN
+    - OPENCLAW_VITEST_MAX_WORKERS
 ssh:
   user: crabbox
   # Azure coordinator leases expose SSH on 22. The run wrapper can fall back
