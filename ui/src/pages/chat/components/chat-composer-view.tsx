@@ -122,10 +122,6 @@ export function renderChatComposerView(
       ? microphonePickerWithTalk(context().runControlsProps)
       : undefined,
   );
-  const openMicrophoneOptions = () => {
-    setCapabilityView("microphone");
-    setCapabilityOpen(true);
-  };
 
   const resumeRecovery = createMemo(() => {
     const recovery = props.goalRecovery;
@@ -670,10 +666,7 @@ export function renderChatComposerView(
                       <>
                         <div class="agent-chat__composer-controls">
                           <ComposerContent>
-                            <Controls
-                              model={controls().model}
-                              mobileComposer={props.mobileComposer}
-                            />
+                            <Controls model={controls().model} />
                           </ComposerContent>
                         </div>
                       </>
@@ -682,12 +675,7 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions
-                    {...context().runControlsProps}
-                    onOpenMicrophoneOptions={
-                      mobileMicrophoneOptions() ? openMicrophoneOptions : undefined
-                    }
-                  />
+                  <ChatPrimaryActions {...context().runControlsProps} />
                 </div>
               </div>
             </div>

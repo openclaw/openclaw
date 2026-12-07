@@ -1,5 +1,7 @@
 // Built-worker startup through real WebSocket hello and turn admission, without provider work.
 // node --import ./scripts/tsx.mjs scripts/perf/worker-boot-measure.mts <output-root> <bundle> [bundle...]
+// --workspace <fixed checkout> uses the same read-only workspace for all samples; default is empty.
+// --fs-counts records JS filesystem calls in a separate instrumented pass (not kernel syscalls).
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
 // Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
 import assert from "node:assert/strict";
@@ -8,6 +10,7 @@ import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { WebSocketServer } from "ws";
 import {
@@ -15,11 +18,21 @@ import {
   WORKER_PUBLIC_INGRESS_PATH,
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { projectAgentToolDefinition } from "../../src/agents/prepared-tool-definition.js";
+import { createWorkerPlacementTools } from "../../src/worker/worker-placement-tools.js";
 
 const args = process.argv.slice(2);
 const profile = args.includes("--profile");
+const countFs = args.includes("--fs-counts");
+assert(!(profile && countFs), "Run CPU profiles and filesystem counts separately");
+const workspaceIndex = args.indexOf("--workspace");
+const workspace = workspaceIndex < 0 ? undefined : path.resolve(args[workspaceIndex + 1]!);
+if (workspaceIndex >= 0) {
+  assert(args[workspaceIndex + 1], "Pass --workspace <checkout>");
+  args.splice(workspaceIndex, 2);
+}
 const [output, ...entries] = args
-  .filter((arg) => arg !== "--profile")
+  .filter((arg) => arg !== "--profile" && arg !== "--fs-counts")
   .map((arg) => path.resolve(arg));
 assert(output && entries.length, "Pass an output directory and built worker entrypoints");
 await mkdir(output, { recursive: true });
@@ -29,11 +42,34 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
   for (const entry of sample % 2 === 0 ? entries.toReversed() : entries) {
     const label = String(entries.indexOf(entry));
     const root = path.join(output, `${label}-${sample}`);
+    const workspaceDir = workspace ?? root;
     await mkdir(root, { recursive: true });
     const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await once(gateway, "listening");
     const address = gateway.address();
     assert(address && typeof address === "object");
+    const policy = {
+      workspaceOnly: true,
+      readOnly: false,
+      applyPatchEnabled: true,
+      applyPatchWorkspaceOnly: true,
+      imageSanitization: {},
+    };
+    const execAuthority = { host: "gateway", security: "full", ask: "off" } as const;
+    const tools = createWorkerPlacementTools({
+      policy,
+      cwd: workspaceDir,
+      containmentRoot: workspaceDir,
+      execAuthority,
+      agentId: "boot-agent",
+      sessionKey: "boot-session",
+      sessionId: "boot-session",
+      runId: "boot-run",
+    }).map((tool) => ({
+      id: tool.name,
+      execution: "placement",
+      definition: projectAgentToolDefinition(tool),
+    }));
     const descriptor = {
       version: 4,
       connectionEndpoint: {
@@ -58,15 +94,21 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
         turnId: "boot-turn",
         operationalRunInstance: { instanceId: "boot-instance", runId: "boot-run" },
         agentRuntimeIdentityToken: "synthetic-runtime-token",
-        prompt: "Synthetic startup turn",
-        workspaceDir: root,
+        prompt:
+          "Inspect src/worker/worker.runtime.ts and explain the first-turn startup path. Use read and exec as needed; do not edit files.",
+        systemPrompt:
+          "You are a coding assistant working in an OpenClaw repository. Inspect source before answering. Preserve unrelated work.",
+        workspaceDir,
         suppressPromptTranscript: false,
         initialMessages: [],
         modelRef: { provider: "fake", model: "boot-model" },
         inferenceOptions: {},
         transcript: { baseLeafId: null, nextSeq: 1 },
         liveEvents: { ackedSeq: 0, nextSeq: 1 },
-        toolAuthority: { allowedToolNames: [] },
+        toolAuthority: {
+          allowedToolNames: tools.map((tool) => tool.definition.name),
+          exec: execAuthority,
+        },
       },
     };
     let helloAt = 0;
@@ -87,7 +129,7 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
             policy: { heartbeatIntervalMs: 60000, maxPayload: 25 * 1024 * 1024 },
             toolSurface: {
               generation: "boot-surface",
-              tools: [],
+              tools,
               presentation: {
                 codeMode: {
                   enabled: false,
@@ -110,18 +152,12 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
                 },
                 forceDirectMessageTool: false,
               },
-              policy: {
-                workspaceOnly: true,
-                readOnly: false,
-                applyPatchEnabled: true,
-                applyPatchWorkspaceOnly: true,
-                imageSanitization: {},
-              },
+              policy,
             },
           };
         } else if (frame.method === "worker.turn.admit") {
           admitAt = performance.timeOrigin + performance.now();
-          const normalized = JSON.stringify(frame.params).replaceAll(root, "<workspace>");
+          const normalized = JSON.stringify(frame.params).replaceAll(workspaceDir, "<workspace>");
           admissionBytes ??= normalized;
           assert.equal(
             normalized,
@@ -148,6 +184,9 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
           : []),
         "--import",
         `data:text/javascript,${encodeURIComponent(probe)}`,
+        ...(countFs
+          ? ["--import", fileURLToPath(new URL("./worker-boot-probe.mjs", import.meta.url))]
+          : []),
         entry,
       ],
       {
@@ -157,6 +196,8 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
           TMPDIR: root,
           OPENCLAW_STATE_DIR: path.join(root, "state"),
           OPENCLAW_CONFIG_PATH: path.join(root, "config.json"),
+          OPENCLAW_BOOT_FS_COUNTS: countFs ? path.join(root, "fs-counts.json") : undefined,
+          OPENCLAW_BOOT_WORKSPACE: workspaceDir,
           NODE_COMPILE_CACHE: path.join(output, "compile-cache"),
         },
         stdio: ["pipe", "pipe", "pipe"],
@@ -186,6 +227,9 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
         entryToAdmitMs: admitAt - usage.entry,
         cpuMs: (usage.userCPUTime + usage.systemCPUTime) / 1000,
         maxRssKiB: usage.maxRSS,
+        ...(countFs
+          ? { fsCounts: JSON.parse(await readFile(path.join(root, "fs-counts.json"), "utf8")) }
+          : {}),
       };
       console.log(JSON.stringify(row));
       if (sample >= 0) {
@@ -202,4 +246,7 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
     }
   }
 }
-await writeFile(path.join(output, "results.json"), JSON.stringify({ entries, rows }, null, 2));
+await writeFile(
+  path.join(output, "results.json"),
+  JSON.stringify({ entries, workspace, rows }, null, 2),
+);

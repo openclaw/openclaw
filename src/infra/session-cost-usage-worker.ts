@@ -637,6 +637,7 @@ export async function executeUsageCostWorker(
           : await scanUsageCostRollupInWorker({
               file,
               previous,
+              sqliteRollup: { kind: "quarters" },
               pricingFingerprint: operation.pricingFingerprint,
               resolveCosts,
               readGeneration,

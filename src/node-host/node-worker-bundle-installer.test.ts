@@ -8,6 +8,7 @@ import { buffer } from "node:stream/consumers";
 import * as timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
@@ -172,6 +173,7 @@ describe("node worker bundle installer", () => {
     "unreadable archive",
     "manifest tamper",
     "payload tamper",
+    "unexpected delta tamper",
   ])("assembles a changed worker from verified retained files (%s)", async (retained) => {
     const previous = await bundleFixture({
       fixtureName: "previous",
@@ -236,6 +238,11 @@ describe("node worker bundle installer", () => {
               source,
               selection,
               new AbortController().signal,
+              kind === "files" &&
+                !retained.includes("tamper") &&
+                req.headers["x-openclaw-artifact-compression"] === "zstd"
+                ? "zstd"
+                : "gzip",
             );
             let body = await buffer(
               representation.handle.createReadStream({ start: 0, autoClose: false }),
@@ -250,9 +257,21 @@ describe("node worker bundle installer", () => {
               body = gzipSync(text);
             }
             if (kind === "files" && retained === "payload tamper") {
-              const tar = gunzipSync(body);
-              tar.write("null", tar.indexOf("true"));
-              body = gzipSync(tar);
+              const contents = gunzipSync(body);
+              contents.write("null", contents.indexOf("true"));
+              body = gzipSync(contents);
+            }
+            if (kind === "files" && retained === "unexpected delta tamper") {
+              const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+              const packed = buffer(pack);
+              pack.add(
+                new tar.WriteEntry(
+                  { path: "unexpected.mjs", type: "File", size: 1, mode: 0o700 },
+                  Buffer.from("x"),
+                ),
+              );
+              pack.end();
+              body = await packed;
             }
             res
               .writeHead(200, {

@@ -166,6 +166,7 @@ overrides:
   '@lancedb/lancedb>@huggingface/transformers': '-'
   baileys>sharp: '-'
   baileys>audio-decode: 3.12.0
+  mailauth@7.3.1>undici: 8.14.1
   chevrotain>lodash-es: 4.18.1
   '@chevrotain/cst-dts-gen>lodash-es': 4.18.1
   '@chevrotain/gast>lodash-es': 4.18.1
@@ -298,7 +299,7 @@ importers:
         version: 0.6.0
       '@openclaw/proxyline':
         specifier: 0.4.3
-        version: 0.4.3(undici@8.13.1)
+        version: 0.4.3(undici@8.14.1)
       '@opentelemetry/semantic-conventions':
         specifier: 1.44.0
         version: 1.44.0
@@ -400,7 +401,7 @@ importers:
         version: 12.2.1
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -435,8 +436,8 @@ importers:
         specifier: 1.4.5
         version: 1.4.5
       undici:
-        specifier: 8.13.1
-        version: 8.13.1
+        specifier: 8.14.1
+        version: 8.14.1
       web-push:
         specifier: 3.6.7
         version: 3.6.7(supports-color@10.2.2)
@@ -728,7 +729,7 @@ importers:
     dependencies:
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -793,8 +794,8 @@ importers:
         specifier: 11.3.4
         version: 11.3.4(supports-color@10.2.2)
       undici:
-        specifier: 8.13.1
-        version: 8.13.1
+        specifier: 8.14.1
+        version: 8.14.1
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -903,8 +904,8 @@ importers:
         specifier: 21.0.3
         version: 21.0.3
       undici:
-        specifier: 8.13.1
-        version: 8.13.1
+        specifier: 8.14.1
+        version: 8.14.1
 
   extensions/buzz:
     dependencies:
@@ -1245,8 +1246,8 @@ importers:
         specifier: 1.4.5
         version: 1.4.5
       undici:
-        specifier: 8.13.1
-        version: 8.13.1
+        specifier: 8.14.1
+        version: 8.14.1
       ws:
         specifier: 8.23.0
         version: 8.23.0
@@ -1795,7 +1796,7 @@ importers:
         version: 21.2.0
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -2404,7 +2405,7 @@ importers:
     dependencies:
       '@slack/bolt':
         specifier: 5.1.0
-        version: 5.1.0(@types/express@5.0.6)(supports-color@10.2.2)(undici@8.13.1)
+        version: 5.1.0(@types/express@5.0.6)(supports-color@10.2.2)(undici@8.14.1)
       '@slack/types':
         specifier: 3.3.1
         version: 3.3.1
@@ -2418,8 +2419,8 @@ importers:
         specifier: 1.4.5
         version: 1.4.5
       undici:
-        specifier: 8.13.1
-        version: 8.13.1
+        specifier: 8.14.1
+        version: 8.14.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2528,8 +2529,8 @@ importers:
         specifier: 1.4.5
         version: 1.4.5
       undici:
-        specifier: 8.13.1
-        version: 8.13.1
+        specifier: 8.14.1
+        version: 8.14.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2924,7 +2925,7 @@ importers:
         version: 1.44.0
       openai:
         specifier: 7.65.0
-        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+        version: 7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
       partial-json:
         specifier: 0.1.7
         version: 0.1.7
@@ -10830,12 +10831,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.11.2:
-    resolution: {integrity: sha512-u4UB2/IrKdU6lFxumHmmo1a3fCQO5tzQllRorfoRS63txhrB7xTpSn1PftwC4qEHkOaqP95fCWW4lJzwErwzhQ==}
-    engines: {node: '>=22.19.0'}
-
-  undici@8.13.1:
-    resolution: {integrity: sha512-Kt7EaPjh0s93lJH/PmW3d5rhkcpUa6fS3jqZ7+YGxNd9L7Xy/i827xe4C2uhhq+pJebM4tQOl5AgHmW11G5Skg==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unhomoglyph@1.0.6:
@@ -13586,9 +13583,9 @@ snapshots:
       '@openclaw/proc-safe-win32-arm64-msvc': 0.6.0
       '@openclaw/proc-safe-win32-x64-msvc': 0.6.0
 
-  '@openclaw/proxyline@0.4.3(undici@8.13.1)':
+  '@openclaw/proxyline@0.4.3(undici@8.14.1)':
     dependencies:
-      undici: 8.13.1
+      undici: 8.14.1
 
   '@openclaw/uirouter@0.1.3': {}
 
@@ -14449,11 +14446,11 @@ snapshots:
 
   '@sindresorhus/transliterate@2.3.1': {}
 
-  '@slack/bolt@5.1.0(@types/express@5.0.6)(supports-color@10.2.2)(undici@8.13.1)':
+  '@slack/bolt@5.1.0(@types/express@5.0.6)(supports-color@10.2.2)(undici@8.14.1)':
     dependencies:
       '@slack/logger': 5.0.0
       '@slack/oauth': 4.0.0
-      '@slack/socket-mode': 3.1.0(undici@8.13.1)
+      '@slack/socket-mode': 3.1.0(undici@8.14.1)
       '@slack/types': 3.3.1
       '@slack/web-api': 8.5.0
       '@types/express': 5.0.6
@@ -14477,13 +14474,13 @@ snapshots:
       '@types/node': 26.6.11
       jsonwebtoken: 9.0.3
 
-  '@slack/socket-mode@3.1.0(undici@8.13.1)':
+  '@slack/socket-mode@3.1.0(undici@8.14.1)':
     dependencies:
       '@slack/logger': 5.0.0
       '@slack/web-api': 8.5.0
       '@types/node': 26.6.11
       eventemitter3: 5.0.4
-      undici: 8.13.1
+      undici: 8.14.1
 
   '@slack/types@3.3.1': {}
 
@@ -16995,7 +16992,7 @@ snapshots:
       parse5: 8.0.1
       saxes: 6.0.0
       tough-cookie: 6.0.2
-      undici: 8.13.1
+      undici: 8.14.1
       w3c-xmlserializer: 6.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -17328,7 +17325,7 @@ snapshots:
       nodemailer: 10.1.0
       punycode.js: 2.3.1
       tldts: 7.4.18
-      undici: 8.11.2
+      undici: 8.14.1
 
   mailparser@3.15.0:
     dependencies:
@@ -18034,13 +18031,13 @@ snapshots:
       - encoding
     optional: true
 
-  openai@7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.13.1)(ws@8.23.0)(zod@4.6.7):
+  openai@7.65.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.23.0)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.92
       '@smithy/hash-node': 4.5.2
       '@smithy/signature-v4': 5.7.4
       google-auth-library: 10.9.1(supports-color@10.2.2)
-      undici: 8.13.1
+      undici: 8.14.1
       ws: 8.23.0
       zod: 4.6.7
 
@@ -19215,9 +19212,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.11.2: {}
-
-  undici@8.13.1: {}
+  undici@8.14.1: {}
 
   unhomoglyph@1.0.6: {}
 
