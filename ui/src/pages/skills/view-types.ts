@@ -67,6 +67,8 @@ export type SkillsProps = {
   library?: JSX.Element;
   pageMenu?: () => JSX.Element;
   showInventory?: boolean;
+  workspaceInventoryVisible: boolean;
+  workspaceInventoryVisibilityPending?: boolean;
   canUpdate: boolean;
   canInstall: boolean;
   loading: boolean;

@@ -106,7 +106,6 @@ const policy: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: anthropic,
   repairToolUseResultPairing: true,
   preserveSignatures: anthropic,
-  appendOnlyRuntimeContext: anthropic,
   dropThinkingBlocks: false,
   applyGoogleTurnOrdering: false,
   validateGeminiTurns: false,
@@ -307,7 +306,6 @@ function createPipeline(history: AgentMessage[]) {
         toolResultPromptProjectionState: contextState,
         transcriptPolicy: policy,
         state: { systemPromptText: systemPrompt },
-        transport: { compactionReplayEnabled: true },
       },
       toolCatalog: {
         toolSearchRunPlan: { capabilityToolNames: toolNames, replayAllowedToolNames: toolNames },
@@ -335,7 +333,6 @@ function createPipeline(history: AgentMessage[]) {
       const prompt = await prepareEmbeddedAttemptPromptContext({
         attempt: { ...attempt, operation: "settled-tool-finalization" },
         sessionVersion: 4,
-        appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
         capabilityToolNames: toolNames,
         boundaryTimezone: "UTC",
         includeBoundaryTimestamp: true,
@@ -366,7 +363,6 @@ function createPipeline(history: AgentMessage[]) {
       const messages = convertToLlm(
         normalize([...projected.messages, runtimeUser], {
           sessionVersion: 4,
-          appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
           userTranscriptContexts,
           currentUserTimestampOverride: prompt.currentUserTimestampOverride,
         }),

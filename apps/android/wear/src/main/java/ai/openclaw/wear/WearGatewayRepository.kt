@@ -160,6 +160,7 @@ internal data class WearTranscript(
   val eventStreamId: String? = null,
   val completedRunId: String? = null,
   val abortedRunId: String? = null,
+  val failedRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -499,6 +500,7 @@ internal class WearGatewayRepository(
       activeText = inFlight?.string("text"),
       completedRunId = result.string("completedRunId"),
       abortedRunId = result.string("abortedRunId"),
+      failedRunId = result.string("failedRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,

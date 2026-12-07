@@ -526,7 +526,6 @@ describe("runCliTurnCompactionLifecycle", () => {
         expect(options?.pluginGeneration).toBe(pluginGeneration);
         return lease;
       });
-      const guard = vi.fn(() => ({ supported: true, disabled: false }));
       const record = vi.fn(async () => ({
         sessionId: `session-${suffix}`,
         updatedAt: Date.now(),
@@ -551,7 +550,6 @@ describe("runCliTurnCompactionLifecycle", () => {
         deps: {
           resolveContextEngine,
           acquirePreparedModelRuntime,
-          applyAgentAutoCompactionGuard: guard,
           resolveCliBackendConfig: () =>
             ownsNative
               ? {
@@ -570,9 +568,6 @@ describe("runCliTurnCompactionLifecycle", () => {
       });
       expect(resolveContextEngine).toHaveBeenCalledTimes(1);
       expect(acquirePreparedModelRuntime).toHaveBeenCalledOnce();
-      expect(guard.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
-        nativeCompact.mock.invocationCallOrder[0] ?? 0,
-      );
       expect(nativeCompact).toHaveBeenCalledTimes(1);
       const [nativeInput, nativeOptions] = nativeCompact.mock.calls[0] ?? [];
       expect(nativeInput?.contextEngine).toBe(contextEngine);

@@ -18,6 +18,7 @@ import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { resolveSessionSkillExecutionWorkspace } from "../loading/workspace-skill-roots.js";
 import { prepareRemoteSkillConnections } from "../runtime/remote-skills.js";
 import { getRemoteSkillEligibility } from "../runtime/remote.js";
@@ -157,18 +158,20 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function finalizeSkillCommands(commands: SkillCommandSpec[]): SkillCommandSpec[] {
+function finalizeSkillCommands(workspaces: SkillCommandSpec[][]): SkillCommandSpec[] {
   const seen = new Set<string>();
-  return commands
-    .filter((cmd) => {
-      const key = normalizeOptionalLowercaseString(cmd.skillName);
-      if (key && seen.has(key)) {
-        return false;
+  const skillName = (cmd: SkillCommandSpec) =>
+    normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name;
+  return workspaces
+    .flatMap((commands) => {
+      // Keep distinct files in the first workspace that provides a given skill name.
+      const local = dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd)).filter(
+        (cmd) => !seen.has(skillName(cmd)),
+      );
+      for (const cmd of local) {
+        seen.add(skillName(cmd));
       }
-      if (key) {
-        seen.add(key);
-      }
-      return true;
+      return local;
     })
     .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
 }
@@ -242,14 +245,14 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
 }
 
 function appendSkillCommands(
-  entries: SkillCommandSpec[],
+  entries: SkillCommandSpec[][],
   used: Set<string>,
   commands: SkillCommandSpec[],
 ) {
   for (const command of commands) {
     used.add(command.name);
-    entries.push(command);
   }
+  entries.push(commands);
 }
 
 /** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -260,7 +263,7 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     replacement: "prepareSkillCommandsForAgents",
   });
   const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[] = [];
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
@@ -289,7 +292,7 @@ export async function prepareSkillCommandsForAgents(
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
   const used = listReservedChatSlashCommandNames();
-  const entries: SkillCommandSpec[] = [];
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,

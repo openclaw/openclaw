@@ -1,4 +1,3 @@
-import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
@@ -101,18 +100,6 @@ export async function handleEmbeddedPromptFailure(input: {
     hasRecordedModelFallbackStop(terminal.promptError)
   ) {
     throw terminal.promptError;
-  }
-  // Only the local precheck owns this recovery; provider text cannot request it.
-  if (
-    terminal.promptErrorSource === "precheck" &&
-    terminal.promptError instanceof CompactionReplayRefreshRequiredError
-  ) {
-    const text = new CompactionReplayRefreshRequiredError().message;
-    return completeBlockedPromptFailure(input, {
-      text,
-      errorKind: "compaction_replay_refresh_required",
-      errorMessage: text,
-    });
   }
   const promptAuthMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type

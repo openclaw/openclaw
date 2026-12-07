@@ -137,7 +137,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
   assertNotAborted();
   const {
     terminal,
-    preflightRecovery,
     sessionIdUsed,
     sessionFileUsed,
     lastAssistant: sessionLastAssistant,
@@ -151,7 +150,7 @@ export async function normalizeEmbeddedRunAttempt(input: {
     assistant: attemptAssistant,
     abortSignal: params.abortSignal,
   });
-  const { outcome: terminalOutcome, signalOwnedInterruption } = terminalState;
+  const { outcome: terminalOutcome } = terminalState;
   const terminalAborted = isEmbeddedRunTerminalAbort(terminalOutcome);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(terminalOutcome);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalOutcome);
@@ -324,23 +323,12 @@ export async function normalizeEmbeddedRunAttempt(input: {
     }
     throw promptError;
   }
-  // A real mid-turn truncation rewrites the context after earlier usage observations.
-  // Keep billing accumulated, but do not carry that pre-mutation context into the retry.
-  const contextMutatedByMidTurnTruncation =
-    preflightRecovery?.handled === true &&
-    preflightRecovery.source === "mid-turn" &&
-    (preflightRecovery.truncatedCount ?? 0) > 0;
-  const lastRunPromptUsage = contextMutatedByMidTurnTruncation
-    ? { contextUsage: { state: "unavailable" as const } }
-    : callUsage.latest;
+  const lastRunPromptUsage = callUsage.latest;
   const nativeContext = attempt.attemptUsage?.contextUsage;
   if (runtime.pluginHarnessOwnsTransport && nativeContext) {
     // The native producer orders its final context observation against its own compactions.
     input.contextRecoveryState.currentContextSnapshot = {
-      tokens:
-        !contextMutatedByMidTurnTruncation && nativeContext.state === "available"
-          ? nativeContext.totalTokens
-          : undefined,
+      tokens: nativeContext.state === "available" ? nativeContext.totalTokens : undefined,
     };
   }
   const breakerStep = stepIdleTimeoutBreaker(input.idleTimeoutBreakerState, {
@@ -416,26 +404,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
     attemptAssistant?.stopReason === "error"
       ? attemptAssistant.errorMessage?.trim() || formattedAssistantErrorText
       : undefined;
-  if (!signalOwnedInterruption && !preparedRuntime.nativeModelOwned && preflightRecovery?.handled) {
-    const retryingFromTranscript = preflightRecovery.source === "mid-turn";
-    log.info(
-      `[context-overflow-precheck] early recovery route=${preflightRecovery.route} completed for ${provider}/${modelId}; ` +
-        (retryingFromTranscript ? "retrying from current transcript" : "retrying prompt"),
-    );
-    if (retryingFromTranscript) {
-      if ((preflightRecovery.truncatedCount ?? 0) > 0) {
-        sessionPromptState.markOwnedTranscriptRetry();
-      }
-      sessionPromptState.continueFromCurrentTranscript();
-    }
-    return {
-      action: "retry" as const,
-      retryKind: "recovery" as const,
-      bootstrapPromptWarningSignaturesSeen,
-      lastRunPromptUsage,
-      replayState,
-    };
-  }
   return {
     action: "proceed" as const,
     bootstrapPromptWarningSignaturesSeen,

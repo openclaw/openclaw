@@ -443,6 +443,7 @@ function NewSessionComposerInput(props: {
 
 export function NewSessionComposer(props: {
   contextControls?: SolidElement;
+  mobileComposer?: boolean;
   options: NewSessionComposerOptions;
   surroundings?: () => Pick<LobsterComposerElements, "root" | "obstacles"> | undefined;
 }) {
@@ -686,6 +687,7 @@ export function NewSessionComposer(props: {
                 >
                   <NewSessionModelControlView
                     control={options().modelControl}
+                    mobileComposer={props.mobileComposer}
                     options={{
                       agent: options().agent,
                       agentId: options().agentId,

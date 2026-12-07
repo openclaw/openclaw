@@ -1,4 +1,5 @@
 // tsdown config defines package build entrypoints and output options.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -379,7 +380,20 @@ function workerDeployBuildConfig(
     outputOptions: {
       codeSplitting: split,
       strictExecutionOrder: true,
-      chunkFileNames: "worker/worker-chunk-[hash].mjs",
+      // SQLite chunks are verified as one sealed inventory, so a changed backend
+      // need not rename every importer. Root runtime updater chunk names stay hashed.
+      chunkFileNames: Object.hasOwn(entry, "worker/sqlite-store.worker")
+        ? (chunk) => {
+            const modules = chunk.moduleIds.map((id) => {
+              const portable = id.replaceAll("\\", "/");
+              const dependency = portable.indexOf("/node_modules/");
+              return dependency >= 0
+                ? portable.slice(dependency + 1)
+                : path.relative(repoRoot, id).split(path.sep).join("/");
+            });
+            return `worker/worker-chunk-${createHash("sha256").update(JSON.stringify(modules.toSorted())).digest("hex")}.mjs`;
+          }
+        : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
     },
     plugins: [
@@ -594,6 +608,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     // Preserve the cleanup binding imported after replacement by the 2026.11.11 updater.
     "commands/doctor-retained-runtime": "src/commands/doctor-retained-runtime.ts",
     "crabbox-wrapper": "scripts/crabbox-wrapper.mts",
+    "crabbox-staging-writer-owner": "scripts/crabbox-staging-writer-owner.mts",
     "docker-healthcheck": "src/docker-healthcheck.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",
@@ -1166,7 +1181,54 @@ const configs: UserConfig[] = [
               },
             ],
           }
-        : entry.split,
+        : name === "worker"
+          ? {
+              // Keep optional imports lazy without resolving thousands of small chunks per turn.
+              groups: [
+                {
+                  // Preserve every dynamic target before grouping its static callers.
+                  debugName: "worker-lazy",
+                  name: (id, context) =>
+                    context.getModuleInfo(id)?.dynamicImporters.length
+                      ? `worker-lazy-${createHash("sha256").update(id).digest("hex")}`
+                      : null,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "worker-bootstrap",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
+                },
+                {
+                  name: "worker-turn",
+                  test: /(?:^|[\\/])src[\\/]worker[\\/](?:embedded-agent|inference-stream)\.runtime\.ts$/u,
+                },
+              ],
+            }
+          : name === "sqlite-store.worker"
+            ? {
+                groups: [
+                  {
+                    // Keep each lazy backend independent, including cron and update dispatch.
+                    debugName: "sqlite-lazy",
+                    name: (id, context) =>
+                      context.getModuleInfo(id)?.dynamicImporters.length
+                        ? `sqlite-lazy-${createHash("sha256").update(id).digest("hex")}`
+                        : null,
+                    includeDependenciesRecursively: false,
+                  },
+                  {
+                    name: "sqlite-schema",
+                    test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-(?:db|schema)[^\\/]*\.ts$/u,
+                    includeDependenciesRecursively: false,
+                  },
+                  {
+                    name: "sqlite-backend",
+                    test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state\.worker\.ts$/u,
+                    includeDependenciesRecursively: false,
+                  },
+                ],
+              }
+            : entry.split,
     ),
   ),
   ...createManagedHandoffBuildConfigs().map((config) =>

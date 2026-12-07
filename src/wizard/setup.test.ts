@@ -655,9 +655,7 @@ describe("runSetupWizard", () => {
     await runWizard({ nonInteractive: true }, createRuntime({ throwsOnExit: true }), prompter);
 
     expect(persistedWizardConfigs().at(-1)?.telemetry).toBeUndefined();
-    expect(prompter.select).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Help make OpenClaw better?" }),
-    );
+    expect(prompter.select).not.toHaveBeenCalled();
   });
 
   it.each(["target change", "back"] as const)(
@@ -676,8 +674,10 @@ describe("runSetupWizard", () => {
         );
       }
       const setupChoices: Array<"import" | "quickstart"> = ["import", "quickstart"];
+      const hasImport = ({ options }: WizardSelectParams<unknown>) =>
+        options.some(({ value }) => value === "import");
       const select = vi.fn(async (params: WizardSelectParams<unknown>) => {
-        if (params.message === "Setup mode") {
+        if (hasImport(params)) {
           return setupChoices.shift();
         }
         return "__skip__";
@@ -688,9 +688,7 @@ describe("runSetupWizard", () => {
 
       await runWizard({ flow: undefined }, createRuntime(), prompter);
 
-      expect(select.mock.calls.filter(([params]) => params.message === "Setup mode")).toHaveLength(
-        2,
-      );
+      expect(select.mock.calls.filter(([params]) => hasImport(params))).toHaveLength(2);
       expect(runSetupMigrationImport).toHaveBeenCalledOnce();
       if (outcome === "target change") {
         expect(prompter.note).toHaveBeenCalledWith(
@@ -722,7 +720,7 @@ describe("runSetupWizard", () => {
       opts: expect.objectContaining({ importSource: "~/.hermes" }),
     });
     expect(prompter.select).toHaveBeenCalledOnce();
-    expectCall(prompter.select, { message: "Help make OpenClaw better?", initialValue: false });
+    expectCall(prompter.select, { initialValue: false });
   });
 
   it("rejects an agent name when the import supplies an authored roster", async () => {

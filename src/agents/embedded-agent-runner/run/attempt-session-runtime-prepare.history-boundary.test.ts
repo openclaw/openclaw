@@ -61,7 +61,7 @@ async function openSession(sessionId: string) {
         isOpenAIResponsesApi: true,
         preparedUserTurnMessage: { role: "user", content: "hello" },
         sessionManager: manager,
-        transcriptPolicy: { inHistorySystemUpdates: true },
+        transcriptPolicy: {},
         userMessageBoundary: { getUserTranscriptContexts: () => [] },
       };
     });
@@ -86,7 +86,11 @@ async function openSession(sessionId: string) {
         codeModeControlsEnabledForRun: false,
         toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
       },
-      toolCatalog: { installToolListingPin: async () => false, effectiveTools: [] },
+      toolCatalog: {
+        installToolListingPin: async () => false,
+        effectiveTools: [],
+        toolSearchRunPlan: { capabilityToolNames: new Set() },
+      },
       bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
       prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
       sessionLock: {

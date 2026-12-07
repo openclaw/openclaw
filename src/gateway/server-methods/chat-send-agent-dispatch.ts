@@ -700,6 +700,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               await dispatchErrorLifecycle.recordUnstartedFailure({
                 error: terminalErrorMessage ?? "agent returned an error payload",
                 notice: terminalErrorMessage,
+                ...(dispatchResult.beforeAgentRunBlocked === true && {
+                  recordFailureNotice: false,
+                }),
               });
               dispatchErrorLifecycle.broadcastError({
                 errorMessage: terminalErrorMessage,
