@@ -6,7 +6,8 @@
 // personal sign-in such as Tailscale the issuer cannot redirect here, so the
 // Gateway runs a device sign-in instead: this tab shows the user code and asks the
 // Gateway to poll until the user approves it. Either way the account (with its ID
-// token) stays in localStorage until it expires or the user signs out.
+// token and refresh token) stays in localStorage until the user signs out or the issuer
+// ends the sign-in; account-renewal.ts renews the ID token before it expires.
 import { createSignal } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { webKitHostWindow } from "../../app/native-webkit-bridge.ts";
@@ -79,6 +80,47 @@ if (new URL(window.location.href).searchParams.get("openclaw_id_signed_out") ===
   window.history.replaceState(null, "", clean.href);
 }
 
+/** The stored account even past its ID token's expiry, when it can still be renewed. */
+export function renewableOpenClawIdAccount(): OpenClawIdSignedIn | null {
+  try {
+    const raw = getSafeLocalStorage()?.getItem(STORAGE_KEY);
+    // SAFETY: idToken, exp and refreshToken are checked below before the value is used.
+    const value = raw ? (JSON.parse(raw) as OpenClawIdSignedIn) : null;
+    return value &&
+      typeof value.idToken === "string" &&
+      typeof value.exp === "number" &&
+      typeof value.refreshToken === "string"
+      ? value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Replaces the account renewed from `previous` with `renewed`, or forgets it (null) when the
+ * issuer ended the sign-in. Does nothing once this origin signed out since `signOutGeneration`
+ * or another tab already replaced that refresh token.
+ */
+export function settleOpenClawIdRenewal(
+  previous: OpenClawIdSignedIn,
+  renewed: OpenClawIdSignedIn | null,
+  signOutGeneration: string | null | undefined,
+): void {
+  if (
+    getSafeLocalStorage()?.getItem(SIGN_OUT_KEY) !== signOutGeneration ||
+    renewableOpenClawIdAccount()?.refreshToken !== previous.refreshToken
+  ) {
+    return;
+  }
+  if (renewed) {
+    keep(renewed);
+  } else {
+    getSafeLocalStorage()?.removeItem(STORAGE_KEY);
+    publishAccount(null);
+  }
+}
+
 /** Account lifecycle events for browser-owned work that must stop immediately on sign-out. */
 export function subscribeOpenClawIdAccount(listener: (value: OpenClawIdSignedIn | null) => void) {
   accountListeners.add(listener);
@@ -100,9 +142,14 @@ export function openClawIdAccount(): OpenClawIdSignedIn | null {
   return current;
 }
 
-/** Forgets this origin's account in every tab and ends this browser's issuer session. */
-export function signOutOfOpenClawId(): void {
-  const signedIn = currentAccount;
+/**
+ * Forgets this origin's account in every tab, asks `revoke` to revoke its refresh token, and
+ * ends this browser's issuer session.
+ */
+export async function signOutOfOpenClawId(
+  revoke?: (refreshToken: string) => Promise<unknown>,
+): Promise<void> {
+  const signedIn = currentAccount ?? renewableOpenClawIdAccount();
   const returnTo = getSafeLocalStorage()?.getItem(RETURN_KEY) ?? `${window.location.origin}/`;
   const issuer = getSafeLocalStorage()?.getItem(ISSUER_KEY);
   // Local retirement never depends on decoding a stored token or reaching the issuer.
@@ -111,6 +158,11 @@ export function signOutOfOpenClawId(): void {
     getSafeLocalStorage()?.setItem(SIGN_OUT_KEY, nextSignOutEpoch());
   } finally {
     publishAccount(null);
+  }
+  if (signedIn?.refreshToken && revoke) {
+    // Issuer logout ends only this browser's issuer session; a device sign-in's refresh token
+    // may belong to another browser's session, so it is revoked on its own.
+    await revoke(signedIn.refreshToken).catch(() => undefined);
   }
   if (signedIn) {
     try {
@@ -227,14 +279,19 @@ export async function signInWithOpenClawId(params: {
       throw new Error("Sign-in did not finish. Try again.");
     }
     const done = await params.client.request<{
-      account: Omit<OpenClawIdSignedIn, "idToken">;
+      account: Omit<OpenClawIdSignedIn, "idToken" | "refreshToken">;
       idToken: string;
+      refreshToken?: string;
     }>("openclawId.authority", {
       action: "account_complete",
       state: started.state,
       code: returned.code,
     });
-    const signedIn = { ...done.account, idToken: done.idToken };
+    const signedIn = {
+      ...done.account,
+      idToken: done.idToken,
+      ...(done.refreshToken ? { refreshToken: done.refreshToken } : {}),
+    };
     assertCurrent();
     getSafeLocalStorage()?.setItem(
       RETURN_KEY,

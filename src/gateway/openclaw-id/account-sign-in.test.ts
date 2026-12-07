@@ -339,7 +339,7 @@ function fakeDeviceIssuer(options: { idToken?: Record<string, unknown> } = {}) {
     }
     if (url.endsWith("/oauth2/device-authorization")) {
       expect(form.get("client_id")).toBe("ui");
-      expect(form.get("scope")).toBe("openid profile email");
+      expect(form.get("scope")).toBe("openid profile email offline_access");
       return Response.json({
         device_code: "the-device-code",
         user_code: "WDJB-MJHT",
@@ -676,5 +676,93 @@ describe("device sign-in", () => {
         await signIn.beginDevice({ issuerUrl: ISSUER, clientId: "ui", owner: "p1" }),
       ).toMatchObject({ ok: false, code: "device_unsupported" });
     }
+  });
+});
+
+// A fake issuer whose token endpoint rotates refresh tokens like Better Auth: each one
+// redeems once, and revocation or sign-out at the issuer makes it invalid_grant.
+function fakeRefreshIssuer() {
+  const live = new Set(["rt-1"]);
+  let issued = 1;
+  const revoked: string[] = [];
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const form = new URLSearchParams(String(init?.body ?? ""));
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return Response.json({
+        issuer: ISSUER,
+        authorization_endpoint: `${ISSUER}/oauth2/authorize`,
+        token_endpoint: `${ISSUER}/oauth2/token`,
+        revocation_endpoint: `${ISSUER}/oauth2/revoke`,
+      });
+    }
+    if (url.endsWith("/oauth2/token") && form.get("grant_type") === "refresh_token") {
+      const token = form.get("refresh_token") ?? "";
+      if (form.get("client_id") !== "ui" || !live.delete(token)) {
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      issued += 1;
+      live.add(`rt-${issued}`);
+      return Response.json({
+        id_token: jwt({ iss: ISSUER, aud: "ui", sub: "acct-1", exp: 1_700_036_000 + issued }),
+        refresh_token: `rt-${issued}`,
+      });
+    }
+    if (url.endsWith("/oauth2/revoke")) {
+      revoked.push(form.get("token") ?? "");
+      live.delete(form.get("token") ?? "");
+      return new Response(null, { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  return { fetchImpl, revoked, signOut: () => live.clear() };
+}
+
+describe("refresh tokens", () => {
+  const now = () => 1_700_000_000_000;
+  const params = { issuerUrl: ISSUER, clientId: "ui" };
+
+  it("asks for a refresh token at sign-in", async () => {
+    const signIn = createOpenClawIdSignIn({ fetchImpl: fakeServices(() => ({})).fetchImpl, now });
+    const started = await begin(signIn);
+    expect(new URL(started.authorizationUrl).searchParams.get("scope")).toBe(
+      "openid profile email offline_access",
+    );
+  });
+
+  it("renews the ID token, rotates the refresh token and holds a device sign-in's new token", async () => {
+    const issuer = fakeRefreshIssuer();
+    const signIn = createOpenClawIdSignIn({ fetchImpl: issuer.fetchImpl, now });
+    const renewed = await signIn.refresh({ ...params, refreshToken: "rt-1", owner: "p1" });
+    if (!("idToken" in renewed)) {
+      throw new Error(renewed.detail);
+    }
+    expect(renewed).toMatchObject({ account: { sub: "acct-1" }, refreshToken: "rt-2" });
+    // A Gateway restarted since the device sign-in trusts the renewed token for that profile.
+    expect(signIn.verifyHeld({ ...params, idToken: renewed.idToken, owner: "p1" })).toMatchObject({
+      account: { sub: "acct-1" },
+    });
+
+    // A rotated token is spent; the issuer ending the sign-in ends renewal.
+    expect(await signIn.refresh({ ...params, refreshToken: "rt-1" })).toMatchObject({
+      ok: false,
+      code: "signed_out",
+    });
+    issuer.signOut();
+    expect(await signIn.refresh({ ...params, refreshToken: "rt-2" })).toMatchObject({
+      ok: false,
+      code: "signed_out",
+    });
+  });
+
+  it("revokes a refresh token at the issuer's revocation endpoint", async () => {
+    const issuer = fakeRefreshIssuer();
+    const signIn = createOpenClawIdSignIn({ fetchImpl: issuer.fetchImpl, now });
+    expect(await signIn.revoke({ ...params, refreshToken: "rt-1" })).toEqual({ revoked: true });
+    expect(issuer.revoked).toEqual(["rt-1"]);
+    expect(await signIn.refresh({ ...params, refreshToken: "rt-1" })).toMatchObject({
+      ok: false,
+      code: "signed_out",
+    });
   });
 });

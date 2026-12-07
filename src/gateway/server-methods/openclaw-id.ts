@@ -88,7 +88,14 @@ function respondSignIn(
   opts: GatewayRequestHandlerOptions,
   result: Awaited<
     ReturnType<
-      OpenClawIdSignIn["begin" | "complete" | "enrollmentCode" | "beginDevice" | "pollDevice"]
+      OpenClawIdSignIn[
+        | "begin"
+        | "complete"
+        | "enrollmentCode"
+        | "beginDevice"
+        | "pollDevice"
+        | "refresh"
+        | "revoke"]
     >
   >,
 ) {
@@ -213,7 +220,10 @@ async function linkRunnerProfile(
 // The Control UI's OpenClaw ID account on the direct-loopback operator, by action:
 // - account_begin: PKCE authorization URL for the sign-in popup (redirectUri
 //   ends with /openclaw-id/callback on the Control UI origin);
-// - account_complete: redeems the popup's code once; returns the account and ID token;
+// - account_complete: redeems the popup's code once; returns the account, ID token and
+//   refresh token;
+// - account_refresh: redeems the browser's refresh token for a new ID token and refresh token;
+// - account_revoke: revokes the browser's refresh token when it signs out;
 // - account_link_code: a Discovery link code for the signed-in account, so Make
 //   reachable needs no pasted code. Also for a personal admin (handleLinkCode).
 // Personal connections sign in through openclawId.account instead (handleDeviceAccount).
@@ -262,6 +272,33 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
         await accountSignIn.complete({
           state: params.state,
           code: params.code,
+          onVerifiedAccount: (account) => service.recordVerifiedAccount(account),
+        }),
+      );
+      return;
+    }
+    if (action === "account_refresh" || action === "account_revoke") {
+      if (!config.issuerUrl || !config.clientId) {
+        refuse(opts, { code: "unconfigured", detail: "set issuerUrl and clientId to sign in" });
+        return;
+      }
+      const issuer = {
+        issuerUrl: config.issuerUrl,
+        clientId: config.clientId,
+        refreshToken: params.refreshToken,
+      };
+      if (action === "account_revoke") {
+        respondSignIn(opts, await accountSignIn.revoke(issuer));
+        return;
+      }
+      const service = requireService(opts);
+      if (!service) {
+        return;
+      }
+      respondSignIn(
+        opts,
+        await accountSignIn.refresh({
+          ...issuer,
           onVerifiedAccount: (account) => service.recordVerifiedAccount(account),
         }),
       );
@@ -376,7 +413,10 @@ async function confirmVerifiedAccountLink(
 // which OpenClaw ID this browser holds, is never recorded in the claw record, and grants
 // nothing.
 // - device_begin: a device sign-in's user code and verification page;
-// - device_poll: polls it once; returns pending, or the account and ID token. With
+// - device_refresh: redeems the browser's refresh token for a new ID token (held like the
+//   first) and refresh token;
+// - device_revoke: revokes the browser's refresh token when it signs out;
+// - device_poll: polls it once; returns pending, or the account, ID token and refresh token. With
 //   `link: true`, also reports the profile link, creating a first one only for a verified
 //   email that matches this connection's own (resolveVerifiedProfileLink);
 // - link_held: the same, using a held ID token;
@@ -431,6 +471,29 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
       if (link) {
         opts.respond(true, { ...result, link });
       }
+      return;
+    }
+    if (params.action === "device_refresh" || params.action === "device_revoke") {
+      if (!config.issuerUrl || !config.clientId) {
+        refuse(opts, { code: "unconfigured", detail: "set issuerUrl and clientId to sign in" });
+        return;
+      }
+      const issuer = {
+        issuerUrl: config.issuerUrl,
+        clientId: config.clientId,
+        refreshToken: params.refreshToken,
+      };
+      if (params.action === "device_revoke") {
+        respondSignIn(opts, await accountSignIn.revoke(issuer));
+        return;
+      }
+      const result = await accountSignIn.refresh({ ...issuer, owner });
+      // Like device_poll, the new ID token goes only to the live connection that asked.
+      if ("account" in result && !isCurrentDeviceSignIn(opts, owner)) {
+        refuse(opts, { code: "not_personal_connection", detail: "this connection changed" });
+        return;
+      }
+      respondSignIn(opts, result);
       return;
     }
     if (params.action === "link_held") {

@@ -3,6 +3,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { revokeOpenClawIdRefreshToken } from "../../lib/openclaw-id/account-renewal.ts";
 import {
   openClawIdAccount,
   signInWithOpenClawId,
@@ -525,7 +526,12 @@ export function selectOpenClawIdMenuValue(
           confirmLabel: t("openclawId.signOut"),
         });
         if (confirmed) {
-          signOutOfOpenClawId();
+          const route = status.accountSignIn;
+          await signOutOfOpenClawId(
+            client && route
+              ? (refreshToken) => revokeOpenClawIdRefreshToken(client, route, refreshToken)
+              : undefined,
+          );
         }
       }, "signOut");
     }
