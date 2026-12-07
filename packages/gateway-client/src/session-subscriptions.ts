@@ -186,7 +186,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (!existing.release) {
         entry = existing;
         if (entry.admission === "uncertain" && !entry.pending.size) {
-          // Reuse this ID whether or not the unacknowledged unsubscribe took effect.
+          // Replace the same observer with current demand after unacknowledged cleanup.
           needsAdmission = true;
           entry.plainFallback = null;
         }
@@ -319,8 +319,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           }
         },
         (error: unknown) => {
-          if (removeEntry && !subscription) {
-            // A canceled acquisition has no lease to retry this final release.
+          if (!subscription) {
+            // A canceled acquisition has no lease to retry its downgrade or unsubscribe.
             entry.admission = "uncertain";
           }
           throw error;
@@ -424,7 +424,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       // Replay is shared. Its optional snapshot belongs to the live caller whose query we send.
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
       const initialHistory = historyOwner?.initialHistory;
-      const includeApprovals = !!replay || (entry.admission === "active" && entry.includeApprovals);
+      const includeApprovals =
+        !!replay ||
+        (entry.includeApprovals && (entry.admission === "active" || entry.handles.size > 0));
       let includeLiveToolOutput = false;
       let hasFullOwner = false;
       for (const pending of entry.pending) {

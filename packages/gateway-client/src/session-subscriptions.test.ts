@@ -141,6 +141,50 @@ it.each([false, true])(
   },
 );
 
+it("restores the full stream after a canceled chat's downgrade applies without a reply", async () => {
+  const sent = createDeferred();
+  const reply = createDeferred();
+  const timeout = new GatewayProtocolRequestTimeoutError({
+    method: "sessions.messages.subscribe",
+    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+    requestSent: true,
+  });
+  let gatewayMode: "narration" | "full" | undefined;
+  let holdFull = true;
+  let loseDowngrade = true;
+  const { coordinator, request } = createClient(async (method, params) => {
+    if (method === "sessions.messages.unsubscribe") {
+      return {};
+    }
+    if (holdFull && !params.mode) {
+      holdFull = false;
+      sent.resolve();
+      await reply.promise;
+    }
+    gatewayMode = params.mode === "narration" ? "narration" : "full";
+    if (!holdFull && loseDowngrade && params.mode === "narration") {
+      loseDowngrade = false;
+      throw timeout;
+    }
+    return { key: params.key };
+  });
+  const sidebar = await coordinator.acquire("main", { mode: "narration", includeApprovals: true });
+  const view = new AbortController();
+  const pending = coordinator.acquire("main", { signal: view.signal });
+  await sent.promise;
+  view.abort();
+  reply.resolve();
+  await expect(pending).rejects.toBe(timeout);
+  expect(gatewayMode).toBe("narration");
+  const reopened = await coordinator.acquire("main");
+  expect(gatewayMode).toBe("full");
+  expectWire(request, "subscribe", { includeApprovals: true });
+  expect(new Set(request.mock.calls.map(([, params]) => params.subscriptionId)).size).toBe(1);
+  await coordinator.release(reopened);
+  await coordinator.release(sidebar);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
 it.each(["none", "approvals", "history"] as const)(
   "samples surviving history demand when dispatching a queued replay (peer: %s)",
   async (peer) => {
