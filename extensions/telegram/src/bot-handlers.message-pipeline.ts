@@ -493,6 +493,31 @@ export function createTelegramMessagePipeline({
           replyMedia.push(mediaRef);
         }
       }
+      const resolveBufferedReplyMedia = async (message: Message) => {
+        const source = message.reply_to_message ?? message.external_reply;
+        const primary = resolveTelegramPrimaryMedia(source);
+        if (!source || !primary) {
+          return undefined;
+        }
+        const uniqueId = primary.fileRef.file_unique_id;
+        if (uniqueId) {
+          const retained = replyMedia.find((media) => media.fileUniqueId === uniqueId);
+          if (retained || seenFileUniqueIds.has(uniqueId)) {
+            return retained;
+          }
+        }
+        const node = message.reply_to_message
+          ? await getCachedMessage(message.chat.id, String(message.reply_to_message.message_id))
+          : undefined;
+        const media = await hydrateMedia(source, primary.fileRef.file_id, node ?? undefined);
+        if (media) {
+          replyMedia.push(media);
+          if (media.fileUniqueId) {
+            seenFileUniqueIds.add(media.fileUniqueId);
+          }
+        }
+        return media;
+      };
       const promptContextMediaByMessageId = new Map<string, TelegramMediaRef>();
       const currentMessageId =
         typeof params.msg.message_id === "number" ? String(params.msg.message_id) : undefined;
@@ -563,6 +588,9 @@ export function createTelegramMessagePipeline({
             continue;
           }
           media.push({ ...mediaRef, sourceMessageId: messageId });
+          if (mediaRef.fileUniqueId) {
+            seenFileUniqueIds.add(mediaRef.fileUniqueId);
+          }
           const promptMediaPath = mediaRef.path
             ? resolveTelegramPromptMediaPath(mediaRef.path)
             : undefined;
@@ -593,6 +621,7 @@ export function createTelegramMessagePipeline({
         options: params.options,
         replyMedia,
         replyChain,
+        resolveBufferedReplyMedia,
         promptContext,
         ...(params.allMedia.length === 0 && replyMedia.length === 0 ? { resolveSenderMedia } : {}),
       });

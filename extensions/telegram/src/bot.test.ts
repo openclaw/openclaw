@@ -2100,61 +2100,71 @@ describe("createTelegramBot", () => {
     },
   );
 
-  it("defers reply media download until debounce flush", async () => {
-    const DEBOUNCE_MS = 4321;
-    const botShutdown = new AbortController();
-    const mediaAbort = new AbortController();
-    mockTelegramConfig(openDirect(), {
-      agents: { defaults: { userTimezone: "UTC" } },
-      messages: { inbound: { debounceMs: DEBOUNCE_MS } },
-    });
-
-    const mediaFetch = vi.fn(async () => pngResponse());
-    using _ = pinMediaHostname();
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const replyDelivered = waitForReplyCalls(1);
-      const handler = await createMessageHandler({
-        fetchAbortSignal: botShutdown.signal,
-        mediaAbortSignal: mediaAbort.signal,
-        telegramTransport: makeTelegramTransport(mediaFetch as typeof fetch),
+  it.each([false, true])(
+    "hydrates batched reply media after flush (first replies: %s)",
+    async (firstReplies) => {
+      const DEBOUNCE_MS = 4321;
+      const botShutdown = new AbortController();
+      const mediaAbort = new AbortController();
+      mockTelegramConfig(openDirect(), {
+        agents: { defaults: { userTimezone: "UTC" } },
+        messages: { inbound: { debounceMs: DEBOUNCE_MS } },
       });
 
-      for (const [index, text] of ["first", "second"].entries()) {
-        await handler({
-          message: {
-            ...createReplyPhotoMessage(text),
-            date: 1736380800 + index,
-            message_id: 101 + index,
-            from: { id: 42, first_name: "Ada" },
-          },
-          me: { username: "openclaw_bot" },
-          getFile: async () => ({}),
+      const mediaFetch = vi.fn(async () => pngResponse());
+      using _ = pinMediaHostname();
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const replyDelivered = waitForReplyCalls(1);
+        const handler = await createMessageHandler({
+          fetchAbortSignal: botShutdown.signal,
+          mediaAbortSignal: mediaAbort.signal,
+          telegramTransport: makeTelegramTransport(mediaFetch as typeof fetch),
         });
+
+        for (const [index, text] of ["first", "second"].entries()) {
+          await handler({
+            message: {
+              ...createReplyPhotoMessage(text),
+              ...(index === 0 && !firstReplies ? { reply_to_message: undefined } : {}),
+              date: 1736380800 + index,
+              message_id: 101 + index,
+              from: { id: 42, first_name: "Ada" },
+            },
+            me: { username: "openclaw_bot" },
+            getFile: async () => ({}),
+          });
+        }
+
+        expect(replySpy).not.toHaveBeenCalled();
+        expect(getFileSpy).not.toHaveBeenCalled();
+
+        await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
+        await replyDelivered;
+
+        expect(getFileSpy).toHaveBeenCalledWith("reply-photo-1", expect.any(AbortSignal));
+        expect(mediaFetch).toHaveBeenCalledOnce();
+        expect(replyContext().ReplyChain).toEqual([
+          expect.objectContaining({ mediaPath: expect.any(String), mediaKind: "image" }),
+        ]);
+        expect(replyContext().media).toEqual([
+          expect.objectContaining({ path: expect.any(String), kind: "image" }),
+        ]);
+        const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
+        if (!(replyGetFileSignal instanceof AbortSignal)) {
+          throw new Error("Expected reply media abort signal");
+        }
+        expect(replyGetFileSignal.aborted).toBe(false);
+        mediaAbort.abort();
+        expect(replyGetFileSignal.aborted).toBe(true);
+        expect(botShutdown.signal.aborted).toBe(false);
+      } finally {
+        mediaAbort.abort();
+        botShutdown.abort();
+        setTimeoutSpy.mockRestore();
       }
-
-      expect(replySpy).not.toHaveBeenCalled();
-      expect(getFileSpy).not.toHaveBeenCalled();
-
-      await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
-      await replyDelivered;
-
-      expect(getFileSpy).toHaveBeenCalledWith("reply-photo-1", expect.any(AbortSignal));
-      expect(mediaFetch).toHaveBeenCalled();
-      const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
-      if (!(replyGetFileSignal instanceof AbortSignal)) {
-        throw new Error("Expected reply media abort signal");
-      }
-      expect(replyGetFileSignal.aborted).toBe(false);
-      mediaAbort.abort();
-      expect(replyGetFileSignal.aborted).toBe(true);
-      expect(botShutdown.signal.aborted).toBe(false);
-    } finally {
-      mediaAbort.abort();
-      botShutdown.abort();
-      setTimeoutSpy.mockRestore();
-    }
-  });
+    },
+  );
 
   it("preserves quote-only replies without reply metadata", async () => {
     const handler = await createMessageHandler();
