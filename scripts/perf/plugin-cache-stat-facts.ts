@@ -93,6 +93,7 @@ function verify(cache: ReturnType<typeof createPluginCache>) {
   const checksum = createHash("sha256");
   for (const root of cache.roots.values()) {
     assert(root.directory?.ok);
+    assert(root.paths);
     const actualEntries = new Map(
       fs.readdirSync(root.rootDir, { withFileTypes: true }).map((entry) => [entry.name, entry]),
     );

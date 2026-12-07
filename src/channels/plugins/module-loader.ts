@@ -27,7 +27,7 @@ function loadModule(modulePath: string): unknown {
 }
 
 export function resolveExistingPluginModulePath(rootDir: string, specifier: string): string {
-  const artifacts = getPluginCacheRoot(rootDir).artifacts;
+  const artifacts = (getPluginCacheRoot(rootDir).artifacts ??= new Map());
   const key = `channel-specifier:${specifier}`;
   const cached = artifacts.get(key);
   if (cached) {
