@@ -59,6 +59,15 @@ export function ChatRunFailureNotice(props: {
   const openModels = () => (app && fixTitle() ? props.cause?.provider : undefined);
   const startNewSession = () =>
     props.cause?.code === HARNESS_UPDATE_REQUIRED_CODE && props.onStartNewSession;
+  // The refusal also covers models the account can't use, where an update leads nowhere.
+  const modelPicker = () =>
+    startNewSession()
+      ? line()
+          ?.closest("openclaw-chat-pane")
+          ?.querySelector<HTMLElement>(
+            '[data-chat-model-select="true"]:not([data-chat-model-locked="true"])',
+          )
+      : undefined;
   const detail = createMemo(() => formatWebUiIconErrorText(props.summary).trim());
   const concise = createMemo(() => {
     const firstLine = detail().split(/\r?\n/u)[0] ?? "";
@@ -184,6 +193,17 @@ export function ChatRunFailureNotice(props: {
             >
               {t("chat.recovery.startNewSession")}
             </button>
+            <Show when={modelPicker()}>
+              {(picker) => (
+                <button
+                  type="button"
+                  class="btn btn--sm chat-run-failure__retry"
+                  onClick={() => picker().click()}
+                >
+                  {t("chat.recovery.chooseAnotherModel")}
+                </button>
+              )}
+            </Show>
           </Match>
           <Match when={props.onRetry}>
             <button

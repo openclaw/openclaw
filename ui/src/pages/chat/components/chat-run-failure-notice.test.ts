@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createComponent } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -283,6 +283,41 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
     },
     { signal: expect.any(AbortSignal) },
   );
+});
+
+it("offers another model beside the update session, since the refusal also covers unusable models", () => {
+  const pane = document.body.appendChild(document.createElement("openclaw-chat-pane"));
+  onTestFinished(() => pane.remove());
+  const picker = pane.appendChild(document.createElement("details"));
+  const trigger = picker.appendChild(document.createElement("summary"));
+  trigger.dataset.chatModelSelect = "true";
+  trigger.dataset.chatModelLocked = "false";
+  pane.append(container);
+  const create = vi.fn();
+  const item = failure("does-not-exist isn't available to this ChatGPT account on Codex 0.174.0.");
+  const recovery = { failureActionsRunId: "run-a", onStartNewSession: create };
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (candidate) => candidate.textContent === label,
+    );
+  drawNotice(item, recovery);
+  expect(button("Choose another model")).toBeUndefined();
+  drawNotice(
+    {
+      ...item,
+      runError: {
+        ...item.runError,
+        cause: { provider: "openai", code: "harness_update_required" as const },
+      },
+    },
+    recovery,
+  );
+  expect(button("Start a new session")?.classList.contains("primary")).toBe(true);
+  const choose = button("Choose another model");
+  expect(choose?.classList.contains("primary")).toBe(false);
+  choose?.click();
+  expect(picker.open).toBe(true);
+  expect(create).not.toHaveBeenCalled();
 });
 
 it("keeps an update session incognito when the failed conversation was incognito", async () => {
