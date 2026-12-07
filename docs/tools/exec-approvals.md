@@ -769,6 +769,11 @@ When a prompt is required, the gateway broadcasts
 app resolve it via `exec.approval.resolve`, then the gateway forwards the
 approved request to the node host.
 
+When a command overrides environment variables, approval prompts show their key
+names as **Env overrides: A, B**, never their values. This includes Control UI
+cards and approval links, the macOS panel, Telegram, and text replies. The
+approval remains bound to the exact environment values.
+
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch
 does not undo that decision. Closed runs, expired handoff windows, and reused

@@ -148,6 +148,7 @@ function buildPendingPayload(params: {
           warningText: execView?.warningText ?? undefined,
           command: execView?.commandText ?? "",
           cwd: execView?.cwd ?? undefined,
+          envKeys: execView?.envKeys,
           host: execView?.host === "node" ? "node" : "gateway",
           nodeId: execView?.nodeId ?? undefined,
           scope: execView?.scope ?? undefined,

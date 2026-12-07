@@ -132,6 +132,16 @@ function ExecApprovalCommand(props: {
   );
 }
 
+function ExecApprovalEnvOverrides(props: { envKeys?: readonly string[] }) {
+  return (
+    <Show when={props.envKeys?.length}>
+      <div class="exec-approval-prompt muted">
+        {t("execApproval.labels.envOverrides")}: {props.envKeys?.join(", ")}
+      </div>
+    </Show>
+  );
+}
+
 function renderDetails(content: SolidJSX.Element) {
   return (
     <details class="exec-approval-details">
@@ -176,6 +186,7 @@ export function ExecApprovalBody(props: {
           </span>
           <ExecApprovalCommand request={props.request} />
         </div>
+        <ExecApprovalEnvOverrides envKeys={props.request.envKeys} />
       </div>
       <Show
         when={
@@ -300,6 +311,7 @@ export function MobileExecApprovalBody(props: {
           </Show>
         </div>
       </details>
+      <ExecApprovalEnvOverrides envKeys={props.request.envKeys} />
     </>
   );
 }

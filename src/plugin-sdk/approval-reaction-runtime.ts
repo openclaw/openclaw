@@ -564,6 +564,7 @@ export function buildApprovalReactionPendingContent(params: {
         allowedDecisions: reactionPayload.allowedDecisions,
         command: params.view.commandText,
         cwd: params.view.cwd ?? undefined,
+        envKeys: params.view.envKeys,
         host: params.view.host === "node" ? "node" : "gateway",
         nodeId: params.view.nodeId ?? undefined,
         scope: params.view.scope ?? undefined,

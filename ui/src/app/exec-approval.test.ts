@@ -59,6 +59,28 @@ function createGatewayError(message: string, details?: unknown): Error {
 }
 
 describe("parseExecApprovalRequested", () => {
+  it("preserves environment key names but ignores values and malformed key lists", () => {
+    const payload = {
+      id: "env-review",
+      createdAtMs: 1000,
+      expiresAtMs: 2000,
+      request: {
+        command: "pwd",
+        envKeys: ["NODE_OPTIONS"],
+        env: { NODE_OPTIONS: "private-value" },
+      },
+    };
+    const request = parseExecApprovalRequested(payload)?.request;
+    expect(request?.envKeys).toEqual(["NODE_OPTIONS"]);
+    expect(request).not.toHaveProperty("env");
+    for (const envKeys of [undefined, { TOKEN: "private-value" }, [42]]) {
+      expect(
+        parseExecApprovalRequested({ ...payload, request: { ...payload.request, envKeys } })
+          ?.request.envKeys,
+      ).toBeUndefined();
+    }
+  });
+
   it("keeps bounded turn attribution without treating it as authority", () => {
     const request = { command: "pwd", turnActor: { id: "profile:pat", label: "Pat", secret: "x" } };
     const payload = { id: "exec-1", request, createdAtMs: 1000, expiresAtMs: 2000 };

@@ -186,6 +186,11 @@ function renderApprovalPresentation(presentation: ApprovalPresentation) {
         <pre class="approval-page__preview mono" dir="ltr">
           {presentation.commandText}
         </pre>
+        {presentation.envKeys?.length ? (
+          <div class="approval-page__summary mono" dir="ltr">
+            {t("execApproval.labels.envOverrides")}: {presentation.envKeys.join(", ")}
+          </div>
+        ) : null}
         <dl class="approval-page__meta">
           {renderMetaRow(t("execApproval.labels.host"), approvalHostLabel(presentation.host))}
           {renderMetaRow(t("approvalPage.nodeLabel"), presentation.nodeId)}

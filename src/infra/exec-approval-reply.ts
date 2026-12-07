@@ -59,6 +59,7 @@ export type ExecApprovalPendingReplyParams = {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   command: string;
   cwd?: string;
+  envKeys?: readonly string[];
   host: ExecHost;
   nodeId?: string;
   scope?: ApprovalScope | null;
@@ -333,6 +334,9 @@ export function buildExecApprovalPendingReplyPayload(
   }
   if (params.cwd) {
     info.push(`CWD: ${formatApprovalDisplayPath(params.cwd)}`);
+  }
+  if (params.envKeys?.length) {
+    info.push(`Env overrides: ${params.envKeys.join(", ")}`);
   }
   if (params.scope) {
     info.push(`Scope: ${summarizeApprovalScope(params.scope)}`);

@@ -132,6 +132,7 @@ export const ExecApprovalPresentationSchema = Type.Object(
     commandText: NonEmptyString,
     commandPreview: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     warningText: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    envKeys: Type.Optional(Type.Array(Type.String())),
     streamProposal: Type.Optional(StreamApprovalProposalSchema),
     host: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     nodeId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -142,7 +143,7 @@ export const ExecApprovalPresentationSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Reviewer-safe exec presentation. Runtime cwd, environment, system-run binding, and execution plan are intentionally excluded.",
+      "Reviewer-safe exec presentation. Environment override key names may be included; runtime cwd, environment values, system-run binding, and execution plan are intentionally excluded.",
   },
 );
 

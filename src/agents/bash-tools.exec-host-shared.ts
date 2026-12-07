@@ -440,6 +440,7 @@ export async function sendExecApprovalFollowupResult(
 export function buildExecApprovalPendingToolResult(params: {
   host: "gateway" | "node";
   command: string;
+  envKeys?: readonly string[];
   cwd: string | undefined;
   warningText: string;
   approvalId: string;
@@ -499,6 +500,7 @@ export function buildExecApprovalPendingToolResult(params: {
           } satisfies ExecToolDetails)
         : ({
             status: "approval-pending",
+            ...(params.envKeys?.length ? { envKeys: params.envKeys } : {}),
             approvalId: params.approvalId,
             approvalSlug: params.approvalSlug,
             expiresAtMs: params.expiresAtMs,

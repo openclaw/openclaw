@@ -372,6 +372,7 @@ describe("ExecApprovalManager", () => {
     const { manager, databaseOptions, readStored } = createManager(persistentPolicy);
     const request: ExecApprovalRequestPayload = {
       command: "echo safe",
+      envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"],
       commandArgv: ["/bin/echo", "hidden-argv-value"],
       cwd: "/hidden/cwd/value",
       systemRunBinding: {
@@ -384,7 +385,11 @@ describe("ExecApprovalManager", () => {
     };
     const { id, decisionPromise } = await register(manager, "approval", 60_000, request);
     const durable = await readStored();
-    expect(durable?.presentation).toMatchObject({ kind: "exec", commandText: "echo safe" });
+    expect(durable?.presentation).toMatchObject({
+      kind: "exec",
+      commandText: "echo safe",
+      envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"],
+    });
     expect(JSON.stringify(durable)).not.toMatch(
       /hidden-argv-value|\/hidden\/cwd\/value|hidden-env-hash/,
     );

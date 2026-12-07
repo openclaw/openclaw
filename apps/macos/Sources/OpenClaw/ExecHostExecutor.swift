@@ -60,6 +60,7 @@ enum ExecHostExecutor {
                 ExecApprovalPromptRequest(
                     command: context.displayCommand,
                     cwd: effectiveCwd,
+                    envKeys: request.env.map { $0.keys.sorted() },
                     host: "node",
                     security: context.security.rawValue,
                     ask: context.ask.rawValue,

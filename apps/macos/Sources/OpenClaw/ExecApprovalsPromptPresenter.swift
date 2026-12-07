@@ -204,6 +204,13 @@ enum ExecApprovalsPromptPresenter {
         return panel
     }
 
+    nonisolated static func environmentOverridesText(_ request: ExecApprovalPromptRequest) -> String? {
+        guard let keys = request.envKeys, !keys.isEmpty else { return nil }
+        return String(
+            format: String(localized: "Env overrides: %@"),
+            keys.map(ExecApprovalCommandDisplaySanitizer.sanitize).joined(separator: ", "))
+    }
+
     nonisolated static func sanitizedContextValue(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else { return nil }
