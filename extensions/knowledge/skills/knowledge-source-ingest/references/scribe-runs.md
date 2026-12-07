@@ -518,7 +518,7 @@ that is cut short.
    - If three candidates in a row end `failed (read)`, Notion is down: put
      those three lines back to what they were before this run, so the outage
      is not counted against them (`Edited through` has not moved past them:
-     step 8), and stop with
+     step 8; a count that went back is no reason for step 10), and stop with
      `Scribe status: failed — Notion could not be read for three pages in a row; nothing was counted against them: run the scribe again later (Run now, or Start again… for a once scribe), and if it fails the same way, check that the Notion connection <name> is still signed in (Scribes tab)`.
 6. **Source check.** `knowledge_source_check` with provider `notion`, the
    script's `key` and `sha256`.
@@ -608,11 +608,12 @@ that is cut short.
    edit, so the next run reads it once more). Then move `Edited through`
    forward, never back: to the `edited` time of the newest candidate up to
    which every candidate, in order, is settled. Do the same after a line
-   that step 5 or 7 wrote, except a `failed (read)` line: that one never
-   moves `Edited through`. The next page with another outcome, or step 10,
-   moves it past that page. So when step 5 puts three `failed (read)` lines
-   back after an outage, `Edited through` is still before all three, and the
-   next listing finds them again. Keep at most 250 page lines:
+   that step 5, 6 or 7 wrote, except a `failed (read)` line: that one never
+   moves `Edited through`. Once that page is settled, the next page's line
+   with another outcome, or step 10, moves it past that page. So when step 5
+   puts three `failed (read)` lines back after an outage, `Edited through`
+   has not moved past any of them, and the next listing finds them again.
+   Keep at most 250 page lines:
    first remove lines, settled or not, edited more than two days before
    `Edited through`; then the oldest settled lines. A removed line costs one
    more fetch later, never a duplicate. If a write to the page is refused for
