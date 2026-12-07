@@ -14,21 +14,23 @@ import { makeBaseParams } from "./isolated-agent/delivery-dispatch.test-fixtures
 import { resolveDeliveryTarget } from "./isolated-agent/delivery-target.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
+import type { CronServiceDeps } from "./service/state.js";
+import { loadCronJobsStore } from "./store.js";
 import type { CronEvent } from "./types.js";
 
 const FOUR_HOURS_MS = 4 * 60 * 60_000;
 const text = "Fresh result from this invocation.";
 
 it.each([
-  ["force", undefined, FOUR_HOURS_MS, true, false],
-  ["due", undefined, FOUR_HOURS_MS, false, false],
-  ["due", "06:05", 5 * 60_000, true, false],
-  ["due", "06:05", FOUR_HOURS_MS, false, false],
-  ["due", "12:00", 5 * 60_000, false, false],
-  ["due", "06:05", FOUR_HOURS_MS, true, true],
+  ["force", undefined, FOUR_HOURS_MS, true, false, false],
+  ["due", undefined, FOUR_HOURS_MS, false, false, false],
+  ["due", "06:05", 5 * 60_000, true, false, true],
+  ["due", "06:05", FOUR_HOURS_MS, false, false, false],
+  ["due", "12:00", 5 * 60_000, false, false, false],
+  ["due", "06:05", FOUR_HOURS_MS, true, true, false],
 ] as const)(
   "delivers %s after clear %s and delay %s (delivered: %s, new window: %s)",
-  (mode, clearTime, delayMs, delivered, newWindow) =>
+  (mode, clearTime, delayMs, delivered, newWindow, reloadLegacyState) =>
     withOpenClawTestState(
       { layout: "state-only", prefix: "openclaw-cron-manual-delivery-" },
       async (state) => {
@@ -48,8 +50,9 @@ it.each([
         };
         await state.writeConfig(cfg);
         let finished = createDeferred<CronEvent>();
-        const cron = new CronService({
-          ...cronTestDeps({ storePath: state.path("cron", "jobs.json") }),
+        const storePath = state.path("cron", "jobs.json");
+        const deps: CronServiceDeps = {
+          ...cronTestDeps({ storePath }),
           cronEnabled: false,
           defaultAgentId: "main",
           nowMs: () => now,
@@ -87,7 +90,8 @@ it.each([
               errorKind: failure?.errorKind,
             };
           },
-        });
+        };
+        let cron = new CronService(deps);
         try {
           await cron.start();
           const job = await cron.add({
@@ -109,6 +113,17 @@ it.each([
             await cron.run(job.id, "due");
             expect(cron.getJob(job.id)?.state.admissionDeferred).toBeDefined();
             expect(sendText).not.toHaveBeenCalled();
+            if (reloadLegacyState) {
+              cron.stop();
+              await cron.waitForIdle();
+              const stored = await loadCronJobsStore(storePath);
+              const deferred = stored.jobs.find((storedJob) => storedJob.id === job.id)?.state
+                .admissionDeferred;
+              expect(deferred).toBeDefined();
+              expect(deferred).not.toHaveProperty("activeHoursEligibleAtMs");
+              cron = new CronService(deps);
+              await cron.start();
+            }
             now = Date.parse(`2026-03-18T${clearTime}:00Z`);
             await cron.update(job.id, { activeHours: null });
             await cron.run(job.id, "due");
@@ -122,6 +137,9 @@ it.each([
             idle = true;
           }
           now += delayMs;
+          if (clearTime) {
+            await cron.update(job.id, { name: "Renamed waiting reminder" });
+          }
           finished = createDeferred<CronEvent>();
           if (mode === "force") {
             await expect(cron.enqueueRun(job.id, mode)).resolves.toMatchObject({
