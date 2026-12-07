@@ -316,8 +316,9 @@ describe("models list published transport", () => {
   });
 
   it("names the affected profile and strips private endpoint details from discovery warnings", async () => {
+    // Reuse the URI fixture qualified in the shared net-policy redaction tests.
     configureOllamaEndpoint(
-      "http://fixture-user:fixture-password@127.0.0.1:11599?access_token=fixture-token#fixture-fragment",
+      "https://USER:PASS@inner.example/?access_token=fixture-token#fixture-fragment",
     );
     vi.mocked(gateway.callGateway).mockResolvedValue({
       models: [],
@@ -327,9 +328,12 @@ describe("models list published transport", () => {
     await list({ refresh: true });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-      `Model discovery is unavailable for ollama (profile ollama:local). ${ollamaFixHint}`,
+      `Model discovery is unavailable for ollama (profile ollama:local). ${ollamaFixHint.replace("http://127.0.0.1:11599/", "https://inner.example/")}`,
     );
-    expect(JSON.stringify(runtime.error.mock.calls)).not.toContain("fixture-");
+    const warning = JSON.stringify(runtime.error.mock.calls);
+    for (const privatePart of ["USER", "PASS", "fixture-token", "fixture-fragment"]) {
+      expect(warning).not.toContain(privatePart);
+    }
   });
 
   it("does not print an unparseable server URL", async () => {
