@@ -77,7 +77,6 @@ const STATUS_FILTERS = [
 ] as const satisfies ReadonlyArray<readonly [SessionArchivedFilter, string]>;
 
 export function SessionsView(props: SessionsProps) {
-  const application = useOptionalApplication();
   const phoneLayout = createMediaQuery(
     PHONE_LAYOUT_QUERY,
     globalThis.matchMedia?.(PHONE_LAYOUT_QUERY).matches ?? false,

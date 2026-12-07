@@ -371,11 +371,13 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
     () => normalizeOptionalString(row().modelDisplayName) ?? normalizeOptionalString(row().model),
   );
   const link = useSessionLink(props, row);
+  // A finished child reports how long it ran; without a sample, when it last moved.
   const duration = () => {
     const runtimeMs = row().runtimeMs;
-    return typeof runtimeMs === "number" && Number.isFinite(runtimeMs) && runtimeMs >= 0
-      ? (formatDurationCompact(runtimeMs) ?? "")
-      : "";
+    if (typeof runtimeMs === "number" && Number.isFinite(runtimeMs) && runtimeMs >= 0) {
+      return formatDurationCompact(runtimeMs) ?? "";
+    }
+    return row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : "";
   };
   return (
     <div class="session-subagent" role="listitem" data-session-key={row().key}>

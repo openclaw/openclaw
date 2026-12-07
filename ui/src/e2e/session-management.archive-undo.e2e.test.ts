@@ -32,7 +32,7 @@ suite.define(() => {
       });
 
       await page.goto(`${suite.server.baseUrl}sessions`);
-      const row = page.locator(".session-data-row").filter({ hasText: target.label });
+      const row = page.locator(".session-row").filter({ hasText: target.label });
       await ui.visible(row);
       await ui.archiveSession(page, row, "list");
       const undo = ui.button(page, "Undo");
@@ -214,7 +214,7 @@ suite.define(() => {
           await evaluateControlUiContext(page, (context) => context.navigate("sessions"));
           await ui.archiveSession(
             page,
-            page.locator(".session-data-row").filter({ hasText: target.label }),
+            page.locator(".session-row").filter({ hasText: target.label }),
             surface,
           );
         } else {
@@ -240,7 +240,7 @@ suite.define(() => {
             .filter({ has: page.locator('input[value="archived"]') })
             .click();
           await page.keyboard.press("Escape");
-          const archivedRow = page.locator(".session-data-row").filter({ hasText: target.label });
+          const archivedRow = page.locator(".session-row").filter({ hasText: target.label });
           await archivedRow.getByRole("button", { name: "Open session menu" }).click();
           await ui.menuItem(page.locator("openclaw-session-menu"), "Restore session").click();
           await ui.sessionPatch(gateway, key, { archived: false });
