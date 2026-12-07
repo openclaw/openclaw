@@ -390,6 +390,13 @@ In the Android app:
 
 Gateway tokens, bootstrap tokens, passwords, and setup codes are masked and accept paste. The app requests password input with autocorrection disabled, but cannot guarantee how a third-party keyboard stores or learns from input.
 
+For an HTTPS reverse proxy that requires HTTP Basic login, choose **Proxy
+authentication → HTTP Basic → Configure** during setup. Saved logins are under
+**Settings → Gateway**. Proxy credentials stay separate from Gateway credentials
+and pairing. With a newer Gateway, image and source-preview requests can use
+both credentials independently. If chat works but those resources fail, update
+the Gateway and check [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
+
 After the first successful pairing, Android auto-reconnects on launch to the active paired Gateway (best-effort for discovered Gateways, which must be visible on the network).
 
 Android retries temporary connection losses automatically. For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.

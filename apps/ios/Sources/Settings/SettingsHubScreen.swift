@@ -476,7 +476,7 @@ struct EmbeddedDashboardContent: View {
                 VStack(spacing: 0) {
                     self.gatewayUpgradeBanner
                     self.ingressSignInGuidance
-                    if let authorization {
+                    if let authorization, authorization.requiresForegroundSignIn {
                         if let cookie = authorization.dashboardCookie(self.url) {
                             if self.failedAccessBoundaryIdentity == webContentIdentity {
                                 self.accessUnavailable
@@ -493,10 +493,17 @@ struct EmbeddedDashboardContent: View {
                             self.accessUnavailable
                         }
                     } else {
-                        self.dashboardWebView(
-                            accessCookie: nil,
-                            authorization: nil,
-                            webContentIdentity: webContentIdentity)
+                        if self.failedAccessBoundaryIdentity == webContentIdentity {
+                            self.accessUnavailable
+                        } else {
+                            self.dashboardWebView(
+                                accessCookie: nil,
+                                authorization: authorization,
+                                webContentIdentity: webContentIdentity,
+                                onAccessCookieBoundaryFailure: {
+                                    self.failedAccessBoundaryIdentity = webContentIdentity
+                                })
+                        }
                     }
                 }
             }
@@ -551,6 +558,7 @@ struct EmbeddedDashboardContent: View {
             basicProxyCredentialProvider: {
                 AuthenticatedControlUI.basicProxyCredential(config: config)
             },
+            basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
             deviceSettingsBridge: self.bridge,
             usesNativeEmbed: true,
             embedCompatibility: self.embedCompatibility,
@@ -579,7 +587,7 @@ struct EmbeddedDashboardContent: View {
     }
 
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization != nil {
+        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +
