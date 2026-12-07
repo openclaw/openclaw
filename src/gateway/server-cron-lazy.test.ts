@@ -342,7 +342,7 @@ function createCronService() {
     runEvent: vi.fn<GatewayCronServiceContract["runEvent"]>(async () => ({ kind: "invalidated" })),
     waitForManualRun: vi.fn(async () => true),
     getJob: vi.fn(() => undefined),
-    acceptsScriptPayload: vi.fn(() => false),
+    acceptsOffer: vi.fn(() => false),
     getLoadedJobs: vi.fn<GatewayCronServiceContract["getLoadedJobs"]>(() => undefined),
     readJob: vi.fn(async () => undefined),
     readScratch: vi.fn(async () => ({ currentRevision: 0 })),

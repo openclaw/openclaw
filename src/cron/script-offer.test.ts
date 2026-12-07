@@ -2,6 +2,7 @@ import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import {
+  compareCronJobWithCheck,
   compareCronJobWithScript,
   createCronScriptEvidenceCollector,
   scriptEvidenceDefinition,
@@ -234,6 +235,78 @@ describe("createCronScriptEvidenceCollector", () => {
     const twoNumbers = createCronScriptEvidenceCollector("d");
     twoNumbers.started("a", "exec", { command: "check-disk" });
     twoNumbers.finished("a", { details: { aggregated: "usage 91 errors 1\n" } });
-    expect(twoNumbers.evidence()).toEqual({ definition: "d" });
+    expect(twoNumbers.evidence()).toEqual({
+      definition: "d",
+      call: { args: { command: "check-disk" }, output: expect.stringMatching(/^[0-9a-f]{64}$/) },
+    });
+  });
+});
+
+describe("compareCronJobWithCheck", () => {
+  const command = "ci builds --failed --since 24h --json";
+  const builds = {
+    sessionTarget: "isolated",
+    scheduleKind: "every",
+    hasTrigger: false,
+    message: `Run: ${command}. If a build failed that you have not told me about yet, tell me which one. Otherwise reply NO_REPLY.`,
+    configRevision: "rev-1",
+  };
+  /** Oldest first: each run's printed output and what the agent said, if anything. */
+  function buildHistory(runs: Array<[output: string, told?: string]>, message = builds.message) {
+    const runDefinition = scriptEvidenceDefinition({ message });
+    return runs
+      .map(([output, told], index) => ({
+        entry: {
+          ts: index * 900_000,
+          jobId: "builds",
+          action: "finished" as const,
+          status: "ok" as const,
+          ...(told ? { summary: told } : {}),
+          usage: { total_tokens: 9_000 },
+        },
+        evidence: { definition: runDefinition, call: { args: { command }, output } },
+      }))
+      .toReversed();
+  }
+  const runs: Array<[string, string?]> = [
+    ["a"],
+    ["a"],
+    ["a"],
+    ["b", "web-app failed"],
+    ["b"],
+    ["b"],
+    ["c"],
+    ["c"],
+  ];
+
+  it("offers a check that starts the agent on new output and once a day", async () => {
+    const offer = compareCronJobWithCheck(builds, buildHistory(runs));
+    expect(offer).toMatchObject({ kind: "check", checkedRuns: 5, tokensPerRun: 9_000 });
+    expect(offer?.runs?.[4]).toEqual({
+      runAtMs: 3 * 900_000,
+      changed: true,
+      fires: true,
+      summary: "web-app failed",
+    });
+    const check = async (output: string, state: unknown, now: number) =>
+      (await vm.runInNewContext(`(async () => {\n${offer!.script}\n})()`, {
+        exec: async () => ({ status: "completed", exitCode: 0, aggregated: output }),
+        trigger: { state },
+        Date: { now: () => now },
+      })) as { fire: boolean; state?: unknown };
+    const first = await check("a", undefined, 0);
+    expect(first.fire).toBe(true);
+    await expect(check("a", first.state, 60_000)).resolves.toEqual({ fire: false });
+    await expect(check("b", first.state, 60_000)).resolves.toMatchObject({ fire: true });
+    await expect(check("a", first.state, 86_400_000)).resolves.toMatchObject({ fire: true });
+  });
+
+  it("makes no offer when unchanged output alerted or the instructions count time", () => {
+    const repeatedAlert = runs.with(5, ["b", "web-app still failing"]);
+    expect(compareCronJobWithCheck(builds, buildHistory(repeatedAlert))).toBeUndefined();
+    const message = `Run: ${command}. Tell me if a build is still failing after 2 days.`;
+    expect(
+      compareCronJobWithCheck({ ...builds, message }, buildHistory(runs, message)),
+    ).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
-import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
+import type { CronCheckOffer, CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type {
   CronCompactJob,
   CronJob,
@@ -49,7 +49,7 @@ type CronRunsSectionProps = Pick<
   /** Runs still in progress have no history entry until they finish. */
   runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
-  scriptOffer?: CronScriptOffer | null;
+  scriptOffer?: CronScriptOffer | CronCheckOffer | null;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -254,6 +254,122 @@ function ScriptOffer(props: { offer: CronScriptOffer; busy: boolean; onSwitch: (
     </Show>
   );
 }
+/** Newest compared runs the check offer lists before summing up the rest. */
+const CHECK_OFFER_ROWS = 5;
+/** Offers to start the agent only when its command prints something new. */
+function CheckOffer(props: { offer: CronCheckOffer; busy: boolean; onSwitch: () => void }) {
+  const [dismissed, setDismissed] = createSignal(false);
+  const [comparing, setComparing] = createSignal(false);
+  const [showCheck, setShowCheck] = createSignal(false);
+  const formatTimestamp = createMemo(() => createCompactMsFormatter(undefined, t("common.na")));
+  const runs = () => props.offer.runs;
+  return (
+    <Show when={!dismissed()}>
+      <InlineAlert
+        tone="info"
+        role="none"
+        class="cron-check-offer"
+        data-test-id="cron-check-offer"
+        title={t("cron.script.checkOfferTitle")}
+        action={
+          <>
+            <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
+              {t("cron.script.notNow")}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm primary"
+              disabled={props.busy}
+              onClick={() => props.onSwitch()}
+            >
+              {t("cron.script.checkFirst")}
+            </button>
+          </>
+        }
+      >
+        <p>
+          {t("cron.script.checkOfferBody", {
+            skipped: String(props.offer.checkedRuns),
+            total: String(runs().length),
+          })}
+          <Show when={props.offer.tokensPerRun}>
+            {(tokens) => (
+              <>
+                {" "}
+                {t("cron.script.checkOfferSavings", {
+                  count: formatCompactTokenCount(tokens()),
+                })}
+              </>
+            )}
+          </Show>
+        </p>
+        <p>{t("cron.script.checkOfferKeeps")}</p>
+        <p>
+          <button
+            type="button"
+            class="btn btn--xs btn--ghost"
+            aria-expanded={comparing() ? "true" : "false"}
+            onClick={() => setComparing((open) => !open)}
+          >
+            {comparing() ? t("cron.script.hideComparison") : t("cron.script.showComparison")}
+          </button>
+          <button
+            type="button"
+            class="btn btn--xs btn--ghost"
+            aria-expanded={showCheck() ? "true" : "false"}
+            onClick={() => setShowCheck((open) => !open)}
+          >
+            {showCheck() ? t("cron.script.hideCheck") : t("cron.script.seeCheck")}
+          </button>
+        </p>
+        <Show when={comparing()}>
+          <table data-test-id="cron-check-offer-runs">
+            <thead>
+              <tr>
+                <th scope="col">{t("cron.script.columnRun")}</th>
+                <th scope="col">{t("cron.script.columnOutput")}</th>
+                <th scope="col">{t("cron.script.columnAgent")}</th>
+                <th scope="col">{t("cron.script.columnCheck")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={runs().slice(0, CHECK_OFFER_ROWS)}>
+                {(run) => (
+                  <tr>
+                    <th scope="row">{formatTimestamp()(run.runAtMs)}</th>
+                    <td>
+                      {run.changed ? t("cron.script.outputChanged") : t("cron.script.outputSame")}
+                    </td>
+                    <td>
+                      {run.summary
+                        ? t("cron.script.agentTold", {
+                            summary: flattenMarkdownToPlainText(run.summary),
+                          })
+                        : t("cron.script.agentQuiet")}
+                    </td>
+                    <td>
+                      {run.fires ? t("cron.script.checkStarts") : t("cron.script.checkSkips")}
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+          <Show when={runs().length > CHECK_OFFER_ROWS}>
+            <p>
+              {t("cron.script.earlierRuns", { count: String(runs().length - CHECK_OFFER_ROWS) })}
+            </p>
+          </Show>
+        </Show>
+        <Show when={showCheck()}>
+          <pre class="code-block" data-test-id="cron-check-offer-script">
+            {props.offer.script}
+          </pre>
+        </Show>
+      </InlineAlert>
+    </Show>
+  );
+}
 export function RunHistory(
   props: CronRunsSectionProps & {
     title: string;
@@ -261,7 +377,7 @@ export function RunHistory(
     job?: CronJob;
     busy?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    onSwitchToScript?: (job: CronJob, script: string) => void;
+    onApplyOffer?: (job: CronJob, offer: CronScriptOffer | CronCheckOffer) => void;
   },
 ) {
   const filtersId = createUniqueId();
@@ -272,10 +388,25 @@ export function RunHistory(
     return job &&
       matched &&
       matched.configRevision === job.configRevision &&
-      props.onSwitchToScript &&
+      props.onApplyOffer &&
       props.canManageJob?.(job) !== false
-      ? { job, offer: matched }
+      ? matched
       : undefined;
+  };
+  const isCheck = (matched: CronScriptOffer | CronCheckOffer): matched is CronCheckOffer =>
+    "kind" in matched;
+  const scriptOffer = () => {
+    const matched = offer();
+    return matched && !isCheck(matched) ? matched : undefined;
+  };
+  const checkOffer = () => {
+    const matched = offer();
+    return matched && isCheck(matched) ? matched : undefined;
+  };
+  const applyOffer = (matched: CronScriptOffer | CronCheckOffer) => {
+    if (props.job) {
+      props.onApplyOffer?.(props.job, matched);
+    }
   };
   // Filters already narrowing the list stay in view; otherwise the heading carries one button.
   const [filtersOpen, setFiltersOpen] = createSignal(hasActiveRunFilters(props));
@@ -298,12 +429,21 @@ export function RunHistory(
           </button>
         }
       />
-      <Show when={offer()}>
-        {(current) => (
+      <Show when={scriptOffer()}>
+        {(matched) => (
           <ScriptOffer
-            offer={current().offer}
+            offer={matched()}
             busy={props.busy === true}
-            onSwitch={() => props.onSwitchToScript?.(current().job, current().offer.script)}
+            onSwitch={() => applyOffer(matched())}
+          />
+        )}
+      </Show>
+      <Show when={checkOffer()}>
+        {(matched) => (
+          <CheckOffer
+            offer={matched()}
+            busy={props.busy === true}
+            onSwitch={() => applyOffer(matched())}
           />
         )}
       </Show>

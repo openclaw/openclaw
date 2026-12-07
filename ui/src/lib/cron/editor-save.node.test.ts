@@ -13,7 +13,7 @@ import type { CronJob } from "../../api/types.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
 import { invalidateStaleDeliveryRoute } from "./form.ts";
-import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from "./index.ts";
+import { addCronJob, cancelCronEdit, startCronEdit, applyCronOffer } from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
@@ -94,7 +94,11 @@ it.each([15, 600, 900, undefined])(
       },
     });
     const state = createSaveState(stored);
-    await switchCronJobToScript(state, readPublicJob(stored), "return {};");
+    await applyCronOffer(state, readPublicJob(stored), {
+      script: "return {};",
+      configRevision: "",
+      checkedRuns: 4,
+    });
     expect(state.cronError).toBeNull();
     expect(stored.payload).toMatchObject({ kind: "script", timeoutSeconds: timeoutSeconds ?? 300 });
   },

@@ -204,7 +204,7 @@ export async function loadCronRuns(
         last && first && compare(last, first) > 0 ? combined.toSorted(compare) : combined;
     } else {
       state.cronRuns = res.entries;
-      state.cronRunsScriptOffer = res.scriptOffer ?? null;
+      state.cronRunsScriptOffer = res.scriptOffer ?? res.checkOffer ?? null;
     }
     state.cronRunsHasMore = res.hasMore;
     state.cronRunsNextOffset = res.nextOffset;

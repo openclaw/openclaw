@@ -281,10 +281,12 @@ export type CronJobExecutionResult = CronRunOutcome &
 
 /**
  * What one agent run showed the script comparison: the instructions and tools it ran with and,
- * when its whole tool use was one `exec`, that call's arguments and the numbers it printed.
+ * when its whole tool use was one `exec`, that call's arguments, a digest of what it printed,
+ * and the number when it printed only one.
  */
 export type CronScriptEvidence = {
   definition: string;
+  call?: { args: Record<string, unknown>; output: string };
   reading?: { args: Record<string, unknown>; value: number };
 };
 

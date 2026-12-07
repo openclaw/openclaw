@@ -14,7 +14,7 @@ import {
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
-import { acceptsCronScriptPayload } from "../service/jobs.js";
+import { acceptsCronOffer } from "../service/jobs.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
@@ -245,7 +245,7 @@ export function finalizeCronRunsInWorker(
                 }),
               );
               job.state.scriptOffer =
-                offer && acceptsCronScriptPayload(job, offer.script, policy)
+                offer && acceptsCronOffer(job, offer, policy)
                   ? offer.tokensPerRun
                     ? { tokensPerRun: offer.tokensPerRun }
                     : {}

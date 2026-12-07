@@ -46,6 +46,16 @@ export function buildCronScriptSwitchPayload(
   };
 }
 
+/** The job patch an offer applies: a script replaces the agent turn; a check goes in front of it. */
+export function buildCronOfferPatch(
+  source: CronPayload,
+  offer: { kind?: "check"; script: string },
+) {
+  return offer.kind === "check"
+    ? { trigger: { script: offer.script } }
+    : { payload: buildCronScriptSwitchPayload(source, offer.script) };
+}
+
 /** Applies the persisted defaults and hard caps for unattended script payloads. */
 export function normalizeCronScriptPayload(
   payload: Extract<CronPayload, { kind: "script" }>,

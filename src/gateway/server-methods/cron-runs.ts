@@ -11,8 +11,10 @@ import {
   type ReadCronRunHistoryPageOptions,
 } from "../../cron/run-history.js";
 import {
+  compareCronJobWithCheck,
   compareCronJobWithScript,
   MAX_COMPARED_RUNS,
+  type CronCheckOffer,
   type CronScriptOffer,
 } from "../../cron/script-offer.js";
 import { cronStoreKey } from "../../cron/store/key.js";
@@ -179,6 +181,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
     // The comparison reads the job's newest runs whatever the page filters show.
     const job = scope === "all" ? undefined : context.cron.getJob(jobId!);
     let scriptOffer: CronScriptOffer | undefined;
+    let checkOffer: CronCheckOffer | undefined;
     if (job?.payload.kind === "agentTurn") {
       const visible = pageOptions.entryFilter;
       const recent = selectCronRunHistoryPage(records, {
@@ -205,26 +208,34 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         ).map((row) => [row.id, row]),
       );
       assertCurrent(storeKey);
-      const offer = compareCronJobWithScript(
-        {
-          sessionTarget: job.sessionTarget,
-          message: job.payload.message,
-          toolsAllow: job.payload.toolsAllow,
-          configRevision: resolveCronJobConfigRevision(job),
-        },
-        recent.flatMap((row) => {
-          const record = byId.get(row.id);
-          const entry = record && cronRunRecordToRunLogEntry(record);
-          return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
-        }),
-      );
-      scriptOffer =
-        offer && context.cron.acceptsScriptPayload(job, offer.script) ? offer : undefined;
+      const input = {
+        sessionTarget: job.sessionTarget,
+        scheduleKind: job.schedule.kind,
+        hasTrigger: job.trigger !== undefined,
+        message: job.payload.message,
+        toolsAllow: job.payload.toolsAllow,
+        configRevision: resolveCronJobConfigRevision(job),
+      };
+      const history = recent.flatMap((row) => {
+        const record = byId.get(row.id);
+        const entry = record && cronRunRecordToRunLogEntry(record);
+        return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
+      });
+      // Replacing the agent saves the most; checking first keeps it for what needs judgment.
+      const accepted = <T extends CronScriptOffer>(offer: T | undefined) =>
+        offer && context.cron.acceptsOffer(job, offer) ? offer : undefined;
+      scriptOffer = accepted(compareCronJobWithScript(input, history));
+      checkOffer = scriptOffer ? undefined : accepted(compareCronJobWithCheck(input, history));
     }
     // A concurrently removed run or revoked session can shorten this page; refresh fills it.
     respond(
       true,
-      { ...selection.page, entries, ...(scriptOffer ? { scriptOffer } : {}) },
+      {
+        ...selection.page,
+        entries,
+        ...(scriptOffer ? { scriptOffer } : {}),
+        ...(checkOffer ? { checkOffer } : {}),
+      },
       undefined,
     );
   } catch (error) {

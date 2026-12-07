@@ -72,7 +72,7 @@ const unavailableCron: GatewayCronServiceContract = {
   runEvent: cronUnavailable,
   waitForManualRun: cronUnavailable,
   getJob: () => undefined,
-  acceptsScriptPayload: () => false,
+  acceptsOffer: () => false,
   getLoadedJobs: () => undefined,
   readJob: async () => undefined,
   readScratch: cronUnavailable,

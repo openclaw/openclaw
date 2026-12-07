@@ -222,6 +222,10 @@ No offer appears when the Gateway would refuse the script: for automations with 
 
 After each run, the Gateway also records whether the automation qualifies in the job's `state.scriptOffer` (with `tokensPerRun` when runs reported usage), and the Control UI Inbox lists each such automation once, linking to its offer. Any edit to the automation clears it.
 
+When no script can replace the agent, an isolated agent turn on an `every` or `cron` schedule can qualify for **Start the agent only when something changes?** instead. Every compared run must have made the same single `exec` call, and every run whose output matched the run before must have stayed quiet, at least four times. No offer appears when the instructions, apart from the command, mention time ("still failing after 2 days", "remind me tomorrow"), because such an automation can expect an alert while the output stays the same. The offer lists the newest compared runs, what the agent did on each and whether the check would have started it, and shows the check itself.
+
+**Check first** keeps the agent turn as it is and adds a [condition trigger](/automation/cron-jobs/schedules#event-triggers-condition-watchers) that runs the same command. The trigger starts the agent when the output differs from the last time it started it, and also once a day even if nothing changed. It keeps a short digest of the output, not the output itself. The command must finish within the trigger's 30-second evaluation budget. The first check runs right after the switch, so the agent runs once then. Afterwards, **Condition checks** in the automation's history shows the check's activity. Unlike the script offer, this offer does not appear in the Inbox.
+
 A scheduled run can use the automations tool with `action: "runs"`, its own
 `jobId`, and optional `limit`, `offset`, or `runId` to read its job's recorded
 outcomes. This includes `deliveryStatus`, the recorded channel and target, and

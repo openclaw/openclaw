@@ -1,9 +1,11 @@
 /**
  * Compares a scheduled agent job's recorded choices with the one-command script that could
- * replace it. A run whose whole tool use was one `exec` that printed a single number records that
- * call and the number; an offer needs the whole decision to be one comparison and every run to agree.
+ * replace it, or with a condition check that starts it only when the command's output changes.
+ * A run whose whole tool use was one `exec` records that call, a digest of its output and, when it
+ * printed a single number, the number; an offer needs every run to agree.
  * Nothing here calls a tool or the model.
  */
+import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { escapeRegExp } from "../shared/regexp.js";
 import { hashCronJobDefinition } from "./definition-hash.js";
@@ -16,6 +18,15 @@ export type CronScriptOffer = {
   configRevision: string;
   tokensPerRun?: number;
   checkedRuns: number;
+};
+
+/**
+ * Keeps the agent turn and adds `script` as its condition. `checkedRuns` counts the runs it would
+ * have skipped; `runs` lists every compared run, newest first.
+ */
+export type CronCheckOffer = CronScriptOffer & {
+  kind: "check";
+  runs: Array<{ runAtMs: number; changed: boolean; fires: boolean; summary?: string }>;
 };
 
 type CronScriptReading = NonNullable<CronScriptEvidence["reading"]>;
@@ -103,6 +114,7 @@ function toolOutputText(result: unknown): string | undefined {
 export function createCronScriptEvidenceCollector(definition: string) {
   let toolCalls = 0;
   let pending: { toolCallId: string; args: Record<string, unknown> } | undefined;
+  let call: CronScriptEvidence["call"];
   let reading: CronScriptReading | undefined;
   return {
     started(toolCallId: string, name: string, args: unknown) {
@@ -133,13 +145,19 @@ export function createCronScriptEvidenceCollector(definition: string) {
       if (pending?.toolCallId !== toolCallId) {
         return;
       }
-      const match = OUTPUT_PATTERN.exec(toolOutputText(result) ?? "");
+      const output = toolOutputText(result);
+      if (output === undefined) {
+        return;
+      }
+      call = { args: pending.args, output: createHash("sha256").update(output).digest("hex") };
+      const match = OUTPUT_PATTERN.exec(output);
       if (match) {
         reading = { args: pending.args, value: Number(match[1]) };
       }
     },
     evidence: (): CronScriptEvidence => ({
       definition,
+      ...(toolCalls === 1 && call ? { call } : {}),
       ...(toolCalls === 1 && reading ? { reading } : {}),
     }),
   };
@@ -433,6 +451,114 @@ export function compareCronJobWithScript(
     checkedRuns: checked.length,
     ...(tokens.length > 0
       ? { tokensPerRun: Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length) }
+      : {}),
+  };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Instructions that can expect an alert while the output stays the same ("still failing after 2 days"). */
+const ELAPSED_TIME =
+  /\b(?:\d+\s*(?:s|m|h|d|w)|(?:sec|second|min|minute|hour|hr|day|week|month|year)s?|still|again|remind(?:ers?)?|since|ago|anymore|longer|until|overdue|stale|today|tonight|tomorrow|yesterday|daily|weekly|hourly|monthly|morning|afternoon|evening|night|weekend)\b/i;
+
+/**
+ * Runs the agent's command and starts the agent when its output changed, or when the agent last
+ * started a day ago. The state keeps a 32-bit digest and the length, since output can exceed the
+ * 16 KB state limit; a colliding change waits for the daily run.
+ */
+function buildCheckScript(args: Record<string, unknown>): string {
+  return [
+    `const result = await exec(${JSON.stringify(args)});`,
+    `if (result.status !== "completed" || result.exitCode !== 0) {`,
+    `  throw new Error("The check command failed: " + String(result.aggregated ?? "").slice(-200));`,
+    `}`,
+    `const output = String(result.aggregated ?? "");`,
+    `let digest = 2166136261;`,
+    `for (let i = 0; i < output.length; i++) digest = Math.imul(digest ^ output.charCodeAt(i), 16777619);`,
+    `const seen = { length: output.length, digest };`,
+    `const last = trigger.state;`,
+    `const now = Date.now();`,
+    `const same = last && last.length === seen.length && last.digest === seen.digest;`,
+    `if (same && now - last.startedAtMs < ${DAY_MS}) return { fire: false };`,
+    `return { fire: true, state: { ...seen, startedAtMs: now } };`,
+  ].join("\n");
+}
+
+/**
+ * Newest-first history in, an offer to check the command first when every run whose output
+ * matched the run before stayed quiet. The agent still starts on a change and once a day.
+ */
+export function compareCronJobWithCheck(
+  job: {
+    sessionTarget: string;
+    scheduleKind: string;
+    hasTrigger: boolean;
+    message: string;
+    toolsAllow?: string[];
+    configRevision: string;
+  },
+  history: Array<{ entry: CronRunLogEntry; evidence?: CronScriptEvidence }>,
+): CronCheckOffer | undefined {
+  if (
+    job.sessionTarget !== "isolated" ||
+    job.hasTrigger ||
+    (job.scheduleKind !== "every" && job.scheduleKind !== "cron")
+  ) {
+    return undefined;
+  }
+  const definition = scriptEvidenceDefinition(job);
+  const runs = history.flatMap(({ entry, evidence }) => {
+    const choice = runChoice(entry);
+    return choice && evidence?.definition === definition ? [{ entry, choice, evidence }] : [];
+  });
+  const args = runs[0]?.evidence.call?.args;
+  if (
+    typeof args?.command !== "string" ||
+    ELAPSED_TIME.test(job.message.replaceAll(args.command, " "))
+  ) {
+    return undefined;
+  }
+  const replayArgs = JSON.stringify(args);
+  const compared: CronCheckOffer["runs"] = [];
+  const skippedTokens: number[] = [];
+  let previous: string | undefined;
+  let startedAtMs = -Infinity;
+  for (const { entry, choice, evidence } of runs.toReversed()) {
+    const call = evidence.call;
+    if (!call || JSON.stringify(call.args) !== replayArgs) {
+      return undefined;
+    }
+    const changed = call.output !== previous;
+    if (!changed && choice === "alert") {
+      return undefined;
+    }
+    const runAtMs = entry.runAtMs ?? entry.ts;
+    const fires = changed || runAtMs - startedAtMs >= DAY_MS;
+    if (fires) {
+      startedAtMs = runAtMs;
+    } else {
+      const tokens = runTokens(entry);
+      if (tokens !== undefined) {
+        skippedTokens.push(tokens);
+      }
+    }
+    previous = call.output;
+    const summary = choice === "alert" ? (entry.result?.summary ?? entry.summary) : undefined;
+    compared.push({ runAtMs, changed, fires, ...(summary ? { summary } : {}) });
+  }
+  const checkedRuns = compared.filter((run) => !run.fires).length;
+  if (checkedRuns < MIN_CHECKED_RUNS) {
+    return undefined;
+  }
+  return {
+    kind: "check",
+    script: buildCheckScript(args),
+    configRevision: job.configRevision,
+    checkedRuns,
+    runs: compared.toReversed(),
+    ...(skippedTokens.length > 0
+      ? {
+          tokensPerRun: Math.round(skippedTokens.reduce((a, b) => a + b, 0) / skippedTokens.length),
+        }
       : {}),
   };
 }

@@ -1,7 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
-import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
+import type { CronCheckOffer, CronScriptOffer } from "../../../../src/cron/script-offer.js";
+import { buildCronOfferPatch } from "../../../../src/cron/script-payload.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronRunResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
@@ -448,10 +449,14 @@ export async function toggleCronJob(
   return updated;
 }
 
-/** Replaces the agent turn with the script its history matched; schedule and delivery stay. */
-export async function switchCronJobToScript(state: CronState, job: CronJob, script: string) {
+/** Applies the script or check its history matched; schedule and delivery stay. */
+export async function applyCronOffer(
+  state: CronState,
+  job: CronJob,
+  offer: CronScriptOffer | CronCheckOffer,
+) {
   await withCronBusy(state, job, async (client, _reportFeedback, isCurrent) => {
-    const patch = { payload: buildCronScriptSwitchPayload(job.payload, script) };
+    const patch = buildCronOfferPatch(job.payload, offer);
     if (await updateCronJobDefinition(state, client, job, patch, "save", isCurrent)) {
       await Promise.all([reloadCronJobsSnapshot(state), loadCronRuns(state)]);
     }

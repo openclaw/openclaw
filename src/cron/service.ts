@@ -5,7 +5,7 @@ import type {
   CronServiceRunOptions,
   CronServiceRunResult,
 } from "./service-contract.js";
-import { acceptsCronScriptPayload } from "./service/jobs.js";
+import { acceptsCronOffer } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
@@ -207,9 +207,9 @@ export class CronService implements CronServiceContract {
     return this.state.store?.jobs.find((job) => job.id === id);
   }
 
-  /** Whether this Gateway would save and run `script` as the job's payload. */
-  acceptsScriptPayload(job: CronStoredJob, script: string): boolean {
-    return acceptsCronScriptPayload(job, script, {
+  /** Whether this Gateway would save and run an offered script on the job. */
+  acceptsOffer(job: CronStoredJob, offer: { kind?: "check"; script: string }): boolean {
+    return acceptsCronOffer(job, offer, {
       cronConfig: this.state.deps.cronConfig,
       defaultAgentId: this.getDefaultAgentId(),
       hostExecutionDisabled: this.state.deps.hostExecutionDisabled,

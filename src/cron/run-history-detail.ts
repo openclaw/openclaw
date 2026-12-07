@@ -268,16 +268,19 @@ export function cronRunRecordToScriptEvidence(
   if (!isJsonObject(stored) || typeof stored.definition !== "string") {
     return undefined;
   }
-  const reading = stored.reading;
-  if (
-    !isJsonObject(reading) ||
-    !isJsonObject(reading.args) ||
-    typeof reading.value !== "number" ||
-    !Number.isFinite(reading.value)
-  ) {
-    return { definition: stored.definition };
-  }
-  return { definition: stored.definition, reading: { args: reading.args, value: reading.value } };
+  const { call, reading } = stored;
+  return {
+    definition: stored.definition,
+    ...(isJsonObject(call) && isJsonObject(call.args) && typeof call.output === "string"
+      ? { call: { args: call.args, output: call.output } }
+      : {}),
+    ...(isJsonObject(reading) &&
+    isJsonObject(reading.args) &&
+    typeof reading.value === "number" &&
+    Number.isFinite(reading.value)
+      ? { reading: { args: reading.args, value: reading.value } }
+      : {}),
+  };
 }
 
 /** Preserves the released history row status vocabulary. */

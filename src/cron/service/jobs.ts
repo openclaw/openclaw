@@ -8,7 +8,7 @@ import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../de
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
+import { buildCronOfferPatch, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../stagger.js";
 import {
@@ -539,10 +539,10 @@ export function applyJobPatch(
   );
 }
 
-/** Whether an offered `script` would save and run as the job's payload: the patch and checks cron.update applies, on a copy. */
-export function acceptsCronScriptPayload(
+/** Whether an offered script would save and run on the job: the patch and checks cron.update applies, on a copy. */
+export function acceptsCronOffer(
   job: CronStoredJob,
-  script: string,
+  offer: { kind?: "check"; script: string },
   opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
 ): boolean {
   // The headless script executor cannot inherit a child's workspace, sandbox or lifetime.
@@ -553,11 +553,10 @@ export function acceptsCronScriptPayload(
   }
   const candidate = cloneCronJobForMutation(job);
   try {
-    applyJobPatch(
-      candidate,
-      { payload: buildCronScriptSwitchPayload(job.payload, script) },
-      { cronConfig: opts.cronConfig, defaultAgentId: opts.defaultAgentId },
-    );
+    applyJobPatch(candidate, buildCronOfferPatch(job.payload, offer), {
+      cronConfig: opts.cronConfig,
+      defaultAgentId: opts.defaultAgentId,
+    });
   } catch {
     return false;
   }

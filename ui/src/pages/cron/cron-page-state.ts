@@ -1,5 +1,6 @@
 import { createSignal, onSettled } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
+import type { CronCheckOffer, CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -22,7 +23,7 @@ import {
   runCronJob,
   startCronClone,
   startCronEdit,
-  switchCronJobToScript,
+  applyCronOffer,
   toggleCronJob,
 } from "../../lib/cron/index.ts";
 import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
@@ -739,8 +740,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
-    onSwitchToScript: (job: CronJob, script: string) =>
-      runCronAdminTask(job, (cronState) => switchCronJobToScript(cronState, job, script)),
+    onApplyOffer: (job: CronJob, offer: CronScriptOffer | CronCheckOffer) =>
+      runCronAdminTask(job, (cronState) => applyCronOffer(cronState, job, offer)),
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));

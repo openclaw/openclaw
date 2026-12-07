@@ -988,6 +988,27 @@ details[open] > .cron-advanced__summary > svg {
   gap: var(--space-3);
 }
 
+.cron-check-offer table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cron-check-offer :is(th, td) {
+  padding: var(--space-2) var(--space-2) var(--space-2) 0;
+  font-weight: 400;
+  text-align: start;
+  vertical-align: top;
+}
+
+.cron-check-offer tr + tr > * {
+  border-top: 1px solid var(--border);
+}
+
+.cron-check-offer pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .cron-condition-activity {
   display: grid;
   grid-template-columns: minmax(190px, 1.4fr) minmax(390px, 2fr);
