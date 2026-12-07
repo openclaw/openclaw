@@ -255,8 +255,10 @@ export async function runFallbackAttempt<T>(
   const candidate = { provider: params.provider, model: params.model };
   const context = { ...candidate, ...params.attribution };
   // A candidate that names its own account must attempt with exactly that
-  // profile; the attempt owner resolves it as an explicit selection.
-  const authProfileId = params.profile?.trim() || undefined;
+  // profile; the attempt owner resolves it as an explicit selection. An explicit
+  // fallback ref keeps the account in `configuredFallbackProfileId` instead.
+  const authProfileId =
+    params.profile?.trim() || params.options?.configuredFallbackProfileId?.trim() || undefined;
   const runOptions =
     params.options && authProfileId ? { ...params.options, authProfileId } : params.options;
   let result: T;

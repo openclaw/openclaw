@@ -122,11 +122,12 @@ function createModelCandidateCollector() {
       return;
     }
     // The auth profile is part of the identity: the same model on two accounts
-    // is two candidates, and a plain repeat still deduplicates.
+    // is two candidates, and a plain repeat still deduplicates. An explicit
+    // `@profile` fallback carries the account as `configuredFallbackProfileId`.
     const key = JSON.stringify([
       candidate.provider,
       candidate.model,
-      candidate.profile?.trim() || null,
+      candidate.profile?.trim() || configuredFallbackProfileId?.trim() || null,
     ]);
     if (seen.has(key)) {
       return;
