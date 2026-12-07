@@ -107,7 +107,7 @@ export function resolveLlamaCppEmbeddingModel(
   };
 }
 
-export function resolveHomePath(value: string): string {
+function resolveHomePath(value: string): string {
   if (value === "~") {
     return os.homedir();
   }
