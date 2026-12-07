@@ -84,7 +84,6 @@ const runtimeIdentityToken = vi.hoisted(() => ({
 
 vi.mock("../agent-runtime-identity-token.js", () => ({
   measureAgentRuntimeIdentityTokenBytes: runtimeIdentityToken.measure,
-  mintAgentRuntimeIdentityToken: runtimeIdentityToken.mint,
 }));
 
 const PROVIDER_REPLAY = {
@@ -171,6 +170,7 @@ function fit(messages: Messages, parsed = false) {
       return parsed ? parseWorkerLaunchPlan(plan) : plan;
     },
     measure: measureLaunch,
+    mintToken: runtimeIdentityToken.mint,
     messages,
     runtimeIdentity: {
       agentId: "main",
@@ -189,6 +189,7 @@ it("prepares and sizes a fitting launch only once, including an empty first-turn
     build,
     measure,
     messages: [],
+    mintToken: runtimeIdentityToken.mint,
     runtimeIdentity: {
       agentId: "main",
       sessionKey: "worker:session",

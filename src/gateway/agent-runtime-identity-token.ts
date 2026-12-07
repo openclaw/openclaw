@@ -623,6 +623,17 @@ export async function mintAgentRuntimeIdentityToken(
   return `${payload}.${signature}`;
 }
 
+/** Prepare the signing credential early; validate and mint each bearer only when requested. */
+export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
+  (params: AgentRuntimeIdentityTokenParams) => string
+> {
+  const secret = await requireSharedAgentRuntimeIdentitySecret();
+  return (params) => {
+    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+    return `${payload}.${signPayload(secret, payload)}`;
+  };
+}
+
 /** Validate a presented agent runtime token and return the internal caller identity. */
 export async function verifyAgentRuntimeIdentityToken(
   value: string | null | undefined,
