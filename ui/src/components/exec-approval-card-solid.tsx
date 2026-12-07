@@ -714,7 +714,7 @@ export const ExecApprovalCard = defineSolidBridge<{ props?: ExecApprovalCardProp
       const approval = props.props?.approval;
       if (approval?.id === id && approval.kind === "system-agent" && decision !== "deny") {
         window.location.assign(approvalReviewPath(approval, application?.basePath));
-        return;
+        return undefined;
       }
       setPendingDecision(decision);
       return presentation.run(props.props?.onDecision(id, decision));
