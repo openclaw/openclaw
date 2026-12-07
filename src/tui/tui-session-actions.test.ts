@@ -399,6 +399,39 @@ describe("tui session actions", () => {
     expectCalls(1, spies.updateHeader, spies.updateFooter);
   });
 
+  it("keeps a chat chosen before the first agent refresh applies the launch target", async () => {
+    const { state, refreshAgents, setSession } = createHarness({
+      state: {
+        initialSessionApplied: false,
+        currentSessionKey: "agent:main:main",
+      },
+      backend: {
+        loadHistory: vi.fn().mockResolvedValue(historyResult()),
+        listAgents: vi.fn().mockResolvedValue({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "global",
+          agents: [{ id: "main" }],
+        }),
+      },
+      context: {
+        initialSessionInput: "",
+        resolveSessionSelection: vi.fn((raw?: string) => ({
+          key: raw || "agent:main:main",
+          agentId: "main",
+        })),
+      },
+    });
+
+    // The explicit choice lands while the Gateway is still connecting, so the
+    // launch target has not been applied yet.
+    await setSession("agent:main:startup-selected");
+    expect(state.currentSessionKey).toBe("agent:main:startup-selected");
+
+    await expect(refreshAgents()).resolves.toBe(true);
+    expect(state.currentSessionKey).toBe("agent:main:startup-selected");
+  });
+
   it.each(["success", "failure"])(
     "does not publish a superseded picker roster %s",
     async (outcome) => {

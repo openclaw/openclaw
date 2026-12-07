@@ -132,6 +132,9 @@ export function createSessionActions(context: SessionActionContext) {
     chatLog.clearAll();
     clearLocalRunIds?.();
     btw.clear();
+    // An explicit choice supersedes the launch target: the first agent refresh
+    // must not replace the chat the user picked while the Gateway was connecting.
+    state.initialSessionApplied = true;
     updateHeader();
     updateFooter();
     updateAutocompleteProvider();
