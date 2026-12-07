@@ -469,17 +469,31 @@ export async function readProxyBody(
   return Buffer.concat(chunks);
 }
 
-const TERMINAL_RESPONSE_CANDIDATE = /response\.(?:completed|failed|incomplete)|\\u/u;
+const RESPONSE_PREFIX = Buffer.from("response.");
+const UNICODE_ESCAPE = Buffer.from("\\u");
+const TERMINAL_SUFFIXES = new Map(
+  ["completed", "failed", "incomplete"].map((suffix) => [
+    suffix.charCodeAt(0),
+    Buffer.from(suffix),
+  ]),
+);
 
 export function isTerminalResponse(bytes: Buffer): boolean {
-  const text = bytes.toString("utf8");
-  // Ordinary deltas cannot settle a response. Escaped names and all possible
-  // terminal matches still use JSON parsing, including duplicate/malformed keys.
-  if (!TERMINAL_RESPONSE_CANDIDATE.test(text)) {
-    return false;
+  // Escaped event names also need JSON parsing. Otherwise look for a literal terminal name.
+  if (!bytes.includes(UNICODE_ESCAPE)) {
+    let offset = 0;
+    let suffix: Buffer | undefined;
+    do {
+      const index = bytes.indexOf(RESPONSE_PREFIX, offset);
+      if (index === -1) {
+        return false;
+      }
+      offset = index + RESPONSE_PREFIX.length;
+      suffix = TERMINAL_SUFFIXES.get(bytes[offset]);
+    } while (!suffix || bytes.indexOf(suffix, offset) !== offset);
   }
   try {
-    const event: unknown = JSON.parse(text);
+    const event: unknown = JSON.parse(bytes.toString("utf8"));
     return (
       isJsonObject(event) &&
       (event.type === "response.failed" ||

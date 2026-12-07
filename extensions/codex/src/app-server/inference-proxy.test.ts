@@ -624,21 +624,27 @@ describe("private inference WebSocket relay", () => {
     const parse = vi.spyOn(JSON, "parse");
     try {
       for (const type of ["response.output_text.delta", "response.function_call_arguments.delta"]) {
-        expect(isTerminalResponse(Buffer.from(JSON.stringify({ type, delta: "synthetic" })))).toBe(
-          false,
-        );
+        const frame = Buffer.from(JSON.stringify({ type, delta: "synthetic 🦞" }));
+        const decode = vi.spyOn(frame, "toString");
+        expect(isTerminalResponse(frame)).toBe(false);
+        expect(decode).not.toHaveBeenCalled();
       }
       expect(parse).not.toHaveBeenCalled();
       for (const [wire, terminal] of [
         ['{"type":"response.completed","response":{"id":"synthetic"}}', true],
         ['{"type":"response.failed"}', true],
         ['{"type":"response.incomplete"}', true],
+        [
+          `{"metadata":"response.output_text.delta ${"x".repeat(4096)}","type":"response.incomplete"}`,
+          true,
+        ],
         ['{"type":"response.completed"}', false],
         ['{"type":"response.completed","response":{"id":1}}', false],
         ['{"type":"response.failed"', false],
         ['{"type":"response.failed","type":"response.output_text.delta"}', false],
         ['{"nested":{"type":"response.failed"}}', false],
         ['{"type":"delta","delta":"response.failed"}', false],
+        ['{"type":"response.completed.extra","response":{"id":"synthetic"}}', false],
         ['{"ty\\u0070e":"response.fa\\u0069led"}', true],
         ['{"type":"response.completed","response":{"id":"\\u0061"}}', true],
       ] as const) {
