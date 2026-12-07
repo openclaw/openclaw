@@ -25,7 +25,7 @@ const delay = (ms) =>
 const model = "muse-glimmer-30b-q4_k_m",
   ref = "llama-cpp/" + model;
 const builds = JSON.parse(fs.readFileSync(path.join(root, "prepared-builds.json"), "utf8"));
-const token = randomBytes(24).toString("hex");
+let token;
 let currentBuild,
   cli,
   cliArgs,
@@ -44,6 +44,7 @@ function useBuild(mode, rep) {
     throw new Error("Benchmark interrupted");
   }
   blockCleanup = undefined;
+  token = randomBytes(24).toString("hex");
   currentBuild = { ...builds[mode], label: mode };
   if (
     !currentBuild?.root ||
@@ -149,24 +150,56 @@ function launch(exe, args, file) {
     throw new Error("Benchmark interrupted");
   }
   const fd = fs.openSync(path.join(out, file), "a");
-  const p = spawn(exe, args, { cwd: root, env: process.env, stdio: ["ignore", fd, fd] });
+  const p = spawn(exe, args, {
+    cwd: root,
+    env: process.env,
+    stdio: ["ignore", fd, fd],
+    detached: true,
+  });
   fs.closeSync(fd);
   owned.add(p);
   p.once("exit", () => owned.delete(p));
   return p;
 }
 async function stop(p) {
-  if (!p || !p.pid || p.exitCode !== null || p.signalCode !== null) {
+  if (!p?.pid) {
     return;
   }
-  await new Promise((resolve) => {
-    const timer = setTimeout(() => p.kill("SIGKILL"), 15000);
-    p.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
+  const liveGroup = () =>
+    fs.readdirSync("/proc").some((name) => {
+      if (!/^\d+$/.test(name)) {
+        return false;
+      }
+      try {
+        const stat = fs.readFileSync("/proc/" + name + "/stat", "utf8");
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        return Number(fields[2]) === p.pid && !["Z", "X"].includes(fields[0]);
+      } catch {
+        return false;
+      }
     });
-    p.kill("SIGTERM");
-  });
+  for (const [signal, timeout] of [
+    ["SIGTERM", 15000],
+    ["SIGKILL", 5000],
+  ]) {
+    if (!liveGroup()) {
+      return;
+    }
+    try {
+      process.kill(-p.pid, signal);
+    } catch (error) {
+      if (error.code !== "ESRCH") {
+        throw error;
+      }
+    }
+    const deadline = performance.now() + timeout;
+    while (liveGroup() && performance.now() < deadline) {
+      await delay(100);
+    }
+  }
+  if (liveGroup()) {
+    throw new Error("Owned process group did not stop");
+  }
 }
 function text(m) {
   if (!m || (m.role && m.role !== "assistant")) {
@@ -420,6 +453,11 @@ async function startGateway() {
   );
   await new Promise((resolve, reject) => {
     const deadline = setTimeout(() => reject(new Error("Gateway connect deadline")), 120000);
+    const onExit = (code, signal) => {
+      clearTimeout(deadline);
+      reject(new Error("Gateway launcher exited before readiness: " + (signal || code)));
+    };
+    gateway.once("exit", onExit);
     client = new GatewayClient({
       url: "ws://127.0.0.1:18792",
       token,
@@ -431,6 +469,7 @@ async function startGateway() {
       requestTimeoutMs: 60000,
       onEvent,
       onHelloOk: (h) => {
+        gateway.removeListener("exit", onExit);
         clearTimeout(deadline);
         save("gateway-identity.json", { protocol: h.protocol, server: h.server });
         resolve();
@@ -723,7 +762,7 @@ async function startResourceCapture() {
   gpuMonitor = spawn(
     "nvidia-smi",
     ["--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits", "--loop-ms=500"],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    { stdio: ["ignore", "pipe", "pipe"], detached: true },
   );
   owned.add(gpuMonitor);
   gpuMonitor.once("exit", () => owned.delete(gpuMonitor));
@@ -821,6 +860,12 @@ async function main() {
           source: currentBuild.source,
         });
         persist();
+        const expectedSpeculation = mode === "draft" ? "draft-dflash2" : "none";
+        if (
+          props.default_generation_settings?.params?.["speculative.types"] !== expectedSpeculation
+        ) {
+          throw new Error("Native speculative mode does not match the prepared arm: " + mode);
+        }
         for (const kind of order) {
           await turn(kind, rep, mode);
         }
