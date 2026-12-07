@@ -36,6 +36,9 @@ while a legacy profile awaits repair.
 Cloud devices emit `worker-startup` debug records on worker stderr, including when application debug logging is disabled.
 Each record contains a phase, a Unix timestamp in milliseconds (`atMs`), and a process ID (`pid`).
 Compare `connect-start`, `socket-open`, `hello-sent`, and `hello-ok-received` to isolate connection and admission latency.
+For process-hosted turns, the device prepares the upstream connection while the child starts.
+The child's connection records cover attachment to that private relay and any remaining upstream wait.
+Container-hosted turns connect directly to the Gateway.
 Then compare `turn-runtime-imported`, `prompt-tools-ready`, and `turn-admit-sent` to locate local preparation time.
 The node forwards up to 32 startup records per turn to its `node/worker` debug logs, including successful turns.
 Enable debug logging on the node to retain them. These records contain no prompts, credentials, endpoints, or message content.

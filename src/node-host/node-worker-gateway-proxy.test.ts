@@ -17,6 +17,43 @@ import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import { testWorkerDescriptor } from "./node-worker-supervisor.test-support.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
+it("preconnects before a worker arrives, preserves buffered frames, and closes unused upstreams", async () => {
+  const gateway = http.createServer();
+  const ws = new WebSocketServer({ server: gateway });
+  const url = (await listen(gateway)) + "/__openclaw__/worker";
+  const cleanup: Array<() => void> = [];
+  try {
+    for (const adopt of [true, false]) {
+      const connected = once(ws, "connection");
+      const relay = await openNodeWorkerGatewayProxy({ kind: "websocket", url }, {});
+      expect(relay).toBeDefined();
+      if (!relay) {
+        throw new Error("Worker did not receive a prepared route");
+      }
+      cleanup.push(relay.close);
+      const [remote] = await connected;
+      const closed = once(remote, "close");
+      if (adopt) {
+        remote.send("buffered before worker startup");
+        remote.on("message", (data, binary) => remote.send(data, { binary }));
+        const target = resolveWorkerConnectionTarget(relay.endpoint);
+        const client = new WebSocket(target.url, target.options);
+        const buffered = once(client, "message");
+        await once(client, "open");
+        expect(await buffered).toEqual([Buffer.from("buffered before worker startup"), false]);
+        client.send(Buffer.from([0, 255]));
+        expect(await once(client, "message")).toEqual([Buffer.from([0, 255]), true]);
+      }
+      relay.close();
+      await closed;
+    }
+  } finally {
+    cleanup.forEach((close) => close());
+    ws.close();
+    await gateway[Symbol.asyncDispose]();
+  }
+});
+
 it("connects a sealed worker through the host's route without exporting proxy or edge credentials", async () => {
   const host = "worker-gateway.invalid";
   const route = "/team/__openclaw__/worker";
