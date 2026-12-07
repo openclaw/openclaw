@@ -213,10 +213,11 @@ export async function preparePostgresRestoreInWorker(params: {
         const catalog = readPostgresCatalog(
           (await client.query(postgresCatalogQuery(source))).rows[0].catalog,
         );
-        assertPostgresCatalog(
-          catalog.filter((fact) => fact.table === table.name),
-          expected,
-        );
+        // History is created on first use: a state that never recorded an update has none to keep.
+        const history = catalog.filter((fact) => fact.table === table.name);
+        if (history.length > 0) {
+          assertPostgresCatalog(history, expected);
+        }
         if (params.pluginCohortRecovery) {
           const machineStateSchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
             schema.tables.some((entry) => entry.name === "config_machine_state"),
@@ -288,12 +289,14 @@ export async function preparePostgresRestoreInWorker(params: {
               ),
             );
           }
-          params.assertCurrent();
-          await client.query(`DELETE FROM ${quote(namespace)}.update_runs`);
-          params.assertCurrent();
-          await client.query(
-            `INSERT INTO ${quote(namespace)}.update_runs (${columns}) SELECT ${columns} FROM ${quote(source)}.update_runs`,
-          );
+          if (history.length > 0) {
+            params.assertCurrent();
+            await client.query(`DELETE FROM ${quote(namespace)}.update_runs`);
+            params.assertCurrent();
+            await client.query(
+              `INSERT INTO ${quote(namespace)}.update_runs (${columns}) SELECT ${columns} FROM ${quote(source)}.update_runs`,
+            );
+          }
           if (binding) {
             params.assertCurrent();
             await client.query(
