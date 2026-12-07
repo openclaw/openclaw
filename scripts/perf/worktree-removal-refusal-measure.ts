@@ -123,7 +123,14 @@ try {
     }
     for (let sample = 0; sample < 6; sample++) {
       const operations: Record<string, number> = {};
-      const observe = ({ operation }: { operation: string }) => {
+      const observe = (event: unknown) => {
+        if (typeof event !== "object" || !event || !("operation" in event)) {
+          return;
+        }
+        const { operation } = event;
+        if (typeof operation !== "string") {
+          return;
+        }
         if (operation.startsWith("workspace.") || operation === "worktree.snapshot") {
           operations[operation] = (operations[operation] ?? 0) + 1;
         }
@@ -154,7 +161,11 @@ try {
           params: { id: owner.worktree.id },
           respond,
           client: null,
-        } as GatewayRequestHandlerOptions);
+          isWebchatConnect: () => false,
+          get context() {
+            throw new Error("This fixture does not use the Gateway server context");
+          },
+        });
       } finally {
         gitOperations.unsubscribe(observe);
       }
