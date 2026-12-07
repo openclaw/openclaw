@@ -130,7 +130,7 @@ export function bootstrapApplication(
     },
   );
   const getGatewayAuth = () => ({
-    hello: gateway.snapshot.hello,
+    hello: gateway.snapshot.phase === "connected" ? gateway.snapshot.hello : null,
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
@@ -315,7 +315,6 @@ export function bootstrapApplication(
     agentSelection,
     agents,
     overlays,
-    scopeUpgrade,
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
@@ -632,7 +631,7 @@ export function bootstrapApplication(
             ? {
                 redirect: () =>
                   history.replace({
-                    ...locationForRoute("model-setup", basePath),
+                    ...locationForRoute("model-providers", basePath),
                     search: "?firstRun=1",
                   }),
                 onInitialDecision: () => resolveInitialFirstRunDecision?.(),

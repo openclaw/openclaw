@@ -6,6 +6,7 @@ import type {
   runChannelInboundEvent,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-paths";
 import { setSignalRuntime } from "../runtime.js";
 import type { SignalEventHandlerDeps } from "./event-handler.types.js";
@@ -31,8 +32,9 @@ export type TestDispatchResult = {
 
 export function createBaseSignalEventHandlerDeps(
   overrides: Partial<SignalEventHandlerDeps> = {},
+  runtime: PluginRuntime = createPluginRuntimeMock(),
 ): SignalEventHandlerDeps {
-  setSignalRuntime(createPluginRuntimeMock());
+  setSignalRuntime(runtime);
   return {
     runtime: { log: () => {}, error: () => {} } as SignalEventHandlerDeps["runtime"],
     cfg: {},

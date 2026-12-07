@@ -143,7 +143,6 @@ export async function add(
         keepDeclarationFor: opts?.keepDeclarationFor,
         systemOwned: opts?.systemOwned,
         createdActor: opts?.createdActor,
-        inferenceBinding: opts?.inferenceBinding,
         sourceConversation: opts?.sourceConversation,
         operatorSource: opts?.operatorSource,
         skillLibrarySelections: opts?.skillLibrarySelections,
@@ -157,7 +156,12 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
+      (error: unknown) => {
+        opts?.onPlanRejected?.();
+        throw error;
+      },
+    );
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
@@ -298,6 +302,12 @@ async function updateLoadedJob(params: {
       toolsAllowProvenance: opts?.toolsAllowProvenance,
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
+      watchedCommandExited: opts?.watchedCommandExited,
+      offerOwnerProfileId: opts?.offerOwnerProfileId,
+      expectedOfferedOwner: opts?.expectedOfferedOwner,
+      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      operatorSourceCaptured: opts?.operatorSourceCaptured,
+      adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },
   };

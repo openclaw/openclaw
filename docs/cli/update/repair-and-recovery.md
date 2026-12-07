@@ -16,6 +16,9 @@ After a failed interactive update or repair, OpenClaw finishes cleanup and offer
 **Diagnose update failure**, **Report update failure**, or **Exit**. Reporting
 previews the sanitized issue body and requires separate confirmation.
 
+If a Git update reports `fetch-failed` with `outputLimitExceeded: true` at
+`git-update-history`, see the [affected releases and one-time Git recovery procedure](/install/updating/update-methods#git-update-fails-at-git-update-history).
+
 Unexpected exceptions retain the known update mode, resolved target, failed step,
 and any recorded recovery outcome. Reports include a bounded, redacted error code
 or name and first message line through the same diagnostics as failed commands;
@@ -355,6 +358,35 @@ settles the recovery on Linux and macOS hosts when the killed update recorded
 that it ran in an earlier boot of the same machine. Windows, containers, and
 updates killed while running an older version keep the refusal. See
 [how updates run](/cli/update/how-updates-run#replacing-the-package-directory).
+
+### Agent schema markers disagree
+
+`Agent schema markers disagree for <path>` means the agent database's SQLite
+`user_version` and its ownership metadata's `schema_version` disagree. OpenClaw
+refuses migration because neither marker alone proves which data conversions ran.
+`openclaw doctor --fix` cannot safely reconcile this state.
+
+Do not edit either marker by hand to bypass the refusal.
+
+1. Stop the Gateway through its service owner. Preserve the whole state directory,
+   including the database at the reported path and its SQLite sidecars (`-wal`,
+   `-shm`, and `-journal`, if present); keep the original files untouched.
+2. If you have a verified backup from before the disagreement, restore it into a
+   fresh directory:
+
+   ```bash
+   openclaw backup restore <archive.tar.gz> --target <fresh-directory>
+   ```
+
+   Follow [Restore a full archive](/install/backups#restore-a-full-archive)
+   before activating the restored state. Restoring an older backup does not
+   preserve changes made after that backup.
+
+3. Without a verified backup, [get support](/help/support). Collect the reported
+   database path, the full refusal text, and the output (or failure) of
+   `openclaw status --json` using the same profile and state/config overrides.
+   Keep the database file untouched for recovery; do not upload it publicly.
+   Review status output for private details before sharing it.
 
 ### Interrupted state restore
 
@@ -1213,9 +1245,17 @@ no records, or every record is already in SQLite. Doctor preserves the raw file
 and checkpoint, records the skip, and continues later repairs and update
 finalization. If any record is still unimported, Doctor preserves the archive and
 refuses recovery. Restore the named sanitized companion from a verified backup,
-then rerun `openclaw doctor --fix` against the same state directory. A truncated
-or modified companion still requires reconciliation; Doctor does not recreate
-missing historical bytes from checkpoint hashes.
+then rerun `openclaw doctor --fix` against the same state directory.
+
+If the sanitized companion is shorter than its completed checkpoint and every
+verified raw record is already in SQLite, Doctor warns and continues. This also
+covers an interrupted merge whose rows were committed before archive hardening.
+It leaves both files and the checkpoint unchanged. This does not restore the
+missing history. If any raw record is still unimported, Doctor preserves the
+archive and refuses recovery. Restore the named sanitized companion from a
+verified backup, then rerun `openclaw doctor --fix` against the same state
+directory. A companion whose checkpointed bytes changed still requires
+reconciliation.
 
 Preserve the reported source, its sanitized companion (for example,
 `logs/config-audit.jsonl.migrated` beside `logs/config-audit.jsonl.migrated.raw`),

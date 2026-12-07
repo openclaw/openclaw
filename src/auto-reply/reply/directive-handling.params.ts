@@ -17,6 +17,7 @@ export type HandleDirectiveOnlyParams = {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   elevatedEnabled: boolean;
   elevatedAllowed: boolean;

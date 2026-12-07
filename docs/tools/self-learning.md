@@ -44,9 +44,10 @@ later activity in the same session restarts that wait on a best-effort basis.
 Reviews run one at a time.
 The foreground reply never waits for a review, and activity in other sessions
 does not stop one. A review that fails or is interrupted is not replayed; a later
-eligible turn can queue fresh evidence. Resetting the
-conversation or changing its permissions cancels the review. Before changing a
-skill, the review also verifies that its original transcript anchor is still valid.
+eligible turn can queue fresh evidence. Before changing a skill, the review checks
+the history through its finished turn. It can save a lesson after a later reply
+gains an image. Resetting the conversation, changing its permissions, or rewriting
+the history it reviewed cancels the review.
 
 These turns do not count:
 

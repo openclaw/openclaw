@@ -129,6 +129,8 @@ function serve<Output, Input>(
       ? withDatabaseEngineSelection(databaseEngineSelection, run)
       : run();
   };
+  const trackEndpointWork = <T>(run: () => T): T =>
+    endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run();
   if (endpoint) {
     // The host stops only an idle endpoint, after it releases what isolate exit would have.
     endpoint.close = async () => {
@@ -142,25 +144,30 @@ function serve<Output, Input>(
   }
   serveRuntimeWorkerTasks<Output, WorkerTaskContext, Input>(
     typeof handler !== "function"
-      ? handler
+      ? {
+          synchronousStateless: (input) =>
+            trackEndpointWork(() => handler.synchronousStateless(input)),
+        }
       : (input, channel, control) =>
-          runInEndpoint(() =>
-            withSqliteDatabaseAdmissionWait(
-              {
-                deadlineAtMs: databaseAdmissionDeadlineAtMs,
-                assertActive: () => control.throwIfCancelled(),
-              },
-              () =>
-                runWithTaskContext(async () => {
-                  const result = await handler(input, channel, control);
-                  // Some handlers encode database failures as results; their dead endpoints
-                  // still require the same retirement as a thrown transport failure.
-                  const failure = postgresPoolWorkerFailure();
-                  if (failure) {
-                    throw failure;
-                  }
-                  return result;
-                }),
+          trackEndpointWork(() =>
+            runInEndpoint(() =>
+              withSqliteDatabaseAdmissionWait(
+                {
+                  deadlineAtMs: databaseAdmissionDeadlineAtMs,
+                  assertActive: () => control.throwIfCancelled(),
+                },
+                () =>
+                  runWithTaskContext(async () => {
+                    const result = await handler(input, channel, control);
+                    // Some handlers encode database failures as results; their dead endpoints
+                    // still require the same retirement as a thrown transport failure.
+                    const failure = postgresPoolWorkerFailure();
+                    if (failure) {
+                      throw failure;
+                    }
+                    return result;
+                  }),
+              ),
             ),
           ),
     {
@@ -177,19 +184,21 @@ function serve<Output, Input>(
         return request?.kind === "revive" || (request?.kind === "close" && request.deleted);
       },
       closeResource: (key) =>
-        runInEndpoint(() =>
-          runWithTaskContext(async () => {
-            const request = decodeAgentDatabaseReaderRequest(key);
-            if (!request && !options.closeResource) {
-              throw new Error("Worker does not own retained resources");
-            }
-            if (request) {
-              await applyAgentDatabaseReaderRequest(request);
-            }
-            if (!request || request.kind === "close") {
-              await options.closeResource?.(key);
-            }
-          }),
+        trackEndpointWork(() =>
+          runInEndpoint(() =>
+            runWithTaskContext(async () => {
+              const request = decodeAgentDatabaseReaderRequest(key);
+              if (!request && !options.closeResource) {
+                throw new Error("Worker does not own retained resources");
+              }
+              if (request) {
+                await applyAgentDatabaseReaderRequest(request);
+              }
+              if (!request || request.kind === "close") {
+                await options.closeResource?.(key);
+              }
+            }),
+          ),
         ),
     },
     {

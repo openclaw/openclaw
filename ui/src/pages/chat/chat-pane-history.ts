@@ -1,3 +1,4 @@
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
@@ -32,7 +33,7 @@ import {
   loadOlderChatHistoryPage,
   type StagedOlderHistoryPage,
 } from "./chat-history-request.ts";
-import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
+import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
@@ -52,9 +53,12 @@ import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
-import { readTranscriptViewport } from "./components/chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  readTranscriptViewport,
+} from "./components/chat-transcript-scroll-events.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
-import { captureChatSessionScrollPosition, saveChatSessionScrollPosition } from "./scroll.ts";
+import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
@@ -83,7 +87,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     this.stagedOlder = { controller: new AbortController(), page: null, load: null };
     if (this.history.loadingOlder) {
       if (interrupted) {
-        this.history.olderError = t("chat.thread.earlierInterrupted");
+        this.history.olderError = {
+          message: t("chat.thread.earlierInterrupted"),
+          retryMessage: true,
+        };
       }
       // A cancelled viewport fill remains eligible after reveal. Do not reset
       // scroll anchors, consumed cursors, or the reader's navigation intent.
@@ -119,6 +126,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         state.sessionKey,
         resumed.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
+    }
+    if (
+      load?.phase === "committed" &&
+      this.routeMessageId &&
+      !this.history.olderError &&
+      document.visibilityState !== "hidden"
+    ) {
+      // Visibility interruptions keep the route; real errors still require manual Retry.
+      void this.openReplyMessage(this.routeMessageId, new URL(window.location.href));
     }
   }
 
@@ -327,6 +343,21 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   protected readonly searchEarlier = () => this.loadOlderMessages(false);
 
+  protected readonly showEarlier = () => {
+    const messageId = this.routeMessageId;
+    if (messageId && this.history.olderError?.retryMessage) {
+      const route = new URL(window.location.href);
+      if (
+        route.searchParams.get("message") === messageId &&
+        route.searchParams.get("transcript") === this.state?.currentSessionId
+      ) {
+        void this.openReplyMessage(messageId, route);
+        return;
+      }
+    }
+    void this.loadOlderMessages();
+  };
+
   protected async loadOlderMessages(readerIntent = true): Promise<boolean> {
     if (this.activeOlderLoad) {
       return this.activeOlderLoad;
@@ -432,7 +463,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         if (!result) {
           // A same-session refresh may supersede the request without changing
           // the pane. Preserve the cursor and make that interrupted action retryable.
-          this.history.olderError = t("chat.thread.earlierInterrupted");
+          this.history.olderError = {
+            message: t("chat.thread.earlierInterrupted"),
+            retryMessage: true,
+          };
           return false;
         }
         const { applyOlderHistoryPage } = await import("./chat-older-history-page.ts");
@@ -464,7 +498,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       }
     } catch (error) {
       if (isCurrent()) {
-        this.history.olderError = formatChatHistoryLoadError(error);
+        this.history.olderError = {
+          message: formatChatHistoryLoadError(error),
+          retryMessage:
+            isRetryableChatReadError(error, "chat.history") ||
+            (error instanceof GatewayRequestError && error.gatewayCode === "UNAVAILABLE"),
+        };
         // Loading-row removal can emit a layout scroll. Align the tracker so it
         // cannot masquerade as renewed user intent and consume the manual retry.
         this.transcriptScrollTop = this.transcript.scrollElement?.scrollTop ?? null;

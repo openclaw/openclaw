@@ -1,6 +1,7 @@
 import "../../styles/logs.css";
 import type { LogsTailResult } from "@openclaw/gateway-protocol";
-import { createSignal, createStore, onSettled } from "solid-js";
+import { createMemo, createSignal, createStore, onSettled } from "solid-js";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import {
   beginPanelRefresh,
@@ -40,7 +41,31 @@ function LogsPage() {
   const context = useApplication();
   const [status, setStatus] = createSignal(createPanelRefreshStatus(), { ownedWrite: true });
   const [file, setFile] = createSignal<string | null>(null, { ownedWrite: true });
-  const [entries, setEntries] = createStore<LogRow[]>([], { shallow: true });
+  // Keep chronological indexes while overwriting only the slots evicted by this receipt.
+  const [slots, setSlots] = createStore<LogRow[]>([], { shallow: true });
+  const [firstSlot, setFirstSlot] = createSignal(0, { ownedWrite: true });
+  const entries = createMemo(() => {
+    const staticStart = firstSlot();
+    return {
+      length: slots.length,
+      at: (index: number) => slots[(staticStart + index) % LOG_BUFFER_LIMIT],
+    };
+  });
+  function retainEntries(added: LogRow[], reset: boolean) {
+    const start = reset ? 0 : firstSlot();
+    const count = reset ? 0 : slots.length;
+    const overflow = Math.max(0, count + added.length - LOG_BUFFER_LIMIT);
+    setSlots((draft) => {
+      if (reset) {
+        draft.length = 0;
+      }
+      for (let i = 0; i < added.length; i++) {
+        draft[(start + count + i) % LOG_BUFFER_LIMIT] = added[i]!;
+      }
+    });
+    setFirstSlot((start + overflow) % LOG_BUFFER_LIMIT);
+    return overflow > 0;
+  }
   const [filterText, setFilterText] = createSignal("");
   const [levelFilters, setLevelFilters] = createStore<Record<LogLevel, boolean>>({
     ...DEFAULT_LOG_LEVEL_FILTERS,
@@ -77,7 +102,7 @@ function LogsPage() {
       cursorBootId = undefined;
       setStatus(createPanelRefreshStatus());
       setFile(null);
-      setEntries(() => []);
+      retainEntries([], true);
       setTruncated(false);
     },
     invalidateRequests: cancelRequest,
@@ -107,6 +132,16 @@ function LogsPage() {
       return false;
     }
     cancelRequest();
+    if (!hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null)) {
+      // The Gateway refuses logs.tail without operator.read; show that denial without the call.
+      retainEntries([], true);
+      setTruncated(false);
+      setStatus({
+        ...createPanelRefreshStatus(),
+        error: formatMissingOperatorReadScopeMessage("logs"),
+      });
+      return false;
+    }
     const result = Promise.withResolvers<ReturnType<typeof createPanelRefreshStatus> | null>();
     const current = { controller: new AbortController(), quiet: Boolean(options.quiet), ...result };
     request = current;
@@ -138,21 +173,15 @@ function LogsPage() {
           return false;
         }
       }
-      const nextEntries = payload.lines.map((line) => ({ ...parseLogLine(line), id: nextRowId++ }));
+      const nextEntries = payload.lines.map((line, i) => ({
+        ...parseLogLine(line),
+        id: nextRowId + i,
+      }));
       const reset = resetCursor || sourceChanged || payload.reset || previousCursor === null;
+      const evicted = retainEntries(nextEntries, reset);
+      nextRowId += nextEntries.length;
       // Truncation belongs to the displayed history until a complete tail replaces it.
-      setTruncated(
-        Boolean(payload.truncated) ||
-          (!reset && truncated()) ||
-          (reset ? nextEntries.length : entries.length + nextEntries.length) > LOG_BUFFER_LIMIT,
-      );
-      setEntries((draft) => {
-        if (reset) {
-          draft.length = 0;
-        }
-        draft.push(...nextEntries);
-        draft.splice(0, Math.max(0, draft.length - LOG_BUFFER_LIMIT));
-      });
+      setTruncated(Boolean(payload.truncated) || (!reset && truncated()) || evicted);
       cursor = payload.cursor;
       cursorBootId = bootId;
       setFile(payload.file);
@@ -164,7 +193,7 @@ function LogsPage() {
         return false;
       }
       if (isMissingOperatorReadScopeError(error)) {
-        setEntries(() => []);
+        retainEntries([], true);
         setTruncated(false);
         const failed = failPanelRefresh(createPanelRefreshStatus(), error, gateway.snapshot);
         accepted = failed.error
@@ -209,7 +238,7 @@ function LogsPage() {
         refreshDisabled={!gateway.connected}
         status={status()}
         file={file()}
-        entries={entries}
+        entries={entries()}
         filterText={filterText()}
         levelFilters={levelFilters}
         autoFollow={autoFollow()}

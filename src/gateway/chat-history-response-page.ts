@@ -12,6 +12,7 @@ import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-onl
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import {
+  CHAT_HISTORY_ACTIVITY_FRAMING_BYTES,
   CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES,
   buildOversizedHistoryPlaceholder,
   createChatHistoryActivityProjection,
@@ -100,7 +101,7 @@ function resolveChatHistoryMessageGroup(
       end += 1;
     }
   }
-  return { start, end, cost, messages, sourceStart: start, sourceEnd: end };
+  return { start, end, cost, messages, sourceStart: start, sourceEnd: end, needsRegroup: false };
 }
 
 function selectChatHistoryResponsePage(
@@ -126,8 +127,8 @@ function selectChatHistoryResponsePage(
   );
   const activity = createChatHistoryActivityProjection(normalized, historyPage.activity);
   const byteCounter = createChatHistoryByteCounter(activity, measureJsonBytes);
-  const framingCost = 1 + byteCounter.framingBytes(normalized);
-  const maxCost = responseHistoryBytes - framingCost;
+  const maxCost =
+    responseHistoryBytes - (1 + (activity.size ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0));
   const messageCost = (message: unknown) => byteCounter.messageBytes(message) + 1;
   const maxSingleMessageBytes = Math.min(CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES, maxCost - 1);
   const prepareGroup = (index: number) => {
@@ -138,32 +139,28 @@ function selectChatHistoryResponsePage(
       messageSequences,
       maxCost,
     );
-    let messages = normalized;
+    if (!(group.cost - 1 > maxSingleMessageBytes)) {
+      return group;
+    }
+    const original = normalized.slice(group.start, group.end);
     // A source row is indivisible, including when its display siblings become a reference.
-    if (group.cost > maxCost) {
-      messages = [
-        buildOversizedHistoryPlaceholder(
-          normalized
-            .slice(group.start, group.end)
-            .find((message) => readChatHistoryMessageId(message) === messageId) ??
-            normalized[group.end - 1],
-        ),
-      ];
-    } else if (group.cost - 1 > maxSingleMessageBytes) {
-      messages = normalized.slice(group.start, group.end);
-    }
-    if (messages !== normalized) {
-      messages = replaceOversizedChatHistoryMessages({
-        byteCounter,
-        messages,
-        maxSingleMessageBytes,
-      }).messages;
-    }
+    const messages = replaceOversizedChatHistoryMessages({
+      byteCounter,
+      messages:
+        group.cost > maxCost
+          ? [
+              buildOversizedHistoryPlaceholder(
+                original.find((message) => readChatHistoryMessageId(message) === messageId) ??
+                  normalized[group.end - 1],
+              ),
+            ]
+          : original,
+      maxSingleMessageBytes,
+    }).messages;
+    group.needsRegroup = messages !== original;
     group.messages = messages;
-    if (messages !== normalized) {
-      group.start = 0;
-      group.end = messages.length;
-    }
+    group.start = 0;
+    group.end = messages.length;
     return group;
   };
   // A metadata-free unavailable sentinel can split a source group. Walk the same
@@ -184,10 +181,9 @@ function selectChatHistoryResponsePage(
         source = prepareGroup(next);
         index = direction === -1 ? source.end - 1 : source.start;
       }
-      const group =
-        source.messages === normalized
-          ? source
-          : resolveChatHistoryMessageGroup(source.messages, index, messageCost, messageSequences);
+      const group = source.needsRegroup
+        ? resolveChatHistoryMessageGroup(source.messages, index, messageCost, messageSequences)
+        : source;
       index = direction === -1 ? group.start - 1 : group.end;
       return group;
     };
@@ -221,23 +217,27 @@ function selectChatHistoryResponsePage(
           source = prepareGroup(fallback);
         }
       }
-      anchorIndex = source.messages.findIndex(
-        (message) => readChatHistoryMessageId(message) === anchorId,
-      );
+      anchorIndex =
+        !direction && source.messages === normalized
+          ? index
+          : source.messages.findIndex((message) => readChatHistoryMessageId(message) === anchorId);
     }
     const anchor =
       anchorIndex < 0
         ? undefined
-        : resolveChatHistoryMessageGroup(
-            source.messages,
-            anchorIndex,
-            messageCost,
-            messageSequences,
-          );
+        : !source.needsRegroup && anchorIndex >= source.start && anchorIndex < source.end
+          ? source
+          : resolveChatHistoryMessageGroup(
+              source.messages,
+              anchorIndex,
+              messageCost,
+              messageSequences,
+            );
     if (messageId && !anchor) {
       byteLimited = true;
     } else if (anchor && !(anchor.cost <= maxCost)) {
       newer.push(source.messages[anchorIndex]);
+      cost = messageCost(source.messages[anchorIndex]);
       byteLimited =
         source.sourceStart > 0 ||
         source.sourceEnd < normalized.length ||
@@ -282,7 +282,7 @@ function selectChatHistoryResponsePage(
     newer.every((message, i) => message === normalized[older.length + i])
       ? normalized
       : older.toReversed().concat(newer);
-  return { normalized, activity, byteCounter, byteLimited, capped, responseHistoryBytes };
+  return { normalized, activity, cost, byteLimited, capped, responseHistoryBytes };
 }
 
 /** Scanning consumes the selection decision without composing a discarded wire response. */
@@ -301,10 +301,12 @@ export function prepareChatHistoryResponsePage(
   ...args: Parameters<typeof selectChatHistoryResponsePage>
 ): ChatHistoryResponsePage {
   const [historyPage] = args;
-  const { normalized, activity, byteCounter, byteLimited, capped, responseHistoryBytes } =
+  const { normalized, activity, cost, byteLimited, capped, responseHistoryBytes } =
     selectChatHistoryResponsePage(...args);
   const pagination = historyPage.pagination;
+  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
   let candidateNextOffset: number | undefined;
+  let hasMore: boolean | undefined;
   if (pagination !== undefined) {
     let oldestSeq: number | undefined;
     for (const message of capped) {
@@ -318,26 +320,40 @@ export function prepareChatHistoryResponsePage(
       oldestSeq === undefined
         ? pagination.offset + pagination.rawPageMessages
         : Math.max(pagination.offset + 1, pagination.totalMessages - oldestSeq + 1);
+    // Numeric pages may have no encodable IDs. Honor reader exhaustion unless
+    // response budgeting dropped older source rows from this page.
+    hasMore =
+      candidateNextOffset < pagination.totalMessages &&
+      (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited);
+  } else if (
+    historyPage.anchor?.direction === "older" &&
+    historyPage.anchor.hasOlder &&
+    !cursors.olderCursor
+  ) {
+    // An unencodable older boundary is not the end of a directional read.
+    hasMore = true;
   }
-  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
-  // Numeric pages may have no encodable IDs. Honor reader exhaustion unless
-  // response budgeting dropped older source rows from this page.
-  const hasMore =
-    pagination !== undefined && candidateNextOffset !== undefined
-      ? candidateNextOffset < pagination.totalMessages &&
-        (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited)
-      : undefined;
   const survivors = new Set(capped);
   const omittedCount = normalized.reduce<number>(
     (count, message) => count + (survivors.has(message) ? 0 : 1),
     0,
   );
+  const selectedActivity: NonNullable<ChatHistoryResponsePage["activity"]> = [];
+  if (activity.size) {
+    for (const message of capped) {
+      const descriptor = activity.get(message);
+      if (descriptor) {
+        selectedActivity.push(descriptor);
+      }
+    }
+  }
   return {
     messages: composeTranscriptDisplay(capped),
-    ...(capped.some((message) => activity.has(message))
-      ? { activity: capped.flatMap((message) => activity.get(message) ?? []) }
-      : {}),
-    messagesBytes: byteCounter.messagesBytes(capped),
+    ...(selectedActivity.length ? { activity: selectedActivity } : {}),
+    // Group costs include one separator per message, including the first.
+    messagesBytes:
+      (capped.length ? 1 + cost : 2) +
+      (selectedActivity.length ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0),
     ...(omittedCount > 0
       ? {
           omission: {
@@ -348,7 +364,7 @@ export function prepareChatHistoryResponsePage(
       : {}),
     responseHistoryBytes,
     ...cursors,
-    ...(hasMore ? { nextOffset: candidateNextOffset } : {}),
+    ...(hasMore && candidateNextOffset !== undefined ? { nextOffset: candidateNextOffset } : {}),
     ...(hasMore !== undefined ? { hasMore } : {}),
     ...(pagination !== undefined ? { totalMessages: pagination.totalMessages } : {}),
   };

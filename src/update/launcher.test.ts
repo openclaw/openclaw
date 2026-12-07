@@ -28,13 +28,17 @@ afterEach(async () => {
   }
 });
 
-async function fixture(newSource: string, oldSource = "console.log('OLD'); ready();") {
+async function fixture(
+  newSource: string,
+  oldSource = "console.log('OLD'); ready();",
+  stop = "process.exit(23)",
+) {
   const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-launcher-"));
   cleanups.push(() => fs.rm(state, { recursive: true, force: true }));
   const prefix = path.join(state, "git-install");
   const common = `
     if (process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED !== '1') throw new Error('release forwarding loop guard missing');
-    process.on('message', message => { if (message.type === 'openclaw.stop') { console.log('STOP'); process.exit(23); } });
+    process.on('message', message => { if (message.type === 'openclaw.stop') { console.log('STOP'); ${stop}; } });
     const ready = () => process.send({type:'openclaw.ready',buildId:'new-build'});
     process.on('message', message => { if (message.type === 'openclaw.trial') console.log('READY ' + JSON.stringify(message.trial)); });
   `;
@@ -84,6 +88,7 @@ async function fixture(newSource: string, oldSource = "console.log('OLD'); ready
         if (delay < 1) return schedule(callback, delay, ...args);
         const timer = schedule(() => {}, 2147483647);
         timers.set(timer, { at: now + delay, run: () => callback(...args) });
+        console.log("TIMER " + delay);
         return timer;
       };
       globalThis.clearTimeout = (timer) => { timers.delete(timer); cancel(timer); };
@@ -115,13 +120,18 @@ async function fixture(newSource: string, oldSource = "console.log('OLD'); ready
   return { state, prefix, launcher, clock };
 }
 
-function start(launcher: string, args = ["gateway", "run"], clock?: string) {
+function start(
+  launcher: string,
+  args = ["gateway", "run"],
+  clock?: string,
+  env?: NodeJS.ProcessEnv,
+) {
   const child = spawn(
     process.execPath,
     [...(clock ? ["--import", clock] : []), launcher, ...args],
     {
       stdio: "pipe",
-      env: { ...process.env, NODE_OPTIONS: "" },
+      env: { ...process.env, ...env, NODE_OPTIONS: "" },
     },
   );
   let stdout = "";
@@ -213,9 +223,34 @@ describe("resident update launcher", () => {
     );
   });
 
+  it("measures Gateway downtime from the old child's exit to the new child's ready", async () => {
+    // The candidate's real 200 ms boot is the interval under measurement.
+    // The old child serves without a ready reply, so no launcher trial read races the test's
+    // non-atomic trial write below.
+    const { prefix, launcher } = await fixture(
+      "setTimeout(ready, 200);",
+      "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+    );
+    const run = start(launcher);
+    await output(run.child, "OLD", run.stdout);
+    // The update publishes its trial while the old Gateway still serves, then restarts it.
+    await pending(prefix);
+    run.child.stdin.write("restart\n");
+    await output(run.child, '"phase":"committed"', run.stdout);
+    const { outcome } = await readTrial(prefix);
+    expect(outcome).toMatchObject({ status: "succeeded", downtimeMs: expect.any(Number) });
+    expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(150);
+    expect(outcome?.downtimeMs).toBeLessThan(60_000);
+  });
+
   it("keeps no-manifest legacy image, addition, and orphan-companion recovery", async () => {
     const { state, prefix, launcher } = await fixture(
-      "console.error('candidate exploded'); process.exit(1);",
+      `
+        import fs from 'node:fs';
+        const trial = JSON.parse(fs.readFileSync(new URL('../../../.trial', import.meta.url), 'utf8'));
+        if (trial.attempts === 1) console.error('[gateway] startup phase: cli.bootstrap.admission.plugin-config starting total=20ms');
+        console.error('candidate exploded'); process.exit(1);
+      `,
     );
     const database = path.join(state, "state.sqlite");
     const added = path.join(state, "added.sqlite");
@@ -241,7 +276,9 @@ describe("resident update launcher", () => {
       attempts: 2,
       outcome: {
         status: "rolled-back",
-        reason: "new build failed to start",
+        reason: expect.stringMatching(
+          /^new build failed to start; attempt 1, last startup phase: cli\.bootstrap\.admission\.plugin-config .*exit 1\); attempt 2, last startup phase: unknown .*exit 1\)$/,
+        ),
         stderrTail: expect.stringContaining("candidate exploded"),
       },
     });
@@ -375,21 +412,41 @@ describe("resident update launcher", () => {
     },
   );
 
-  it("propagates terminal exit 78 without restarting", async () => {
-    const { prefix, launcher } = await fixture("process.exit(78);");
+  it("restarts a serving release exiting 78 after 1, 2 and 5 seconds", async () => {
+    const { prefix, launcher, clock } = await fixture("console.log('START'); process.exit(78);");
     await switchLink("releases/new/openclaw", prefix);
-    const run = start(launcher);
-    expect((await run.exited)[0]).toBe(78);
+    const run = start(launcher, undefined, clock);
+    let starts = 1;
+    for (const delay of [1000, 2000, 5000]) {
+      await output(run.child, `TIMER ${delay}\n`, run.stdout);
+      run.child.stdin.write(
+        JSON.stringify({ advance: delay - 1, label: `before-${delay}` }) + "\n",
+      );
+      await output(run.child, `CLOCK before-${delay}`, run.stdout);
+      expect(run.stdout().match(/START/g)).toHaveLength(starts);
+      run.child.stdin.write(JSON.stringify({ advance: 1, label: `after-${delay}` }) + "\n");
+      const nextDelay = delay === 1000 ? 2000 : delay === 2000 ? 5000 : 10000;
+      await output(run.child, `TIMER ${nextDelay}\n`, run.stdout);
+      expect(run.stdout().match(/START/g)).toHaveLength(++starts);
+    }
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
-    const { prefix, launcher } = await fixture("process.exit(78);");
+    const { prefix, launcher } = await fixture(
+      "console.error('[gateway] startup phase: cli.bootstrap.admission.live-owner starting total=10ms'); console.error('x'.repeat(9000)); process.exitCode = 78; process.disconnect();",
+    );
     await pending(prefix);
     const run = start(launcher);
     await output(run.child, "OLD", run.stdout);
     expect(await readTrial(prefix)).toMatchObject({
       phase: "rolled-back",
-      outcome: { status: "rolled-back", reason: "new build refused the configuration (exit 78)" },
+      outcome: {
+        status: "rolled-back",
+        reason: expect.stringMatching(
+          /^new build refused the configuration \(exit 78\); attempt 1, last startup phase: cli\.bootstrap\.admission\.live-owner \(PID \d+, \d+ ms, exit 78\)$/,
+        ),
+        stderrTail: expect.not.stringContaining("admission.live-owner"),
+      },
     });
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(
       path.join(prefix, "releases/old/openclaw"),
@@ -413,6 +470,17 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
   });
 
+  it.skipIf(process.platform === "win32").each(["SIGTERM", "SIGUSR2", "SIGKILL"])(
+    "preserves the child's %s during a requested stop",
+    async (signal) => {
+      const { launcher } = await fixture("", undefined, `process.kill(process.pid, '${signal}')`);
+      const run = start(launcher);
+      await output(run.child, "READY", run.stdout);
+      run.child.kill("SIGTERM");
+      expect(await run.exited).toEqual([null, signal]);
+    },
+  );
+
   it("stops a live child whose combined trial budget expired and rolls back", async () => {
     const { prefix, launcher } = await fixture("console.log('HANGING');");
     const trial = await pending(prefix);
@@ -427,8 +495,38 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
     expect(await readTrial(prefix)).toMatchObject({
       phase: "rolled-back",
-      outcome: { reason: `new build did not become ready in ${TRIAL_BUDGET_MS / 60000} min` },
+      outcome: {
+        reason: expect.stringContaining(
+          `new build did not become ready in ${TRIAL_BUDGET_MS / 60000} min; attempt 1, last startup phase: unknown`,
+        ),
+      },
     });
+  });
+
+  it("names the stopped candidate's open phase and readiness in the deadline rollback", async () => {
+    const { prefix, launcher, clock } = await fixture(
+      `
+      process.send({ type: 'openclaw.trial', phase: 'trial' });
+      console.log('MIGRATED');
+    `,
+      undefined,
+      "console.error('[gateway] startup phase: sessions.materialize starting total=73747.7ms; stopped before ready; failing: startup-sidecars; open phases: gateway.request-runtime > sessions.materialize'); process.exit(0)",
+    );
+    await pending(prefix);
+    const run = start(launcher, undefined, clock);
+    await output(run.child, "MIGRATION SETTLED", run.stdout);
+    run.child.stdin.write(JSON.stringify({ advance: 600_001, label: "deadline" }) + "\n");
+    await output(run.child, "OLD", run.stdout);
+    const trial = await readTrial(prefix);
+    expect(trial?.outcome?.reason).toMatch(
+      /^The new version did not finish starting within 10 minutes; attempt 1, last startup phase: sessions\.materialize \(failing: startup-sidecars\) \(PID \d+, \d+ ms, exit 0\)$/,
+    );
+    expect(trial?.outcome?.stderrTail).toContain(
+      "open phases: gateway.request-runtime > sessions.materialize",
+    );
+    expect(run.stderr()).toContain(
+      "last startup phase: sessions.materialize (failing: startup-sidecars)",
+    );
   });
 
   it("restores the old release ten minutes after migration settles, not twenty", async () => {
@@ -445,7 +543,9 @@ describe("resident update launcher", () => {
     expect(await readTrial(prefix)).toMatchObject({
       phase: "rolled-back",
       outcome: {
-        reason: "The new version did not finish starting within 10 minutes",
+        reason: expect.stringContaining(
+          "The new version did not finish starting within 10 minutes; attempt 1, last startup phase: unknown",
+        ),
       },
     });
   });
@@ -476,6 +576,98 @@ describe("resident update launcher", () => {
     });
   });
 
+  it("leaves a container Gateway invocation to the CLI without starting a host trial", async () => {
+    const { prefix, launcher } = await fixture("ready();");
+    const trial = await pending(prefix);
+    const args = ["--container", "remote", "gateway", "run"];
+    const run = start(launcher, args);
+    await once(run.child.stdout, "data");
+    expect(await readTrial(prefix)).toEqual(trial);
+    expect(run.stdout()).toContain("ENTRY " + JSON.stringify(args));
+    expect((await run.exited)[0]).toBe(0);
+  });
+
+  it("leaves a pending trial for another profile untouched", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = {
+      ...(await pending(prefix)),
+      config: path.join(state, ".openclaw", "openclaw.json"),
+    };
+    await writeTrial(trial, prefix);
+    const run = start(launcher, ["--profile", "other", "gateway", "run"], undefined, {
+      OPENCLAW_HOME: state,
+      OPENCLAW_PROFILE: "default",
+      OPENCLAW_STATE_DIR: "",
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    expect(run.stdout()).toContain("READY null");
+    expect(run.stdout()).toContain("OLD");
+    expect(await readTrial(prefix)).toEqual(trial);
+  });
+
+  it("does not count attempts, commit, or roll back when another Gateway uses the trial slot", async () => {
+    const { state, prefix, launcher, clock } = await fixture(`
+      process.on("message", message => {
+        if (message.type === "openclaw.trial") {
+          console.error("other Gateway stderr");
+          process.exit(78);
+        }
+      });
+      ready();
+    `);
+    const trial = {
+      ...(await pending(prefix)),
+      phase: "trial" as const,
+      createdAt: Date.now(),
+      attempts: 1,
+      config: path.join(state, "owner.json"),
+    };
+    await writeTrial(trial, prefix);
+    await switchLink(trial.target, prefix);
+    const run = start(launcher, undefined, clock, {
+      OPENCLAW_STATE_DIR: path.join(state, "other"),
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    expect(run.stdout()).toContain("READY null");
+    await output(run.child, "TIMER 1000", run.stdout);
+    await expect.poll(run.stderr).toContain("other Gateway stderr");
+    expect(await readTrial(prefix)).toEqual(trial);
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(path.join(prefix, trial.target));
+  });
+
+  it.each([
+    ["the matching config path", "other", "~/owner.json", ""],
+    ["this install's state directory through an alias", "alias", "", ""],
+    ["default selection only", "", "", ""],
+    ["a state directory whose dotenv selects the config", "other", "", "OPENCLAW_CONFIG_PATH="],
+  ])(
+    "commits a trial for a Gateway selected by %s",
+    async (_name, stateDir, configPath, dotenv) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      await fs.symlink(state, path.join(state, "alias"));
+      const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+      await writeTrial(trial, prefix);
+      if (dotenv) {
+        await fs.mkdir(path.join(state, stateDir));
+        await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
+      }
+      const run = start(launcher, undefined, undefined, {
+        OPENCLAW_HOME: state,
+        OPENCLAW_PROFILE: "",
+        OPENCLAW_STATE_DIR: stateDir && path.join(state, stateDir),
+        OPENCLAW_CONFIG_PATH: configPath,
+      });
+      await output(run.child, "READY", run.stdout);
+      expect(await readTrial(prefix)).toMatchObject({
+        phase: "committed",
+        attempts: 1,
+        outcome: { status: "succeeded" },
+      });
+    },
+  );
+
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
@@ -493,13 +685,18 @@ describe("resident update launcher", () => {
   });
 });
 
-it("upgrades a legacy reader without downgrading a current or newer frozen format", async () => {
+it("refreshes old format-4 content once without downgrading a newer launcher", async () => {
   const { prefix, launcher } = await fixture("ready();");
   expect(await writeLauncher(path.relative(process.cwd(), prefix))).toBe(launcher);
-  await fs.writeFile(launcher, "// OpenClaw launcher format: 3\n");
+  await fs.writeFile(launcher, "// OpenClaw launcher format: 4\n// old launcher content\n");
   await writeLauncher(prefix);
-  expect(await fs.readFile(launcher, "utf8")).toContain("// OpenClaw launcher format: 4\n");
-  for (const format of [4, Number.MAX_SAFE_INTEGER]) {
+  const refreshed = await fs.readFile(launcher, "utf8");
+  expect(refreshed).toContain("// OpenClaw launcher format: 4\n");
+  expect(refreshed).not.toContain("// old launcher content");
+  const installed = await fs.stat(launcher);
+  await writeLauncher(prefix);
+  expect((await fs.stat(launcher)).ino).toBe(installed.ino);
+  for (const format of [5, Number.MAX_SAFE_INTEGER]) {
     const content = `// OpenClaw launcher format: ${format}\n`;
     await fs.writeFile(launcher, content);
     await writeLauncher(prefix);

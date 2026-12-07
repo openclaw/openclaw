@@ -1,12 +1,16 @@
 import fs from "node:fs";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { gatewayOperatorAccessError } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../../config/sessions/session-entry-read-runtime.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { releaseAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -15,12 +19,18 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import {
+  ensureCanonicalUserProfileForEmail,
+  linkCanonicalUserProfileEmail,
+} from "../../state/user-profile-writes.js";
+import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
+import { bindGatewayConnectOperatorAccess } from "../server/ws-connection/connect-operator-access.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import {
@@ -38,6 +48,7 @@ import {
   requestParams,
   secretRequestParams,
 } from "./question.test-support.js";
+import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 installQuestionTestHooks();
@@ -61,7 +72,7 @@ afterEach(() => {
 
 function questionPeer(client: GatewayClient, connId: string) {
   const send = vi.fn();
-  const socket = { readyState: 1, bufferedAmount: 0, send, close: vi.fn() };
+  const socket = { readyState: 1, bufferedAmount: 0, send, close: vi.fn(), once: vi.fn() };
   const ws: GatewayWsClient = {
     ...client,
     authenticatedUserProfile: client.authenticatedUserProfile
@@ -184,6 +195,71 @@ function withQuestionFixture(
   });
 }
 
+it("discloses the peer assignment only to an answerer who can participate in its chat", () =>
+  withQuestionFixture(async (f) => {
+    const requester = { agentId: "main", sessionKey: "global" };
+    const requesterMember = roleClient("view", "requester-member");
+    requesterMember.connect.scopes = ["operator.write", "operator.questions"];
+    await upsertSessionEntryCore(requester, { ...f.entry, sessionId: "requesting-chat" });
+    addSessionMember(requester, {
+      identityId: requesterMember.authenticatedUserProfile!.profileId,
+      addedBy: f.owner.authenticatedUserProfile!.profileId,
+      expectedSessionId: "requesting-chat",
+    });
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    const registration = registerRpcSourceForTest({
+      sessionKey: requestParams.sessionKey,
+      sessionId: f.entry.sessionId,
+      runId: requestParams.runId,
+      operationalRunInstance: requesterAuthority.operationalRunInstance,
+    });
+    registration.entry.adapter.questionRequester = requester;
+    const peer = (client: GatewayClient, name: string, modern = true) =>
+      questionPeer(
+        {
+          ...client,
+          connect: {
+            ...client.connect,
+            caps: [
+              GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+              ...(modern ? [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION] : []),
+            ],
+          },
+        },
+        name,
+      );
+    const peers = [
+      [peer(f.owner, "both"), "agent:main:global"],
+      [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
+      [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
+      [peer(f.owner, "old-client", false), undefined],
+    ] as const;
+    useBroadcaster(peers.map(([p]) => p));
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "peer-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(original).not.toHaveProperty("requesterSessionKey");
+    for (const [p, key] of peers) {
+      const expected = key === undefined ? original : { ...original, requesterSessionKey: key };
+      expectEvents(p, ["question.requested"]);
+      expect(JSON.parse(p.send.mock.calls[0]![0]).payload).toEqual(expected);
+      expect(await call("question.get", { id }, p.ws)).toEqual([
+        true,
+        { question: expected },
+        undefined,
+      ]);
+      expect(await call("question.list", {}, p.ws)).toEqual([
+        true,
+        { questions: [expected] },
+        undefined,
+      ]);
+    }
+  }));
+
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>
   withQuestionFixture(async (f) => {
     const owner = questionPeer(f.owner, "sql-owner");
@@ -256,6 +332,73 @@ it("keeps a trusted narrow question on worker-backed RPCs and fanout through lab
       await manager.drain();
     }
   }));
+
+it.each(["narrow", "broad"] as const)(
+  "resolves a started %s answer whose access policy fails only its live assertion",
+  (path) =>
+    withQuestionFixture(async (f) => {
+      expect((await f.request())[0]).toBe(true);
+      const answerer = path === "narrow" ? f.owner : broadQuestionClient(f.owner);
+      // Admitted at request start; the policy now fails its assertion without aborting its
+      // signal. That loss applies on the connection's next request, not to this started answer.
+      const client: GatewayClient = {
+        ...answerer,
+        internal: {
+          ...answerer.internal,
+          operatorAccessAuthority: {
+            signal: new AbortController().signal,
+            assertCurrent: () => {
+              throw new GatewayOperatorAccessDeniedError("grant-revoked");
+            },
+          },
+        },
+      };
+      const answers = { answers: { destination: ["Home"] } };
+      expect(
+        await f.call("question.resolve", { id: "ordinary-question", answers }, client),
+      ).toEqual([true, { status: "answered", answers }, undefined]);
+    }),
+);
+
+it.each(["narrow", "broad"] as const)(
+  "refuses a %s answer from a connection the profile writer closed with 4001",
+  (path) =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
+      const f = await fixture(state);
+      expect((await f.request())[0]).toBe(true);
+      const answerer = path === "narrow" ? f.owner : broadQuestionClient(f.owner);
+      const profileId = answerer.authenticatedUserProfile!.profileId;
+      const authority = resolveGatewayOperatorAccessAuthority(profileId, f.cfg, {
+        requireLivePolicySet: true,
+      });
+      assert(authority);
+      const { ws: client } = questionPeer(
+        { ...answerer, internal: { ...answerer.internal, operatorAccessAuthority: authority } },
+        `revoked-${path}`,
+      );
+      const close = vi.fn();
+      const handler = { close, setCloseCause: vi.fn() };
+      expect(bindGatewayConnectOperatorAccess({ handler } as never, client)).toBe(true);
+
+      const other = await ensureCanonicalUserProfileForEmail("question-successor@example.test");
+      await linkCanonicalUserProfileEmail("question-owner@example.test", other.id);
+
+      expect(client.invalidated).toBe(true);
+      expect(close).toHaveBeenCalledExactlyOnceWith(
+        4001,
+        gatewayOperatorAccessError("profile-invalidated").message,
+      );
+      const answers = { answers: { destination: ["Home"] } };
+      expect(
+        await f.call("question.resolve", { id: "ordinary-question", answers }, client),
+      ).toMatchObject([
+        false,
+        undefined,
+        { code: "FORBIDDEN", message: "This connection lost access. Reconnect and try again." },
+      ]);
+      expect(manager.get("ordinary-question")?.status).toBe("pending");
+    }),
+);
 
 it("fans out requester-only questions after draft visibility changes with no global event grant", () =>
   withQuestionFixture(async (f) => {
@@ -700,6 +843,10 @@ it.each(["source", "generation"] as const)(
     withQuestionFixture(async (f) => {
       const source = f.sourceController;
       const narrow = questionPeer(f.owner, "retired-narrow");
+      // The narrow recipient's connection holds the source's access grant; its revocation
+      // reaches that connection as `invalidated`.
+      const handler = { close: vi.fn(), setCloseCause: vi.fn() };
+      bindGatewayConnectOperatorAccess({ handler } as never, narrow.ws);
       const broad = questionPeer(broadQuestionClient(f.viewer), "retired-broad");
       const admin = questionPeer(adminRequestClient, "retired-admin");
       useBroadcaster([narrow, broad, admin]);

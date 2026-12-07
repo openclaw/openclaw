@@ -55,6 +55,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   pairedClientId?: string;
   usesSharedGatewayAuth: boolean;
   sharedGatewaySessionGeneration?: string;
+  /** Opaque operator recovery identity issued in this connection's hello; never read from RPC params. */
+  recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
   /** Last projected roster handed to this transport; absent after a drop or reset request. */
@@ -75,6 +77,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   authenticatedRepositoryCredentialSource?: import("../../plugins/repository-integration.types.js").RepositoryConnectionIdentity["credentialSource"];
   /** Verified Tailscale provider identity; generic proxy identities must not infer this. */
   authenticatedUserIsTailscaleProvider?: boolean;
+  /** Presentation of the admitted operator policy; never an authorization grant. */
+  authenticatedUserIsGuest?: boolean;
   authenticatedGitHubIdentitySync?: AuthenticatedGitHubIdentitySync;
   /** Lifecycle-prepared canonical recipient; never a scope or authorization grant. */
   preparedRecipientProfileId?: string;

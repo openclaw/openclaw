@@ -1250,5 +1250,3 @@ export function registerExecApprovalsCli(program: Command) {
 
   applyParentDefaultHelpAction(approvals);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

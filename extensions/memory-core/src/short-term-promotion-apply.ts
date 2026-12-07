@@ -74,7 +74,7 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
    * oldest auto-promotion sections may be compacted out, within
    * `maxPriorEntryLossFraction`, so the file stays bounded and bootstrap
    * injection keeps reaching new sessions. Pass `0` to disable compaction. Defaults to
-   * `DEFAULT_MEMORY_FILE_MAX_CHARS`. See #73691.
+   * `DEFAULT_MEMORY_FILE_MAX_CHARS`.
    */
   memoryFileMaxChars?: number;
   /**
@@ -365,8 +365,7 @@ export async function applyShortTermPromotions(
       recallStoreEntryFingerprint(store.entries[candidate.key]),
     ]),
   );
-  // Promotions historically follow user-managed MEMORY.md symlinks. Replace the
-  // final target atomically without severing the chain, matching the prior writeFile path.
+  // Local promotion owns the workspace entry; remote maintenance owns its paths.
   let memoryWritePath = await resolveMemoryWritePath(memoryPath, workspaceDir);
   let existingMemory = await readMemoryContent(memoryWritePath, workspaceDir);
   let existingMarkers = new Set(extractPromotionKeys(existingMemory));

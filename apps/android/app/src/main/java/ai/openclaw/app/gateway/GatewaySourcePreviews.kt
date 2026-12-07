@@ -78,6 +78,8 @@ internal class GatewayImageLoader(
     hostname: String,
     headers: Map<String, String>,
     credentials: List<String>,
+    dedicatedHeaderAvailable: Boolean = false,
+    preserveProxyAuthorization: Boolean = false,
     withEnqueue: (() -> Unit) -> Unit,
   ): GatewayLoadedImage? {
     val origin = gatewayUrl.toHttpUrlOrNull() ?: return null
@@ -92,7 +94,7 @@ internal class GatewayImageLoader(
     val key = url.toString()
     return mutex.withLock {
       if (faviconCache.containsKey(key)) return@withLock faviconCache[key]
-      load(url, headers, credentials, 65_536, 8, withEnqueue) { mime ->
+      load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, 65_536, 8, withEnqueue) { mime ->
         mime in setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon")
       }.also { image ->
         if (image != null) faviconCache[key] = image
@@ -108,6 +110,8 @@ internal class GatewayImageLoader(
     agentId: String?,
     headers: Map<String, String>,
     credentials: List<String>,
+    dedicatedHeaderAvailable: Boolean = false,
+    preserveProxyAuthorization: Boolean = false,
     withEnqueue: (() -> Unit) -> Unit,
   ): GatewayLoadedImage? {
     if (!isInboundMediaSource(source)) return null
@@ -122,7 +126,7 @@ internal class GatewayImageLoader(
         ?.addQueryParameter("sessionKey", sessionKey)
         ?.apply { agentId?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("agentId", it) } }
         ?.build() ?: return null
-    return load(url, headers, credentials, GatewayMediaKind.Image.maximumBufferedBytes, 20, withEnqueue) { mime ->
+    return load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, GatewayMediaKind.Image.maximumBufferedBytes, 20, withEnqueue) { mime ->
       mime.startsWith("image/") && mime != "image/svg+xml"
     }
   }
@@ -131,6 +135,8 @@ internal class GatewayImageLoader(
     url: HttpUrl,
     headers: Map<String, String>,
     credentials: List<String>,
+    dedicatedHeaderAvailable: Boolean,
+    preserveProxyAuthorization: Boolean,
     maximumBytes: Long,
     timeoutSeconds: Long,
     withEnqueue: (() -> Unit) -> Unit,
@@ -144,16 +150,8 @@ internal class GatewayImageLoader(
         .apply {
           headers.forEach { (name, value) -> header(name, value) }
         }.build()
-    val authorizations =
-      buildList<String?> {
-        baseRequest.header("Authorization")?.let(::add)
-        credentials.forEach { add("Bearer $it") }
-        if (isEmpty()) add(null)
-      }.distinct()
-    for (authorization in authorizations) {
-      val request = baseRequest.newBuilder()
-      authorization?.let { request.header("Authorization", it) }
-      val (code, image) = fetch(request.build(), maximumBytes, timeoutSeconds, acceptsMimeType, withEnqueue)
+    for (request in GatewayHttpAuthorization.readRequests(baseRequest, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization)) {
+      val (code, image) = fetch(request, maximumBytes, timeoutSeconds, acceptsMimeType, withEnqueue)
       if (code != 401 && code != 403) return image
     }
     return null

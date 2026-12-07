@@ -12,6 +12,7 @@ import { mergeSsrFPolicies, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-run
 import {
   asOptionalRecord,
   normalizeOptionalString,
+  normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
 
@@ -24,11 +25,14 @@ export type ClawRouterCapabilityOffer = {
   methods: string[];
   requestFormat: string;
   responseFormat: string;
+  permittedServiceTiers?: string[];
   model?: Record<string, unknown>;
+  hostedToolAdmission?: Record<string, unknown>;
 };
 
 // A declared format only enables routes whose wire contract the consumer implements.
 const UNIFIED_ROUTES: Record<string, string> = {
+  "openai.chat_completions": "/v1/chat/completions",
   "openai.responses": "/v1/responses",
   "openai.embeddings": "/v1/embeddings",
   "openai.images_generations": "/v1/images/generations",
@@ -171,7 +175,11 @@ export function readClawRouterCapabilityOffers(
         methods: route.methods.filter((method): method is string => typeof method === "string"),
         requestFormat,
         responseFormat,
+        ...(Array.isArray(offer.permittedServiceTiers)
+          ? { permittedServiceTiers: normalizeTrimmedStringList(offer.permittedServiceTiers) }
+          : {}),
         ...(model ? { model } : {}),
+        hostedToolAdmission: asOptionalRecord(offer.hostedToolAdmission),
       });
     }
   }

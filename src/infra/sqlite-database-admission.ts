@@ -21,6 +21,7 @@ import {
   publishSqliteDatabaseFact,
   admitSqliteDatabaseFactValue,
   revokeSqliteDatabaseAdmissionFacts,
+  isSqliteDatabaseAdmissionFactCurrent,
   isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type AdmissionFactValue,
@@ -37,6 +38,7 @@ import { withSqliteDatabaseAdmissionSettlement } from "./sqlite-database-admissi
 import { createSqliteDatabaseWriteReceipts } from "./sqlite-database-write-receipts.js";
 import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
+import { settleSqliteRowWatchWrite } from "./sqlite-row-watch.js";
 import { sqliteSchemaOwners } from "./sqlite-schema-scope.js";
 
 export {
@@ -67,7 +69,7 @@ const seals = resolveGlobalSingleton(
       retain: (record) => state.registry.changeReferences(record, 1),
       release: releaseReference,
       publish: (record) => state.registry.publish(record),
-      descriptor: (record) => state.registry.descriptors.get(record.identity),
+      descriptor: (record) => state.registry.getDescriptorCustody(record.identity),
     }),
 );
 
@@ -167,6 +169,7 @@ export const {
   readSqliteDatabaseScopedWriteTokensForPath,
   readSqliteDatabasePendingScopedWriteToken,
   readSqliteDatabaseWriteTokenForPath,
+  readSqliteDatabaseRowTokenForPath,
   readSqliteDatabasePendingWriteToken,
 } = scopedWrites;
 export { sqliteSessionIdWriteScope } from "./sqlite-database-write-receipts.js";
@@ -211,7 +214,7 @@ export function bindSqliteDatabaseAdmission(database: DatabaseSync, expected?: s
   }
   // Restore descriptor-held facts before schema tracking initializes the new handle.
   const known = state.registry.records.get(observed);
-  if ((known && !isRetired(known)) || state.registry.descriptors.get(observed)?.facts.size) {
+  if ((known && !isRetired(known)) || state.registry.getDescriptorCustody(observed)?.facts.size) {
     admission(database);
   }
 }
@@ -254,13 +257,12 @@ function retainConnection(database: DatabaseSync, record: Admission): Admission 
         if (publish) {
           exchange(current);
         }
-        const retirement = readSqliteDatabaseGeneration(current, "retired");
-        if (retirement === 0) {
+        if (!isRetired(current)) {
           state.connections.set(database, current);
           retained = true;
           return current;
         }
-        if (retirement !== 2) {
+        if (readSqliteDatabaseGeneration(current, "retired") !== 2) {
           throw new Error("SQLite database admission retired during native open");
         }
       } finally {
@@ -359,6 +361,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   }
   const record = state.dataWriters.get(database);
   state.dataWriters.delete(database);
+  settleSqliteRowWatchWrite(database, noEffect ? undefined : record);
   if (noEffect) {
     scopedWrites.cancel(database);
     if (record) {
@@ -559,8 +562,28 @@ export function revokeSqliteDatabaseAdmissions(database: DatabaseSync): void {
   state.local.delete(database);
 }
 
-export function revokeSqliteDatabaseAdmissionsForPath(location: string): void {
-  revoke(pathAdmission(location), location);
+/** A transactional schema owner may keep a live full verification; it checks what it changes. */
+export function revokeSqliteDatabaseAdmissionsForPath(
+  location: string,
+  options: { keepFullVerification?: boolean } = {},
+): void {
+  const record = pathAdmission(location);
+  const verified = options.keepFullVerification
+    ? record?.facts.get(integrityVerificationKey.name)
+    : undefined;
+  const verifiedAt =
+    record && verified && isSqliteDatabaseAdmissionFactCurrent(record, verified)
+      ? verified.value
+      : undefined;
+  revoke(record, location);
+  if (record && verifiedAt !== undefined) {
+    publishFact(
+      record,
+      integrityVerificationKey,
+      { value: verifiedAt },
+      readSqliteDatabaseFactRevision(record, false),
+    );
+  }
 }
 
 /** Closed connections can lose their published admission while the host still owns the file. */

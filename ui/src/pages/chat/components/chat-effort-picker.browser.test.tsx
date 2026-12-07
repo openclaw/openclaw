@@ -269,12 +269,12 @@ describe("effort selection", () => {
       flush();
       expect(input.value).toBe("1.72");
       expect(input.getAttribute("aria-valuetext")).toBe("Ultra");
-      expect(summary().textContent?.trim()).toBe("Maximum");
+      expect(summary().textContent?.trim()).toBe("Max");
       expect(onThinkingSelect).not.toHaveBeenCalled();
       input.dispatchEvent(new Event(resetEvent));
       flush();
       expect(input.value).toBe("1");
-      expect(input.getAttribute("aria-valuetext")).toContain("Maximum");
+      expect(input.getAttribute("aria-valuetext")).toContain("Max");
     }
     input.value = "0.28";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -284,7 +284,7 @@ describe("effort selection", () => {
     flush();
     expect(input.value).toBe("0");
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "effort-preview");
-    expect(input.getAttribute("aria-valuetext")).toContain("Maximum");
+    expect(input.getAttribute("aria-valuetext")).toContain("Max");
 
     const unanchored = await fixture(["low", "ultra"], "off");
     unanchored.input.dispatchEvent(new PointerEvent("pointerdown"));

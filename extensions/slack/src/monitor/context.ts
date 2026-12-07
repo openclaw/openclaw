@@ -683,10 +683,10 @@ function createSlackMonitorContextFields(
     return false;
   };
 
-  const channelRuntime = params.channelRuntime as PluginRuntime["channel"] | undefined;
+  const channelRuntime = params.channelRuntime as PluginRuntime["channel"];
   const fields = {
     ...params,
-    buildContext: channelRuntime?.inbound.buildContext,
+    buildContext: channelRuntime.inbound.buildContext,
     dispatchReplyFromConfig: channelRuntime?.reply?.dispatchReplyFromConfig,
     installationIdentity: params.installationIdentity ?? {
       kind: "degraded",

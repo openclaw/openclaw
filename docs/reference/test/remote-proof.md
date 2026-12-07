@@ -17,20 +17,28 @@ host; expensive checks and busy or unqualified local hosts can use remote proof.
 Never execute untrusted repository tooling locally; use
 secretless fork CI or sanitized direct AWS, never credential-hydrated Testbox.
 
-Acquire only when the command is ready; reuse task-owned leases and stop them
-before handoff. Finish commands and cleanup before syncing or reusing a lease.
+Prefer a task-owned warm lease that meets the build’s memory and source-isolation
+requirements. Acquire only when the command is ready; stop the lease before
+handoff. Finish commands and cleanup before syncing or reusing a lease.
 
 Routine Linux proof defaults to Boat. The OpenClaw wrapper selects `class: fast`
 (8 vCPU / 16 GB) for new Boat leases unless sizing is explicit. The repository
 keeps `class: standard`, so direct native Crabbox uses 4 vCPU / 8 GB and other
 providers retain their existing sizing. An alternate `CRABBOX_CONFIG` also keeps
-its own sizing. `asciiBox.noEnv: true` excludes Boat account environment secrets at
-creation. `asciiBox.noSnapshots: true` disables snapshots and
+its own sizing. New AWS Linux `run` and `warmup` builds, meaning CI or release workloads or the
+repository's `openclaw-check` profile, also get `--min-memory-mib 16384`, so class fallback
+cannot select an undersized instance. Lease reuse, ready pools, exact types, `tiny` and
+`small` classes, explicit or higher configured minimums, and interactive or
+desktop workloads keep Crabbox's own sizing.
+
+`asciiBox.noEnv: true` excludes Boat account environment secrets at creation. `asciiBox.noSnapshots: true` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. These settings do not scrub
 the VM disk or change Crabbox's configured environment allowlist. The CI and
 release workload policy tries Boat, Daytona, Azure, then AWS;
 Windows, macOS, interactive, desktop, and untrusted routes keep their own policy.
-Explicit Azure `prewarm` and `changed` jobs remain available.
+The `prewarm` and `changed` jobs use Boat `fast` (8 vCPU / 16 GB), matching
+the wrapper's normal proof size and retaining the former Azure presets' memory
+capacity. `prewarm` retains its lease; `changed` stops its lease after the check.
 
 Use the source wrapper for changed proof, rather than the retired
 `testbox-changed` job:
@@ -150,7 +158,15 @@ check.
 
 See [local commands](/reference/test/local) for focused development proof.
 
-For untrusted proof, lazily warm with `--provider aws`. Every run must set
+## Untrusted AWS builds
+
+For untrusted OpenClaw builds and tests, acquire the dedicated lease from clean,
+trusted `main` with `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+and the public-network isolation flags below. The wrapper requests at least
+16 GiB at creation, including for Pond-tagged leases. If using the installed
+native client directly, pass `--min-memory-mib 16384` (or the higher required
+minimum) on `warmup`, **not** on the subsequent `run --id`. A Pond tag is not
+a size request. Every run must set
 `CRABBOX_ENV_ALLOW=CI`, pass `--provider aws --no-hydrate`, and use
 a fresh temporary remote `HOME` before installing dependencies or running
 tests. Use a newly warmed lease dedicated to that untrusted source; never reuse
@@ -325,7 +341,7 @@ use the labeled `run --keep` flow above. Stop has no `--timing-json`.
   `--shell`. Active `--script` and `--script-stdin` uploads are rejected before
   source preparation or lease work.
 
-Blacksmith source capsules keep one private mirror per physical source worktree
+Blacksmith and AWS source capsules keep one private mirror per physical source worktree
 under the configured sync root. Later runs enumerate source eligibility again,
 compare file identity, size, timestamps, mode, and kind, and copy and hash changed
 files. Unchanged source stays in place with warm Git index stat data. Git's staged
@@ -434,12 +450,22 @@ These local commands use the existing Crabbox binary without installing it,
 starting a provider, changing claims, or stopping a lease. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
-unchanged staging. A claim that still names staging requires an operator to stop
+unchanged staging. The disposable transport index may change its Git cache bytes,
+but its paths, modes, and staged blobs must still match the sealed source and
+transport bundle. Older capsules also allow the one final root tree that native
+sync derives from those same entries; other changed or added Git files remain
+protected. New capsules write that tree before sealing. A claim that still names
+staging requires an operator to stop
 the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
 A prepared capsule with no admitted consumer can be recovered after its owner
 disappears. An admitted consumer requires a persisted writer-settlement receipt.
+On Linux, newly recorded runs can use a separate process owner to record closure
+after their entire writer tree exits, even if the wrapper was killed. A live
+writer, an interrupted process owner without recorded closure, and older admitted
+copies without settlement still prevent recovery. Supported recovery still checks
+claims, source, diagnostics, and live users before removing a copy.
 Git configurations that may launch preparation helpers, or additional local Git
 seed preparation, remain held because parent-command completion does not certify
 those helpers. Their ordinary execution is unchanged. Earlier experimental
@@ -515,7 +541,9 @@ automatic authorization. It does not replace metadata completeness, settlement,
 native-claim, independent-source, or diagnostic-preservation checks.
 
 Recovery checks local users with bounded `lsof` scans and refuses live users,
-incomplete output, or unavailable inspection. Only the recovery process's exact
+incomplete output, or unavailable inspection. Mount-stat warnings outside the
+staging paths do not block recovery; warnings for a containing filesystem or a
+mount inside staging still do. Other diagnostics remain refusals. Only the recovery process's exact
 held mirror-lock file is exempt. Recovery reacquires its exclusive locks and
 revalidates receipt, identities, and producer-absence evidence after awaited work.
 Per-ID `staging inspect <id>` also previews ordinary recovery; idle mirrors and

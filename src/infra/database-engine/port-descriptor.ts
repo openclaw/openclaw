@@ -196,9 +196,10 @@ export function inspectSqlitePortSchema(
     }
     const expected = new Set(table.columns.map((column) => column.name));
     const pending = pendingColumns[table.name] ?? [];
+    const sourceOnly = descriptor.sqliteSourceOnlyColumns?.[table.name] ?? [];
     if (
       !columns.size ||
-      [...columns].some((name) => !expected.has(name)) ||
+      [...columns].some((name) => !expected.has(name) && !sourceOnly.includes(name)) ||
       [...expected].some((name) => !columns.has(name) && !pending.includes(name))
     ) {
       throw new DatabasePortDataError(

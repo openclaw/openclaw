@@ -1,5 +1,5 @@
 import { ensureSqliteLibrarySelected } from "../../infra/bun-sqlite-library.js";
-import { canAccess } from "../../infra/path-existence.js";
+import { canAccess, pathMayExistSync } from "../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import {
   throwSqliteLifecycleErrors,
@@ -18,6 +18,7 @@ import { getChildLogger } from "../../logging/logger.js";
 import type { PluginDoctorCronJob } from "../../plugins/doctor-contract-module.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { isLiveStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
@@ -145,13 +146,19 @@ async function readCronState({
   if (!(await canAccess(statePath))) {
     return { ok: true };
   }
-  // Doctor's all-partition inventory must not create WAL/SHM files beside the source.
-  const preserveArtifacts =
-    !isStatePostgres() && (storeKey === undefined || isArtifactPreservingStateRead());
   const admission = captureOpenClawStateDatabaseReadAdmission(statePath);
   const identity = admission.identity;
   const canonicalPath = identity.canonicalPath;
   const maintenance = getOpenClawDatabaseMaintenanceScope();
+  // Startup already owns live reads here. Keep private recovery for a rollback
+  // journal and artifact preservation for Doctor's all-partition inventory.
+  const preserveArtifacts =
+    !isStatePostgres() &&
+    (storeKey === undefined ||
+      (isArtifactPreservingStateRead() &&
+        (!maintenance?.ownsSchemaMaintenance ||
+          !isLiveStateRead() ||
+          pathMayExistSync(`${canonicalPath}-journal`))));
   // Snapshot files and maintenance custody need confirmed retirement before cleanup.
   // Ordinary reads close their connection in the worker and reuse only its isolate.
   const dedicated = preserveArtifacts || maintenance !== undefined;

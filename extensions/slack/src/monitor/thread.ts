@@ -105,22 +105,35 @@ function resolveSlackMessageText(message: {
   );
 }
 
-export async function resolveSlackThreadStarter(params: {
+type SlackThreadStarterKey = {
   channelId: string;
   threadTs: string;
-  client: SlackWebClient;
   workspaceScope: { accountId: string; teamId: string };
-  refresh?: boolean;
-}): Promise<SlackThreadStarter | null> {
-  const cacheKey = JSON.stringify([
+};
+
+function threadStarterKey(params: SlackThreadStarterKey): string {
+  return JSON.stringify([
     params.workspaceScope.accountId,
     params.workspaceScope.teamId,
     params.channelId,
     params.threadTs,
   ]);
+}
+
+export function invalidateSlackThreadStarter(params: SlackThreadStarterKey): void {
+  threadStarterCache.delete(threadStarterKey(params));
+}
+
+export async function resolveSlackThreadStarter(
+  params: SlackThreadStarterKey & {
+    client: SlackWebClient;
+    refresh?: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<SlackThreadStarter | null> {
   try {
     const { value } = await threadStarterCache.read(
-      cacheKey,
+      threadStarterKey(params),
       async () => {
         const response = await params.client.conversations.replies({
           channel: params.channelId,
@@ -140,12 +153,14 @@ export async function resolveSlackThreadStarter(params: {
           botId: message.bot_id,
           ts: message.ts,
           files,
+          attachments: message.attachments,
         };
       },
-      { allowStale: false, refresh: params.refresh },
+      { allowStale: false, refresh: params.refresh, signal: params.signal },
     );
     return value;
   } catch (err) {
+    params.signal?.throwIfAborted();
     logVerbose(
       `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );

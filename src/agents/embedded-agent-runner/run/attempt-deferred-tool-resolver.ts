@@ -1,8 +1,6 @@
-import { getAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import type { CreateAgentSessionOptions } from "../../sessions/sdk.js";
 import { wrapToolDefinition } from "../../sessions/tools/tool-definition-wrapper.js";
-import { isOnDemandCatalogTool } from "../../tool-search-catalog.js";
 import { resolveToolSearchCatalogTool, TOOL_CALL_RAW_TOOL_NAME } from "../../tool-search.js";
 import { log } from "../logger.js";
 import type { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
@@ -16,7 +14,6 @@ type AttemptDeferredToolInput = {
     | "codeModeControlsEnabledForRun"
     | "deferredDirectoryToolsCallable"
     | "getToolAbortSignal"
-    | "onPromoteTool"
     | "sandboxSessionKey"
     | "toolSearchCatalogRef"
     | "catalogToolHookContext"
@@ -65,30 +62,6 @@ function hydrateAttemptCatalogTool(
   return hydratedTool;
 }
 
-/**
- * Looking up an on-demand tool loads it: later requests in this run send its definition,
- * so the model can call it by name, and the session pin keeps it on later turns.
- */
-export function installAttemptOnDemandToolLoader(input: AttemptDeferredToolInput): void {
-  const catalogRef = input.clientTools.toolSearchCatalogRef;
-  if (!catalogRef) {
-    return;
-  }
-  catalogRef.loadOnDemandTool = (name) => {
-    const tool = resolveAttemptCatalogTool(input, name);
-    if (!tool || !isOnDemandCatalogTool(tool)) {
-      return;
-    }
-    const hydratedTool = hydrateAttemptCatalogTool(input, tool);
-    if (!hydratedTool) {
-      return;
-    }
-    getAgentToolExecutionContext()?.loadTool?.(hydratedTool);
-    input.clientTools.onPromoteTool?.(hydratedTool);
-    log.info(`tool-search: loaded on-demand tool ${name} after lookup`);
-  };
-}
-
 export function createAttemptDeferredToolResolver(
   input: AttemptDeferredToolInput,
 ): CreateAgentSessionOptions["resolveDeferredTool"] {
@@ -103,9 +76,7 @@ export function createAttemptDeferredToolResolver(
   }
   return ({ toolCall }) => {
     const tool = resolveAttemptCatalogTool(input, toolCall.name);
-    // An on-demand tool also loads on a direct call by name, in every catalog mode.
-    const onDemand = tool !== undefined && isOnDemandCatalogTool(tool);
-    if (codeMode && !onDemand) {
+    if (codeMode && !tool) {
       const entries = clientTools.toolSearchCatalogRef?.current?.entries;
       if (entries?.some((entry) => entry.name === toolCall.name)) {
         throw new Error(
@@ -114,18 +85,9 @@ export function createAttemptDeferredToolResolver(
       }
       return undefined;
     }
-    if (tool && !onDemand && !clientTools.deferredDirectoryToolsCallable) {
-      throw new Error(
-        `Tool ${toolCall.name} is deferred and not directly callable. Call ${TOOL_CALL_RAW_TOOL_NAME} with id ${JSON.stringify(tool.name)} and its parameters in args.`,
-      );
-    }
     const hydratedTool = tool ? hydrateAttemptCatalogTool(input, tool) : undefined;
     if (hydratedTool) {
       log.info(`tool-search: hydrated deferred directory tool ${toolCall.name}`);
-      if (onDemand) {
-        // The agent loop keeps the hydrated definition for this run; the session pin keeps it after.
-        clientTools.onPromoteTool?.(hydratedTool);
-      }
     }
     return hydratedTool;
   };

@@ -12,6 +12,7 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
   loadSessionWorkspace,
@@ -22,7 +23,6 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { textFile } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
   openSessionWorkspaceFile,
   refreshSessionWorkspace,
   resolveSessionDiffSidebarContent,
@@ -495,7 +495,7 @@ it("keeps flat catalog request identities, metadata and artifact search scope", 
       },
     },
   );
-  const flat = projectWorkspaceCatalog(listing, {}, "session");
+  const flat = projectWorkspaceCatalog(listing, [], "session");
   expect(flat.session[0]).toMatchObject({
     key: "file:nested/report.md",
     path: "nested/report.md",

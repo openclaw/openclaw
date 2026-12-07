@@ -29,9 +29,13 @@ function approvalInboxPanel(page: Page) {
 }
 const inlineApproval = (page: Page, id: string) =>
   page.locator(`.chat-inline-approval [data-approval-id="${id}"]`);
-async function openChat(options: Parameters<typeof installMockGateway>[1] = {}, mobile = false) {
+async function openChat(
+  options: Parameters<typeof installMockGateway>[1] = {},
+  mobile = false,
+  viewport = { height: 800, width: mobile ? 390 : 1200 },
+) {
   const context = await suite.newBrowserContext({
-    viewport: { height: 800, width: mobile ? 390 : 1200 },
+    viewport,
     hasTouch: mobile,
   });
   const page = await context.newPage();
@@ -104,7 +108,7 @@ suite.define(() => {
         ? page.locator('.agent-chat__mobile-approval [data-approval-id="plugin:release-notes"]')
         : inlineApproval(page, id);
       await chatApproval.getByText("Post GitHub comment?", { exact: true }).waitFor();
-      expect(await gateway.getRequests("plugin.approval.resolve")).toHaveLength(0);
+      expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
     },
   );
 
@@ -143,7 +147,7 @@ suite.define(() => {
       .click();
     const details = page.getByRole("dialog", { name: "Request details", exact: true });
     await details.getByText("/usr/bin/echo", { exact: true }).waitFor();
-    expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
     await page.keyboard.press("Escape");
     await details.waitFor({ state: "hidden" });
 
@@ -183,17 +187,114 @@ suite.define(() => {
     await expect
       .poll(() => modal.locator(".exec-approval-title").textContent())
       .toContain("Review navigation updated");
-    expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
-    await gateway.deferNext("exec.approval.resolve", { id: "approval-other" });
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+    await gateway.deferNext("approval.resolve", { id: "approval-other" });
     const allow = modal.getByRole("button", { name: "Allow once", exact: true });
     await allow.click();
-    const decision = await gateway.waitForRequest("exec.approval.resolve");
-    expect(decision.params).toEqual({ id: "approval-other", decision: "allow-once" });
+    const decision = await gateway.waitForRequest("approval.resolve");
+    expect(decision.params).toEqual({ id: "approval-other", kind: "exec", decision: "allow-once" });
     await expect.poll(() => allow.isDisabled()).toBe(true);
-    await gateway.resolveDeferred("exec.approval.resolve");
+    await gateway.resolveDeferred("approval.resolve");
     await expect.poll(() => modal.getAttribute("data-approval-id")).toBe("approval-inline");
     await expect.poll(() => modal.getByRole("button", { name: /echo other/ }).count()).toBe(0);
     expect(await modal.locator(".exec-approval-source").count()).toBe(0);
+  });
+
+  it("keeps the selected command and decisions available while scrolling a dense phone queue", async () => {
+    const { page, gateway, request } = await openChat({}, true, { width: 390, height: 844 });
+    const command = "preview selected report";
+    await request("dense-active", command, 1_000);
+    for (let index = 1; index <= 22; index++) {
+      await request("dense-" + index, "preview queued report " + index, 1_000 + index);
+    }
+    await page
+      .locator('.agent-chat__mobile-approval [data-approval-id="dense-active"]')
+      .getByRole("button", { name: "22 more pending", exact: true })
+      .tap();
+    const card = page.locator("openclaw-exec-approval .exec-approval-card");
+    const selected = card.locator(".exec-approval-command");
+    const insideScrollViewport = await selected.evaluate((element) => {
+      const scrollRegion = element.closest(".exec-approval-modal-content")!;
+      const commandBounds = element.getBoundingClientRect();
+      const scrollBounds = scrollRegion.getBoundingClientRect();
+      return commandBounds.top >= scrollBounds.top && commandBounds.bottom <= scrollBounds.bottom;
+    });
+    expect(insideScrollViewport, "the selected command must not be vertically clipped").toBe(true);
+
+    const list = card.locator(".exec-approval-list");
+    const first = list.getByRole("button", { name: /preview queued report 1$/ });
+    const last = list.getByRole("button", { name: /preview queued report 22$/ });
+    await first.hover();
+    await page.mouse.wheel(0, 2_000);
+    const receivesPointer = (target: typeof first) =>
+      target.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit !== null && element.contains(hit);
+      });
+    await expect.poll(() => receivesPointer(last)).toBe(true);
+    expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    for (const label of ["Deny", "Always allow", "Allow once"]) {
+      expect(await receivesPointer(card.getByRole("button", { name: label, exact: true }))).toBe(
+        true,
+      );
+    }
+    await last.tap();
+    await expect.poll(() => selected.textContent()).toBe("preview queued report 22");
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+  });
+
+  it("distinguishes identically named requesters without deciding a sibling request", async () => {
+    const agents = [
+      { id: "main", name: "Harbor" },
+      { id: "qa-east", name: "Triage" },
+      { id: "qa-west", name: "Triage" },
+    ];
+    const { page, gateway, request } = await openChat({
+      sessionKey: activeSessionKey,
+      methodResponses: {
+        "agents.list": { agents, defaultId: "main", mainKey: "main", scope: "agent" },
+      },
+    });
+    await request("command", "printf ready", 1_000);
+    const title = "Review test summary";
+    const requesters = [
+      ["first", "qa-east"],
+      ["second", "qa-west"],
+    ] as const;
+    for (const [id, agentId] of requesters) {
+      await gateway.emitGatewayEvent("plugin.approval.requested", {
+        id,
+        createdAtMs: 2_000,
+        expiresAtMs: Date.now() + 60_000,
+        canDecide: id === "second",
+        request: { title, agentId, sessionKey: activeSessionKey },
+      });
+    }
+    await inlineApproval(page, "command").getByRole("button", { name: "2 more pending" }).click();
+    const modal = page.locator("openclaw-exec-approval .exec-approval-card");
+    for (const [id, agentId] of requesters) {
+      const name = `Triage (${agentId})`;
+      const row = modal.getByRole("button", {
+        name: `Review approval from ${name}: ${title}`,
+        exact: true,
+      });
+      await row.getByText(name, { exact: true }).waitFor();
+      await row.click();
+      expect(await modal.getAttribute("data-approval-id")).toBe(id);
+      expect(await modal.locator('[data-approval-chip="agent"]').textContent()).toBe(name);
+      const allow = modal.getByRole("button", { name: "Allow once", exact: true });
+      if (id === "first") {
+        expect(await allow.isDisabled()).toBe(true);
+      } else {
+        await allow.click();
+      }
+    }
+    await gateway.waitForRequest("approval.resolve");
+    expect((await gateway.getRequests("approval.resolve")).map(({ params }) => params)).toEqual([
+      { id: "second", kind: "plugin", decision: "allow-once" },
+    ]);
+    expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
   });
 
   it("keeps no-auth Inbox approvals readable while blocking decisions", async () => {

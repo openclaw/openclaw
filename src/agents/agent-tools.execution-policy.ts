@@ -8,7 +8,7 @@ import type { ResolvedConversationCapabilityProfile } from "./conversation-capab
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { prepareExecDefaults } from "./exec-defaults.js";
 import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
-import { resolveModelExecCeilings, type resolveExecToolConfig } from "./lazy-exec-tool.js";
+import { resolveModelExecCeilings } from "./lazy-exec-tool.js";
 import {
   resolveSandboxRuntimeStatus,
   withSandboxRuntimeStatusInWorker,
@@ -19,7 +19,7 @@ import type { PreparedToolConstruction } from "./tool-construction-preparation.j
 /** Final exec policy for one tool assembly; the turn model's `byProvider` ceiling binds last. */
 export function projectAgentToolsExecPolicy(params: {
   options?: InternalCodingToolsOptions;
-  execConfig: ReturnType<typeof resolveExecToolConfig>;
+  execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
   agentId?: string;
   model: { provider?: string; id?: string };
 }) {

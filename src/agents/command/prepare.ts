@@ -187,6 +187,9 @@ export async function prepareAgentCommandExecution(
   if (opts.verbose && !verboseOverride) {
     throw new Error('Invalid verbose level. Use "on", "full", or "off".');
   }
+  if (opts.verboseOnce && !normalizeVerboseLevel(opts.verboseOnce)) {
+    throw new Error('Invalid one-shot verbose level. Use "on", "full", or "off".');
+  }
 
   const isSubagentLane = normalizeOptionalString(opts.lane) === AGENT_LANE_SUBAGENT;
   const hasExplicitTimeoutOption = opts.timeout !== undefined;
@@ -420,7 +423,10 @@ export async function prepareAgentCommandExecution(
       sessionKey && sessionEntryRaw?.worktree
         ? await resolveSessionWorktree({
             binding: sessionEntryRaw.worktree,
+            label: sessionEntryRaw.label ?? sessionEntryRaw.displayName,
             sessionKey,
+            createdAt: sessionEntryRaw.createdAt,
+            updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
           }).then((prepared) =>

@@ -1,3 +1,4 @@
+import { merge } from "solid-js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
@@ -28,7 +29,6 @@ import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
-import { createChatPaneRails } from "./chat-pane-rails.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
 import {
   createChatPaneQueuedEditProps,
@@ -54,7 +54,7 @@ import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import { refreshChatCommands } from "./chat-session-commands.ts";
+import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
@@ -114,11 +114,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? workspaceConflict
         : undefined;
     const board = this.resolveBoardView();
-    const sidebarLayout = resolveSidebarLayoutForBoard({
-      board,
-      layout: state.sidebarLayout,
-      paneWidth: this.paneWidth,
-    });
     state.chatFollowUpMode = resolveChatPaneFollowUpMode(
       state,
       selectedSession,
@@ -135,7 +130,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const selectedAgent = this.context.agents.state.agentsList?.agents.find(
       (agent) => agent.id === currentAgentId,
     );
-    const agentDefaultModel = selectedAgent?.model?.primary;
+    const onProviderSettings = (provider: string) =>
+      navigateToModelProvider(this.context, currentAgentId, provider);
+    const onModelSetup = (provider?: string) =>
+      navigateToModelProvider(this.context, currentAgentId, provider, { connect: true });
     const { modelSetupRequired, modelUnavailableBanner, requiredReason } = resolveChatModelSetup({
       activeSession: selectedSession,
       chatModelCatalog: state.chatModelCatalog,
@@ -144,16 +142,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sessionsResult: state.sessionsResult,
       catalog,
       connected: state.connected,
-      agentsLoaded: this.context.agents.state.agentsList !== null,
-      selectedAgentFound: selectedAgent !== undefined,
-      agentModel: agentDefaultModel,
+      selectedAgent,
       modelCatalogState: readChatModelCatalogState(state),
       modelAuthStatusResult: state.modelAuthStatusResult,
-      onSetup: () => this.context.navigate("model-setup"),
+      onSetup: onModelSetup,
       onOpenModels: (provider) =>
-        provider
-          ? navigateToModelProvider(this.context, currentAgentId ?? null, provider)
-          : this.context.navigate("model-providers"),
+        provider ? onProviderSettings(provider) : this.context.navigate("model-providers"),
     });
     const placementStartup = this.context.placementStartup.get(state.sessionKey);
     const pendingReason = chatSendPendingReason(state, state.sessionKey, placementStartup !== null);
@@ -175,21 +169,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     );
     const multiIdentity = this.hasMultipleIdentities();
     const catalogReason = this.catalogComposerReason(catalogKey);
-    const { closePanelSlot, openPanelSlot, onFindWorkspaceFile, sessionWorkspace } =
-      createChatPaneRails({
-        state,
-        sidebarLayout,
-        presentation: this.sessionPresentation,
-        visibleLayout: this.usesMobileHost ? this.presentSidebarLayout(sidebarLayout) : undefined,
-        presentationId: this.presentationId,
-        sessionTitle: this.resolveHeaderSessionTitle(selectedSession),
-        paneLabel: this.paneLabel,
-        presented: this.presented,
-        gatewaySnapshot,
-        setObserverVisibility: this.setSessionObserverVisibility,
-        updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
-        onOpenPanel: this.onSidebarPanelOpened,
-      });
     const gatewayScope = gatewayPresentationScope(this.context.gateway);
     const selfUser = resolveCurrentSelfUser({
       snapshotUser:
@@ -229,26 +208,23 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     });
     const setReply = (target: ChatProps["replyTarget"]) => {
       state.chatReplyTarget = target;
-      state.handleChatDraftChange(state.chatMessage);
+      state.composerDraftChanged?.();
     };
-    const replyMessageAccess = this.currentReplyMessageAccess(state.sessionKey);
     const composerControls = catalogKey
       ? undefined
       : renderChatPaneComposerControls({
           state,
           selectedSession,
           cachedSessionStatePending,
-          agentDefaultModel,
+          agentDefaultModel: selectedAgent?.model?.primary,
           modelAccess: mutationAccess.model,
           effortAccess: mutationAccess.effort,
           contextWindowAccess: mutationAccess.contextWindow,
           permissionAccess: mutationAccess.permission,
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
-          onModelSetup: (provider) =>
-            navigateToModelProvider(this.context, currentAgentId, provider, { connect: true }),
-          onProviderSettings: (provider) =>
-            navigateToModelProvider(this.context, currentAgentId, provider),
-          onModelAccounts: () => this.context.navigate("profile"),
+          onModelSetup,
+          onProviderSettings,
+          navigate: this.context.navigate,
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
     const publicationScope = this.captureConnectionScope();
@@ -277,7 +253,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     });
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason: catalogReason?.text ?? null,
-      modelSetupRequired,
+      onModelSetup: modelSetupRequired ? onModelSetup : undefined,
       selectedSessionArchived,
       selectedSessionId: selectedSession?.sessionId?.trim() || undefined,
       selectedSession,
@@ -414,7 +390,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       fallbackStatus: state.fallbackStatus,
       providerPolicyNotice: catalogKey ? null : state.providerPolicyNotice,
       readProviderReview,
-      hideComposerSessionCards: this.inputRegion === "dock" && !this.onBackToSubagents,
+      hideComposerSessionCards: this.inputRegion === "dock" && !this.subagentReader,
       progressCard: progressPresentation?.card ?? null,
       progressCardIdentity: progressPresentation?.identity,
       progressCardLifetime: progressPresentation?.lifetime,
@@ -431,6 +407,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? this.hideProgressCard.bind(this, progressPresentation)
         : undefined,
       ...conversationAttention,
+      historyState: catalog ? undefined : state,
       asyncQuestionStorage: nativeConversation
         ? this.chatState.composerPersistence.durableScope
         : null,
@@ -450,12 +427,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         historyHasMore || this.history.loadingOlder
           ? {
               hasMore: historyHasMore,
-              error: this.history.olderError,
+              error: this.history.olderError?.message,
               connected: state.connected,
               loading:
                 this.history.loadingOlder ||
                 (catalogKey ? this.history.catalogLoading : state.chatLoading),
-              onShowEarlier: () => void this.loadOlderMessages(),
+              onShowEarlier: this.showEarlier,
               onSearchEarlier:
                 nativeConversation && !state.chatLoading ? this.searchEarlier : undefined,
             }
@@ -515,11 +492,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       offline: gatewaySnapshot.offlineStable,
       gatewayClient: state.client,
-      composerHoldToRecord: state.settings.composerHoldToRecord,
       realtimeTalkInputDeviceId: state.settings.realtimeTalkInputDeviceId,
-      onComposerHoldToRecordChange: (enabled) => {
-        state.settings = patchSettings({ composerHoldToRecord: enabled });
-      },
       onOpenTalkSettings: () => this.context.navigate("talk"),
       onOpenDictationSettings: () => this.context.navigate("talk"),
       suggestionComposer: suggestionViewer,
@@ -569,7 +542,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       },
       composerControls: composerControls?.composerControls,
       permissionPicker: composerControls?.permissionPicker,
-      ...this.suggestionChatProps(state.connected, selectedSessionArchived, multiIdentity),
+      ...this.sessionSuggestionChatProps(state.connected, selectedSessionArchived, multiIdentity),
       messageReactions: this.collaboration.reactions,
       onReact: this.canReactToCurrentSession() ? this.handleMessageReaction : undefined,
       pullRequests: this.visibleSessionPullRequests,
@@ -581,10 +554,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissPullRequest: this.dismissSessionPullRequest,
       onDismissPullRequestsBranch: this.dismissSessionPullRequestsBranch,
 
-      onOpenSessionDiff: sessionWorkspace.onOpenDiff,
       githubPublication: this.publication.binding?.view(),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
-      onFindWorkspaceFile: state.connected && !catalog ? onFindWorkspaceFile : undefined,
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),
       onRefresh: this.refreshHistory,
@@ -596,6 +567,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       mediaOwner: state,
       onHistoryKeydown: state.handleChatInputHistoryKey,
       onSlashIntent: () => refreshChatCommands(state),
+      getSkillCommands: () => readChatSessionCommands(state) ?? [],
       onSlashCommand: nativeConversation
         ? (command) => void state.handleSendChat(command)
         : undefined,
@@ -651,7 +623,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       replyTarget: state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,
-      replyMessageAccess: catalogKey || selectedSessionArchived ? undefined : replyMessageAccess,
+      replyMessageAccess: catalogKey ? undefined : this.currentReplyMessageAccess(state.sessionKey),
       onRewindMessage: selectedSessionArchived ? undefined : sessionActionCallbacks.onRewindMessage,
       agentsList: state.agentsList,
       currentAgentId,
@@ -678,23 +650,30 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ),
       branding: this.context?.theme.branding,
     };
-    return {
-      providerReviewSource: { state, canWrite: canWriteProgressCard && !selectedSessionArchived },
-      capabilityDialogs:
-        catalogKey || !this.composerCapabilities
-          ? undefined
-          : {
-              read: () =>
-                this.composerCapabilities!.dialogView(this.context, state, selectedSession),
-            },
-      layout: this.renderChatPaneLayout({
+    const readLayout = () => {
+      const sidebarLayout = resolveSidebarLayoutForBoard({
+        board,
+        layout: state.sidebarLayout,
+        paneWidth: () => this.paneWidth,
+      });
+      const { closePanelSlot, openPanelSlot, onFindWorkspaceFile, sessionWorkspace } =
+        this.layoutRails(
+          state,
+          sidebarLayout,
+          this.resolveHeaderSessionTitle(selectedSession),
+          gatewaySnapshot,
+        );
+      return this.renderChatPaneLayout({
         state,
         selectedSession,
         currentAgentId,
         board,
         sidebarLayout,
         sessionWorkspace,
-        chatProps: props,
+        chatProps: merge(props, {
+          onOpenSessionDiff: sessionWorkspace.onOpenDiff,
+          onFindWorkspaceFile: state.connected && !catalog ? onFindWorkspaceFile : undefined,
+        }),
         detailsActions: {
           ...this.captureProgressCardActions(canWriteProgressCard),
           progressCardRefresh: detailsProgressRefresh,
@@ -708,7 +687,21 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         workspaceGit: selectedAgent?.workspaceGit === true,
         openPanelSlot,
         closePanelSlot,
-      }),
+      });
+    };
+    return {
+      sessionChat: props,
+      providerReviewSource: { state, canWrite: canWriteProgressCard && !selectedSessionArchived },
+      capabilityDialogs:
+        catalogKey || !this.composerCapabilities
+          ? undefined
+          : {
+              read: () =>
+                this.composerCapabilities!.dialogView(this.context, state, selectedSession),
+            },
+      get layout() {
+        return readLayout();
+      },
     };
   }
 }

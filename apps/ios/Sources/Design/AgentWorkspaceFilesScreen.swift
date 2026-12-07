@@ -90,18 +90,14 @@ struct AgentWorkspaceDirectoryList: View {
     @State private var loading = false
     @State private var loadingMore = false
     @State private var errorText: String?
+    @State private var hasLoaded = false
 
     var body: some View {
-        List {
-            if let errorText {
+        OpenClawPageList {
+            if let errorText, !self.entries.isEmpty {
+                // Rows already on screen stay; only the page that failed says so.
                 Section {
-                    Text(errorText)
-                        .font(OpenClawType.footnote)
-                        .foregroundStyle(OpenClawBrand.warn)
-                }
-            } else if self.entries.isEmpty, !self.loading {
-                Section {
-                    Text("This folder is empty.")
+                    Text(verbatim: errorText)
                         .font(OpenClawType.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -115,12 +111,15 @@ struct AgentWorkspaceDirectoryList: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .font(OpenClawType.body)
+        // Like the system's lists, a page with nothing to list says why in its middle.
         .overlay {
-            if self.loading, self.entries.isEmpty {
+            if self.loading || !self.hasLoaded, self.entries.isEmpty {
                 ProgressView()
+            } else if self.errorText != nil, self.entries.isEmpty {
+                self.unavailable
+            } else if self.hasLoaded, self.entries.isEmpty {
+                OpenClawUnavailableView(systemImage: "folder", title: String(localized: "This folder is empty"))
             }
         }
         .refreshable {
@@ -128,6 +127,23 @@ struct AgentWorkspaceDirectoryList: View {
         }
         .task(id: "\(self.agentId)|\(self.path)") {
             await self.reload()
+        }
+    }
+
+    @ViewBuilder private var unavailable: some View {
+        if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
+            OpenClawUnavailableView(
+                systemImage: "folder",
+                title: String(localized: "Couldn’t load this folder"),
+                primary: .init(
+                    title: String(localized: "Try Again"),
+                    accessibilityIdentifier: "Files.TryAgain",
+                    perform: { Task { await self.reload() } }))
+        } else {
+            GatewayUnavailableView(
+                systemImage: "folder",
+                purpose: String(localized: "Files shows your agent’s workspace."),
+                reload: { Task { await self.reload() } })
         }
     }
 
@@ -207,7 +223,10 @@ struct AgentWorkspaceDirectoryList: View {
     private func reload() async {
         self.loading = true
         self.errorText = nil
-        defer { self.loading = false }
+        defer {
+            self.loading = false
+            self.hasLoaded = true
+        }
         if let result = await self.fetchPage(offset: 0) {
             self.entries = result.entries
             self.totalEntries = result.totalentries
@@ -262,7 +281,7 @@ struct AgentWorkspaceDirectoryList: View {
                 timeoutSeconds: 12)
             return try JSONDecoder().decode(AgentsWorkspaceListResult.self, from: data)
         } catch {
-            self.errorText = "Could not load this folder."
+            self.errorText = String(localized: "Couldn’t load this folder")
             return nil
         }
     }

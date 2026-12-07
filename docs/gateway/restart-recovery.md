@@ -22,7 +22,7 @@ retains its original requester's bounded authentication source. Startup revalida
 that source and current session access before admitting the continuation; a shared
 session's owner or another participant cannot replace it. A revoked or unavailable
 source fails recovery rather than falling back to another person. Older markers
-without a captured source keep the session-principal recovery policy.
+without a captured source record a visible refusal and require a new message.
 
 Scheduled automation retains its cron owner, even when it runs in an ordinary
 conversation. Shutdown does not turn an interrupted occurrence into an operator
@@ -100,8 +100,15 @@ Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
 Unmarked crash recovery has no requester source captured by graceful shutdown.
-It follows the existing source-less session-principal policy; it does not
-manufacture a captured running-root requester from queued-input provenance.
+A running sub-agent uses the requester source its run record saved at spawn. Without
+an exact recorded source, recovery records a visible refusal. It does not
+reconstruct authority from the session owner or queued-input provenance.
+
+The restart-loop breaker (three unclean boots within five minutes) is the crash
+resume budget. While it is tripped, crashed runs are recorded as stopped and their
+sub-agent parents are woken once with an interrupted outcome; graceful shutdown
+markers still resume. A run that crashes the Gateway at longer intervals keeps
+resuming, as root sessions always have.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or
@@ -150,7 +157,11 @@ successor remains ready. An unauthenticated remote readiness probe does not disc
 Records include the previous PID, start time, and available version, build,
 runtime, and heartbeat facts. After startup, the Gateway performs bounded
 supervisor inspection for exit evidence. On systemd an indexed query reads structured
-exit records for the previous service run. A second query, limited to the final
+exit records for the previous service run. This also works in external supervisor mode when
+systemd launched the Gateway directly; it does not give OpenClaw control over restarts.
+If the service account cannot read the exit record, the warning gives the previous
+systemd invocation ID so an operator can look up that run in the journal.
+A second query, limited to the final
 30 seconds and the previous PID and unit, checks for the exact self-recovery
 marker when a stalled main thread killed itself. Both queries share a one-second budget. On launchd it records the
 daemon's explicit last exit status and reason; an integer status is not treated
@@ -199,7 +210,8 @@ heartbeat observer works independently of the optional V8 flight recorder.
 | Running root session at graceful shutdown                         | Receives one resume input at the next startup                                                          |
 | Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                              |
 | Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
-| Running sub-agent                                                 | Stops quietly; its root requester receives the resume input                                            |
+| Running sub-agent at graceful shutdown or after a crash           | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Running sub-agent whose resume is refused or over budget          | Stops; its parent is woken once with an interrupted outcome                                            |
 | Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                           |
 | Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                 |
 | Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                   |
@@ -212,8 +224,8 @@ heartbeat observer works independently of the optional V8 flight recorder.
 
 A session counts as running when its own agent loop or a descendant sub-agent is
 running. The Gateway reads these facts from their live in-memory owners during
-shutdown. A child contributes to its top-level requester; the child does not receive
-an independent resume input.
+shutdown. A running child receives its own resume input; if that resume is refused,
+the child ends and its parent is woken once with an interrupted outcome.
 Idle and finished sessions are not marked. Cron occurrence sessions and
 ACP/external-harness sessions are excluded.
 
@@ -575,8 +587,11 @@ On macOS, a terminated update helper can leave the selected Gateway LaunchAgent
 installed but unloaded and disabled across logins. `openclaw doctor` and
 `openclaw doctor --fix` diagnose this state. After successful standalone repair,
 `--fix` starts and verifies an already-stopped managed Gateway whose service
-targets the current installation. Update-time Doctor leaves activation with the
-updater. If the update was interrupted or installation safety is uncertain,
+targets the current installation. An explicit `openclaw gateway stop --disable`
+records the operator’s decision, even when the updater already unloaded the service.
+After interactive repairs, Doctor asks whether to turn that Gateway back on. The default is No.
+With `--fix`, `--yes`, or `--non-interactive`, Doctor leaves it stopped and prints the start command. Update-time Doctor
+leaves activation with the updater. If the update was interrupted or installation safety is uncertain,
 rerun `openclaw update` or use Doctor and triage before starting it manually.
 Once verified, run `openclaw gateway start` (or
 `openclaw --profile <profile> gateway start`) to re-enable and start that service.
@@ -655,16 +670,9 @@ scopes, model limits, and current policy. Its accepted access-grant custody is
 resumed rather than requested anew. A revoked or unavailable captured source
 prevents resume; the session owner or a later participant cannot replace it.
 
-For older markers without a captured source, a session with a human owner uses
-that recorded principal's current role, scopes, and session access, narrowed by the
-session's current permission mode and tool policy. When no owner is set, the human
-creator is used. On a Gateway
-without `gateway.roles`, a profile has no authority of its own: the input uses the
-authenticated connection the person last sent from in that session (its device,
-sign-in method and scopes), revalidated against current pairing, auth and profile
-state, and never more than that connection had. A person who never sent from an
-authenticated connection in that session cannot be resumed there. A removed
-principal or lost access prevents automatic resume. An admission failure records
+Older markers and crash-recovered runs without an exact recorded source do not
+automatically resume. The session owner, creator, and other participants cannot
+supply the missing sign-in. An admission failure records
 a visible interruption notice in the existing session, with a bounded, redacted
 diagnostic. The warning identifies the session, interrupted run, and admission
 stage. Resolve the reported error, then send a new message to continue. Archived
@@ -673,14 +681,12 @@ without a recorded yield wait does not read or restore its cold transcript; the
 cleared marker does not trigger recovery again on the next restart.
 The Gateway never substitutes an administrator. A recorded connection is only a basis for
 revalidation, never a saved grant.
-Sessions with no human principal use ordinary system-event authority; if it lacks
-a needed capability, the agent must ask for an authorized input.
 
 WebChat keeps the original prompt and restart input as separate transcript entries.
 Channel replies use the current route, except that an unresolved shell command’s
 reply uses its recorded route and reply anchor or stays local. Recovery does not
 replay a browser connection or pending approval. Captured sources are revalidated,
-not portable grants; older markers use the principal policy above.
+not portable grants; older markers without one require a new message.
 On a Gateway without roles, recovery still requires the current, revalidated
 authority of the recorded device. A resumed Control UI task
 can update pinned dashboard widgets under that admitted authority without a
@@ -705,11 +711,17 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 ### Subagents
 
-Graceful shutdown marks the root requester of a running child, then cancels the
-child through the ordinary abort path. The child settles terminally without a
-shutdown completion announcement or a "subagent failed" notice to its parent.
-Children are not adopted or independently resumed at startup. If a graceful
-restart interrupts a user’s request, the Gateway resumes it automatically.
+Graceful shutdown marks each running child, then cancels it through the ordinary
+abort path. Its run record stays open. At startup the child resumes under its saved
+requester's current authority, and the resumed run takes over the record, so its parent
+receives one completion. A refused resume (for example, no saved requester source) or a
+failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
+child whose open record still names its orphaned run resumes the same way, under the
+requester source saved at spawn. A child with a pending stop request is not resumed.
+A child waiting in `sessions_yield` on a durable background command that survives the
+restart stays parked, and so does its requester: the command's exit resumes the child's
+paused task once, without a restart resume input.
+If a graceful restart interrupts a user’s request, the Gateway resumes it automatically.
 
 Collector children retain their captured results. If shutdown recorded a terminal
 child before its collector result finished publishing, startup completes that
@@ -742,14 +754,15 @@ recovery path. Its single resume input reconciles the stopped children's work;
 it is not re-parked waiting for their old executions. A stopped child also needs
 reconciliation when other children still have reachable waits.
 
-Startup admits pending completion custody against the requester's current
-principal, session ID, and lifecycle revision. It never reuses the previous
+Startup admits pending completion custody from the child's recorded requester
+source, session ID, and lifecycle revision. It never reuses the previous
 process's authority. This covers nested yielded requesters and captured results
 that were waiting for a busy or yielded requester. The whole outstanding cohort
 keeps one requester authority, including when a paused child continues in a new
 turn. Normal delivery records the receipt so another restart cannot deliver it
 again. Archived, replaced, reset, or unauthorized requesters cannot acquire this
-custody.
+custody. A child without a recorded requester source is also refused; startup
+does not substitute the session principal or System authority.
 
 When the requester's access has ended (its saved grant or access record is gone,
 or its profile was deleted), startup settles that child's delivery once instead of
@@ -760,8 +773,10 @@ person who started it has ended. Ask them or a Gateway admin to restore that acc
 then start the task again." Results whose latest recorded time (result capture,
 end, or delivery attempt; creation time only when nothing later exists) is more
 than 7 days old settle without a notice; the Gateway logs one count per recovery
-pass. Any other failure, including other refusals, an unavailable access policy or
-a busy database, leaves the delivery pending for the next restart.
+pass. Missing requester sources settle through the same owner, with a notice
+explaining that the original sign-in was not saved and a new message is required.
+Any other failure, including other refusals, an unavailable access policy or a
+busy database, leaves the delivery pending for the next restart.
 
 If shutdown interrupts the requester after a captured child result was committed
 to its transcript, that result is already delivered. The Gateway resumes the

@@ -660,9 +660,10 @@ it.each([
     "weather",
   ]);
   expect(contents[1]?.parts?.map((part) => part.functionCall?.id)).toEqual(["call_1", "call_2"]);
-  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual(
-    deferred ? [undefined, undefined] : ["skip_thought_signature_validator", undefined],
-  );
+  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual([
+    "skip_thought_signature_validator",
+    undefined,
+  ]);
   expect(contents[2]?.parts?.map((part) => part.functionResponse?.id)).toEqual([
     "call_1",
     "call_2",

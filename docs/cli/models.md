@@ -35,6 +35,8 @@ For `models status`, `OPENCLAW_AGENT_DIR` overrides the inspected auth directory
 
 `set`, `set-image`, `scan`, `refresh`, `aliases`, and `fallbacks`/`image-fallbacks` `add`, `remove`, `clear`, and `list` operate on global defaults and reject `--agent`.
 
+Listing aliases, text fallbacks, or image fallbacks reads the local config without resolving model provider credentials. These commands still require valid config.
+
 `models set`, `models set-image`, `models aliases add`, `models fallbacks add`, and `models image-fallbacks add` require a known provider: an installed plugin declaration, a prepared runtime provider alias, or a `models.providers` entry. An unknown provider exits nonzero without changing config. If the plugin inventory is unavailable or the retained runtime generation has no providers loaded, the commands save with a warning because provider ownership cannot be verified.
 
 `models set` and `models set-image` also warn when a known provider's model is absent from the local catalog; newly released and self-hosted models may not be cataloged yet. Alias and fallback additions do not check catalog membership. Writing `agents.defaults.model` with [`openclaw config set`](/cli/config#values) is stricter than `models set`: it rejects a model reference it cannot resolve instead of warning. That check is text-model only; `config set` does not validate `agents.defaults.imageModel` at all, so it is not the stricter path for the `set-image` setting. `openclaw doctor --json` reports configured unknown providers; add `--severity-min info` to also see active models that the local catalog cannot confirm.
@@ -78,6 +80,8 @@ These sections answer different questions:
 | **Model route issues** / `auth.modelRouteIssues` | Incompatible routes, missing route credentials, or readiness that could not be confirmed. |
 | **Runtime auth** / `auth.runtimeAuthRoutes`      | Authentication and runtime availability for routes that use a separate agent runtime.     |
 
+For an OAuth profile with automatic refresh configured, the expiry warning is about the access token, not the sign-in. The JSON status is still `expiring`. If refresh fails and requires a new sign-in, **OAuth/token status** tells you to sign in again. The JSON profile reports `refresh_failed` and omits the expiry time.
+
 A stored profile or `static` health entry does not prove that its credential can
 be used now. For example, a stored `file` or `exec` SecretRef (a reference to a
 secret) can appear in the overview while its route remains `indeterminate`.
@@ -118,7 +122,13 @@ Options:
 | `--probe-max-tokens <n>`  | Optional output-token cap per check (best effort). Unset sends no cap, like chat.                             |
 | `--agent <id>`            | Configured agent id; overrides `OPENCLAW_AGENT_DIR`.                                                          |
 
-`--probe` needs exclusive ownership of the state directory. It refuses while a Gateway owns it; omit `--probe`, or stop the Gateway first.
+`--probe` needs exclusive ownership of the state directory. It refuses while a Gateway owns it. To check one saved Anthropic OAuth account without stopping the Gateway, name its profile:
+
+```bash
+openclaw gateway call models.probe --params '{"agentId":"main","provider":"anthropic","profileId":"anthropic:work"}'
+```
+
+This checks the configured model once, even before a temporary rate limit expires. A successful reply restores only that account and model. A failed check leaves the cooldown in place. Known shared limits, billing blocks, and disabled accounts are not retried early. A provider-wide check does not request early recovery.
 
 `--probe-timeout` requires a positive number; `--probe-concurrency` and `--probe-max-tokens` require positive integers. Omit `--probe-timeout` and `--probe-concurrency` to use their defaults (`8000` and `2`). Omit `--probe-max-tokens` to send no cap: reasoning models can spend a small cap on thinking and return no visible reply, which the check reports as `format`. Explicitly empty values are rejected.
 
@@ -412,6 +422,13 @@ Omit the provider or method to choose from the available flows. An unavailable
 or ambiguous plugin method is not silently replaced with a different login.
 The menu reads the selected local configuration, including `plugins.load.paths`,
 and honors plugin disablement and allowlists.
+
+Provider menus keep onboarding's preferred providers first, then list other
+providers alphabetically. The Gateway groups sign-in methods by provider and
+shows their descriptions in priority order. Type to filter by label, hint,
+or ID. Use the arrow keys and Enter to select a match. If `--provider` and
+`--method` identify one available flow, the menu is skipped. Keep both flags on
+the same shell command. Use a trailing backslash to split it across lines.
 
 For these online logins, `--profile-id`, `--force`, `--set-default`, and Copilot
 `--yes` are refused before starting sign-in because the Gateway login API does

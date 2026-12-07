@@ -220,20 +220,15 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const days = createMemo(() => {
-    const result = new Map<string, TranscriptSessionSummary[]>();
-    for (const entry of sessions) {
-      const day = new Date(entry.startedAt).toLocaleDateString(undefined, {
+  const days = createMemo(() =>
+    Map.groupBy(sessions, (entry) =>
+      new Date(entry.startedAt).toLocaleDateString(undefined, {
         year: "numeric",
         month: "long",
         day: "numeric",
-      });
-      const entries = result.get(day) ?? [];
-      entries.push(entry);
-      result.set(day, entries);
-    }
-    return [...result].map(([day, entries]) => ({ day, entries }));
-  });
+      }),
+    ),
+  );
   return (
     <>
       {props.listError ? (
@@ -249,15 +244,15 @@ function Library(props: TranscriptsViewProps) {
             <LoadingIndicator label={t("meetings.loadingMeetings")} />
           ) : (
             <>
-              {days().length ? (
+              {days().size ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
                   <p class="transcripts-caption">{t("meetings.newestFirst")}</p>
-                  <For each={days()} keyed={(day) => day.day}>
+                  <For each={[...days().keys()]}>
                     {(day) => (
                       <section class="meetings-day">
-                        <h2>{day().day}</h2>
+                        <h2>{day}</h2>
                         <ol class="transcripts-list">
-                          <For each={day().entries} keyed={(entry) => entry.selector}>
+                          <For each={days().get(day)} keyed={(entry) => entry.selector}>
                             {(entry) => <MeetingRow {...props} entry={entry()} />}
                           </For>
                         </ol>
@@ -589,7 +584,7 @@ export function TranscriptsView(props: TranscriptsViewProps) {
   const phone = createPhoneLayout();
   const captureHref = () =>
     pathForRoute(captureTarget.routeId, props.basePath) + captureTarget.search + captureTarget.hash;
-  const refreshDisabled = () => !props.connected || !props.allowed || props.listLoading;
+  const canRefresh = () => props.connection === "connected" && props.allowed;
   const pageMenu = () => (
     <Menu
       id="meetings-page-menu"
@@ -613,7 +608,7 @@ export function TranscriptsView(props: TranscriptsViewProps) {
           id: "refresh",
           label: t("common.refresh"),
           icon: <Icon name="refresh" />,
-          disabled: refreshDisabled(),
+          disabled: !canRefresh() || props.listLoading,
         },
       ]}
       onSelect={(item) => {
@@ -646,14 +641,16 @@ export function TranscriptsView(props: TranscriptsViewProps) {
               <RefreshButton
                 label={t("common.refresh")}
                 busy={props.listLoading}
-                disabled={!props.connected || !props.allowed}
+                disabled={!canRefresh()}
                 onClick={() => props.onRefresh()}
               />
             </div>
           )
         }
       />
-      {!props.connected ? (
+      {props.connection === "connecting" ? (
+        <LoadingIndicator label={t("meetings.loadingMeetings")} />
+      ) : props.connection === "unavailable" ? (
         <div class="transcripts-notice" role="status">
           {t("transcripts.disconnected")}
         </div>

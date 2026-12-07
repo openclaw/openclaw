@@ -15,6 +15,7 @@ import { createApplicationGatewaySnapshot } from "../../test-helpers/application
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createSessionCapabilityFixture } from "../chat/chat-session-capability.test-support.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { CronPageContent } from "./cron-page.tsx";
 
@@ -29,7 +30,7 @@ export type CronTestPage = HTMLElement & {
   patchForm: CronPageState["actions"]["onFormChange"];
   closePanel: CronPageState["actions"]["onClosePanel"];
   submitForm: () => void;
-  selectJob: CronPageState["actions"]["onSelectJob"];
+  selectJob: CronPageState["selectJob"];
   removeJob: CronPageState["actions"]["onRemove"];
   settle: () => Promise<void>;
   refreshView: () => void;
@@ -135,6 +136,11 @@ export function createContext(
     }),
     gateway,
     agentIdentity: createAgentIdentityCapability(gateway),
+    sessions: createSessionCapabilityFixture({
+      canonicalListReady: false,
+      list: async () => null,
+      describe: async () => ({ session: null }),
+    }),
     agents: {
       state: {
         agentsList: { defaultId: "main", agents: [{ id: "main" }] },
@@ -147,6 +153,7 @@ export function createContext(
     acquireChannels: () => channels,
     runtimeConfig: {
       state: { configSnapshot: null },
+      ensureLoaded: vi.fn(async () => undefined),
       subscribe,
     },
     agentSelection: {
@@ -220,6 +227,12 @@ export function createPage(
       state.setRouteSearch(value);
     },
   });
+  // The mounted page receives each committed search from the router outlet in the app.
+  const route: ApplicationContext["navigate"] = (_id, location) => {
+    page.routeSearch = location?.search ?? "";
+  };
+  vi.mocked(context.navigate).mockImplementation(route);
+  vi.mocked(context.replace).mockImplementation(route);
   Object.defineProperty(page, "cronCatalogModels", {
     get: () =>
       (state.cronModelCatalog()?.models ?? [])
@@ -231,7 +244,7 @@ export function createPage(
   page.patchForm = state.actions.onFormChange;
   page.closePanel = state.actions.onClosePanel;
   page.submitForm = state.actions.onSubmit;
-  page.selectJob = state.actions.onSelectJob;
+  page.selectJob = state.selectJob;
   page.removeJob = state.actions.onRemove;
   page.refreshView = () => state.publish();
   page.hideView = hideView;

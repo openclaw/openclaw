@@ -13,6 +13,7 @@ import { installMockGateway, waitForControlUiRoute } from "../test-helpers/contr
 import {
   discoveryCategories,
   discoveryResult,
+  matrixDiscoveryPlugin,
 } from "../test-helpers/plugins-e2e-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -264,6 +265,68 @@ function customizeSidebar(page: Page, mobile: boolean) {
 }
 
 suite.define(() => {
+  it("fills the first Channels row gap, then waits for scrolling before fetching again", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
+      const channel = (index: number) => ({
+        ...matrixDiscoveryPlugin,
+        id: "channel-" + index,
+        catalog: {
+          ...matrixDiscoveryPlugin.catalog,
+          name: "Channel " + index,
+          downloads: 100 - index,
+        },
+      });
+      const installed = {
+        ...channel(0),
+        local: {
+          ...matrixDiscoveryPlugin.local,
+          installed: true,
+          state: "enabled",
+          action: "manage",
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["plugins.list", "plugins.catalog.browse", "plugins.catalog.categories"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.catalog.browse": {
+            cases: [
+              { match: { cursor: "last" }, response: { items: [channel(41)] } },
+              { match: { cursor: "fill" }, response: { items: [channel(40)], nextCursor: "last" } },
+              {
+                match: { category: "channels" },
+                response: {
+                  items: [installed, ...Array.from({ length: 39 }, (_, i) => channel(i + 1))],
+                  nextCursor: "fill",
+                },
+              },
+              { match: {}, response: discoveryResult },
+            ],
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugins");
+      await page.getByRole("button", { name: "Channels", exact: true }).click();
+      const grid = page.locator(".plugin-catalog-grid--results");
+      const lastRow = grid.getByRole("link", { name: "Channel 40", exact: true });
+      await lastRow.waitFor({ state: "attached" });
+      const first = await grid.getByRole("link", { name: "Channel 39", exact: true }).boundingBox();
+      const second = await lastRow.boundingBox();
+      expect(second!.y).toBe(first!.y);
+      expect(second!.x).toBeGreaterThan(first!.x);
+      expect(await gateway.getRequests("plugins.catalog.browse", { cursor: "last" })).toHaveLength(
+        0,
+      );
+      expect(await page.getByRole("button", { name: "Load more", exact: true }).count()).toBe(0);
+      await lastRow.scrollIntoViewIfNeeded();
+      await grid.getByRole("link", { name: "Channel 41", exact: true }).waitFor();
+      expect(await grid.getByRole("listitem").count()).toBe(41);
+      for (const cursor of ["fill", "last"]) {
+        expect(await gateway.getRequests("plugins.catalog.browse", { cursor })).toHaveLength(1);
+      }
+    });
+  });
+
   it("keeps model-provider video capabilities discoverable in Media across pagination", async () => {
     const context = await createContext({ width: 1200, height: 928 });
     const page = await context.newPage();
@@ -370,7 +433,7 @@ suite.define(() => {
     const beforeZai = { ...zai, catalog: { ...zai.catalog, categories: ["models"] } };
     const catalogPages = {
       beforeModels: { items: [beforeNovita, beforeZai] },
-      beforeMedia: { items: [fal], nextCursor: "media-page-two" },
+      beforeMedia: { items: [fal] },
       all: {
         items: [fal, novita, zai, installedVideo],
         categories: discoveryCategories.categories,
@@ -450,13 +513,18 @@ suite.define(() => {
       const priorMedia = (
         await gateway.getRequests("plugins.catalog.browse", { category: "media" })
       ).length;
-      await gateway.setMethodResponse("plugins.catalog.browse", catalogPages.media);
+      await gateway.setMethodResponse("plugins.catalog.browse", {
+        cases: [
+          { match: { cursor: "media-page-two" }, response: catalogPages.nextMedia },
+          { match: {}, response: catalogPages.media },
+        ],
+      });
       await chips.getByRole("button", { name: "Media", exact: true }).click();
       await gateway.waitForRequest("plugins.catalog.browse", {
         after: priorMedia,
         match: { category: "media" },
       });
-      await expectFilteredCards("Media", ["fal", "Novita", "Z.AI"]);
+      await expectFilteredCards("Media", ["fal", "Motion", "Novita", "Z.AI"]);
       for (const name of ["Novita", "Z.AI"]) {
         expect(await cards.filter({ hasText: name }).count()).toBe(1);
       }
@@ -481,9 +549,7 @@ suite.define(() => {
         after: priorBrowse,
         match: { category: "media" },
       });
-      await expectFilteredCards("Media", ["fal", "Novita", "Z.AI"]);
-      await gateway.setMethodResponse("plugins.catalog.browse", catalogPages.nextMedia);
-      await page.getByRole("button", { name: "Load more", exact: true }).click();
+
       await gateway.waitForRequest("plugins.catalog.browse", {
         match: { category: "media", cursor: "media-page-two" },
       });
@@ -648,6 +714,24 @@ suite.define(() => {
       }
     },
   );
+  it("keeps a long installed plugin name inside its sidebar link", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const name = "Workboard Release Evidence and Cross-Platform Accessibility Review";
+      const inventory = methodResponses["plugins.list"];
+      await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": { ...inventory, plugins: [{ ...inventory.plugins[0], name }] },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugins");
+      await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+      const row = customizeSidebar(page, true).row(name);
+      expect(await row.evaluate((link) => link.scrollWidth - link.clientWidth)).toBe(0);
+    });
+  });
+
   it("lists the Customize pages in its sidebar", async () => {
     const context = await createContext({ width: 1280, height: 800 });
     const page = await context.newPage();

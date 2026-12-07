@@ -19,7 +19,11 @@ import {
 const aggregates = buildAggregatesFromSessions([]);
 Object.assign(aggregates.messages, { total: 4, user: 2, assistant: 2 });
 
-function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () => UsageAggregates) {
+function mountInsights(
+  currentTotals: () => UsageTotals,
+  currentAggregates: () => UsageAggregates,
+  throughputCostPerMin?: number,
+) {
   return mountView(() =>
     UsageInsights({
       get totals() {
@@ -28,7 +32,7 @@ function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () =
       get aggregates() {
         return currentAggregates();
       },
-      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0 },
+      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0, throughputCostPerMin },
       errorHours: [],
     }),
   );
@@ -125,12 +129,17 @@ describe("UsageInsights", () => {
     const { container } = mountInsights(
       () => unpriced,
       () => ({ ...aggregates, byProvider: [{ provider: "ollama", count: 1, totals: unpriced }] }),
+      0,
     );
     const provider = [...container.querySelectorAll(".usage-list-item")].find((item) =>
       item.textContent?.toLowerCase().includes("ollama"),
     );
     expect(text(provider, ".usage-list-value")).toContain("Unpriced");
     expect(provider?.textContent).not.toContain("$0.00");
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe("Unpriced");
   });
 
   it("names the provider of each top model so same-named models stay distinct", () => {
@@ -189,6 +198,15 @@ it("preserves filter-chip order, session-only title, labels, and clear callbacks
   chips.forEach((chip) => chip.querySelector<HTMLButtonElement>("button")?.click());
   expect(onClearDays).toHaveBeenCalledOnce();
   expect(onClearSessions).toHaveBeenCalledOnce();
+});
+
+it("shows a count without exposing routing keys for a multiple-session filter", () => {
+  const props = usageFixture({}, { selectedSessions: ["agent:main:first", "agent:main:second"] });
+  const { container } = mountView(() => renderFilterChips([], props));
+
+  const chip = container.querySelector(".filter-chip");
+  expect(chip?.textContent).toContain("Session: 2 sessions");
+  expect(chip?.getAttribute("title")).toBeNull();
 });
 
 describe("SessionsCard", () => {
@@ -292,7 +310,6 @@ describe("SessionsCard", () => {
       );
       const row = container.querySelector(".session-bar-row");
       const value = () => text(row, ".session-bar-value");
-      const average = () => text(container, ".sessions-card-stats > span");
       expect(text(row, ".session-bar-meta")).toContain("1m");
       const englishValue = value();
       await i18n.setLocale("de");
@@ -326,13 +343,12 @@ describe("SessionsCard", () => {
           maximumFractionDigits: 2,
         }).format(0),
       );
-      expect(average()).toBe("$0.00 avg");
     } finally {
       await restoreI18n();
     }
   });
 
-  it("renders a server page without changing its full-roster average", () => {
+  it("renders a server page in its server order", () => {
     const overview = createUsageOverview({
       total: 2,
       tableSessionCount: 100,
@@ -349,7 +365,6 @@ describe("SessionsCard", () => {
       }),
     );
     expect(texts(container, ".session-bar-title", false)).toEqual(["B", "A"]);
-    expect(text(container, ".sessions-card-stats")).toContain("500 avg");
   });
 
   it("leads with the top ten sessions and expands to the full page on request", () => {

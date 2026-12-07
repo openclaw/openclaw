@@ -51,6 +51,8 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   expect(socket).toHaveBeenCalledWith(wsUrl, expect.any(Function), {
     commandTimeoutMs: 12_345,
     lookup: undefined,
+    signal: undefined,
+    abortScope: "operation",
   });
   expect(messages.map(({ method }) => method)).toEqual([
     "Page.enable",
@@ -69,7 +71,7 @@ it("rejects a capture with no image data", async () => {
 it("rejects a target creation reply without an id", async () => {
   const server = await startMockWsServer({ "Target.createTarget": cdpResult() });
   await expect(
-    createTargetViaCdp({ cdpUrl: server.wsUrl, url: "https://example.com" }),
+    createTargetViaCdp({ cdpUrl: server.wsUrl, url: "https://example.com", cdpPolicy: {} }),
   ).rejects.toThrow("Target.createTarget returned no targetId");
 });
 
@@ -286,6 +288,51 @@ it("does not count ignored nodes or unnamed generic wrappers toward page depth",
   const full = await snapshotRoleViaCdp({ wsUrl: server.wsUrl, options: { maxDepth: 1 } });
   expect(full.snapshot.split("\n")).toHaveLength(11);
   expect(full.snapshot.split("\n").at(-2)).toBe(`${"  ".repeat(9)}- generic`);
+});
+
+it("refuses the capture before reading any frame when a child frame is denied", async () => {
+  const frameRequests: unknown[] = [];
+  const server = await startMockWsServer({
+    "Page.getFrameTree": cdpResult({
+      frameTree: {
+        frame: { id: "MAIN", url: "http://localhost/" },
+        childFrames: [
+          { frame: { id: "A", url: "about:blank" } },
+          {
+            frame: { id: "B", url: "http://localhost/ad" },
+            childFrames: [{ frame: { id: "C", url: "http://127.0.0.1:9/secret" } }],
+          },
+        ],
+      },
+    }),
+    "Accessibility.getFullAXTree": (msg) => {
+      frameRequests.push(msg.params?.frameId);
+      return axTreeResult([ax("root", "RootWebArea", "", { childIds: [] })]);
+    },
+  });
+  const seen: string[][] = [];
+  const denied = new Error("denied frame");
+  await expect(
+    snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      assertFramesAllowed: async (urls) => {
+        seen.push(urls.toSorted());
+        throw denied;
+      },
+    }),
+  ).rejects.toBe(denied);
+  expect(seen).toEqual([["about:blank", "http://127.0.0.1:9/secret", "http://localhost/ad"]]);
+  expect(frameRequests).toEqual([]);
+
+  await expect(
+    snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      recurseIframes: false,
+      assertFramesAllowed: async () => {
+        throw denied;
+      },
+    }),
+  ).resolves.toMatchObject({ snapshot: "- RootWebArea" });
 });
 
 it("places child frame content after the real iframe ref, not ref-looking page text", async () => {

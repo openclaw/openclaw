@@ -297,7 +297,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  clearSessionQueues(["main"]);
+  clearSessionQueues(["main"], "reset");
   controllerTesting.resetSessionControllerForTest();
   state.compactEmbeddedAgentSessionMock.mockReset();
   state.compactEmbeddedAgentSessionMock.mockResolvedValue({
@@ -1118,7 +1118,7 @@ describe("runReplyAgent active steering", () => {
 
   it("steers against the session's registered run owner, not a source-keyed reservation", async () => {
     // A native command continuation whose target-slot adoption was skipped
-    // (#104844) still carries its slash-source reservation; steering must
+    // still carries its slash-source reservation; steering must
     // target the operation that owns this session's run slot.
     state.backendQueueMessageMock.mockReturnValueOnce(true);
     const targetOwner = createReplyOperation({
@@ -1267,7 +1267,10 @@ describe("runReplyAgent active steering", () => {
       resolvedQueueMode: "steer",
     });
 
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
 
     expect(onAdopted).toHaveBeenCalledOnce();
     expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
@@ -1313,7 +1316,10 @@ describe("runReplyAgent active steering", () => {
       shouldFollowup: true,
       resolvedQueueMode: "steer",
     });
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({
       sessionKey: "main",
@@ -1493,30 +1499,6 @@ describe("runReplyAgent admission and cleanup", () => {
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(typing.cleanup).toHaveBeenCalledTimes(1);
     expect(runState.admission).toEqual({ status: "skipped", reason: "queue-cap" });
-  });
-
-  it("keeps queued typing alive and the drain dormant until the active owner clears", async () => {
-    const active = createMainSessionOperation();
-    const { run, typing } = createMinimalRun({
-      opts: {},
-      isActive: true,
-      isRunActive: () => true,
-      shouldFollowup: true,
-      resolvedQueueMode: "collect",
-    });
-
-    const result = await run();
-
-    expect(result).toBeUndefined();
-    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
-    expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
-    expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(1);
-    expect(typing.cleanup).not.toHaveBeenCalled();
-    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
-    active.complete();
-    expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
   });
 
   it("starts draining after enqueue when the reply lane owner is already gone", async () => {
@@ -2099,6 +2081,35 @@ describe("runReplyAgent pending final delivery capture", () => {
     expect(await readStoredMainSession(storePath)).toMatchObject({
       pendingFinalDelivery: { kind: "replayable", text: "hook reply" },
     });
+  });
+
+  it("targets the saved WebChat question when a plugin replies to the current message", async () => {
+    const session = await makeSessionFixture();
+    state.beforeAgentReplyHasHooksMock.mockImplementation(
+      (hookName) => hookName === "before_agent_reply",
+    );
+    state.beforeAgentReplyRunMock.mockResolvedValue({
+      handled: true,
+      reply: { text: "hook reply", replyToCurrent: true },
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
+    const { run, followupRun } = createRecordedSessionRun("hook request", {
+      ...session,
+      sourceTurnId: "gateway-run-id",
+      sessionCtx: {
+        Provider: "webchat",
+        OriginatingChannel: "webchat",
+        MessageSid: "gateway-run-id",
+      },
+      runOverrides: { messageProvider: "webchat" },
+    });
+
+    const reply = await run();
+    const source = expectDefined(
+      followupRun.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+      "saved WebChat question",
+    );
+    expect(reply).toMatchObject({ text: "hook reply", replyToId: source.entryId });
   });
 
   it("settles an omitted hook reply silently", async () => {
@@ -3501,14 +3512,16 @@ describe("runReplyAgent typing", () => {
   });
 
   it.each([
-    ["direct chats", "direct", "whatsapp", true, "on"],
-    ["direct chats with verbosity off", "direct", "whatsapp", true, "off"],
-    ["internal clients", "direct", "webchat", true, "on"],
-    ["group chats", "group", "whatsapp", false, "on"],
-    ["channels", "channel", "whatsapp", false, "on"],
+    ["direct chats", "direct", "whatsapp", true, "on", undefined],
+    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined],
+    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner"],
+    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member"],
+    ["internal clients", "direct", "webchat", true, "on", undefined],
+    ["group chats", "group", "whatsapp", false, "on", undefined],
+    ["channels", "channel", "whatsapp", false, "on", undefined],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose) => {
+    async (_label, chatType, messageProvider, noticeVisible, verbose, audience) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3540,8 +3553,8 @@ describe("runReplyAgent typing", () => {
         });
       try {
         let turnIndex = 0;
-        const run = () =>
-          createMinimalRun({
+        const run = () => {
+          const minimal = createMinimalRun({
             resolvedVerboseLevel: verbose,
             sessionEntry: sessionStore.main,
             sessionStore,
@@ -3554,7 +3567,10 @@ describe("runReplyAgent typing", () => {
               MessageSid: `fallback-${++turnIndex}`,
             },
             runOverrides: { messageProvider },
-          }).run();
+          });
+          minimal.followupRun.providerFailureAudience = audience;
+          return minimal.run();
+        };
         const phases: string[] = [];
         const off = onAgentEvent((evt) => {
           const phase = typeof evt.data?.phase === "string" ? evt.data.phase : null;
@@ -3799,80 +3815,6 @@ describe("runReplyAgent typing", () => {
     }
   });
 
-  it("updates fallback reason summary while fallback stays active", async () => {
-    const cases = [
-      {
-        existingReason: undefined,
-        reportedReason: "rate_limit",
-        expectedReason: "rate limit",
-      },
-      {
-        existingReason: undefined,
-        reportedReason: "overloaded",
-        expectedReason: "overloaded",
-      },
-      {
-        existingReason: "rate limit",
-        reportedReason: "timeout",
-        expectedReason: "timeout",
-      },
-    ] as const;
-
-    for (const testCase of cases) {
-      const sessionEntry = makeSessionEntry({
-        fallbackNotice: {
-          kind: "active" as const,
-          selectedModel: "anthropic/claude",
-          activeModel: "deepinfra/moonshotai/Kimi-K2.5",
-          ...(testCase.existingReason ? { reason: testCase.existingReason } : {}),
-        },
-        modelProvider: "deepinfra",
-        model: "moonshotai/Kimi-K2.5",
-      });
-      const sessionStore = { main: sessionEntry };
-
-      state.runEmbeddedAgentMock.mockResolvedValue({
-        payloads: [{ text: "final" }],
-        meta: {},
-      });
-      const fallbackSpy = vi
-        .spyOn(modelFallbackModule, "runWithModelFallback")
-        .mockImplementation(async (params: TestModelFallbackRunnerParams) => ({
-          outcome: "completed" as const,
-          result: await runFallbackModelAttempt(
-            params,
-            "deepinfra",
-            "moonshotai/Kimi-K2.5",
-            testCase.reportedReason,
-          ),
-          provider: "deepinfra",
-          model: "moonshotai/Kimi-K2.5",
-          attempts: [
-            {
-              provider: "anthropic",
-              model: "claude",
-              error: "Provider anthropic is in cooldown (all profiles unavailable)",
-              reason: testCase.reportedReason,
-            },
-          ],
-        }));
-      try {
-        const { run } = createMinimalRun({
-          resolvedVerboseLevel: "on",
-          sessionEntry,
-          sessionStore,
-          sessionKey: "main",
-        });
-        const res = await run();
-        const firstText = Array.isArray(res) ? res[0]?.text : res?.text;
-        expect(firstText).not.toContain("Model Fallback:");
-        expect(sessionEntry.fallbackNotice?.reason).toBe(testCase.expectedReason);
-      } finally {
-        fallbackSpy.mockRestore();
-      }
-    }
-  });
-
   it("marks prior context usage stale when CLI usage is only cumulative", async () => {
     const sessionEntry = makeSessionEntry({
       totalTokens: 42_000,
@@ -3925,4 +3867,3 @@ describe("runReplyAgent typing", () => {
 
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import {
@@ -38,6 +37,7 @@ import {
   type SessionRuntimeResolution,
 } from "./session-runtime-resolution.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
 import {
@@ -77,20 +77,28 @@ export function createSessionRowModelFactsReader(params: {
     if (records.ready(row) && !params.dirty.has(records.identity(row))) {
       return row.materialized.source;
     }
-    if (row.preparedRuntimeOwnership === undefined) {
+    const { entry, key, agentId, preparedRuntimeOwnership, preparedAcpMeta } = row;
+    if (preparedRuntimeOwnership === undefined) {
       throw new Error("Native session ownership must be prepared before reading search facts");
     }
     const state = params.state();
-    return readSessionRowModelFacts({
-      ...state,
-      ...row,
-      preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
-      runtimeResolution,
-      source: {
-        entry: row.storedEntry,
-        readSourceEntry: (key) => params.readSourceEntry(row, key, metadataPrepared),
+    return readSessionRowModelFacts(
+      {
+        ...state,
+        entry,
+        key,
+        agentId,
+        preparedRuntimeOwnership,
+        preparedAcpMeta,
+        preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+        runtimeResolution,
+        source: {
+          entry: row.storedEntry,
+          readSourceEntry: (sourceKey) => params.readSourceEntry(row, sourceKey, metadataPrepared),
+        },
       },
-    });
+      "search",
+    );
   };
   return {
     modelFacts: read,
@@ -193,7 +201,6 @@ export function createSessionRowMaterializer(owner: {
     read: typeof readResidentSessionRow,
     facts?: records.PreparedSessionRowDatabaseFacts,
   ) => boolean;
-  forgetBackfill: (id: string) => void;
   retainArchived: (row: records.MaterializedRow) => void;
 }) {
   function refresh(ids: readonly string[], accepted = false) {
@@ -228,7 +235,6 @@ export function createSessionRowMaterializer(owner: {
           current && (accepted ? current : owner.acquireEntry(current, databaseFacts.entry));
         if (row && isColdArchivedSessionRow(row) && !accepted) {
           owner.dirty.delete(id);
-          owner.forgetBackfill(id);
           continue;
         }
         if (row && owner.materialize(row, readRow, databaseFacts)) {
@@ -295,7 +301,6 @@ export function createSessionRowMaterializer(owner: {
               row.retainedDatabaseFacts = databaseFacts;
             }
             owner.dirty.delete(id);
-            owner.forgetBackfill(id);
           } else if (row) {
             row.pendingDatabaseFacts = databaseFacts;
             row.retainedDatabaseFacts = databaseFacts;
@@ -321,6 +326,7 @@ export function readResidentSessionRow(
     context: SessionListRowContext;
     subagentInputs: SessionListRowContext["subagentRuns"]["inputs"];
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
+    physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
     links: readonly SessionChildLink[];
     readSourceEntry: (key: string) => records.Row["storedEntry"];
@@ -352,7 +358,7 @@ export function readResidentSessionRow(
       runtimeResolution,
       preparedModelMetadata: readPreparedGatewayModelMetadata(cfg),
       preparedRepositoryWorkspace: databaseFacts.repositoryWorkspace,
-      preparedWorktree: databaseFacts.worktree,
+      preparedWorktree: databaseFacts.worktree ?? row.missingWorktree,
       configuredAgentIds: params.configuredAgentIds,
       store: prepared?.entries ?? {},
       storePath: row.storeTarget.storePath,
@@ -402,12 +408,14 @@ export function readResidentSessionRow(
   // Row preparation may populate the metadata used by automatic utility policy.
   let activitySummaryEnabled: boolean | undefined;
   if (row.entry.sessionId && !row.entry.initializationPending) {
-    activitySummaryEnabled = activitySummaryEnabledByAgent?.get(row.agentId);
+    const defaults =
+      !row.entry.providerOverride && !row.entry.modelOverride && !row.entry.authProfileOverride
+        ? activitySummaryEnabledByAgent
+        : undefined;
+    activitySummaryEnabled = defaults?.get(row.agentId);
     if (activitySummaryEnabled === undefined) {
-      activitySummaryEnabled = Boolean(
-        resolveUtilityModelRefForAgent({ cfg, agentId: row.agentId }),
-      );
-      activitySummaryEnabledByAgent?.set(row.agentId, activitySummaryEnabled);
+      activitySummaryEnabled = Boolean(prepareSessionUtilityRoute(cfg, row.agentId, row.entry).ref);
+      defaults?.set(row.agentId, activitySummaryEnabled);
     }
   }
   const factsInput = {
@@ -416,6 +424,7 @@ export function readResidentSessionRow(
     entry: row.entry,
     preparedRuntimeOwnership: databaseFacts.runtimeOwnership,
     context: params.gatewayContext,
+    physicalPaths: params.physicalPaths,
     placementFactsReader: params.placementFactsReader,
     activitySummaryEnabled,
     databaseFacts,

@@ -3,18 +3,19 @@ import type {
   ResponseCreateParamsStreaming,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { codeModeToolSurfaceObserver, type BaseOpenAIStreamOptions } from "../provider-options.js";
-import { prepareModelRequestBody } from "../transports/model-request-body.js";
 import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  suppressOpenAIResponsesCompaction,
-  type OpenAIResponsesReplayMode,
-} from "../transports/openai-responses-compaction-replay.js";
+  codeModeToolSurfaceObserver,
+  providerToolResultObserver,
+  type BaseOpenAIStreamOptions,
+} from "../provider-options.js";
+import { prepareModelRequestBody } from "../transports/model-request-body.js";
 import {
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
+import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-item-recovery.js";
+import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -28,11 +29,12 @@ import {
   resolveCodeModeResponsesVisibleToolNames,
 } from "../transports/openai-transport-params.js";
 import { createOpenAIProviderAcceptanceHook } from "../transports/openai-transport-shared.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../transports/provider-replay-context.js";
 import {
   awaitProviderLifecycleCallback,
   failTransportStream,
   finalizeTransportStream,
-  withProviderResponseHook,
+  prepareProviderResponseStream,
 } from "../transports/transport-stream-shared.js";
 import type { Api, AssistantMessage, Context, Model, StreamOptions, Usage } from "../types.js";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
@@ -181,10 +183,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
   options?: Pick<StreamOptions, "signal" | "timeoutMs" | "onPayload" | "onResponse" | "sessionId"> &
     Pick<
       BaseOpenAIStreamOptions,
-      | "authProfileId"
-      | "onCompactionRejected"
-      | "openclawCodeModeToolSurface"
-      | "openclawCodeModeAllowedHostedToolTypes"
+      "authProfileId" | "openclawCodeModeToolSurface" | "openclawCodeModeAllowedHostedToolTypes"
     > &
     FirstStreamEventInternalOptions;
   resolveRequestModel?: (model: Model<TApi>) => Model<TApi>;
@@ -205,7 +204,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     const recovery = itemRecovery;
     const client = await params.createClient(model);
     const encodeBody = prepareModelRequestBody(options);
-    const buildRequest = async (replayMode: OpenAIResponsesReplayMode) => {
+    const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(request, model) : undefined,
@@ -227,13 +226,14 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       }
       return request;
     };
-    const requestParams = await buildRequest("checkpoint");
+    const requestParams = await buildRequest();
 
     const firstEvent = createFirstStreamEventAbortController(options?.signal);
     firstEventAbort = firstEvent;
     let started = false;
     let admittedRequest: OpenAIResponsesRequestParams | undefined;
     let requestedTier: unknown;
+    let responseHeaders: Headers | undefined;
     const requestOptions: ResponsesRequestOptions = {
       signal: firstEvent.signal,
       ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -245,17 +245,15 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       requestOptions,
       model,
       encodeBody,
-      buildFullHistoryRequest: () => buildRequest("full-history"),
+      buildFullHistoryRequest: () => buildRequest(),
       buildItemConflictRequest: () => recovery.retry(buildRequest),
-      onCompactionRejected: (checkpoint) =>
-        suppressOpenAIResponsesCompaction(output, model, options, checkpoint),
       canRetryStream: () => output.content.length === 0,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-      wrapStream: ({ stream: openaiStream, response, attempt }) => {
+      async wrapStream({ stream: openaiStream, response, attempt }) {
+        responseHeaders = response.headers;
         requestedTier = attempt.request.service_tier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
-        return withProviderResponseHook({
-          stream: openaiStream,
+        await prepareProviderResponseStream({
           signal: firstEvent.signal,
           abort: firstEvent.abort,
           hook: createOpenAIProviderAcceptanceHook(options, response, model),
@@ -266,6 +264,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             }
           },
         });
+        return openaiStream;
       },
     });
 
@@ -285,12 +284,11 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         : undefined;
     await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
+      getResponseHeaders: () => responseHeaders,
+      onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
-      resolveServiceTier: (responseTier, originalTier) =>
-        responseTier ??
-        (requestedTier === "priority" || requestedTier === "default"
-          ? requestedTier
-          : originalTier),
+      resolveServiceTier: (responseTier) =>
+        responseTier ?? normalizeOpenAIServiceTier(requestedTier),
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),

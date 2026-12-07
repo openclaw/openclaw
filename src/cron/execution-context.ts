@@ -4,7 +4,7 @@
  * requester check, then pass the results in as facts.
  */
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
-import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-conversation-scribe.js";
+import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-scribe-scope.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
@@ -13,8 +13,8 @@ import {
   decodeGatewayOperatorRecoverySource,
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { hasTransferredCronOwner } from "./human-owner.js";
-import type { CronInferenceBinding } from "./inference-binding.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -43,8 +43,11 @@ export type ScheduledRequesterRef =
   | Readonly<{ kind: "unknown" }>;
 
 type ParentlessScheduledPrincipal =
-  /** A parent key without a link. Every decision equals the legacy one until bound. */
-  | Readonly<{ kind: "unbound-parent"; parentSessionKey: string }>
+  /**
+   * A parent key without a link. A detached run reads the conversation's current
+   * memory; every other decision equals the legacy one until bound.
+   */
+  | Readonly<{ kind: "unbound-parent"; parent: ScheduledParentLink }>
   | Readonly<{ kind: "operator"; basis: "trusted-policy" | "unlinked-legacy" | "operator-source" }>
   | Readonly<{ kind: "ingress"; ingress: ScheduledIngress }>;
 
@@ -113,7 +116,6 @@ type ScheduledResourceScopes = Readonly<{
 }>;
 
 type ScheduledInferenceAccount =
-  | Readonly<{ kind: "bound"; binding: CronInferenceBinding }>
   | Readonly<{ kind: "runtime"; authority: CronRuntimeAuthority }>
   | Readonly<{ kind: "runtime-recovery-required" }>
   | Readonly<{ kind: "none" }>;
@@ -179,6 +181,7 @@ type BuilderJob = Pick<
   CronStoredJob,
   | "id"
   | "declarationKey"
+  | "sessionKey"
   | "sessionTarget"
   | "owner"
   | "scheduledToolPolicy"
@@ -189,7 +192,6 @@ type BuilderJob = Pick<
   | "createdActor"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
-  | "inferenceBinding"
   | "runtimeAuthority"
   | "runtimeAuthorityRecoveryRequired"
 >;
@@ -221,6 +223,10 @@ function profileIdOf(actor: SessionCreatedActor | undefined) {
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
 }
 
+function parentLink(sessionKey: string, fallbackAgentId: string): ScheduledParentLink {
+  return { agentId: parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId, sessionKey };
+}
+
 /** The occurrence's principal; occurrence admission and the builder share this resolution. */
 export function resolveScheduledPrincipal(
   job: BuilderJob,
@@ -236,7 +242,10 @@ export function resolveScheduledPrincipal(
     try {
       source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
     } catch {
-      return { error: "stored operator source is invalid" };
+      return {
+        error:
+          "stored operator source is invalid. Recreate the automation from a chat that still has access.",
+      };
     }
     const parent = source.kind === "gateway" ? job.sourceConversation : source;
     if (!parent) {
@@ -244,7 +253,10 @@ export function resolveScheduledPrincipal(
     }
     return {
       kind: "parent",
-      parent: { agentId: source.agentId, sessionKey: parent.sessionKey },
+      parent:
+        source.kind === "gateway"
+          ? parentLink(parent.sessionKey, source.agentId)
+          : { agentId: source.agentId, sessionKey: source.sessionKey },
       requester: { kind: "operator-source", source },
     };
   }
@@ -252,15 +264,21 @@ export function resolveScheduledPrincipal(
   if (source) {
     return {
       kind: "parent",
-      parent: { agentId: facts.agentId, sessionKey: source.sessionKey },
+      parent: parentLink(source.sessionKey, facts.agentId),
       requester: resolveScheduledRequester(job),
     };
   }
   const policy = job.scheduledToolPolicy;
+  // Jobs saved before `owner` existed name their conversation only as the top-level key.
+  // A run inside a session (`main`, `session:<key>`) uses that key as its own lane instead.
+  const runsInSession =
+    job.sessionTarget === "main" || Boolean(resolveCronSessionTargetSessionKey(job.sessionTarget));
   const parentKey =
-    (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ?? job.owner?.sessionKey;
+    (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ??
+    job.owner?.sessionKey ??
+    (runsInSession ? undefined : job.sessionKey);
   if (parentKey && policy?.mode !== "trusted") {
-    return { kind: "unbound-parent", parentSessionKey: parentKey };
+    return { kind: "unbound-parent", parent: parentLink(parentKey, facts.agentId) };
   }
   return {
     kind: "operator",
@@ -358,9 +376,6 @@ function resolveAutomationsScope(
 }
 
 function resolveInference(job: BuilderJob): ScheduledInferenceAccount {
-  if (job.inferenceBinding) {
-    return { kind: "bound", binding: job.inferenceBinding };
-  }
   if (job.runtimeAuthority) {
     return { kind: "runtime", authority: job.runtimeAuthority };
   }
@@ -448,6 +463,30 @@ export function buildScheduledExecutionContext(
 
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   const ownerAccountId = policy?.mode === "account" ? policy.ownerAccountId : undefined;
+  let memory: ScheduledResourceScopes["memory"] = { source: "run-session" };
+  if (principal.kind === "parent") {
+    memory = { source: "parent", parent: principal.parent, owner: authority.owner };
+  } else if (principal.kind === "unbound-parent" && detached && facts.parentRow) {
+    // A key-only link reads its conversation's current memory; board, workspace and
+    // sandbox stay the run's own. A removed or archived conversation keeps run-session.
+    const live = classifyScheduledParent(facts.parentRow);
+    if (typeof live !== "string") {
+      memory = {
+        source: "parent",
+        parent: {
+          ...principal.parent,
+          sessionId: live.sessionId,
+          ...(live.lifecycleRevision ? { lifecycleRevision: live.lifecycleRevision } : {}),
+        },
+        // A recorded requester is checked for this occurrence; without one the run's
+        // legacy owner bit decides, as it does for the run's tools.
+        owner:
+          resolveScheduledRequester(job).kind === "unknown"
+            ? authority.owner
+            : facts.requesterCheck?.owner === true,
+      };
+    }
+  }
 
   return {
     status: "ready",
@@ -471,10 +510,7 @@ export function buildScheduledExecutionContext(
         automations: resolveAutomationsScope(job, principal, authority, allow),
       },
       resources: {
-        memory:
-          principal.kind === "parent"
-            ? { source: "parent", parent: principal.parent, owner: authority.owner }
-            : { source: "run-session" },
+        memory,
         boardSessionKey: resourceSessionKey,
         mediaSessionKey: resourceSessionKey,
         // Detached runs without a parent keep the existing main-session redirect.
