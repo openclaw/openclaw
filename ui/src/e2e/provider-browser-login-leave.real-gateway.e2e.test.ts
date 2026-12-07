@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { Page } from "playwright";
+import type { Page, WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { resolveAgentModelPrimary } from "../lib/agents/display.ts";
@@ -189,14 +189,40 @@ function defineLeaveCase(entry: Entry, name: string) {
       async () => {
         const initial = seeded ? [savedProfile] : [];
         const before = await expectAccountState(fixture, initial);
-        await suite.withPage(pageOptions, async ({ page, context }) => {
+        await suite.withPage(pageOptions, async ({ page }) => {
+          const reconnect = Promise.withResolvers<void>();
+          let activeSocket: WebSocketRoute | undefined;
+          let holdReconnect = false;
+          if (entry !== "first-run") {
+            const gatewaySocket = new URL(loginOrigin);
+            gatewaySocket.protocol = "wss:";
+            await page.routeWebSocket(`${gatewaySocket.origin}/**`, async (socket) => {
+              if (holdReconnect) {
+                await reconnect.promise;
+              }
+              socket.connectToServer();
+              activeSocket = socket;
+            });
+          }
+
           const providerPage = await beginSignIn(page, fixture, entry, suite.artifactDir);
           if (entry === "first-run") {
             await page.reload();
           } else {
-            await context.setOffline(true);
-            await page.getByText("Disconnected. Waiting to reconnect…", { exact: true }).waitFor();
-            await context.setOffline(false);
+            // Offline emulation can leave an established WebSocket open. Drop the
+            // transport and hold its replacement until the wizard reports the loss.
+            expect(activeSocket).toBeDefined();
+            holdReconnect = true;
+            try {
+              await activeSocket!.close({ code: 1012, reason: "fixture browser link loss" });
+              await page
+                .getByRole("dialog")
+                .getByText("Disconnected. Waiting to reconnect…", { exact: true })
+                .waitFor();
+            } finally {
+              holdReconnect = false;
+              reconnect.resolve();
+            }
           }
           await waitForControlUiGatewayReady(page, 30_000);
           await finishSignIn(page, providerPage);
