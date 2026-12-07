@@ -283,8 +283,11 @@ function createMarkdownIt(options: MarkdownParseOptions, bounded = false): Markd
     // Table parsing may pad short rows before rendering sees them. Charge each block
     // token before markdown-it allocates it; the cached parser never owns a request's budget.
     md.block.State = class extends md.block.State {
+      // Both bounded parse entry points pass the request's budget in env.
+      declare env: { projectionBudget: MarkdownProjectionBudget };
+
       override push(type: string, tag: string, nesting: -1 | 0 | 1) {
-        (this.env as RenderEnv).projectionBudget?.charge(1);
+        this.env.projectionBudget.charge(1);
         return super.push(type, tag, nesting);
       }
     };

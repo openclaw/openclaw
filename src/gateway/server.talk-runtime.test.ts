@@ -263,7 +263,12 @@ describe("gateway talk runtime", () => {
         "### TRANSCRIPT",
         "Hi",
       ].join("\n");
-      expect(JSON.parse(String(request?.init?.body))).toMatchObject({
+      const body = request?.init?.body;
+      if (typeof body !== "string") {
+        throw new Error("Expected a JSON string in the Google speech request body");
+      }
+      const payload: unknown = JSON.parse(body);
+      expect(payload).toMatchObject({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
       });
     },
