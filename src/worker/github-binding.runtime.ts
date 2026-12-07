@@ -52,6 +52,7 @@ async function bindWorkerGitHubCheckout(
     }
     return result.stdout;
   };
+  let fetching: ReturnType<typeof git> | undefined;
   try {
     if ((await git(["rev-parse", "--git-dir"])).code !== 0) {
       return;
@@ -64,6 +65,12 @@ async function bindWorkerGitHubCheckout(
         await requireGit(["remote", "set-url", "origin", binding.remoteUrl]);
       }
     }
+    // Fetch writes remote refs/FETCH_HEAD, independently of local HEAD setup.
+    if (binding.remoteUrl && !signal?.aborted) {
+      logWorkerStartupPhase("github-fetch-start");
+      fetching = git(["fetch", "--quiet", "origin", binding.branch], 60_000);
+      void fetching.catch(() => {});
+    }
     const head = await git(["symbolic-ref", "--quiet", "HEAD"]);
     const branch = `refs/heads/${binding.branch}`;
     if (head.code !== 0 || head.stdout.trim() !== branch) {
@@ -71,14 +78,12 @@ async function bindWorkerGitHubCheckout(
       await requireGit(["symbolic-ref", "HEAD", branch]);
     }
     logWorkerStartupPhase("github-local-checkout-ready");
+    onStarted();
     // Reconciliation returns files, not commits. Fetch only the admitted origin;
     // fast-forward session commits without overwriting reconciled working bytes.
-    if (!binding.remoteUrl || signal?.aborted) {
+    if (!fetching) {
       return;
     }
-    logWorkerStartupPhase("github-fetch-start");
-    const fetching = git(["fetch", "--quiet", "origin", binding.branch], 60_000);
-    onStarted();
     const fetched = await fetching;
     logWorkerStartupPhase("github-fetch-end");
     if (fetched.code !== 0) {
@@ -164,6 +169,7 @@ async function bindWorkerGitHubCheckout(
     log.warn(`GitHub checkout binding failed: ${String(error).slice(0, 2_048)}`);
   } finally {
     onStarted();
+    await fetching?.catch(() => {});
     logWorkerStartupPhase("github-checkout-end");
   }
 }
