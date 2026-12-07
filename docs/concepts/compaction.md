@@ -13,13 +13,18 @@ The full conversation stays saved in the session. Compaction only changes what t
 
 ## When compaction runs
 
-Compaction runs in three situations:
+Compaction runs in four situations:
 
 - **Before a model request.** Before each request, OpenClaw estimates how much of the context window the request will fill. When it reaches the smaller of 85% of the window and the window minus the output reserve, OpenClaw compacts first. For a 1,000,000-token window that is 850,000 tokens. The remaining headroom holds new tool results and the summary request itself. This check runs at request boundaries, including between completed tool rounds, and it waits for running tools to finish. At most one compaction runs per turn.
 - **On `/compact`.** You can compact at any time. Text after the command guides the checkpoint, for example `/compact Focus on the API design decisions`. The focus text is limited to 800 characters.
 - **When the provider rejects a request as too large.** OpenClaw compacts once and retries the request once. If the provider rejects the retry too, you get an error instead of another attempt.
+- **On the first request after an idle cache expires (opt-in).** With `agents.defaults.compaction.idle: true` (Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**; default off), a session of at least 150,000 tokens that sat idle gets its checkpoint written while its prompt cache is still warm. If you come back after the cache expired, OpenClaw applies that checkpoint before the request, so the request does not pay to rewrite the whole history. If you come back while the cache is warm, nothing is compacted. This compaction skips the [memory flush](#memory-flush). See [Idle summary](/reference/prompt-caching#idle-summary).
 
-Set `agents.defaults.compaction.enabled: false` to turn off compaction before requests. `/compact` and overflow recovery still work. Sessions whose compaction belongs to a [context engine](/concepts/context-engine) use that engine's compaction instead.
+  ```json5
+  { agents: { defaults: { compaction: { idle: true } } } }
+  ```
+
+Set `agents.defaults.compaction.enabled: false` to turn off compaction before requests and after idle. `/compact` and overflow recovery still work. Sessions whose compaction belongs to a [context engine](/concepts/context-engine) use that engine's compaction instead.
 
 <Info>
 Before compacting, OpenClaw can remind the agent to save important notes to [memory](/concepts/memory) files. See [Memory flush](#memory-flush).
@@ -58,15 +63,16 @@ When the agent has the `sessions_search` and `sessions_history` tools, the check
 ## When the checkpoint fails
 
 1. If a reply is missing a heading, cites a message that does not exist, or is far over budget, OpenClaw asks for the checkpoint **once more**, stating what was wrong.
-2. If the request fails, the reply is empty, cut off or refused, or the second reply is still missing a heading, OpenClaw makes a separate summary request that carries the **full history** of the session. The oldest tool results are shortened to placeholders until it fits. This request also gets one rewrite.
+2. If the original request is too large or does not produce a usable checkpoint, OpenClaw makes a separate summary request with images replaced by text placeholders. To fit the request, it shortens the oldest tool results first, then omits older messages if needed. This request also gets one rewrite.
 3. If that also fails, **nothing is written**: the history stays as it was. Before a model request, the turn continues when it still fits in the context window. When it does not, the turn ends with an error that suggests `/new` or a model with a larger context window. `/compact` reports the failure.
 
 ## Degraded checkpoints
 
 A checkpoint is marked `qualityDegraded` when:
 
-- the second attempt had every heading but still had another problem, such as a reference to a message that does not exist or a size over the budget; or
-- older history had already left the active context, without an earlier checkpoint covering it, before this compaction ran.
+- the rewritten checkpoint fits and has every heading but still cites an unknown message;
+- the summary request had to omit older messages to fit, even if the checkpoint passed validation; or
+- older history was already outside the active context with no earlier checkpoint to cover it.
 
 You see it in three places:
 
@@ -74,7 +80,7 @@ You see it in three places:
 - The reply to `/compact` and `openclaw sessions compact` includes the same warning.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 
-Resend anything important, or use `/new` to start fresh.
+If a detail matters, ask the agent to [look it up in this session](#recovering-older-detail) or resend it. The warning does not mean the saved transcript was deleted.
 
 ## Configuration
 

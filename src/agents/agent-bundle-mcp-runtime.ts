@@ -291,6 +291,27 @@ function createServerMcpRuntime(
       options,
       toolDefinition,
     );
+  const runInteractiveMcpRequest = <T>(
+    session: BundleMcpSession,
+    request: (options: { signal: AbortSignal; timeout: number }) => Promise<T>,
+    options?: McpRequestOptions,
+    toolDefinition?: Pick<Tool, "name" | "inputSchema">,
+  ) =>
+    runGuardedMcpRequest(
+      session,
+      (signal, holdForHumanInput) => {
+        // The local deadline counts active work. The SDK also allows time for human input.
+        const timeout =
+          session.requestTimeoutMs +
+          (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0);
+        const invoke = () => request({ signal, timeout });
+        return session.withElicitation
+          ? session.withElicitation(signal, invoke, holdForHumanInput)
+          : invoke();
+      },
+      options,
+      toolDefinition,
+    );
   const collectServerItems = (session: BundleMcpSession, kind: "prompts" | "resources") =>
     listMcpServerItems(kind, {
       client: session.client,
@@ -789,33 +810,20 @@ function createServerMcpRuntime(
         name: toolName,
         inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? { type: "object" },
       };
-      const result = await runGuardedMcpRequest(
+      const result = await runInteractiveMcpRequest(
         session,
-        (signal, holdForHumanInput) => {
+        (requestOptions) => {
           options?.assertCurrent?.();
-          const call = () =>
-            withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-              session.client.callTool(
-                {
-                  name: toolName,
-                  arguments: isRecord(input) ? input : {},
-                  ...(options?._meta ? { _meta: options._meta } : {}),
-                },
-                {
-                  // The catalog owns the input schema used to mirror MCP parameter headers.
-                  toolDefinition,
-                  // The local deadline owns active work; the SDK bounds the total
-                  // call, including one shared allowance for pending human input.
-                  timeout:
-                    session.requestTimeoutMs +
-                    (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0),
-                  signal,
-                },
-              ),
-            );
-          return session.withElicitation
-            ? session.withElicitation(signal, call, holdForHumanInput)
-            : call();
+          return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
+            session.client.callTool(
+              {
+                name: toolName,
+                arguments: isRecord(input) ? input : {},
+                ...(options?._meta ? { _meta: options._meta } : {}),
+              },
+              { ...requestOptions, toolDefinition },
+            ),
+          );
         },
         undefined,
         toolDefinition,
@@ -845,15 +853,15 @@ function createServerMcpRuntime(
     },
     async readResource(requestedServer, uri, options) {
       const session = await getActiveSession(requestedServer);
-      return await runGuardedMcpRequest(
+      return await runInteractiveMcpRequest(
         session,
-        (signal) =>
+        (requestOptions) =>
           session.client.request(
             {
               method: "resources/read",
               params: { uri, ...(options?._meta ? { _meta: options._meta } : {}) },
             },
-            { timeout: session.requestTimeoutMs, signal },
+            requestOptions,
           ),
         options,
       );

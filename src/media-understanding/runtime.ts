@@ -16,6 +16,7 @@ import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-aut
 import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { maxBytesError } from "./attachments.cache.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 import {
   normalizeImageDescriptionInput,
@@ -29,6 +30,7 @@ import {
   normalizeMediaProviderId,
 } from "./provider-registry.js";
 import {
+  resolveEntryRunOptions,
   resolveImageRequestEndpoint,
   resolveMaxBytes,
   resolveMediaRuntimeTimeoutMs,
@@ -145,12 +147,6 @@ async function runFileInScope(
   execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const { cfg } = params;
-  const requestTimeoutSeconds =
-    typeof params.timeoutMs === "number" &&
-    Number.isFinite(params.timeoutMs) &&
-    params.timeoutMs > 0
-      ? Math.ceil(params.timeoutMs / 1000)
-      : undefined;
   const ctx = buildFileContext(params);
   const attachments = normalizeMediaAttachments(ctx);
   const decisionBase = {
@@ -175,7 +171,6 @@ async function runFileInScope(
     ...cfg.tools?.media?.[params.capability],
     ...(request.prompt ? { prompt: request.prompt } : {}),
     ...(request.language ? { language: request.language } : {}),
-    ...(requestTimeoutSeconds !== undefined ? { timeoutSeconds: requestTimeoutSeconds } : {}),
   };
   if (config?.enabled === false) {
     return {
@@ -216,7 +211,7 @@ async function runFileInScope(
       providerRegistry,
       config,
       activeModel: params.activeModel,
-      request,
+      request: { ...request, timeoutMs: params.timeoutMs },
       execution,
     });
     if (result.outputs.length === 0 && result.decision.outcome === "failed") {
@@ -252,6 +247,20 @@ export async function describeImageFile(
   );
 }
 
+function resolvePinnedImageEntry(
+  cfg: OpenClawConfig,
+  modelOverride: ProviderModelRef,
+  providerRegistry = buildProviderRegistry(undefined, cfg),
+) {
+  const [selected] = resolveModelEntries({
+    cfg,
+    capability: "image",
+    providerRegistry,
+    modelOverride,
+  });
+  return selected?.entry;
+}
+
 /** Reads and normalizes image input once before explicit-model fallback attempts. */
 export async function prepareImageDescriptionInput(
   params: PrepareImageDescriptionInputParams,
@@ -260,6 +269,20 @@ export async function prepareImageDescriptionInput(
   assertMediaExecutionCurrent(execution);
   const timeoutMs = resolveMediaRuntimeTimeoutMs(params.timeoutMs);
   const input = { ...params, timeoutMs };
+  const { cfg, modelCandidates } = params;
+  let maxBytes = resolveMaxBytes({ cfg, capability: "image", entry: {} });
+  if (modelCandidates?.length) {
+    const providerRegistry = buildProviderRegistry(undefined, cfg);
+    maxBytes = Math.max(
+      ...modelCandidates.map((candidate) =>
+        resolveMaxBytes({
+          cfg,
+          capability: "image",
+          entry: resolvePinnedImageEntry(cfg, candidate, providerRegistry) ?? {},
+        }),
+      ),
+    );
+  }
   const attachments = normalizeMediaAttachments(
     buildFileContext({ ...input, capability: "image" }),
   );
@@ -271,7 +294,7 @@ export async function prepareImageDescriptionInput(
   try {
     const media = await cache.getBuffer({
       attachmentIndex: 0,
-      maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+      maxBytes,
       timeoutMs,
       signal: execution?.signal,
     });
@@ -288,12 +311,13 @@ export async function prepareImageDescriptionInput(
     buffer: image.buffer,
     fileName: image.fileName,
     mime: image.mime,
-    maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+    maxBytes,
   });
   return {
     buffer: normalizedImage.buffer,
     fileName: image.fileName,
     mime: normalizedImage.mime,
+    originalByteLength: image.buffer.length,
   };
 }
 
@@ -302,15 +326,19 @@ export async function describePreparedImageWithModel(
   execution?: MediaExecutionContext,
 ) {
   assertMediaExecutionCurrent(execution);
-  const timeoutMs = resolveMediaRuntimeTimeoutMs(params.timeoutMs);
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
-  const [selected] = resolveModelEntries({
-    cfg: params.cfg,
+  const entry = resolvePinnedImageEntry(params.cfg, params, providerRegistry);
+  const maxBytes = resolveMaxBytes({ cfg: params.cfg, capability: "image", entry: entry ?? {} });
+  if ((params.image.originalByteLength ?? params.image.buffer.length) > maxBytes) {
+    throw maxBytesError({ attachmentIndex: 0, maxBytes });
+  }
+  const { timeoutMs } = resolveEntryRunOptions({
     capability: "image",
-    providerRegistry,
-    modelOverride: params,
+    cfg: params.cfg,
+    entry: entry ?? {},
+    request: params,
   });
   const agentDir =
     params.agentDir ??
@@ -319,7 +347,7 @@ export async function describePreparedImageWithModel(
       : resolveDefaultAgentDir(params.cfg));
   const image = await optimizeImageDescriptionInput({
     ...params.image,
-    maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+    maxBytes,
     modelPolicy: await resolveImageCompressionModelPolicy({
       cfg: params.cfg,
       provider: params.provider,
@@ -330,14 +358,14 @@ export async function describePreparedImageWithModel(
   });
   const requestEndpoint = await resolveImageRequestEndpoint(
     params.cfg.tools?.media?.image,
-    selected?.entry,
+    entry,
     params.resolveModelHeaders,
   );
   assertMediaExecutionCurrent(execution);
   return await describeImage({
     requestEndpoint,
-    profile: selected?.entry.profile,
-    preferredProfile: selected?.entry.preferredProfile,
+    profile: entry?.profile,
+    preferredProfile: entry?.preferredProfile,
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,
@@ -356,7 +384,7 @@ export async function describePreparedImageWithModel(
 
 /** Describes one image with an explicit provider/model, bypassing configured media model selection. */
 export async function describeImageFileWithModel(params: DescribeImageFileWithModelParams) {
-  const image = await prepareImageDescriptionInput(params);
+  const image = await prepareImageDescriptionInput({ ...params, modelCandidates: [params] });
   return await describePreparedImageWithModel({
     ...params,
     image,
@@ -451,15 +479,19 @@ export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
   };
 }
 
-function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides {
+type AudioFileRequest = TranscribeAudioFileParams &
+  Pick<MediaRequestOverrides, "resolveModelBearerToken">;
+
+function audioRequest(params: AudioFileRequest): MediaRequestOverrides {
   return {
     prompt: params.prompt?.trim() || params.prompt || undefined,
     language: params.language || undefined,
+    resolveModelBearerToken: params.resolveModelBearerToken,
   };
 }
 
 export async function transcribeAudioFile(
-  params: TranscribeAudioFileParams,
+  params: AudioFileRequest,
   execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
@@ -467,7 +499,7 @@ export async function transcribeAudioFile(
 
 /** `infer audio transcribe` / `infer video describe --model`: only the requested model receives the file. */
 export async function runMediaFileWithModel(
-  params: TranscribeAudioFileParams & {
+  params: AudioFileRequest & {
     capability: "audio" | "video";
     modelOverride: ProviderModelRef;
   },

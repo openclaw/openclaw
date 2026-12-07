@@ -6,7 +6,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { isConversationAccessAccepted } from "./capability-summary.js";
+import { isConversationAccessAccepted } from "./declared-surface-hash.js";
 import type { PluginCandidate } from "./discovery.js";
 import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
 import {

@@ -92,6 +92,8 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+If nothing started, the job shows **Skipped** as its last result without adding a
+run to history. An explicit **Run now** attempt still appears in history.
 
 ```bash
 openclaw automations add \
@@ -157,6 +159,8 @@ To stop a saved watcher, ask the agent to disable it with `update` and `job: { e
 Conversational requests can disable or delete an authorized automation by its exact ID without another confirmation. The owner checks its captured configuration revision before applying the change; a changed definition requires a fresh inspection. If the intended target is unclear, the agent should clarify it before acting. The Automations switch remains a single action. Required execution approval for creating or restarting a watcher is unchanged.
 
 Approval covers the saved command and paths for the watcher's lifetime. Gateway streams check executable, script, and working-directory identity across the approval wait. Sandbox streams recheck the configured image and sandbox policy across that wait; guest paths resolve in the image and approved mounts. Approval does not permanently freeze image tags or files at those paths. Each sandbox start resolves the operator-configured image and pins its immutable Docker image ID for that attempt.
+
+New and reauthorized Gateway-hosted streams retain the requester who authorized their native process separately from the automation's payload. Each fresh process start, including a restart after an exit or Gateway restart, admits that requester again under current access and role policy. A requester who now requires a sandbox cannot restart the saved command on the Gateway. The already-admitted process keeps its existing lifetime and stop rules; unrelated payload edits do not replace its requester. Older host streams without a saved requester stop with a recorded error; re-enable them to capture your current authority. Streams authorized through an authless local connection can restart while that access mode remains configured.
 
 #### Sandboxed streams
 

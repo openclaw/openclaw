@@ -5,12 +5,14 @@ import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-pro
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
 } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { ensureTerminalUploadCleanup } from "../infra/terminal-file-upload.js";
 import { logDebug } from "../logger.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node-host.js";
 import { BoundedBuffer } from "../shared/bounded-buffer.js";
@@ -68,6 +70,7 @@ export type { NodeHostInventory } from "./runtime-manifest.js";
 
 const DEFAULT_NODE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const WORKER_INITIALIZATION_RETRY_MS = 5_000;
+const workerLog = createSubsystemLogger("node/worker");
 
 function createNodeHostUpdatePause(params: {
   hasLocalActiveWork: () => boolean;
@@ -192,6 +195,7 @@ export async function prepareNodeHostRuntime(params?: {
     : undefined;
   const workspaceOptions = {
     env,
+    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
     filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
@@ -348,7 +352,6 @@ export async function prepareNodeHostRuntime(params?: {
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
-              gatewayProxyEnv: params?.ephemeral ? undefined : env,
               executionContext,
               filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
               managedIdentityTransport,
@@ -486,6 +489,13 @@ export async function prepareNodeHostRuntime(params?: {
       });
       return {
         async invoke(frame: NodeInvokeRequestPayload) {
+          if (frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
+            workerLog.debug("Worker launch phase", {
+              phase: "rpc-received",
+              invokeId: frame.id,
+              launchId: frame.idempotencyKey,
+            });
+          }
           if (closing) {
             return;
           }

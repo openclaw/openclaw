@@ -296,7 +296,6 @@ export async function executeFollowupTurn(params: {
             (forceToolResultProgress || verboseToolResult || lifecycleToolResult);
           callback = callbackAllowed ? sourceOpts?.onToolResult : undefined;
         } else if (
-          turn.queued.run.sourceReplyDeliveryMode === "message_tool_only" &&
           !transientToolResultProgress &&
           !verboseToolResult &&
           !requiresDurableToolResult

@@ -8,6 +8,7 @@ import { clearCronJobActive } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
 import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
@@ -226,6 +227,13 @@ export async function launchCronRun(
   }
   if (isImmediateCronRunMode(options.mode)) {
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
+  } else if (
+    executionJob.sessionTarget === "isolated" &&
+    executionJob.schedule.kind === "at" &&
+    executionJob.state.startupCatchupAtMs !== undefined
+  ) {
+    // Startup staggering changes the wake time, not the occurrence's delivery age.
+    executionJob.state.nextRunAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
   }
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)

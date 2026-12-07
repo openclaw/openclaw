@@ -32,7 +32,6 @@ import {
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { resolveCurrentUserTurnContextKey } from "./pre-persisted-user-turn.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
@@ -119,15 +118,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
     attempt.skipPreparedUserTurnMessage || input.runtimeOnly || userTurnRecorder?.isBlocked()
       ? undefined
       : userTurnRecorder;
-  const currentUserIdempotencyKey = resolveCurrentUserTurnContextKey(
-    activeSession.messages,
+  const currentUserIdempotencyKey =
     attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
       ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
-      : undefined,
-  );
-  // An in-place resend reuses the admitted turn from context. When context lost its key
-  // (a context engine returned its own copy), appending the prompt again under that key
-  // would re-admit the turn, so the attempt continues from the transcript instead.
+      : undefined;
+  // An in-place resend reuses the admitted turn from context. When context lost it (a
+  // compaction summarized it, or a context engine returned its own copy), appending the
+  // prompt again under that key would re-admit the turn and, after the turn's completed
+  // tool calls, read as a new request; the attempt continues from the transcript instead.
   const continueFromTranscript =
     attempt.replayCurrentTranscript === true &&
     currentUserIdempotencyKey !== undefined &&

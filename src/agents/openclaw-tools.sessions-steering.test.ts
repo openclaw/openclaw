@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 it.each(["idle target", "missing", "different", "different account"] as const)(
-  "explicit sessions_send steering starts a turn for %s requester identity instead of refusing",
+  "explicit sessions_send steering never refuses %s requester identity",
   async (identity) => {
     const targetKey = "agent:leasing-ops:dashboard:active-target";
     const {
@@ -150,10 +150,17 @@ it.each(["idle target", "missing", "different", "different account"] as const)(
           timeoutSeconds: 0,
         }),
     );
-    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    // Mail carries no requester authority: another requester's steer joins the running turn.
+    const joins = identity === "different" || identity === "different account";
+    expect(result.details).toMatchObject({
+      status: "accepted",
+      targetDisposition: joins ? "steered" : "queued",
+    });
     const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
-    expect(admissions).toHaveLength(1);
-    expect(admissions[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+    expect(admissions).toHaveLength(joins ? 0 : 1);
+    if (!joins) {
+      expect(admissions[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+    }
     if (identity === "missing") {
       expect(queue).not.toHaveBeenCalled();
     }
@@ -165,15 +172,17 @@ it.each([
   ["steer", true, false, true, false, false],
   ["steer", false, true, false, false, false],
   [undefined, false, false, false, true, false],
-  // A parent's ordinary reply-waiting send must still reach its busy child's current run.
+  // A parent's default send must still reach its busy child's current run.
   [undefined, false, false, false, true, true],
+  // A peer's default send (no timeoutSeconds) does not wait, so it joins the busy run too.
+  [undefined, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s",
   async (mode, alternateStore, hiddenRun, refreshedDisplay, ownChild, defaultTimeout) => {
     const runId = "hidden-sessions-send-steering-run";
     const sessionKey = ownChild
       ? "agent:leasing-ops:subagent:active-child"
-      : mode === "steer"
+      : mode === "steer" || defaultTimeout
         ? "agent:leasing-ops:dashboard:active-target"
         : "agent:leasing-ops:cron:monthly-utility:run:run-fast";
     const callerKey = ownChild ? "agent:leasing-ops:main" : requesterKey;

@@ -163,7 +163,9 @@ export async function runPreparedEmbeddedLoop(
   const usageAccumulator = createUsageAccumulator();
   let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
   let overloadProfileRotations = 0;
-  const terminalRetryState = createEmbeddedRunTerminalRetryState();
+  const terminalRetryState = createEmbeddedRunTerminalRetryState(
+    params.toolBindings?.knowledge_scribe === "memory",
+  );
   // Keep the idle-timeout cost breaker across attempts and auth-profile retries.
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   // Presentation survives retry attempts, but a newer tool result must clear stale text.
@@ -489,12 +491,28 @@ export async function runPreparedEmbeddedLoop(
           runtimeAuthRetry,
           codexAppServerRecoveryRetryAvailable,
           codexAppServerRecoveryRetries,
+          preparedRuntimeSupersededRetries: refresh.supersededRuntimeRetries,
           lastRetryFailoverReason,
           traceAttempts,
           sessionAgentId,
         });
         if (recovery.action === "complete") {
           return providerReview.finish(recovery.result);
+        }
+        if (recovery.action === "refresh_runtime") {
+          const supersededContinuation = refresh.continueAfterSupersededRuntime(
+            normalization,
+            assertAdmittedActive,
+            turnTaintState.isTainted,
+            {
+              continueFromTranscript:
+                sessionPromptState.activePrompt.persisted &&
+                params.modelRun !== true &&
+                params.promptMode !== "none",
+              includeToolFailureInstruction: Boolean(attempt.lastToolError),
+            },
+          );
+          return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
           authRetryPending = recovery.authRetryPending;

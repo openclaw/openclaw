@@ -622,6 +622,7 @@ export async function runReplyAgent(
         resolvedVerboseLevel,
         returnWithQueuedFollowupDrain,
         sessionCtx,
+        audience: followupRun.providerFailureAudience,
       });
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } finally {

@@ -81,8 +81,6 @@ export function toProjectedSessionSharingTarget(
 export type SessionRowSelectionPreparationOptions = {
   metadataOnly?: boolean;
   includeCatalog?: boolean;
-  requireCurrentCatalog?: boolean;
-  catalogSignal?: AbortSignal;
 };
 
 export type SessionRowPreparationOptions = {
@@ -91,6 +89,8 @@ export type SessionRowPreparationOptions = {
   metadataOnly?: boolean;
   /** Queries select canonical durable roster keys; private exact reads use the default path. */
   selection?: boolean | SessionRowSelectionPreparationOptions;
+  /** The caller authorizes from committed sharing facts read at request start. */
+  committedAccess?: boolean;
 };
 
 /** Synchronous selection reenters through the existing exact worker preparation owner. */

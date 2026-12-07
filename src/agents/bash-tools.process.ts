@@ -577,7 +577,7 @@ export function createProcessTool(
           const stdin = scopedSession.stdin;
           if (scopedSession.durable) {
             return failText(
-              "Durable processes have no interactive input; use a non-durable process for write/send-keys/submit/paste.",
+              "This background command runs under the host service manager and has no interactive input. To send write/send-keys/submit/paste, start it with pty: true.",
             );
           }
           if (!isWritableStdin(stdin)) {

@@ -114,7 +114,7 @@ describe("loadDotEnv", () => {
     ["Windows shell trust-root", WINDOWS_SHELL_TRUST_ROOT_ENV_KEYS],
     [
       "path-override",
-      "NPM_CONFIG_PREFIX OPENCLAW_AGENT_DIR OPENCLAW_BUNDLED_PLUGINS_DIR OPENCLAW_OAUTH_DIR PI_CODING_AGENT_DIR PNPM_HOME".split(
+      "DESTDIR NPM_CONFIG_PREFIX OPENCLAW_AGENT_DIR OPENCLAW_BUNDLED_PLUGINS_DIR OPENCLAW_OAUTH_DIR PI_CODING_AGENT_DIR PNPM_HOME PREFIX".split(
         " ",
       ),
     ],
@@ -125,6 +125,8 @@ describe("loadDotEnv", () => {
 
   it("still allows trusted global .env to set non-workspace runtime vars", async () => {
     const trusted = {
+      DESTDIR: "/trusted/destination",
+      PREFIX: "/trusted/prefix",
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
       HTTP_PROXY: "http://proxy.test:8080",
       OPENCLAW_PINNED_PYTHON: "/trusted/python",
