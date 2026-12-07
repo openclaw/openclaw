@@ -101,6 +101,23 @@ describe("sendCronAnnouncePayloadStrict", () => {
     );
   });
 
+  it("omits automatic inspection links from WhatsApp announcements", async () => {
+    const payloads = [
+      { text: "First update", mediaUrl: "https://example.test/report.png" },
+      { text: "Automation finished\nInspect: https://example.test/report" },
+    ];
+    await send({
+      target: { channel: "whatsapp", to: "123" },
+      inspectionUrl: "https://control.example/chat/main/cron/job-1/run/run-1",
+      payload: payloads,
+    });
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+      expect.objectContaining({ payloads }),
+      undefined,
+      undefined,
+    );
+  });
+
   it.each(["telegram", "discord", "signal"])(
     "formats the inspection link for %s",
     async (channel) => {
