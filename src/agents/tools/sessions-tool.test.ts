@@ -307,17 +307,34 @@ describe("sessions tool", () => {
     }
   });
 
-  it("does not discover a lifecycle identity while deleting another session", async () => {
-    const callGateway = vi.fn();
-    const tool = visibleTool(callGateway);
+  it("deletes a session missing from sessions_list by its current identity", async () => {
+    const { sessionKey, sessionId } = finishedSession;
+    const callGateway = vi.fn(async (request: { method: string }) =>
+      request.method === "sessions.describe"
+        ? { session: { key: sessionKey, sessionId } }
+        : request.method === "sessions.patch"
+          ? { ok: true, entry: { sessionId } }
+          : { ok: true, deleted: true },
+    );
+    const tool = visibleTool(callGateway as never);
 
-    await expect(
-      tool.execute("delete-without-identity", {
-        action: "delete",
-        sessionKey: "agent:main:dashboard:finished",
-      }),
-    ).rejects.toThrow("requires a durable session identity");
-    expect(callGateway).not.toHaveBeenCalled();
+    await tool.execute("delete-without-identity", { action: "delete", sessionKey });
+    expect(callGateway.mock.calls.map(([request]) => request)).toEqual([
+      { method: "sessions.describe", params: { key: sessionKey } },
+      {
+        method: "sessions.patch",
+        params: { key: sessionKey, archived: true, expectedSessionId: sessionId },
+      },
+      {
+        method: "sessions.delete",
+        params: {
+          key: sessionKey,
+          archivedOnly: true,
+          expectedSessionId: sessionId,
+          deleteTranscript: true,
+        },
+      },
+    ]);
   });
 
   it("resets another visible session through the canonical gateway method", async () => {

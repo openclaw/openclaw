@@ -312,11 +312,19 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         if (action === "delete") {
           // Archive returns the exact row generation. Carry it into the locked
           // delete so a concurrent reset cannot delete a replacement session.
-          const expectedSessionId = readToolStringParam(params, "expectedSessionId");
-          if (!expectedSessionId) {
-            throw new ToolInputError(
-              "Session lifecycle action requires a durable session identity",
+          // Hidden workers are absent from sessions_list; read their identity here.
+          const expectedSessionId =
+            readToolStringParam(params, "expectedSessionId") ??
+            normalizeOptionalString(
+              (
+                await callGateway<{ session?: { sessionId?: string } | null }>(
+                  "sessions.describe",
+                  { key, ...agentScope },
+                )
+              ).session?.sessionId,
             );
+          if (!expectedSessionId) {
+            throw new ToolInputError(`Session not found: ${rawKey}`);
           }
           const archived = await runSessionToolActionWithConflictReceipt({
             operation: action,
