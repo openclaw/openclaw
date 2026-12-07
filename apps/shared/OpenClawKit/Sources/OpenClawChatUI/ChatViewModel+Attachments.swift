@@ -191,20 +191,24 @@ extension OpenClawChatViewModel {
         limits: GatewayAttachmentLimits,
         preparation: UUID? = nil) -> Bool
     {
-        // Every attachment shares one base64-encoded chat.send frame. Subtract
-        // from the decoded budget to include prior selections without sum overflow.
-        var remaining = limits.maxBytes
+        // Original video bytes travel separately. Non-video selections must still fit the chat frame.
+        var remainingInline = limits.maxBytes
+        var remaining = limits.maxVideoUploadBytes ?? limits.maxBytes
         for attachment in candidates {
-            guard attachment.data.count <= remaining else {
+            let separate = limits.maxVideoUploadBytes != nil && attachment.mimeType.hasPrefix("video/")
+            let available = separate ? remaining : min(remaining, remainingInline)
+            let individualLimit = separate ? (limits.maxVideoUploadBytes ?? limits.maxBytes) : limits.maxBytes
+            guard attachment.data.count <= available else {
                 // The chat error keeps the file name; a tile says what a person calls it.
                 let name = preparation == nil ? attachment.fileName : Self.displayName(attachment)
                 // On a tile, say whether the file is too large on its own or only with what is already attached.
-                let message = preparation != nil && attachment.data.count <= limits.maxBytes
+                let message = preparation != nil && attachment.data.count <= individualLimit
                     ? String(format: String(localized: "%@ is too large to send with the other attachments."), name)
                     : Self.tooLargeMessage(name, preparation: preparation)
                 self.reportAttachmentFailure(message, preparation: preparation)
                 return false
             }
+            if !separate { remainingInline -= attachment.data.count }
             remaining -= attachment.data.count
         }
         return true
@@ -523,7 +527,8 @@ extension OpenClawChatViewModel {
         guard self.ownsAttachmentSession(expectedSession), !self.isAttachmentPreparationRemoved(preparation) else {
             return
         }
-        let available = attachments.reduce(limits.maxBytes) { max(0, $0 - $1.data.count) }
+        let videoBudget = limits.maxVideoUploadBytes ?? limits.maxBytes
+        let available = attachments.reduce(videoBudget) { max(0, $0 - $1.data.count) }
         do {
             let copy = try await ChatPickedVideo.compressedCopy(of: url, maxBytes: available)
             defer {
@@ -544,7 +549,7 @@ extension OpenClawChatViewModel {
             let size = ByteCountFormatter()
             size.countStyle = .file
             size.allowsNonnumericFormatting = false
-            let format = if available < limits.maxBytes {
+            let format = if available < videoBudget {
                 String(localized: """
                 This video is %1$@ and only %2$@ is left in this message. \
                 Remove other attachments and select it again, or choose a smaller video.
@@ -587,7 +592,8 @@ extension OpenClawChatViewModel {
             if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
         }
         let isImage = mimeType.hasPrefix("image/")
-        let maximumSourceBytes = isImage ? Self.maxImageSourceBytes : limits.maxBytes
+        let fileLimit = mimeType.hasPrefix("video/") ? (limits.maxVideoUploadBytes ?? limits.maxBytes) : limits.maxBytes
+        let maximumSourceBytes = isImage ? Self.maxImageSourceBytes : fileLimit
         let data = try await Self.readAttachmentData(from: url, maximumBytes: maximumSourceBytes)
         guard self.ownsAttachmentSession(expectedSession) else { return }
         if isImage {

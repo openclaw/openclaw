@@ -280,7 +280,7 @@ export function captureExecRequestCancellation(
         session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
       );
       for (const owner of stoppedOwners) {
-        for (const settlement of owner.pendingProcesses) {
+        for (const settlement of owner.pendingProcesses.keys()) {
           pending.push(settlement);
         }
       }

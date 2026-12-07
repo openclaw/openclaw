@@ -787,7 +787,7 @@ function startReply(target, prompt, expanded) {
   scheduleWidgetSync();
 }
 
-async function applyChatEvent(payload) {
+async function applyChatEvent(payload, confirmedSilent = false) {
   if (!activeReply) {
     return;
   }
@@ -801,7 +801,7 @@ async function applyChatEvent(payload) {
         !["final", "aborted", "error"].includes(payload.state)) {
       return;
     }
-    if (payload.state === "final" && assembleChatDelta(null, payload) === null) {
+    if (!confirmedSilent && payload.state === "final" && assembleChatDelta(null, payload) === null) {
       // An omitted message alone cannot distinguish silence from text missed during the gap.
       if (payload.message !== undefined || payload.deltaText !== undefined) return;
       // The replacement socket delivers events while its startup requests are still pending.
@@ -891,13 +891,16 @@ function applyRecoveredReply(result, messages) {
   }
   if (messages.length === 0) {
     // The Gateway confirmed silence. There is no history snapshot to replace buffered text.
-    applyChatEvent({ ...result, state: "final" });
+    applyChatEvent({ ...result, state: "final" }, true);
     return;
   }
+  const last = messages[messages.length - 1];
+  const stopped = last.openclawAbort?.aborted === true;
   const content = [];
   for (const message of messages) {
     const text = chatMessageText(message);
-    if (text) content.push({ type: "text", text });
+    // The saved stop is a snapshot of the stream, including its earlier commentary.
+    if (text && (!stopped || message === last)) content.push({ type: "text", text });
     if (Array.isArray(message.content)) {
       content.push(...message.content.filter((block) => block?.type === "canvas"));
     }
@@ -912,7 +915,7 @@ function applyRecoveredReply(result, messages) {
     sessionKey: result.sessionKey,
     agentId: result.agentId,
     runId: result.runId,
-    state: "final",
+    state: stopped ? "aborted" : "final",
     message: { role: "assistant", content },
   });
 }

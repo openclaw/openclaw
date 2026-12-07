@@ -21,6 +21,7 @@ import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-po
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { toolPolicyNames, boundToolOperations } from "../../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
@@ -165,7 +166,8 @@ export function applyPromptBuildToolsAllow<
   }).apply(policyInput);
   // The execution cap keeps already-refused definitions on their original executor.
   // Reachable listed catalog names also survive; guidance consumes the callable list below.
-  const allowedToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const directToolNames = promptPolicy.tools.map((tool) => tool.name);
+  const allowedToolNames = [...directToolNames];
   if (
     promptPolicy.tools.some((tool) => {
       const name = normalizeToolPolicyName(tool.name);
@@ -186,7 +188,16 @@ export function applyPromptBuildToolsAllow<
   const allowedUncompactedTools = filterTools(params.uncompactedEffectiveTools);
   const allowedTools = filterTools(params.tools);
   const activeToolNames = [...params.baseline.activeToolNames];
-  params.session.setActiveToolsByName(activeToolNames, allowedToolNames);
+  const caps = new Map(
+    promptPolicy.tools
+      .filter(boundToolOperations)
+      .map((tool) => [tool.name, new Set(toolPolicyNames(tool))]),
+  );
+  if (caps.size) {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames, caps);
+  } else {
+    params.session.setActiveToolsByName(activeToolNames, directToolNames);
+  }
 
   return {
     activeToolNames,

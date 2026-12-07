@@ -716,6 +716,7 @@ export function createPreparedModelCatalogWorker(
         authModes: message.authModes,
         credentials: message.credentials,
         providerAuthLabels: message.providerAuthLabels,
+        oauthRefreshProviders: message.oauthRefreshProviders,
       });
       return {
         modelCatalog,

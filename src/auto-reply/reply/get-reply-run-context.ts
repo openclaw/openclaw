@@ -301,6 +301,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: params.perMessageQueueOptions,
@@ -469,8 +470,15 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           inboundUserContextSessionCtx,
           envelopeOptions,
           inboundContextSessionEntry,
+          !isBareSessionReset &&
+            !isSyntheticTurn &&
+            inboundEventKind === "user_request" &&
+            !(isNewSession && normalizeOptionalString(sessionCtx.ThreadHistoryBody))
+            ? opts?.pendingGroupHistory
+            : undefined,
         );
     return {
+      pendingGroupHistory: context?.pendingGroupHistory,
       activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
       hasInboundHistory: context?.hasHistory ?? false,
       inboundUserContext: isInternalEvent
@@ -478,7 +486,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         : [attributionPrompt(), context?.text].filter(Boolean).join("\n\n"),
     };
   };
-  let { activeGoalContext, inboundUserContext, hasInboundHistory } = buildInboundContextState();
+  let { activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
+    buildInboundContextState();
   const refreshInboundContextAfterAdmissionWait = () => {
     if (isInternalEvent) {
       return;
@@ -487,7 +496,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       sessionEntryHandle?.getCurrent() ??
       (sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
       sessionEntry;
-    ({ activeGoalContext, inboundUserContext, hasInboundHistory } = buildInboundContextState());
+    ({ activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
+      buildInboundContextState());
   };
   const inboundUserContextPromptJoiner = resolveInboundUserContextPromptJoiner(sessionCtx);
   function resolveRoomEventBody(): string {
@@ -671,6 +681,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           ? base.transcriptBody
           : prependMediaNote(base.transcriptBody),
       transcriptBody: base.transcriptBody,
+      pendingGroupHistory,
       currentInboundContext: sourceContext.length
         ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
         : base.currentInboundContext,

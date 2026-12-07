@@ -206,6 +206,19 @@ export async function executeSendAction(params: SendActionParams): Promise<{
         : null);
   // Message-action controls leave core for the outbound queue here, before persistence.
   const corePayload = unmarkedCorePayload && markAgentControls(unmarkedCorePayload);
+  // The run session produced this send; the policy key keeps scoping media and silent-reply policy.
+  const producerSession = buildOutboundSessionContext({
+    cfg: params.ctx.cfg,
+    agentId: params.ctx.agentId,
+    sessionKey: params.ctx.input.sourceReplySessionKey,
+    policySessionKey: params.ctx.input.sessionKey,
+    conversationType: params.ctx.conversationType,
+    requesterAccountId: params.ctx.input.requesterAccountId ?? params.ctx.accountId,
+    requesterSenderId: params.ctx.input.requesterSenderId,
+    requesterSenderName: params.ctx.input.requesterSenderName,
+    requesterSenderUsername: params.ctx.input.requesterSenderUsername,
+    requesterSenderE164: params.ctx.input.requesterSenderE164,
+  });
   if (!corePayload) {
     const pluginMessage = presentation
       ? materializeMessagePresentationFallback({ payload: defaultPayload, text: params.message })
@@ -247,11 +260,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
                 accountId: params.ctx.accountId ?? undefined,
                 threadId,
                 route: threadChanged ? undefined : params.ctx.transcriptRoute,
-                producer: buildOutboundSessionContext({
-                  cfg: params.ctx.cfg,
-                  sessionKey: params.ctx.input.sessionKey,
-                  agentId: params.ctx.agentId,
-                }),
+                producer: producerSession,
                 payload: { ...defaultPayload, text: pluginMessage },
                 deliveryId:
                   params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
@@ -304,11 +313,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
-    requesterAccountId: params.ctx.input.requesterAccountId ?? params.ctx.accountId ?? undefined,
-    requesterSenderId: params.ctx.input.requesterSenderId ?? undefined,
-    requesterSenderName: params.ctx.input.requesterSenderName ?? undefined,
-    requesterSenderUsername: params.ctx.input.requesterSenderUsername ?? undefined,
-    requesterSenderE164: params.ctx.input.requesterSenderE164 ?? undefined,
+    session: producerSession,
     mediaUrl: params.mediaUrl || undefined,
     mediaUrls: params.mediaUrls,
     buffer: params.buffer,
@@ -317,7 +322,6 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     asVoice: params.asVoice,
     channel: params.ctx.channel || undefined,
     accountId: params.ctx.accountId ?? undefined,
-    conversationType: params.ctx.conversationType,
     conversationReadOrigin: normalizeConversationReadInvocationOrigin(
       params.ctx.input.conversationReadOrigin,
     ),
@@ -417,7 +421,7 @@ export async function executePollAction(params: {
     idempotencyKey: params.ctx.idempotencyKey,
     preparedPlugin: params.ctx.channelPlugin,
     gatewayOwnedDelivery: params.ctx.input.gatewayOwnedDelivery,
-    sessionKey: params.ctx.input.sessionKey,
+    sessionKey: params.ctx.input.sourceReplySessionKey,
     inboundEventKind: params.ctx.input.inboundEventKind,
     onPlatformSendDispatch: params.ctx.input.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,

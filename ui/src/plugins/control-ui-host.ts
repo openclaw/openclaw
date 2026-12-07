@@ -392,6 +392,12 @@ export function createControlUiPluginHost(
         }
         return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
       },
+      registerNoticeView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Invalid plugin notice view version.");
+        }
+        return runtime.register(owner, "noticeViews", value, value.id + "@" + value.version);
+      },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {
         current();

@@ -350,6 +350,7 @@ function prepareStream(
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,
     onAssistantMessageStart: attempt.onAssistantMessageStart,
+    onCommentaryText: attempt.onCommentaryText,
     onAgentEvent: attempt.onAgentEvent,
     onExecutionPhase: attempt.onExecutionPhase,
     onToolStreamBoundary: attempt.onToolStreamBoundary,

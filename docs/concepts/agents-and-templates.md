@@ -122,8 +122,8 @@ You can also write a Template by hand. See
 
 ## Start from someone else's Template
 
-Published Templates live on [ClawHub](/clawhub). Open **ClawHub → Templates**
-to browse and search them. If ClawHub is not pinned, find it in **Pages**. You can also add a Template
+Published Templates live on [ClawHub](/clawhub). Open **Customize → Templates**
+to browse and search them. If Customize is not pinned, find it in **Pages**. You can also add a Template
 from the command line when someone shares its ClawHub reference:
 
 ```bash
@@ -137,9 +137,10 @@ instructions, skills, and automations as you would for an agent you made
 yourself, and delete it like any other agent.
 
 Review what a Template installs before you add it, because its instructions
-and requirements come from another author. In the Control UI, open the Template
-to read its workspace files and see its skills, plugins, MCP servers, and
-automations. **Add** creates the agent right away, so read those details first.
+and requirements come from another author. On the Template detail page, use
+**Show more** under **Personality** to read the full `SOUL.md`. You can also see
+its skills, plugins, MCP servers, and automations. **Add** creates the agent
+right away, so read those details first.
 A Template that ClawHub flagged for review shows a warning and asks you to
 confirm. From the command line, preview without creating anything:
 

@@ -20,7 +20,10 @@ import {
   foldUsageOverviewFamilies,
   type UsageOverviewLoad,
 } from "./session-cost-usage-overview-load.js";
-import type { UsageOverviewSqlPageOrder } from "./session-cost-usage-overview-sql.worker.js";
+import type {
+  UsageOverviewSqlPageOrder,
+  UsageOverviewSqlViewer,
+} from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
   prepareUsageCostWorker,
@@ -446,19 +449,20 @@ export async function loadSessionUsageOverviewFromCache(params: {
 }
 
 /**
- * The unfiltered overview of one agent summed in SQL, or why its sessions need per-session
- * rows: private stores, retained transcript files, pending refreshes, and the other
- * refusals of `readUsageOverviewSqlInDatabase`.
+ * The overview of one agent summed in SQL, or why its sessions need per-session rows:
+ * private stores and the refusals of
+ * `readUsageOverviewSqlInDatabase`. Pending and stale sessions refresh in the background;
+ * their stored rows already count.
  */
 export async function loadUsageOverviewSqlFromCache(params: {
   config?: OpenClawConfig;
   agentId: string;
   startMs: number;
   endMs: number;
-  includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  viewer?: UsageOverviewSqlViewer;
 }): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -472,13 +476,53 @@ export async function loadUsageOverviewSqlFromCache(params: {
     ),
     startMs: params.startMs,
     endMs: params.endMs,
-    includeUntimestamped: params.includeUntimestamped,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     grouping: params.grouping,
     page: params.page,
+    ...(params.viewer ? { viewer: params.viewer } : {}),
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
+  }
+  if ("report" in result && result.staleSessionFiles.length > 0) {
+    requestCostUsageCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionFiles: result.staleSessionFiles,
+      rebuildRows: [],
+    });
+  }
+  return result;
+}
+
+/**
+ * Read-time turn latency of one agent: the range p95 and each row's exact p95. Private
+ * (memory) stores return nothing and keep the p95 their summaries carry.
+ */
+export async function loadUsageLatencyFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs?: number;
+  endMs?: number;
+  population?: string[];
+  rows: string[][];
+}): Promise<Extract<UsageCostWorkerResult, { kind: "latency" }> | undefined> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return undefined;
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "latency",
+    startMs: params.startMs,
+    endMs: params.endMs,
+    population: params.population,
+    rows: params.rows,
+  });
+  if (result.kind !== "latency") {
+    throw new Error("Usage worker returned an invalid latency");
   }
   return result;
 }

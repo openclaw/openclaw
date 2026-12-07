@@ -157,7 +157,7 @@ describe("session placement draft advancement", () => {
     expect(storedRecovery(newerRecovery.sessionKey).mentions).toEqual([
       { profileId: "profile-alex", start: 0, end: 5 },
     ]);
-    expect(methods(request)).toEqual(["sessions.dispatch", "chat.send"]);
+    expect(methods(request)).toEqual(["sessions.dispatch", "sessions.describe", "chat.send"]);
     expect(request).toHaveBeenCalledWith(
       "chat.send",
       {

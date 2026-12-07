@@ -721,10 +721,13 @@
   min-width: 0;
 }
 
-/* iPadOS can float its keyboard accessory over the expanded footer without
-   changing the viewport or safe area. Keep its physical-right clearance in RTL
-   too. The unfocused one-line composer has no footer box and needs no gutter. */
-:root[data-ipad-browser] .agent-chat__composer-footer {
+/* The floating iPad accessory can appear without a viewport resize. Only
+   reserve its physical-right space while the editor or keyboard is active. */
+:root[data-ipad-browser]
+  .agent-chat__composer-footer:is(
+    [data-shell-keyboard] *,
+    :is(.agent-chat__composer-input-row, .cmd-palette__entry):focus-within ~ *
+  ) {
   padding-right: calc(6px + var(--chat-composer-send-size));
 }
 
@@ -1051,10 +1054,6 @@
   background: color-mix(in srgb, var(--text-strong) 7%, transparent);
 }
 
-.chat-mobile-primary-action {
-  display: none;
-}
-
 .chat-desktop-primary-action {
   display: contents;
 }
@@ -1090,9 +1089,7 @@
    The idle microphone joins the tier so its wash matches the disc beside it. */
 .agent-chat__input .agent-chat__attach-menu .agent-chat__input-btn.agent-chat__input-btn--attach,
 .agent-chat__input :where(.agent-chat__composer-actions > .chat-talk-control) .chat-send-btn--voice,
-.agent-chat__input.agent-chat__input--chat
-  :is(.chat-mobile-primary-action, .chat-desktop-primary-action)
-  .chat-send-btn,
+.agent-chat__input.agent-chat__input--chat .chat-desktop-primary-action .chat-send-btn,
 .new-session-page__composer .agent-chat__input .chat-send-btn.new-session-page__start-submit {
   width: var(--chat-composer-send-size);
   min-width: var(--chat-composer-send-size);
@@ -1485,7 +1482,7 @@
       min-height: var(--chat-mobile-row-target-size);
       /* The 44px picker targets already leave 7px below the 30px primary disc. */
       margin-bottom: 0;
-      padding: 4px 8px 0;
+      padding: 4px var(--chat-mobile-inset, 8px) 0;
     }
 
     .agent-chat__input--mobile-toolbar
@@ -1539,8 +1536,8 @@
 /* Keep the separate control targets reachable when a side panel leaves only
    a phone-narrow composer. Spend the outer inset before shrinking controls. */
 @container chat-composer (max-width: 320px) {
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-footer {
-    padding-inline: 4px;
+  .agent-chat__input--mobile-toolbar {
+    --chat-mobile-inset: 4px;
   }
 }
 

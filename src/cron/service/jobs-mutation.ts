@@ -12,6 +12,7 @@ import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  resolveFirstTriggerCheckAtMs,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
@@ -58,6 +59,7 @@ export function finalizeUpdatedJob(params: {
   explicitTriggerState?: CronJobPatch["state"];
   streamRestartExhaustedRequested?: boolean;
   isJobActive?: (id: string) => boolean;
+  userTimezone?: string;
 }) {
   const { job, nextJob, now } = params;
   if (params.scheduleChanged && nextJob.schedule.kind === "every") {
@@ -166,6 +168,11 @@ export function finalizeUpdatedJob(params: {
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
     if (isJobEnabled(nextJob)) {
+      // An ended occurrence releases a fresh attempt on enable; a paused one keeps its deadline.
+      const retained = nextJob.state.forcePreservedNextRunAtMs;
+      if (job.state.oneShotEnded && retained !== undefined) {
+        nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
+      }
       nextJob.state.nextRunAtMs =
         nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
@@ -197,6 +204,14 @@ export function finalizeUpdatedJob(params: {
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
+  }
+  // A changed trigger gets its first evaluation now, like a new one; edits rerun it.
+  const firstCheckAtMs = isDeepStrictEqual(job.trigger, nextJob.trigger)
+    ? undefined
+    : resolveFirstTriggerCheckAtMs(nextJob, now, params.userTimezone);
+  if (firstCheckAtMs !== undefined) {
+    nextJob.state.scheduleActivatedAtMs = firstCheckAtMs;
+    nextJob.state.nextRunAtMs = firstCheckAtMs;
   }
   if (nextJob.state.runningAtMs !== job.state.runningAtMs) {
     delete nextJob.state.runningReceiptId;

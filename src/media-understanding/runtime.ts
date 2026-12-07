@@ -121,10 +121,14 @@ export async function runMediaUnderstandingFile(
   return runFile(params, { prompt: params.prompt?.trim() || undefined }, execution);
 }
 
+type FileExecutionContext = MediaExecutionContext & {
+  providerRegistry?: ReturnType<typeof buildProviderRegistry>;
+};
+
 async function runFile(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const run = () => runFileInScope(params, request, execution);
   return execution
@@ -138,15 +142,9 @@ async function runFile(
 async function runFileInScope(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const { cfg } = params;
-  const requestTimeoutSeconds =
-    typeof params.timeoutMs === "number" &&
-    Number.isFinite(params.timeoutMs) &&
-    params.timeoutMs > 0
-      ? Math.ceil(params.timeoutMs / 1000)
-      : undefined;
   const ctx = buildFileContext(params);
   const attachments = normalizeMediaAttachments(ctx);
   const decisionBase = {
@@ -171,7 +169,6 @@ async function runFileInScope(
     ...cfg.tools?.media?.[params.capability],
     ...(request.prompt ? { prompt: request.prompt } : {}),
     ...(request.language ? { language: request.language } : {}),
-    ...(requestTimeoutSeconds !== undefined ? { timeoutSeconds: requestTimeoutSeconds } : {}),
   };
   if (config?.enabled === false) {
     return {
@@ -191,7 +188,7 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = buildProviderRegistry(undefined, cfg);
+  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -212,7 +209,7 @@ async function runFileInScope(
       providerRegistry,
       config,
       activeModel: params.activeModel,
-      request,
+      request: { ...request, timeoutMs: params.timeoutMs },
       execution,
     });
     if (result.outputs.length === 0 && result.decision.outcome === "failed") {
@@ -238,10 +235,14 @@ async function runFileInScope(
 }
 
 export async function describeImageFile(
-  params: DescribeImageFileParams,
+  params: DescribeImageFileParams & Pick<MediaRequestOverrides, "resolveModelHeaders">,
   execution?: MediaExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
-  return await runMediaUnderstandingFile({ ...params, capability: "image" }, execution);
+  return await runFile(
+    { ...params, capability: "image" },
+    { prompt: params.prompt?.trim() || undefined, resolveModelHeaders: params.resolveModelHeaders },
+    execution,
+  );
 }
 
 /** Reads and normalizes image input once before explicit-model fallback attempts. */
@@ -290,7 +291,7 @@ export async function prepareImageDescriptionInput(
 }
 
 export async function describePreparedImageWithModel(
-  params: DescribePreparedImageWithModelParams,
+  params: DescribePreparedImageWithModelParams & Pick<MediaRequestOverrides, "resolveModelHeaders">,
   execution?: MediaExecutionContext,
 ) {
   assertMediaExecutionCurrent(execution);
@@ -320,9 +321,14 @@ export async function describePreparedImageWithModel(
       workspaceDir: params.workspaceDir,
     }),
   });
+  const requestEndpoint = await resolveImageRequestEndpoint(
+    params.cfg.tools?.media?.image,
+    selected?.entry,
+    params.resolveModelHeaders,
+  );
   assertMediaExecutionCurrent(execution);
   return await describeImage({
-    requestEndpoint: resolveImageRequestEndpoint(params.cfg.tools?.media?.image, selected?.entry),
+    requestEndpoint,
     profile: selected?.entry.profile,
     preferredProfile: selected?.entry.preferredProfile,
     buffer: image.buffer,
@@ -447,7 +453,7 @@ function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides 
 
 export async function transcribeAudioFile(
   params: TranscribeAudioFileParams,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
 }

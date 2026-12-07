@@ -150,6 +150,33 @@ describe("browser sign-in recovery", () => {
     },
   );
 
+  it.each([200, 403])(
+    "settles a pending access check before a one-shot reload (health %i)",
+    async (status) => {
+      const access = createDeferred<Response>();
+      vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => {
+        if (init?.method === "HEAD") {
+          return access.promise;
+        }
+        const path = typeof input === "string" ? input : input.pathname;
+        if (path.endsWith("/healthz")) {
+          return Response.json({ ok: true, status: "live" }, { status });
+        }
+        return new Response(null, { status: path.endsWith("/index.html") ? 200 : 401 });
+      });
+      await fetchControlUiResource("/nested/avatar");
+      const reload = vi.fn();
+      const result = scheduleStaleChunkReload({
+        reloadOnce: true,
+        reload,
+        storage: { getItem: () => null, setItem: vi.fn() },
+      });
+      access.resolve(new Response(null, { status: 401 }));
+      await expect(result).resolves.toBe(status === 200);
+      expect(reload).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    },
+  );
+
   it("preserves auth recovery across document reloads and releases healthy or disposed owners", async () => {
     let probe = createDeferred<Response>();
     let authenticated = false;

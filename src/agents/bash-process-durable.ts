@@ -3,6 +3,8 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
@@ -15,10 +17,12 @@ import type {
   SpawnInput,
   TerminationReason,
 } from "../process/supervisor/types.js";
+import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
+import { resolveAgentConfig } from "./agent-scope-config.js";
 import {
   createDurableProcessStore,
   type DurableProcessRecord,
@@ -47,7 +51,10 @@ import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
 import { ensureDurableLogDir, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
-let store: ReturnType<typeof createDurableProcessStore> | undefined;
+type DurableProcessStore = ReturnType<typeof createDurableProcessStore> & {
+  observationSignal?: AbortSignal;
+};
+let store: DurableProcessStore | undefined;
 // Linux user services and macOS launchd jobs supervise behind the same operations.
 const supervisor = () =>
   process.platform === "darwin" ? launchdDurableSupervisor : systemdDurableSupervisor;
@@ -93,6 +100,29 @@ async function observe() {
 }
 
 const ordinaryRecords = new WeakMap<ProcessSession, DurableProcessRecord>();
+// Restored records that can still wake their chat after restart (lost ordinary commands awaiting
+// agent-DB readiness, or adopted durable commands whose exit wake has not yet settled).
+const pendingRestartWakes = new Set<DurableProcessRecord>();
+function canWakeRestoredChat(record: DurableProcessRecord): boolean {
+  return (
+    record.notifyOnExit === true &&
+    !record.cancellationRequested &&
+    !record.notificationSettled &&
+    Boolean(record.agentId && record.sessionKey) &&
+    !isCronSessionKey(record.sessionKey) &&
+    !isSubagentSessionKey(record.sessionKey)
+  );
+}
+function isExecNotifyOnExitEnabled(agentId: string): boolean {
+  const cfg = getRuntimeConfigSnapshot();
+  if (!cfg) {
+    return true;
+  }
+  return (
+    (resolveAgentConfig(cfg, agentId)?.tools?.exec?.notifyOnExit ??
+      cfg.tools?.exec?.notifyOnExit) !== false
+  );
+}
 // Writes per ordinary process stay ordered: an exit never lands before its own arm record.
 const ordinaryWrites = new Map<string, Promise<void>>();
 function writeOrdinary(id: string, write: () => Promise<void>) {
@@ -155,6 +185,21 @@ const ordinaryExitWakeRecorder = {
     }
     ordinaryRecords.delete(session);
     writeOrdinary(session.id, () => persistence.remove(record.id));
+  },
+  hasPendingWake(chat: { agentId: string; sessionKey: string }) {
+    if (!store || !isExecNotifyOnExitEnabled(chat.agentId)) {
+      return false;
+    }
+    for (const record of pendingRestartWakes) {
+      if (
+        record.agentId === chat.agentId &&
+        record.sessionKey === chat.sessionKey &&
+        canWakeRestoredChat(record)
+      ) {
+        return true;
+      }
+    }
+    return false;
   },
 };
 
@@ -229,7 +274,7 @@ async function settleLostOrdinaryProcess(
 /** Restore registry entries, never a second process manager; exits admit saved requesters again. */
 export async function initializeDurableProcesses(
   options: {
-    assertCurrent?: () => void;
+    observationSignal?: AbortSignal;
     /** Unclean Gateway lifetimes per agent, from the boot lifecycle owner. */
     crashWindows?: GatewayRestartResumeWindows;
   } = {},
@@ -237,23 +282,31 @@ export async function initializeDurableProcesses(
   if (store) {
     throw new Error("Durable processes already have a Gateway owner");
   }
-  const current = createDurableProcessStore({
-    assertCurrent: () => {
-      options.assertCurrent?.();
-      if (store !== current) {
-        throw new Error("Durable process Gateway owner is closed");
-      }
-    },
-  });
+  const current: DurableProcessStore = Object.assign(
+    createDurableProcessStore({
+      assertCurrent: () => {
+        // Accepted terminal writes retain this owner through the shutdown join.
+        if (store !== current) {
+          throw new Error("Durable process Gateway owner is closed");
+        }
+      },
+    }),
+    { observationSignal: options.observationSignal },
+  );
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   for (const record of await current.list()) {
     if (record.kind === "ordinary") {
+      if (canWakeRestoredChat(record)) {
+        pendingRestartWakes.add(record);
+      }
       // Reporting waits for agent readiness; durable adoption must not wait behind it.
       // A failed report keeps the row, so the next start reports it again.
-      void settleLostOrdinaryProcess(record, options.crashWindows).catch(() =>
-        logWarn("exec: could not report a background command the last Gateway lost."),
-      );
+      void settleLostOrdinaryProcess(record, options.crashWindows)
+        .catch(() => logWarn("exec: could not report a background command the last Gateway lost."))
+        .finally(() => {
+          pendingRestartWakes.delete(record);
+        });
       continue;
     }
     if (
@@ -265,6 +318,9 @@ export async function initializeDurableProcesses(
       // Unit queries stay off the startup path.
       void removeDurableRecord(record, current).catch(warn);
       continue;
+    }
+    if (canWakeRestoredChat(record)) {
+      pendingRestartWakes.add(record);
     }
     const session = createProcessSession({
       ...record,
@@ -322,6 +378,7 @@ export async function initializeDurableProcesses(
 export async function disposeDurableProcesses() {
   setDurableProcessObserver(undefined);
   setExitWakeRecorder(undefined);
+  pendingRestartWakes.clear();
   await Promise.all(ordinaryWrites.values());
   await Promise.allSettled(sessions().map((session) => session.durable!.drain()));
   await Promise.all(
@@ -407,9 +464,10 @@ export async function startDurableExecProcess(
 function bind(
   session: ProcessSession,
   record: DurableProcessRecord,
-  persistence: ReturnType<typeof createDurableProcessStore>,
+  persistence: DurableProcessStore,
 ): ManagedRun {
   const broker = getSpawnBroker();
+  const { observationSignal } = persistence;
   const exit = createDeferredCore<RunExit>();
   let evictedBeforeNotification = false;
   let removal: Promise<void> | undefined;
@@ -426,13 +484,20 @@ function bind(
   // Observation timers detach request context; retain only the process transport owner.
   const enqueue = (work: () => Promise<void>) =>
     (pending = pending.catch(warn).then(() => runWithSpawnBroker(broker, work)));
-  const observeUnit = async () => {
+  const observeUnit = async (signal?: AbortSignal) => {
     if (terminal) {
       return;
     }
     const observed = record.result
       ? { state: "missing" as const }
-      : await supervisor().read(record.unitName);
+      : await racePromiseWithAbortSignal(
+          () => supervisor().read(record.unitName, signal),
+          signal,
+          () =>
+            createAbortError(
+              "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
+            ),
+        );
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -501,6 +566,7 @@ function bind(
     // running, and a job that still holds it is released at retention end or restart.
     await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
   };
+  const observeStatus = () => enqueue(() => observeUnit(observationSignal));
   const cancel = (reason: TerminationReason, assertSource?: () => void) => {
     const assertCurrent = () => {
       persistence.assertCurrent();
@@ -516,6 +582,7 @@ function bind(
       await persistence.upsert(record, assertCurrent);
       await supervisor().stop(record.unitName, { assertCurrent });
       stopReason ??= reason;
+      // An accepted Stop owns terminal settlement even when status polls are retired.
       await observeUnit();
     });
   };
@@ -523,7 +590,7 @@ function bind(
     watchHostExecMemory({
       readUsage: async () => {
         if (!cgroupDirectory && !terminal) {
-          await enqueue(observeUnit);
+          await observeStatus();
         }
         if (terminal) {
           return { memoryBytes: 0, swapBytes: 0 };
@@ -538,7 +605,7 @@ function bind(
             throw error;
           }
           // The retained unit may have finished between the observation and sample.
-          await enqueue(observeUnit);
+          await observeStatus();
           if (terminal) {
             return { memoryBytes: 0, swapBytes: 0 };
           }
@@ -552,8 +619,9 @@ function bind(
   const removeRecord = () =>
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
-    observe: () => enqueue(observeUnit),
+    observe: observeStatus,
     cancel: (assertSource) => {
+      pendingRestartWakes.delete(record);
       void cancel("manual-cancel", assertSource).catch(warn);
     },
     remove: () => {
@@ -563,6 +631,7 @@ function bind(
       if (session.exited && !record.notificationSettled) {
         evictedBeforeNotification = true;
       } else {
+        pendingRestartWakes.delete(record);
         void removeRecord().catch(warn);
       }
     },
@@ -570,6 +639,7 @@ function bind(
       removal ??
       enqueue(async () => {
         record.notificationSettled = true;
+        pendingRestartWakes.delete(record);
         await persistence.upsert(record);
       }).then(() => (evictedBeforeNotification ? removeRecord() : undefined)),
     drain: () => {

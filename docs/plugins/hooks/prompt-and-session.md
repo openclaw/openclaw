@@ -276,6 +276,9 @@ to stop the run before the model reads the prompt. `reason` is internal;
 `message` is the user-facing replacement. Only `pass` and `block` outcomes are
 supported; unsupported decision shapes are rejected.
 
+If `before_agent_reply` answers instead of running the model, input deferred
+for the model gate is saved in chat history but excluded from model context.
+
 When a run is blocked, OpenClaw stores only the replacement text in
 `message.content` plus non-sensitive block metadata such as the blocking
 plugin id and timestamp. The original user text is not retained in transcript

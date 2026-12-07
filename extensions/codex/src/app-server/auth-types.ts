@@ -24,6 +24,17 @@ export type CodexAppServerResolvedPreparedAuth =
       snapshot: CodexAppServerPreparedAuthProfileSnapshot;
     });
 
+/** Inference auth only: the hosted OAuth relay's native API key is a local placeholder. */
+export type CodexPreparedInferenceAuthKind = CodexLoginAccountParams["type"] | "host-oauth";
+
+export function codexPreparedInferenceAuthKind(
+  prepared: CodexAppServerPreparedAuth | undefined,
+): CodexPreparedInferenceAuthKind | undefined {
+  return prepared?.kind === "api-key"
+    ? "apiKey"
+    : (prepared?.snapshot?.inferenceAuth ?? prepared?.snapshot?.loginParams.type);
+}
+
 export type CodexAppServerAuthRequirement =
   | "api-key"
   | "environment-api-key"

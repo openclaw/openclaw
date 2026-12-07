@@ -24,6 +24,7 @@ import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
+  preserveComposerActionTarget,
   syncComposerInput,
 } from "../../lib/composer-input.ts";
 import {
@@ -442,6 +443,7 @@ function NewSessionComposerInput(props: {
 
 export function NewSessionComposer(props: {
   contextControls?: SolidElement;
+  mobileComposer?: boolean;
   options: NewSessionComposerOptions;
   surroundings?: () => Pick<LobsterComposerElements, "root" | "obstacles"> | undefined;
 }) {
@@ -654,7 +656,11 @@ export function NewSessionComposer(props: {
             </span>
           </div>
         </div>
-        <div class="agent-chat__composer-footer" ref={(element) => (footer = element)}>
+        <div
+          class="agent-chat__composer-footer"
+          onMouseDown={preserveComposerActionTarget}
+          ref={(element) => (footer = element)}
+        >
           <div
             class="agent-chat__composer-lead"
             ref={(element) => {
@@ -681,6 +687,7 @@ export function NewSessionComposer(props: {
                 >
                   <NewSessionModelControlView
                     control={options().modelControl}
+                    mobileComposer={props.mobileComposer}
                     options={{
                       agent: options().agent,
                       agentId: options().agentId,

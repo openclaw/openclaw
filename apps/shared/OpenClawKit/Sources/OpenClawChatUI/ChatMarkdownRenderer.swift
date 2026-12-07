@@ -429,11 +429,12 @@ struct ChatMarkdownRenderSnapshot {
         text: String,
         isComplete: Bool,
         preparesReveal: Bool = false,
-        defaultDisclosureSummary: String = String(localized: "Details"))
+        defaultDisclosureSummary: String = String(localized: "Details"),
+        streamingSegments: (@MainActor (String) -> [ChatMarkdownBlock])? = nil)
     {
         self.isComplete = isComplete
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
-        let segments = ChatMarkdownBlockSegmenter.segments(
+        let segments = streamingSegments?(processed.cleaned) ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
             isComplete: isComplete)
         let lastProseIndex: Int? = if preparesReveal, !isComplete {

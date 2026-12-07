@@ -5,11 +5,11 @@ import {
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveCodexTtsProvenanceTransfer } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   attemptTerminal,
   type AttemptFailureSource,
@@ -54,11 +54,11 @@ export type CodexAppServerToolTelemetry = Partial<
     >;
   } & Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">;
 
-class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<EmbeddedRunAttemptParams> {
+class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRunAttemptParams> {
   terminalReceipt: CodexTurn | undefined;
   turnTainted = false;
 
-  constructor(params: EmbeddedRunAttemptParams, isActive: () => boolean) {
+  constructor(params: CodexRunAttemptParams, isActive: () => boolean) {
     super(params, isActive, { label: "codex app-server" });
   }
 
@@ -160,7 +160,7 @@ export abstract class CodexTurnProjection {
   }
 
   constructor(
-    protected readonly params: EmbeddedRunAttemptParams,
+    protected readonly params: CodexRunAttemptParams,
     protected readonly threadId: string,
     protected readonly turnId: string,
     protected readonly options: CodexAppServerEventProjectorOptions = {},
@@ -537,7 +537,7 @@ export abstract class CodexTurnProjection {
   }
 
   protected emitAgentEvent(
-    event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+    event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
   ): void {
     if (!this.projectionClosed) {
       emitCodexAgentEvent(this.params, event);

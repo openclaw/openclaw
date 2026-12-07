@@ -23,6 +23,7 @@ export type ImagePresentation = {
   key?: symbol;
   managed: boolean;
   originalUnavailable?: boolean;
+  previewUnavailable?: boolean;
   previewUrl?: string;
   previewSize?: ReturnType<typeof resolveChatImagePreviewSize>;
   state?: "loading" | "unavailable";
@@ -113,8 +114,12 @@ export function ImageFrame(props: {
         fallback={
           <AssistantAttachmentStatusCard
             label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
-            badge={t("chat.attachments.unavailable")}
-            reason={props.model.reason}
+            badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
+            reason={
+              props.model.previewUnavailable
+                ? t("chat.attachments.previewUnavailable")
+                : props.model.reason
+            }
             {...props.model.actions}
           />
         }

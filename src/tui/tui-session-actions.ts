@@ -12,6 +12,7 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
@@ -71,7 +72,7 @@ type SessionActionContext = {
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: () => void;
-  switchEditor?: (next: { key: string; agentId: string }) => void;
+  flushEditorSubmit?: () => void;
 };
 
 export function createSessionActions(context: SessionActionContext) {
@@ -108,7 +109,8 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
 
-    context.switchEditor?.(nextSelection);
+    // Flush Enter against its original chat before changing the send target.
+    context.flushEditorSubmit?.();
     client.cancelPendingRequests?.(captureTuiSessionSelection(state));
     // Retire the previous session's runs before history can adopt a new
     // in-flight owner; otherwise its completion can promote an old run.
@@ -569,7 +571,10 @@ export function createSessionActions(context: SessionActionContext) {
             includeThinking: state.showThinking,
           });
           if (text) {
-            chatLog.finalizeAssistant(text, undefined, extractTuiImageSources(message));
+            const privateRunId = readPrivateCommandDisplay(message)
+              ? (entry.identity?.runId ?? entry.identity?.id ?? undefined)
+              : undefined;
+            chatLog.finalizeAssistant(text, privateRunId, extractTuiImageSources(message));
           }
           continue;
         }
@@ -752,6 +757,7 @@ export function createSessionActions(context: SessionActionContext) {
 
   return {
     refreshAgents,
+    applySessionSelection,
     refreshSessionInfo,
     applySessionEventRow,
     applySessionInfoFromPatch,

@@ -39,6 +39,7 @@ export function projectPreparedSessionRunState(
   source: SessionRunSource,
   now: number,
   rowContext: Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"],
+  visibleDescendantActivity?: boolean,
 ) {
   let prepared = preparedRunStates.get(source);
   if (!prepared) {
@@ -59,6 +60,7 @@ export function projectPreparedSessionRunState(
     now,
     rowContext,
     projectRunProgress: prepared.progress,
+    visibleDescendantActivity,
     cache: prepared.cache,
   });
 }
@@ -107,6 +109,9 @@ export class SessionRowCatalogPending extends Error {
 }
 
 export type SessionRowReadView = {
+  readLinkedSubagentWork: ReturnType<
+    typeof createSessionRowChildActivity
+  >["readLinkedSubagentWork"];
   readChildVisibility: ReturnType<typeof createSessionRowChildVisibility>["read"];
   readChildActivity(
     record: records.MaterializedRow,
@@ -254,6 +259,10 @@ export function readPreparedSessionRows<T>(
     readChildVisibility(...args) {
       assertActive();
       return owner.readChildVisibility(...args);
+    },
+    readLinkedSubagentWork(...args) {
+      assertActive();
+      return owner.readLinkedSubagentWork(...args);
     },
     readChildActivity(...args) {
       assertActive();

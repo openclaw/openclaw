@@ -54,6 +54,7 @@ import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-a
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
@@ -64,6 +65,7 @@ import {
   respondChatHistoryReadError,
   captureHistoryRunCut,
   applyHistoryActiveRun,
+  resumeHistoryToolEvents,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -623,6 +625,28 @@ export async function handleChatHistoryRequest({
             sharing: currentSharing,
             publish: () => respond(true, presentHistory(payload)),
           });
+      }
+      // Hand the authorized live snapshot directly to the replacement socket's event stream.
+      if (
+        method === "chat.history" &&
+        isCurrentSession &&
+        sessionId &&
+        boundedInFlightRun &&
+        inFlightRun &&
+        params.resumeToolEventsForRun
+      ) {
+        const target = captureRuntimeSessionTarget(
+          { storePath, physicalPaths: read.physicalPaths },
+          { sessionKey: canonicalKey, aliases: [sessionKey], agentId: sessionAgentId },
+        );
+        resumeHistoryToolEvents(
+          context,
+          client,
+          params.resumeToolEventsForRun,
+          inFlightRun.runId,
+          sessionId,
+          target,
+        );
       }
       respond(true, presentHistory(payload));
       return undefined;

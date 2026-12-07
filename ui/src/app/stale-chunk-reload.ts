@@ -14,7 +14,11 @@ import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { getSafeSessionStorage } from "../local-storage.ts";
-import { reportBrowserAccessDenied, subscribeBrowserAuthRestored } from "./browser-http.ts";
+import {
+  getPendingBrowserAuthCheck,
+  reportBrowserAccessDenied,
+  subscribeBrowserAuthRestored,
+} from "./browser-http.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
@@ -188,6 +192,12 @@ function persistGuardBuildId(
  * app webviews) instead of the recoverable panel error.
  */
 export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}): Promise<boolean> {
+  // A rejected handshake will not retry. Let an already-running HTTP check classify
+  // its failure before evaluating the usual auth, connection, and unsaved-work guards.
+  const pendingAuth = deps.reloadOnce ? getPendingBrowserAuthCheck() : undefined;
+  if (pendingAuth) {
+    await pendingAuth;
+  }
   if (deps.canReload?.() === false || !canReloadControlUiDocument()) {
     return false;
   }

@@ -94,3 +94,32 @@ async function consume() {
     }),
   ).toEqual([]);
 });
+
+it("keeps unmapped output branches in the compact fallback", async () => {
+  const branches = Array.from({ length: 8 }, (_, i) => Type.Literal(i));
+  const file = await createCodeModeToolApiFile("handoff", {
+    source: "openclaw",
+    parameters: Type.Object({ action: Type.String() }),
+    outputSchema: Type.Union(branches, {
+      "x-openclaw-input-discriminator": {
+        version: 1,
+        inputProperty: "action",
+        mapping: Object.fromEntries(branches.slice(0, -1).map((_, i) => [String(i), i])),
+      },
+    }),
+  });
+  expect(
+    typeCheckSources({
+      "/consumer.ts":
+        file.content +
+        `
+async function check(action:string) {
+  const fallback = await handoff({action});
+  const unmapped: typeof fallback = 7;
+  // @ts-expect-error The fallback still has only the declared branches.
+  const invalid: typeof fallback = 8;
+  const exact: 0 = await handoff({action:"0"});
+}`,
+    }),
+  ).toEqual([]);
+});

@@ -449,6 +449,12 @@ export function createGatewayHttpRequestHandler(
         handleProviderOAuthCallback(req, res),
       );
       addAdmittedStage(
+        scopedRequestPath === "/api/chat/video-upload" ||
+          scopedRequestPath === `${controlUiRouteBasePath}/api/chat/video-upload`,
+        async () => (await import("./chat-video-upload.js")).receiveChatVideo(req, res, clients),
+        "video-upload",
+      );
+      addAdmittedStage(
         scopedRequestPath.startsWith(ARTIFACT_DOWNLOAD_PATH) ||
           (controlUiRouteBasePath.length > 0 &&
             scopedRequestPath.startsWith(`${controlUiRouteBasePath}${ARTIFACT_DOWNLOAD_PATH}`)),

@@ -14,6 +14,7 @@ import {
 } from "./worker-protocol-primitives.js";
 
 export const WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE = "worker-gateway-tools-v1";
+export const WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE = "worker-plugin-tool-rank-v1";
 export const WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE = "worker-exec-defaults-v1";
 export const WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE =
   "worker-gateway-mcp-guest-result-v1";
@@ -74,6 +75,7 @@ export const WorkerToolSurfaceSchema = closedObject({
         closedObject({
           pluginId: WorkerIdentifierSchema,
           optional: Type.Boolean(),
+          alwaysLoadedRank: Type.Optional(Type.Integer()),
           replaySafe: Type.Optional(Type.Boolean()),
           sideEffecting: Type.Optional(Type.Boolean()),
           mcp: Type.Optional(

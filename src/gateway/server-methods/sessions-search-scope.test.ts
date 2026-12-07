@@ -23,6 +23,7 @@ import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import * as sessionKeyRouting from "../../routing/session-key.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -232,6 +233,7 @@ test.each(["needle", "会"])(
       const originalSearch = transcriptSearch.searchSessionTranscripts;
       let batches = 0;
       let hits = 0;
+      const candidateKeys = new Set<string>();
       vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(
         (params, database, filter) =>
           originalSearch(
@@ -241,6 +243,9 @@ test.each(["needle", "会"])(
               ((keys) => {
                 batches++;
                 hits += keys.length;
+                for (const key of keys) {
+                  candidateKeys.add(key);
+                }
                 return filter(keys);
               }),
           ),
@@ -257,6 +262,7 @@ test.each(["needle", "会"])(
             { calls: 0, rows: 0 },
           );
       const before = exactWork();
+      const parseKey = vi.spyOn(sessionKeyRouting, "parseAgentSessionKey");
       const result = await search(context, client, {
         query,
         limit: 1,
@@ -272,6 +278,8 @@ test.each(["needle", "会"])(
       const after = exactWork();
       expect(after.rows - before.rows).toBe(hits + 1);
       expect(after.calls - before.calls).toBe(batches + 1);
+      const parses = parseKey.mock.calls.filter(([key]) => key && candidateKeys.has(key));
+      expect(parses.length).toBeLessThanOrEqual(candidateKeys.size);
     });
   },
 );
