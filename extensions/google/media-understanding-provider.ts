@@ -25,7 +25,9 @@ const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
 type GeminiThinkingConfig = { thinkingLevel?: string; thinkingBudget?: number };
 
 // Maps tools.media providerOptions.google.{thinkingLevel,thinkingBudget} onto
-// generationConfig.thinkingConfig. Other keys are ignored.
+// generationConfig.thinkingConfig. Other keys are ignored. Gemini rejects a
+// request that sets both, which can happen when tools.media.audio defaults set
+// one and a tools.media.models[] entry sets the other, so refuse it up front.
 function resolveGeminiThinkingConfig(
   query: AudioTranscriptionRequest["query"],
 ): GeminiThinkingConfig | undefined {
@@ -37,6 +39,11 @@ function resolveGeminiThinkingConfig(
       : undefined;
   if (!thinkingLevel && thinkingBudget === undefined) {
     return undefined;
+  }
+  if (thinkingLevel && thinkingBudget !== undefined) {
+    throw new Error(
+      `Google audio transcription: providerOptions.google sets both thinkingLevel ("${thinkingLevel}") and thinkingBudget (${thinkingBudget}); Gemini accepts only one. Remove one of them (check tools.media.audio defaults and the tools.media.models[] entry).`,
+    );
   }
   return {
     ...(thinkingLevel ? { thinkingLevel } : {}),
