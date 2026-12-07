@@ -439,11 +439,14 @@ describe("same-root local mutation routing", () => {
       now: Date.now() - IDLE_GC_MS - 3_600_001,
       ownerKind: "workboard",
     });
-    await fs.rename(brokenRepo, `${brokenRepo}-away`);
+    // A missing root is deferred. Keep the root present so Git inventory fails.
+    const gitDir = path.join(brokenRepo, ".git");
+    const unavailableGitDir = path.join(brokenRepo, ".git-away");
+    await fs.rename(gitDir, unavailableGitDir);
     return {
       args: ["worktrees", "gc", "--json"],
       cleanup: async () => {
-        await fs.rename(`${brokenRepo}-away`, brokenRepo);
+        await fs.rename(unavailableGitDir, gitDir);
         await updateRegistryWorktree(env, broken.id, { lastActiveAt: Date.now() });
       },
       verify: async (mutated: boolean, payload?: Record<string, unknown>) => {

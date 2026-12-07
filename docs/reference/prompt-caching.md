@@ -59,8 +59,10 @@ restart recovery). A tool that a later turn builds but the series did not send
 waits for the next series; a pinned tool that a turn did not build stays listed
 and refuses its calls. A tool or plugin configuration change starts a new pin.
 
-With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
-`include` or `exclude` selections), every turn of a session builds the same list:
+Every turn of a session builds the same list, whatever the Tool Search settings
+(`tools.toolSearch` on or off, any `mode`, `include` or `exclude` selections) and
+whether the run uses Code Mode. A per-turn limit refuses a call instead of removing
+the tool from the list:
 
 - `message` is listed on every turn of a session that has a supported source or a
   configured messaging route: user, cron, wake, subagent completion, and
@@ -73,17 +75,48 @@ With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
+  Configured MCP servers are included: a group or sender deny of an MCP tool
+  (`bundle-mcp`, `group:plugins`, `<server>__*` or the exact tool name) keeps the
+  server connected and its tools listed, and refuses the denied sender's calls.
+  The first narrowed turn in a session, such as a read-only Talk consult, waits
+  for those servers to start and list their tools (about 0.35 s for a small local
+  stdio server, longer for `npx` or `uvx` servers), and later turns reuse that
+  list. CLI backends and the Codex harness still connect only the servers the
+  current turn allows.
+- Tools that need a client capability, such as `screen` and plugin tools with
+  `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
+  capability refuses the call and names it. `ask_user` is listed on every turn
+  too; a turn whose channel or client cannot take a question refuses the call and
+  asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
   section, not the `tool_search` definition. An MCP server that connects,
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-These exceptions keep the earlier behavior, where `message`, `toolsAllow`, and
-sender policy filter the list: Tool Search off (`tools.toolSearch: false`) or
-disabled for a run (Code Mode, memory flush, and runs that disable Tool Search),
-`include` or `exclude` selections, and `mode: "directory"`. On these opt-out
-surfaces a later turn can still add a tool to the pinned list mid-session, for
-example `skills_read` or `skills_search`, by design.
+A shared session lists one set per requester class, not one set per session: an
+invited participant's turn lists only the tools its participation allows, because
+that list is the boundary between two people, so each switch between the owner and
+a participant starts the prompt cache again while every owner turn shares one list.
+
+An isolated cron run and a Side chat question each start their own request series.
+They list only the tools allowed for that run. A memory flush reuses matching
+session prompts and tools without widening what it can execute; overflow recovery
+and flushes without a usable pin keep their smaller request.
+
+A change to a requester's MCP listing starts a new series on every tool surface.
+After sign-in, the account tools
+replace the sign-in action; in a shared chat, each person sees their own account's
+tool descriptions. Token refreshes and ordinary tool discovery do not restart the
+list. Internal continuations keep the same definitions but cannot use a person's
+account.
+
+A tool already in the pinned list keeps its pinned definition. A turn that builds
+it with a different description or schema
+(for example, a `message` tool shaped by the current client) is sent the pinned
+definition, its calls are validated against that definition, and the Gateway
+logs `tool definition differs from the session pin` once per session and tool,
+naming the tool and the differing fields. The new definition applies after
+compaction, `/new` or `/reset`, a model or route change, or a tool policy change.
 
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.
@@ -98,6 +131,18 @@ run on the internal channel, yet their system prompt still describes the
 session's own conversation, and the turn's routing arrives in its runtime context.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
+The automations definition depends only on config and session facts:
+`tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`
+and whether the session is a job-scoped automation session. Every turn of a
+conversation lists the same full shape, including agent reassignment, command
+payloads and on-exit schedules, whatever authority the turn holds, so a Gateway
+restart, a relay, a provider-review continuation or a goal resume keeps the same
+tool definitions. Each call is then checked against the turn's own authority:
+a turn without automation management cannot use those fields, and a
+management-only turn can only list, get, update, run, remove or bind
+automations. Caller-only configurations (`scope: "caller"`) keep the narrower
+schema for every turn. Delegated setup lists both approval routes; the
+requesting turn still decides where the approval goes.
 
 Restart and scheduled-turn orphan recovery use the same bounded model-history
 selection as session startup. Transcript-only metadata does not replace that
@@ -124,12 +169,9 @@ channel, scheduled, heartbeat, and senderless wake turns retain the same
 Gateway checks current identity, target access, and full operator write authority
 for privileged PR actions when called. Listing an action does not grant it.
 
-With Tool Search or Code Mode active, `computer` and the yielding
-`github_publish` listing are [on-demand](/tools/tool-search#on-demand-tools):
-they stay out of the provider tool list until the model first looks one up or
-calls it. Loading appends that definition, so the tool list changes once, on
-the next request, and the session pin keeps it fixed for the rest of the
-series.
+With Tool Search or Code Mode active, `computer` and `github_publish` can stay
+deferred for the full prompt series. Looking up or calling them does not add
+their definitions to the provider tool list.
 
 The `message` description and schema use the session's channel, bound account,
 and configured bindings, not the current turn's source. CLI, restart recovery, and subagent
@@ -164,7 +206,7 @@ turn instead of rebuilding the system suffix. Routes that retain runtime context
 replay earlier snapshots unchanged. The watch registry and existing read-access
 gates still determine what the model may see; a watch never grants send access.
 
-Embedded turns also carry producer-marked conversation and delivery instructions
+Embedded and CLI-backend turns also carry producer-marked conversation and delivery instructions
 beside the current turn, along with the current exec and elevated state, so channel,
 heartbeat, and inter-session turns in one session share the system prompt. Exec
 authorization still comes from the current turn's execution gates. Subagent role,
@@ -176,9 +218,22 @@ Configured instructions outside the marked conversation section remain in the
 system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
+Embedded sessions keep these instructions in full in the transcript. A full-history
+Chat Completions request with structured runtime-context carriers can explicitly renew
+an identical turn-instruction block instead of repeating it. Only that block
+applies again, not adjacent grants, delivery notes, or user text. If a fork,
+compaction, or retry omits the preceding block, the request sends the full
+instructions from its retained turn. It also sends the full block after intervening
+messages with quoted instruction delimiters or opaque content such as media or tool
+calls: a local template can render runtime and human content under the same role.
+Other transports, including Responses with
+server-side compaction checkpoints, do not use these references. Changed instructions
+are always sent in full.
+
 Returned `sessions_send` results carry their success, truncation, and failure
-guidance beside the receiving turn, including recovered deliveries. These
-instructions keep their wording without changing the earlier system prefix.
+guidance beside the receiving turn, including recovered deliveries, on embedded
+and CLI backends alike. These instructions keep their wording without changing
+the earlier system prefix.
 Unrelated caller-supplied system instructions retain their existing placement.
 
 Background results accepted during an active run remain immediately visible and
@@ -239,12 +294,10 @@ are the ones the normal request would carry, so the request writes only what tha
 request would have written, such as a new user message. On routes without prompt
 caching the request is still correct and costs ordinary input.
 
-This applies on every built-in route except the native ChatGPT sign-in route,
-which uses its provider checkpoint at the same boundary, and sessions whose
-compaction belongs to a context engine, a registered compaction provider, or a
-separate `agents.defaults.compaction.model`. Manual `/compact` and overflow
-recovery keep their existing paths. See
-[Compaction](/concepts/compaction#warm-request-compaction).
+This applies on every built-in route except sessions whose compaction belongs
+to a context engine, and memory-flush turns. Manual `/compact` and overflow
+recovery send a separate summary request that carries the full history. See
+[Compaction](/concepts/compaction#when-compaction-runs).
 
 <a id="idle-keep-warm" />
 
@@ -253,8 +306,9 @@ recovery keep their existing paths. See
 When an interactive session goes idle with a large cached prompt, the Gateway
 sends one read-only prewarm request shortly before the provider's cache lifetime
 ends. The prewarm is the session's own next request (pinned system prompt and
-tool definitions, history, cache markers, cache key, thinking settings and
-`tool_choice`) with one trailing placeholder item that is never cached or
+tool definitions, history, cache markers, cache key with the session's
+authoritative compaction boundary count, thinking settings, fast-mode
+`service_tier`, and `tool_choice`) with one trailing placeholder item that is never cached or
 answered, sent so that the provider generates no output:
 
 - Anthropic Messages (direct API, setup-token, compatible proxies, GitHub
@@ -276,8 +330,13 @@ A session gets prewarms only when all of these hold:
   Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
   Completions, local models) get none. A 12-hour lifetime gets none: a read
   does not restart it.
+- The session runs on the embedded OpenClaw runtime (non-embedded harnesses
+  such as Codex or Agents API get none).
+- Fast mode is not `auto`: auto mode picks the service tier from each run's own
+  clock, so a prewarm cannot match the tier of the session's last request.
 - The last reply settled on the session's current route, with no compaction,
-  reset or model change after it, and its prompt was at least 50,000 tokens.
+  reset or model change after it, its prompt was at least 50,000 tokens, and it
+  still has headroom below the model's compaction threshold.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none.
 - The request does not use Anthropic budget thinking, a forced tool or
@@ -620,6 +679,7 @@ separate transient carrier; they do not become permanent first-message context.
 - Active exec sessions, subagent state, and media-generation progress travel in compact Runtime Context carriers after the current user message, so changes do not rewrite the system prompt ahead of conversation history. Project Memory facts, channel-specific ACP hints, delegation/orchestration mode, and the current elevated level stay below the system-prompt cache boundary; static recall, safety, and capability guidance stay above it.
 - Delivery instructions live after the system-prompt cache boundary. Native Codex carries the current delivery and target policy in late turn context, so alternating delivery modes does not rebuild its static prompt or message tool catalog when the available capabilities remain unchanged. Actual capability changes still update the catalog.
 - Subagent completion turns reuse the session's generic conversation metadata, direct/group guidance, and configured owner list (`commands.ownerAllowFrom`), so native Ollama does not lose the tools-and-history prefix just because the turn arrived through an announcement. Channel formatting follows the resolved delivery account and is omitted for turns without channel delivery. Custom channel-supplied group instructions, changed delivery policy, and explicit lightweight bootstrap contexts can still produce different prompts.
+- When a session has a stored external route, completion and `sessions_send` turns use the configured owners of that channel and account. The **Authorized Senders** section stays the same as on the conversation's own turns.
 - User-message metadata stays intact when an active turn becomes history, including conversation context and reply targets. Timestamping uses the message's recorded time so subsequent requests replay the same text.
 - Inline and historical images use the same three-field model-facing part. Image inclusion decisions are memoized for the 1,000 most recently used sessions in the Gateway process without persisting image bytes. An omitted image stays omitted if its source becomes readable later; resend it in a new turn to retry. Gateway restarts and session eviction recompute decisions once, and an included source that disappears or changes can still cause a cache miss. Sandbox validation warnings report a reason and path class without exposing the path.
 - Prompt-hook prepend/append context and model-prompt replacements are captured on their original user transcript record before dispatch. Later requests and reopened sessions replay those bytes while user-visible history keeps the original text. Legacy rows without a recorded projection retain their previous replay behavior; see [stored projection compatibility](/reference/database-schemas/layout#user-turn-model-prompt-projections).
@@ -754,8 +814,8 @@ or `systemPromptSeries=restarted:<reason>` when the attempt restarted it.
 Reasons are `new` (no saved series), `history` (compaction or a history rewrite),
 `model-change` (a model-change entry after the checkpoint), or `route:<part>`.
 The route part names the first changed element: `provider`, `model`, `api`,
-`baseUrl`, `inHistorySystemUpdates`, or `personalProfile`. Only these reason
-tokens are reported, never profile IDs, route-key contents, or prompt text.
+`baseUrl`, or `personalProfile`. Only these reason tokens are reported, never
+profile IDs, route-key contents, or prompt text.
 Raw model runs and settled-turn finalization have no series and omit the field.
 
 History baselines share a 16 MiB budget for fingerprint strings and container overhead, in addition to the 512-tracker limit. The least recently used baselines are released when either limit is reached; a single history exceeding the byte budget is not retained and can also evict older baselines. Evicted sessions start a fresh diagnostic baseline on their next request. Provider prompt observations retain bounded digests and wire metadata, not request payloads.
@@ -782,18 +842,20 @@ previous one byte for byte: system prompt, tools, and every earlier message stay
 unchanged, and earlier runtime-context carriers stay in history.
 
 State snapshots in those carriers (active exec sessions, subagents,
-media-generation tasks, approved executables, temporal context) are sent only
-when they change. A turn compares each snapshot with the latest copy the request
-already carries and omits an identical one, so history does not grow with
+media-generation tasks, approved executables, temporal context, watched
+sessions, and the deferred tools the turn's requester was granted) are sent
+only when they change. A turn compares each snapshot with the latest copy the
+request already carries and omits an identical one, so history does not grow with
 repeated state. A snapshot the request does not carry, for example after
-compaction or on a route that clears turn-scoped updates, is sent in full,
-including its empty form.
+compaction, is sent in full, including its empty form. The granted-tools list is the exception: a missing
+copy means no grant, so its empty form (`none`) is sent only to revoke an
+earlier grant. Execution still checks each call against the current turn's
+grant.
 
-Mid-session changes (skills, workspace files, permissions, exec wakes,
-inter-session input, subagent completions) go out as appended deltas: an
-in-history system message where the route supports one (direct Anthropic API
-keys on prefix-binding Claude models, native OpenAI Responses), otherwise a
-user-role note. Tools change only at a rebuild point or a tool configuration
+Runtime facts (exec wakes, inter-session input, and subagent completions) go out
+as appended user-side context. Persistent prompt changes (skills, workspace
+files, and permissions) use an in-history system message where the model API
+supports one, otherwise a user-role note. Tools change only at a rebuild point or a tool configuration
 change. Reordering existing `##` sections also appends an update, even when their
 text is unchanged. That update includes the complete current prompt in its new
 order; ordinary text edits still send only the changed sections. The pinned
@@ -818,12 +880,6 @@ model see a fully re-rendered prompt.
 
 Known exceptions:
 
-- Remote worker turns still render the system prompt on each turn.
-- A provider plugin can opt out of retained runtime-context carriers
-  (`appendOnlyRuntimeContext: false` in its replay policy), for example for
-  Gemini's managed explicit caching or a proxy that misreads a trailing
-  carrier. That route then drops the previous turn's carrier, which rewrites
-  that turn's tail once.
 - Routes that merge consecutive user turns (strict Chat Completions
   compatibility, Google, Bedrock) can rewrite the last message once. This
   happens when a turn with a prompt update ends without a stored assistant

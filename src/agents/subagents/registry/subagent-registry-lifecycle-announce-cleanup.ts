@@ -459,6 +459,11 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       assertCurrent();
+      if (observedDelivery.requesterReview) {
+        // Transfer the task before this child becomes delivered and unblocks ancestor cleanup.
+        await params.adoptDescendantReview(entry, observedDelivery.requesterReview, assertCurrent);
+        assertCurrent();
+      }
       const delivery = resolveRequesterDeliveryOutcome([entry], observedDelivery);
       if (
         !acceptsAnnounceDeliveryResult(delivery, {
@@ -528,7 +533,10 @@ export const startSubagentAnnounceCleanupFlow = (
         deadlineTimer.unref();
         return;
       }
-      const reason = new Error("subagent announce delivery expired");
+      // Same plain Error as before; the cause names this deadline at the Gateway cancel owner.
+      const reason = Object.assign(new Error("subagent announce delivery expired"), {
+        abortCause: "announce-expired",
+      });
       materializeErrorStack(reason);
       deadline.abort(reason);
     };
@@ -565,7 +573,9 @@ export const startSubagentAnnounceCleanupFlow = (
               clearTimeout(deadlineTimer);
             },
           });
-        return authority?.requesterOrigin ? authority.runWithRequester(deliver) : deliver();
+        return authority?.requesterOrigin || authority?.runtimePolicySessionKey
+          ? authority.runWithRequester(deliver)
+          : deliver();
       });
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {

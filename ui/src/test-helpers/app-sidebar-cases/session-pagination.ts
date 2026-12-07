@@ -15,6 +15,9 @@ import "../../components/app-sidebar.tsx";
 // Load the lazy Show more module up front so paging loops see its buttons.
 import "../../components/app-sidebar-session-pagination.tsx";
 
+const localMore = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
+const rosterMore = '.sidebar-session-pagination--roster button[aria-label="Show more"]';
+
 describe("AppSidebar gateway session pagination", () => {
   it("refreshes the archived sidebar once when another client changes sessions", async () => {
     const statusFilter = "archived";
@@ -290,16 +293,14 @@ describe("AppSidebar gateway session pagination", () => {
     );
 
     for (let page = 0; page < 5; page += 1) {
-      const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
+      const button = sidebar.querySelector<HTMLButtonElement>(localMore);
       if (!button) {
         break;
       }
       button.click();
       await sidebar.updateComplete;
     }
-    const loadMore = sidebar.querySelector<HTMLButtonElement>(
-      'button[aria-label="Load more sessions"]',
-    );
+    const loadMore = sidebar.querySelector<HTMLButtonElement>(rosterMore);
     expect(loadMore).not.toBeNull();
     loadMore?.click();
     await sidebar.updateComplete;
@@ -317,7 +318,7 @@ describe("AppSidebar gateway session pagination", () => {
         force: true,
       }),
     );
-    expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
+    expect(sidebar.querySelector(rosterMore)).toBeNull();
   });
 
   it("derives the active page offset when the Gateway omits its optional cursor", async () => {
@@ -463,16 +464,14 @@ describe("AppSidebar gateway session pagination", () => {
       await sidebar.updateComplete;
 
       for (let page = 0; page < 6; page += 1) {
-        const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
+        const button = sidebar.querySelector<HTMLButtonElement>(localMore);
         if (!button) {
           break;
         }
         button.click();
         await sidebar.updateComplete;
       }
-      const loadMore = sidebar.querySelector<HTMLButtonElement>(
-        'button[aria-label="Load more sessions"]',
-      );
+      const loadMore = sidebar.querySelector<HTMLButtonElement>(rosterMore);
       expect(loadMore).not.toBeNull();
       loadMore?.click();
       await sidebar.updateComplete;
@@ -490,7 +489,7 @@ describe("AppSidebar gateway session pagination", () => {
       );
       expect(harness.refresh).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 60 }));
       expect(harness.sessions.state.result?.sessions[0]?.key).toBe("agent:main:canonical-active");
-      expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
+      expect(sidebar.querySelector(rosterMore)).toBeNull();
     },
   );
 });

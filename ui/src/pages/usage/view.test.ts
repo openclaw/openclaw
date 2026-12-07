@@ -269,9 +269,9 @@ describe("renderUsage", () => {
     const { container, setData } = mountReactiveUsage(usageFixture(fixture));
     const hint = container.querySelector("#usage-summary-hint-cost");
     expect(hint).not.toBeNull();
-    setData((data) => ({ ...data, totals: { ...fixture.totals, totalCost: 5 } }));
+    setData((data) => ({ ...data, totals: { ...fixture.totals, totalCost: 0.0260781 } }));
     flush();
-    expect(costSummary(container).value).toBe("$5.00");
+    expect(costSummary(container).value).toBe("$0.03");
     expect(container.querySelector("#usage-summary-hint-cost")).toBe(hint);
   });
 
@@ -308,6 +308,9 @@ describe("renderUsage", () => {
     expect(textAt(container, ".filter-chip-label")).toContain(`${"a".repeat(19)}…`);
     expect(textAt(container, ".session-detail-title")).toBe(
       `${"a".repeat(19)}🚀${"b".repeat(28)}…`,
+    );
+    expect(container.querySelector(".session-detail-title span")?.getAttribute("title")).toBe(
+      label,
     );
   });
 

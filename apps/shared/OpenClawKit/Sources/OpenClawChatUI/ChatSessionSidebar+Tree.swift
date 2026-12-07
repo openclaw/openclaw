@@ -118,12 +118,13 @@ extension ChatSessionSidebarModel {
             }
         }
         var seen = Set<String>()
-        // Web navigation keeps spawned conversations under their parent unless curated or explicitly routed.
-        // ui/src/lib/sessions/navigation.ts:204; a missing parent alone does not admit an ordinary root.
+        // A snoozed roster child must remain reachable when its awake parent is filtered out.
+        // The tree below still nests it when both sessions match.
         candidates = candidates.filter {
             let key = identity($0)
             return seen.insert(key).inserted && !Self.isSidebarRun(key) && !(excludesMain && mains.contains(key)) &&
-                ($0.spawnedBy == nil || independentlyPlaced($0) || promoted.contains(key) ||
+                ($0.spawnedBy == nil || (options.status == .snoozed && rootKeys.contains(key)) ||
+                    independentlyPlaced($0) || promoted.contains(key) ||
                     key == selectedID || $0.key == lineageRootKey)
         }
         let candidateKeys = Set(candidates.map(identity))

@@ -46,6 +46,7 @@ import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { restoreCronScriptOperatorSource } from "../gateway/cron-operator-source.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
@@ -58,7 +59,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { readScheduledSenderBit } from "./execution-context-registry.js";
+import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
@@ -302,10 +303,12 @@ async function prepareTriggerRuntime(
               runId: admitted.operationalRunInstance.runId,
               operationalRunInstance: admitted.operationalRunInstance,
               messageActionTurnCapability,
-              requireExplicitMessageTarget: authority ? true : undefined,
+              requireExplicitMessageTarget: authority?.pluginExecutionAuthority ? true : undefined,
               abortSignal: signal,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
-              // No conversation collects a backgrounded command, so exec waits for its result.
+              // A short yieldMs still waits: no later turn collects that handle.
+              // With the process tool, explicit background: true stays detached and survives
+              // this script's abort.
               exec: { config, allowBackground: false },
               sandbox,
               sessionKey,
@@ -488,7 +491,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       label: string;
     },
   ): Promise<
-    | { kind: "completed"; result: Extract<CodeModeHeadlessResult, { status: "completed" }> }
+    | {
+        kind: "completed";
+        result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
+        sessionKey: string;
+      }
     | { kind: "error"; code: CronTriggerFailureCode; error: string }
   > {
     const evaluationScope = createHeadlessDeadlineScope(
@@ -513,6 +520,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       const activation = job.requiresOperatorSource
         ? authorizeCronScriptTools(operator?.authority, job.payload.toolsAllow)
         : undefined;
+      // Scripts have no sandbox placement; a child of a sandbox-required session never runs on the host.
+      if (params.occurrence.childParent?.sandbox === "required") {
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+        );
+      }
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
@@ -534,15 +547,28 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
+      const scheduledExecution = await params.occurrence.mint({
+        cfg: runtime.context.config,
+        agentId: runtime.context.agentId,
+        runId,
+        runSessionKey: runtime.context.sessionKey,
+        toolsAllow: request.toolsAllow,
+        operatorAuthority: operator?.authority,
+      });
+      // The runtime can honor its agent's sandbox, but it has no per-requester placement.
+      if (
+        scheduledExecution.result.status === "ready" &&
+        scheduledExecution.result.facts.resources.sandbox.basis.some(
+          (basis) => basis !== "agent-config",
+        )
+      ) {
+        scheduledExecution.release();
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+        );
+      }
       admission = prepareCronRunAdmission({
-        scheduledExecution: await params.occurrence.mint({
-          cfg: runtime.context.config,
-          agentId: runtime.context.agentId,
-          runId,
-          runSessionKey: runtime.context.sessionKey,
-          toolsAllow: request.toolsAllow,
-          operatorAuthority: operator?.authority,
-        }),
+        scheduledExecution,
         operatorAuthority: operator?.authority,
         cfg: runtime.context.config,
         runId,
@@ -579,11 +605,14 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       assertActive();
       const triggerState = await observePrAutoFix(params, caller, evaluationScope, assertActive);
       // Reload during setup is best effort; the next invocation refreshes its cache.
-      const toolAuthority = activation && {
-        pluginExecutionAuthority: activation.authority,
-        operatorProfileId: activation.authority.profileId,
-        ...readScheduledSenderBit(admitted),
-      };
+      const senderBit = readScheduledScriptSenderBit(admitted);
+      const toolAuthority = activation
+        ? {
+            pluginExecutionAuthority: activation.authority,
+            operatorProfileId: activation.authority.profileId,
+            ...senderBit,
+          }
+        : senderBit;
       let tools = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
         runtime.createTools(
           admitted,
@@ -642,7 +671,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           );
         }
         assertActive();
-        return { kind: "completed" as const, result };
+        return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
       // A refused or unavailable operator source is not a script failure; the caller owns it.
@@ -714,7 +743,9 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         maxToolCalls: toolBudget,
         label: "cron script payload",
       });
-      return outcome.kind === "completed" ? parseScriptPayloadResult(outcome.result) : outcome;
+      return outcome.kind === "completed"
+        ? parseScriptPayloadResult(outcome.result, outcome.sessionKey)
+        : outcome;
     },
   };
 }

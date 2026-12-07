@@ -7,7 +7,6 @@ type TestApi = {
     store: Record<string, SessionEntry>;
     blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
     authProfileIdMap?: ReadonlyMap<string, string>;
-    authProfileOnly?: boolean;
   }): string[];
 };
 

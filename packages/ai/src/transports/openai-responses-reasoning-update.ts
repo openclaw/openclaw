@@ -25,9 +25,7 @@ function isResponsesReasoningUpdateCompatible(request: ResponsesContinuationRequ
     request.model === "gpt-6-astra" &&
     (mode === undefined || mode === "standard") &&
     (!isRecord(request.multi_agent) || request.multi_agent.enabled !== true) &&
-    request.truncation !== "auto" &&
-    (!Array.isArray(request.context_management) ||
-      !request.context_management.some((item) => isRecord(item) && item.type === "compaction"))
+    request.truncation !== "auto"
   );
 }
 

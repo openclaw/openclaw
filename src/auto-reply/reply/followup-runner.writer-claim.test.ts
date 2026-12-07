@@ -79,7 +79,7 @@ it.each(["failure", "cancellation"] as const)(
     const deliver = vi.fn(async () => {});
     const failure =
       mode === "cancellation"
-        ? createAgentRunDirectAbortError()
+        ? createAgentRunDirectAbortError("rpc")
         : new AgentHarnessPreflightError("synthetic harness startup failed", {
             userMessage: "Synthetic harness startup failed. Try again.",
           });

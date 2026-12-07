@@ -200,7 +200,9 @@ export type Query = {
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
 export type SnapshotOptions = Pick<Inputs, "now" | "excludedChildKeys"> & {
   childActivity?: SessionChildActivity;
-  backgroundProcessCount?: number;
+  backgroundProcessActivity?: Parameters<
+    typeof rowProjection.presentSessionRow
+  >[1]["backgroundProcessActivity"];
   includeDerivedTitles?: boolean;
   includeLastMessage?: boolean;
   active?: boolean;
@@ -323,10 +325,13 @@ export function seedSessionRowEntries(params: {
   targets: GatewayStoredSessionTargets;
   rows: ReadonlyMap<string, Row>;
   replaced: ReadonlySet<string>;
+  /** Keys published during the read keep their live rows; the projection marks them dirty. */
+  touched: ReadonlySet<string>;
+  sources: ReadonlyMap<string, unknown>;
   remove: (id: string) => void;
   put: (row: Row) => void;
 }) {
-  const { targets, rows, replaced, remove, put } = params;
+  const { targets, rows, replaced, touched, sources, remove, put } = params;
   const admitted = new Set<string>();
   const acquisitions: Array<{ row: Row; entry: SessionEntry }> = [];
   for (const [key, target] of targets) {
@@ -341,15 +346,16 @@ export function seedSessionRowEntries(params: {
     };
     const id = identity(fields);
     admitted.add(id);
-    if (!rows.has(id) || replaced.has(target.storeTarget.storePath)) {
+    if (!rows.has(id) || (replaced.has(target.storeTarget.storePath) && !touched.has(fields.key))) {
       remove(id);
       const row = create(fields, entry);
       put(row);
       acquisitions.push({ row, entry });
     }
   }
-  for (const id of rows.keys()) {
-    if (!admitted.has(id)) {
+  for (const [id, row] of rows) {
+    // A store that left topology retires its rows even when they were published during the read.
+    if (!admitted.has(id) && !(touched.has(row.key) && sources.has(row.storeTarget.storePath))) {
       remove(id);
     }
   }
@@ -496,7 +502,7 @@ export function present(
     activeModel: active ? (live ?? undefined) : record.fallbackModel,
     excludedChildKeys: options.excludedChildKeys,
     childActivity: options.childActivity,
-    backgroundProcessCount: options.backgroundProcessCount,
+    backgroundProcessActivity: options.backgroundProcessActivity,
     preparedRunState: options.preparedRunState,
   });
   Object.assign(row, options.preparedFacts ?? record.facts?.present());

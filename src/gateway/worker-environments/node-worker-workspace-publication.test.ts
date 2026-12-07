@@ -109,7 +109,6 @@ it.each([
       discardStarted.resolve();
       await discardUpload(...args);
     });
-    let publicationActive = false;
     let failPublication = !cleanupFailure;
     let blocked = false;
     let cleanupRoot: string | undefined;
@@ -128,10 +127,10 @@ it.each([
     vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
       if (
         receivingUpload &&
-        publicationActive &&
         !blocked &&
         typeof args[0] === "string" &&
-        path.basename(args[0]).startsWith("upload-")
+        path.basename(args[0]).startsWith("upload-") &&
+        (await fs.readdir(args[0])).includes("snapshot.json")
       ) {
         blocked = true;
         receiving.resolve();
@@ -162,7 +161,7 @@ it.each([
         const publication =
           command.transfer.direction === "upload" &&
           Boolean(command.transfer.publicationBaseCommit);
-        publicationActive = publication && failPublication;
+        const publicationActive = publication && failPublication;
         const upload = runNodeWorkerWorkspaceTransfer({
           gatewayUrl: server.gatewayUrl,
           environmentId: "environment",

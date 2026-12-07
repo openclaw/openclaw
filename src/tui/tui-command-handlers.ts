@@ -54,6 +54,7 @@ import {
   tuiSessionActionBlockedMessage,
   type TuiChatSubmitBlock,
   type TuiChatSubmitSnapshot,
+  type TuiEditorSubmit,
 } from "./tui-submit-state.js";
 import type { GatewayStatusSummary } from "./tui-types.js";
 
@@ -361,7 +362,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         if (id === "thinking") {
           state.showThinking = value === "on";
-          void loadHistory();
+          void loadHistory("toggle-thinking");
         }
         tui.requestRender();
       },
@@ -400,8 +401,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     let incarnation = captureTuiSessionIncarnation(state);
     const { selection, sessionId } = incarnation;
     const finishSessionTransition = beginSessionTransition(command);
+    let settleDraft: ((createdKey?: string) => void) | undefined;
     try {
       if (command === "new") {
+        settleDraft = context.beginNewSessionDraft?.();
         const result = await client.createSession(
           {
             key: `tui-${randomUUID()}`,
@@ -416,6 +419,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!result.key) {
           throw new Error("sessions.create returned no session key");
         }
+        settleDraft?.(result.key);
+        settleDraft = undefined;
         const adoption = setSession(result.key);
         incarnation = captureTuiSessionIncarnation(state);
         await adoption;
@@ -453,6 +458,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         );
       }
     } finally {
+      settleDraft?.();
       finishSessionTransition();
     }
   };
@@ -769,20 +775,20 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     exit: () => requestExit(),
   } satisfies Record<TuiCommandHandlerName, CommandHandler>;
 
-  const handleCommand = async (raw: string, onBlockedChat?: () => void) => {
+  const handleCommand = async (raw: string, input?: TuiEditorSubmit) => {
     const { name, args } = parseCommand(raw);
     if (!name) {
       return;
     }
     const descriptor = resolveTuiCommandDescriptor(name);
-    if (sessionTransition.active && !["exit", "stop", "abort"].includes(descriptor?.name ?? "")) {
-      chatLog.addSystem(
-        `session change in progress; wait for /${sessionTransition.active} to finish`,
-      );
-      tui.requestRender();
+    const command = sessionTransition.active;
+    const commandName = descriptor?.name ?? "";
+    const chatDraft = args && (commandName === "btw" || commandName === "followup");
+    if (command && !chatDraft && !["exit", "stop", "abort"].includes(commandName)) {
+      reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
-    const sendCommand = () => sendMessage(raw, opts.timeoutMs, onBlockedChat);
+    const sendCommand = () => sendMessage(raw, opts.timeoutMs, input);
     if (descriptor?.handler) {
       await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
     } else if (opts.local && resolveTextCommand(raw) !== null) {
@@ -793,14 +799,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (
-    text: string,
-    timeoutMs = opts.timeoutMs,
-    onBlockedChat?: () => void,
-  ) => {
-    const admission = resolveMessageAdmission(text);
+  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+    const admission = resolveMessageAdmission(text, input?.snapshot);
     if (admission.status === "blocked") {
-      onBlockedChat?.();
+      input?.restoreDraft();
       reportBlockedMessageSubmit(admission);
       return;
     }
@@ -1022,4 +1024,3 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     openSessionSelector,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

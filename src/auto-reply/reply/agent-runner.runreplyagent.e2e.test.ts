@@ -297,7 +297,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  clearSessionQueues(["main"]);
+  clearSessionQueues(["main"], "reset");
   controllerTesting.resetSessionControllerForTest();
   state.compactEmbeddedAgentSessionMock.mockReset();
   state.compactEmbeddedAgentSessionMock.mockResolvedValue({
@@ -1118,7 +1118,7 @@ describe("runReplyAgent active steering", () => {
 
   it("steers against the session's registered run owner, not a source-keyed reservation", async () => {
     // A native command continuation whose target-slot adoption was skipped
-    // (#104844) still carries its slash-source reservation; steering must
+    // still carries its slash-source reservation; steering must
     // target the operation that owns this session's run slot.
     state.backendQueueMessageMock.mockReturnValueOnce(true);
     const targetOwner = createReplyOperation({
@@ -2081,6 +2081,35 @@ describe("runReplyAgent pending final delivery capture", () => {
     expect(await readStoredMainSession(storePath)).toMatchObject({
       pendingFinalDelivery: { kind: "replayable", text: "hook reply" },
     });
+  });
+
+  it("targets the saved WebChat question when a plugin replies to the current message", async () => {
+    const session = await makeSessionFixture();
+    state.beforeAgentReplyHasHooksMock.mockImplementation(
+      (hookName) => hookName === "before_agent_reply",
+    );
+    state.beforeAgentReplyRunMock.mockResolvedValue({
+      handled: true,
+      reply: { text: "hook reply", replyToCurrent: true },
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
+    const { run, followupRun } = createRecordedSessionRun("hook request", {
+      ...session,
+      sourceTurnId: "gateway-run-id",
+      sessionCtx: {
+        Provider: "webchat",
+        OriginatingChannel: "webchat",
+        MessageSid: "gateway-run-id",
+      },
+      runOverrides: { messageProvider: "webchat" },
+    });
+
+    const reply = await run();
+    const source = expectDefined(
+      followupRun.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+      "saved WebChat question",
+    );
+    expect(reply).toMatchObject({ text: "hook reply", replyToId: source.entryId });
   });
 
   it("settles an omitted hook reply silently", async () => {
@@ -3483,14 +3512,16 @@ describe("runReplyAgent typing", () => {
   });
 
   it.each([
-    ["direct chats", "direct", "whatsapp", true, "on"],
-    ["direct chats with verbosity off", "direct", "whatsapp", true, "off"],
-    ["internal clients", "direct", "webchat", true, "on"],
-    ["group chats", "group", "whatsapp", false, "on"],
-    ["channels", "channel", "whatsapp", false, "on"],
+    ["direct chats", "direct", "whatsapp", true, "on", undefined],
+    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined],
+    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner"],
+    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member"],
+    ["internal clients", "direct", "webchat", true, "on", undefined],
+    ["group chats", "group", "whatsapp", false, "on", undefined],
+    ["channels", "channel", "whatsapp", false, "on", undefined],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose) => {
+    async (_label, chatType, messageProvider, noticeVisible, verbose, audience) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3522,8 +3553,8 @@ describe("runReplyAgent typing", () => {
         });
       try {
         let turnIndex = 0;
-        const run = () =>
-          createMinimalRun({
+        const run = () => {
+          const minimal = createMinimalRun({
             resolvedVerboseLevel: verbose,
             sessionEntry: sessionStore.main,
             sessionStore,
@@ -3536,7 +3567,10 @@ describe("runReplyAgent typing", () => {
               MessageSid: `fallback-${++turnIndex}`,
             },
             runOverrides: { messageProvider },
-          }).run();
+          });
+          minimal.followupRun.providerFailureAudience = audience;
+          return minimal.run();
+        };
         const phases: string[] = [];
         const off = onAgentEvent((evt) => {
           const phase = typeof evt.data?.phase === "string" ? evt.data.phase : null;
@@ -3833,4 +3867,3 @@ describe("runReplyAgent typing", () => {
 
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
   assertGlobalUpdateOwner,
   normalizeTag,
@@ -9,8 +11,10 @@ import {
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
+import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
+import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
   findRootOwnedRunuser,
@@ -65,6 +69,32 @@ export async function updateSystemServicePackage(
       "The system service's package manager could not be identified. Nothing changed.",
     );
   }
+  if ((await gatewayServiceCommandMatchesRoot(root, unit)) !== true) {
+    const requested = normalizeTag(opts.tag) ?? "";
+    const refusal = formatSystemServiceAccountRefusal(
+      {
+        root,
+        installation: { packageManager: manager },
+        target: {
+          spec: requested,
+          source: path.isAbsolute(requested) ? "artifact" : "registry",
+          channel: resolveEffectiveUpdateChannel({
+            configChannel: channel,
+            currentVersion: VERSION,
+            installKind: "package",
+          }).channel,
+        },
+      },
+      unit,
+    );
+    process.stderr.write(`${refusal.message}\n`);
+    throw new ExpectedCliError({
+      message: refusal.message,
+      humanOutput: refusal.message,
+      humanOutputWritten: true,
+      machineOutput: refusal.message,
+    });
+  }
   const installTarget = await resolveGlobalInstallTarget({
     manager,
     pkgRoot: root,
@@ -115,7 +145,7 @@ export async function updateSystemServicePackage(
   }
   if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
     throw new Error(
-      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. ${nextStep}`,
+      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
   const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {
@@ -187,8 +217,42 @@ export async function updateSystemServicePackage(
     );
   }
   const checks = `systemctl status ${unit.unitName}; journalctl -u ${unit.unitName}`;
-  let message = `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
-  if (opts.restart !== false) {
+  const alreadyCurrent = installed.reason === "already-current";
+  let unchanged = alreadyCurrent;
+  if (unchanged && opts.restart !== false) {
+    try {
+      const active = await execSystemctl(
+        ["--system", "is-active", "--quiet", unit.unitName],
+        process.env,
+        remaining(),
+      );
+      unchanged = active.code === 0;
+      if (unchanged) {
+        const started = await execSystemctl(
+          [
+            "--system",
+            "show",
+            unit.unitName,
+            "--property=ExecMainStartTimestamp",
+            "--value",
+            "--timestamp=us+utc",
+          ],
+          { ...process.env, LC_ALL: "C" },
+          remaining(),
+        );
+        // Linux rename refreshes ctime but preserves mtime.
+        const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
+        unchanged =
+          started.code === 0 && changedAt > 0 && Date.parse(started.stdout.trim()) > changedAt;
+      }
+    } catch {
+      unchanged = false;
+    }
+  }
+  let message = alreadyCurrent
+    ? `Package ${installed.afterVersion ?? target.version} is already current.`
+    : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
+  if (!unchanged && opts.restart !== false) {
     try {
       // systemctl waits for the stop/start job; RestartUnit alone only queues it.
       const restarted = await execSystemctl(
@@ -217,6 +281,8 @@ export async function updateSystemServicePackage(
     }
     // Port alone cannot identify HTTP versus configured TLS without opening service state.
     message += " Unit active; readiness not verified.";
+  } else if (unchanged) {
+    message += " Unit not restarted.";
   } else {
     message += ` Restart with: systemctl restart ${unit.unitName}.`;
   }

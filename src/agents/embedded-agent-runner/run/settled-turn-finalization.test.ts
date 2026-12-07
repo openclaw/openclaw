@@ -1,14 +1,20 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
+import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import * as modelsConfig from "../../models-config-state.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { NormalizedUsage } from "../../usage.js";
-import { mergeUsageIntoAccumulator } from "../usage-accumulator.js";
+import {
+  mergeAttemptToolSummaryIntoAccumulator,
+  mergeUsageIntoAccumulator,
+} from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "./lane-runtime.js";
+import { buildTraceToolSummary } from "./run-attempt-result.js";
 import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";
 import {
   prepareTerminalWithSettledTurnFinalization as finalize,
@@ -23,6 +29,7 @@ import {
   finalizationReply,
   settledBatch,
   textAssistant,
+  toolAssistant as callAssistant,
 } from "./settled-turn-fixtures.test-support.js";
 import { isEmbeddedRunTerminalTimeout } from "./terminal-outcome.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
@@ -122,6 +129,83 @@ function finalizationInput(
 describe("prepareTerminalWithSettledTurnFinalization", () => {
   afterEach(() => vi.useRealTimers());
 
+  it.each([
+    [undefined, SILENT_REPLY_TOKEN, false],
+    ["mcp.authLogin", SILENT_REPLY_TOKEN, false],
+    ["plugins.install", SILENT_REPLY_TOKEN, false],
+    ["mcp.authLogin", "", true],
+  ] as const)(
+    "settles an inline view in webchat (source=%s, final=%j, generates a reply=%s)",
+    async (sourceTool, finalText, shouldFinalize) => {
+      const inputProvenance = sourceTool
+        ? { kind: "internal_system" as const, sourceTool }
+        : undefined;
+      const callId = "show-card";
+      const toolName = "show_connection";
+      const view = {
+        pluginId: "fixture",
+        viewId: "connection",
+        version: 1,
+        payload: {},
+        summary: "Connection controls.",
+      };
+      const assistant = textAssistant(finalText);
+      const messages = [
+        callAssistant([callId, toolName]),
+        {
+          ...makeTextToolResult(callId, toolName, view.summary, false, 1),
+          details: {
+            pluginInlineView: view,
+            pluginInlineViewInvocation: { pluginId: view.pluginId, toolCallId: callId, toolName },
+          },
+        },
+        assistant,
+      ];
+      const attempt = makeAttempt({
+        messagesSnapshot: messages,
+        settledTurnFinalizationContext: { source: "openclaw-transcript", messages },
+        assistantTexts: finalText ? [finalText] : [],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+        currentAttemptCompletedAssistant: assistant,
+        toolMetas: [{ toolCallId: callId, toolName, replaySafe: false }],
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      });
+      const input = finalizationInput(attempt, {
+        trigger: "user",
+        messageChannel: "webchat",
+        inputProvenance,
+        terminalReplyExpectation: resolveSourceReplyExpectation({
+          ctx: { Provider: "webchat", InputProvenance: inputProvenance },
+          cfg: {},
+        }),
+        sourceReplyDeliveryMode: "automatic",
+      });
+      backendMocks.finalize.mockResolvedValue(finalizationReply("answered", "Recovered reply."));
+      const settled = await finalize(input);
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(shouldFinalize ? 1 : 0);
+      expect(settled.finalizationOutcome).toBe(shouldFinalize ? "answered" : "not-attempted");
+      const resolved = await resolveEmbeddedRunTerminal(
+        makeTerminalInput({
+          runParams: input.terminalBase.runParams,
+          attempt: settled.attempt,
+          prepared: settled.prepared,
+          terminalState: settled.terminalState,
+          settledTurnFinalizationOutcome: settled.finalizationOutcome,
+        }),
+      );
+      assert(resolved.action === "complete");
+      expect(resolved.result.meta.error).toBeUndefined();
+      if (shouldFinalize) {
+        expect(resolved.result.payloads?.map((p) => p.text)).toEqual(["Recovered reply."]);
+      } else {
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+        expect(resolved.result.payloads).toBeUndefined();
+      }
+    },
+  );
+
   it.each<{ name: string; usage: NormalizedUsage; expected?: number }>([
     {
       name: "recorded zero",
@@ -195,7 +279,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["length", "stop"] as const)(
     "labels a recovered summary only when the settled turn was cut off (%s)",
     async (stopReason) => {
-      // #178300: a tool-free summary of a cut-off turn must not read as a clean finish.
+      // A tool-free summary of a cut-off turn must not read as a clean finish.
       backendMocks.finalize.mockResolvedValueOnce(
         finalizationReply("answered", "All steps are complete."),
       );
@@ -231,7 +315,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["answered", "empty"] as const)(
     "carries only a real finalizer answer across message-tool-only suppression (%s)",
     async (outcome) => {
-      // #181226: the stranded-reply retry finalizes in message_tool_only mode with the
+      // The stranded-reply retry finalizes in message_tool_only mode with the
       // harness-captured context. A real answer must reach the source channel; a failed
       // recovery must leave no visible text for the retry's diagnostic to misread.
       const attempt = settledAttempt(false);
@@ -471,6 +555,32 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     }
     await vi.advanceTimersByTimeAsync(EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS + 1);
     expect(input.finalization.abortSignal.aborted).toBe(false);
+  });
+
+  it.each([
+    { name: "successful tools", failed: false },
+    { name: "failed tool", failed: true },
+  ])("preserves tool totals through tool-free finalization ($name)", async ({ failed }) => {
+    const attempt = settledAttempt(failed);
+    const input = finalizationInput(attempt);
+    const { usageAccumulator } = input.terminalBase;
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, { calls: 1, tools: ["glob"] });
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, buildTraceToolSummary(attempt));
+    const expected = {
+      calls: 3,
+      tools: ["glob", "read", "exec"],
+      failures: Number(failed),
+      ...(failed ? { unresolvedError: { toolName: "exec" } } : {}),
+    };
+    backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", "Done."));
+
+    const result = await finalize(input);
+
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+    expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+    expect(result.finalizationOutcome).toBe("answered");
+    expect(result.prepared.runToolSummary).toStrictEqual(expected);
+    expect(usageAccumulator.toolSummary?.calls).toBe(expected.calls);
   });
 
   it("normalizes an unlimited budget when the finalizer publishes no deadline", async () => {

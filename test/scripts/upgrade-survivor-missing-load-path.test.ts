@@ -23,7 +23,7 @@ const assertionsPath = "scripts/e2e/lib/upgrade-survivor/assertions.mjs";
 const publishedRegistry = "https://published.example.invalid";
 const candidateRegistry = "https://candidate.example.invalid";
 
-it.each<[string, string[] | null, string?, string[]?]>([
+it.each<[string, string[] | string | null, string?, string[]?]>([
   ["2026.9.3", ["2026.9.3-missing-load-path"]],
   ["2026.7.1", null],
   ["2026.7.1-2", null],
@@ -32,7 +32,7 @@ it.each<[string, string[] | null, string?, string[]?]>([
   ["latest", ["latest-missing-load-path"]],
   [
     "2026.7.1 2026.9.3",
-    ["2026.7.1", "2026.9.3", "2026.9.3-missing-load-path"],
+    "published-upgrade-survivor-2026.7.1-missing-load-path; narrow the request",
     "base missing-load-path",
   ],
   ["2026.7.1", null, "base missing-load-path"],
@@ -60,6 +60,10 @@ it.each<[string, string[] | null, string?, string[]?]>([
     }).plan;
   if (rows === null) {
     expect(plan).toThrow("missing-load-path has no compatible published baseline");
+    return;
+  }
+  if (typeof rows === "string") {
+    expect(plan).toThrow(rows);
     return;
   }
   const result = plan();
@@ -391,6 +395,7 @@ check_gateway_probes() { [ -f "$FIXTURE_READY" ]; printf 'baseline-probes\\n'; }
 stop_gateway() { openclaw_e2e_stop_process "$gateway_pid"; gateway_pid=""; printf 'baseline-stopped\\n'; }
 baseline_version=2026.9.2
 SCENARIO=base
+serving_candidate_identity=""
 UPDATE_RESTART_MODE=manual
 run_missing_load_path_fixture baseline
 test "$NPM_CONFIG_REGISTRY" = https://candidate.example.invalid

@@ -233,8 +233,9 @@ async function runInstalledPluginUpdate(
     }
     const clawhubSpecs =
       record.source === "clawhub"
-        ? resolveClawHubUpdateSpecs({
+        ? await resolveClawHubUpdateSpecs({
             record,
+            timeoutMs: params.timeoutMs,
             officialSpec: trustedOfficialClawHubInstall?.clawhubSpec,
             officialSpecOverride: officialClawHubSpec,
             updateChannel,
@@ -513,6 +514,7 @@ async function runInstalledPluginUpdate(
           timeoutMs: params.timeoutMs,
           workTimeoutMs: params.workTimeoutMs,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: stableVersion.beforeCommit(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),

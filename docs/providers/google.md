@@ -9,7 +9,7 @@ read_when:
 The Google plugin provides access to Gemini models through Google AI Studio, plus image generation, media understanding (image/audio/video), text-to-speech, and web search via Gemini Grounding.
 
 - Provider: `google`
-- Auth: Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`
+- Auth: `GEMINI_API_KEY` / `GOOGLE_API_KEY`
 - API: Google Gemini API
 - Default model: `google/gemini-4-argon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
@@ -154,41 +154,6 @@ the Gateway already runs inside a managed Google Cloud environment.
 `google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-argon`.
 </Note>
 
-## Google AI Ultra plan
-
-OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan. The plan and a Gemini API key are two sign-in methods of the same `google` provider, and model refs stay `google/<model>`.
-
-- Sign in: **Models → Add a provider → Google (Google AI Ultra plan or Gemini API key) → Sign in with Google (AI Ultra)**, `/login google` in chat, or `openclaw models auth login --provider google`.
-- Models: `gemini-4-hydrogen` (default), `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite` and `gemini-flash-lite-latest`. Neon and Carbon are available only on the plan.
-- Billing: plan requests cost $0 in OpenClaw usage reports. Requests follow the [Unpaid Services Terms](https://aistudio.google.com/docs/terms#unpaid-services). For Paid Services data terms, use a Gemini API key.
-- Plan and API key together: OpenClaw uses the plan. A turn on the plan never moves to your Gemini API key, or back, when a daily limit, an expired sign-in or another failure occurs. To allow that, set an explicit auth order (`openclaw models auth order set --provider google <plan-profile> <key-profile>`). Configured model fallbacks still apply.
-- Daily limits: each model has its own daily pool. `gemini-flash-lite-latest` shares the `gemini-3.5-flash-lite` pool. Pools reset at midnight Pacific time. When a model reaches its limit, switch to another Gemini model or use a Gemini API key.
-- Accounts: you can sign in with more than one Google Account. Each account is one profile, keyed by its Google account ID and labeled with its email.
-
-### Sign in again every week
-
-Google ends each sign-in 7 days after you sign in. It does not renew it. Sign in again before that day. A run that starts after the sign-in ended, for example a cron job, fails with a sign-in error and then tries your configured model fallbacks. It never waits for a prompt.
-
-The account row in **Models → Providers** shows **Sign in again by** with the date. After the sign-in ends, it shows **Sign-in expired**.
-
-### Sign in from another computer
-
-Google sends the browser back to `127.0.0.1` on the computer that runs the browser. Sign-in finishes in one of these ways:
-
-1. **Same computer.** The browser returns to OpenClaw and sign-in finishes. This also works for the Control UI open at a loopback address, for example `http://127.0.0.1:18789` on the Gateway host or through `ssh -L 18789:127.0.0.1:18789 <host>`.
-2. **Paired computer.** If the computer with your browser runs a connected OpenClaw device host with the Google plugin enabled, it receives the browser's redirect and sends the sign-in code to your Gateway. Your account stays on the Gateway host.
-3. **SSH tunnel.** When you sign in from a terminal over SSH, OpenClaw prints a tunnel command with its port. On the computer with the browser, run `ssh -L 8787:127.0.0.1:8787 <host>`, then open the sign-in link there.
-4. **Paste.** Open the sign-in link in your normal browser. After you select **Continue** at Google, the browser opens a `127.0.0.1` page that can't load. That is expected. Copy the full address of that page and paste it into the sign-in prompt, or send it in the private chat where you ran `/login google`. The prompt also accepts the address in quotes, or only its `code=…&state=…` part.
-
-Do not copy a sign-in to another computer. Google binds each sign-in to a key on the computer that signed in.
-
-### Sign out and disconnect
-
-In **Models → Providers**, select the account:
-
-- **Sign out on this device** removes the sign-in from this Gateway only.
-- **Disconnect Google Account** also removes OpenClaw's access at Google. If Google cannot remove it, the sign-in stays saved and OpenClaw shows the error. You can also remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections).
-
 ## Gemini 4 Argon
 
 `google/gemini-4-argon` is the default Google model, with a 1,048,576-token
@@ -211,6 +176,11 @@ $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
 and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen).
 
+With a Gemini API key, the catalog prices `google/gemini-4-neon` at $3 input,
+$15 output, and $0.15 cached input per million tokens, and
+`google/gemini-4-carbon` at $4 input, $20 output, and $0.20 cached input
+([pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon)).
+
 The bundled catalog also includes the stable `google/gemini-3.8-flash`, with a
 1,048,576-token context window and up to 65,536 output tokens. The built-in
 `gemini-flash` alias selects this model; `gemini-flash-lite` selects
@@ -221,6 +191,18 @@ From December 1, 2026, Google serves `gemini-2.5-pro` requests with
 billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gemini-api/docs/changelog)).
 OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
 but keeps configured refs unchanged; choose a replacement model yourself.
+
+<a id="mid-conversation-instructions" />
+
+## Runtime context
+
+OpenClaw sends runtime context as user-side content on both Interactions and
+GenerateContent. Each later request preserves the same content and position,
+including tool-result continuations, retries, and later turns.
+
+Interactions keeps `store: false` full-history replay without chaining interaction
+IDs. OpenClaw does not promote runtime context to a position-dependent
+`system_input` step.
 
 ## Capabilities
 
@@ -626,6 +608,76 @@ Camera frames do not pass through the Gateway. Backend-only realtime voice
 providers can also run through the generic Gateway relay transport, which
 keeps provider credentials on the Gateway.
 </Note>
+
+### Gemini 4 Live: optional proactive video
+
+With a Google API key configured for [Talk](/nodes/talk), select `gemini-4-live`
+for a conversation. To let Gemini speak when it sees a change, opt in with
+`proactiveVideo`:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live",
+      transport: "provider-websocket",
+      providers: { google: { proactiveVideo: true } },
+    },
+  },
+}
+```
+
+Start Video Talk and enable the camera. The setting does **not** open a camera,
+start screen sharing, or override browser permission. Only the existing camera
+stream can supply frames; turn the camera off to stop sending them. Gateway
+relay, Phone and Meet audio bridges do not send camera frames. Without
+`proactiveVideo`, video remains available on demand. Proactive video can increase
+usage and requires `turnCoverage` to include all video (the default or
+`all-input`). See [Google's proactive video guide](https://aistudio.google.com/docs/live-api/capabilities#proactive-video).
+
+For fast replies, leave `thinkingLevel` unset or use `minimal`. With `low`,
+`medium` or `high`, tools are non-blocking and OpenClaw sends one final result
+without scheduling or interim consult responses. Spoken progress does not end the
+interaction. This model does not use `thinkingBudget`. The default Google Talk
+model remains `gemini-3.1-flash-live-preview`.
+
+### Gemini 4 Live Translate: audio interpreter
+
+To interpret incoming speech into Spanish rather than have an assistant answer
+it, select the translation model and start an **audio** Talk session:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live-translate",
+      providers: {
+        google: {
+          targetLanguageCode: "es",
+          echoTargetLanguage: false,
+          translationInstruction: "Keep product names untranslated.",
+        },
+      },
+    },
+  },
+}
+```
+
+Use a [supported BCP-47 target language](https://aistudio.google.com/docs/live-api/live-translate#supported-languages).
+The default is English (`en`); by default speech already in the target language
+produces no audio. Set `echoTargetLanguage: true` to repeat it instead. Leave
+`speakerVoice` unset to mirror each speaker, or set a Google preset such as
+`Kore` for one voice throughout. Custom voice IDs are not supported. Get each
+speaker's consent before streaming their speech or using voice replication.
+
+Translate takes audio only: no camera frames, text, greetings, agent persona or
+function calls. `translationInstruction` is optional and applies only at session
+setup; use it for a glossary or register, not assistant tasks. Start a new
+session to change the target, instruction or voice. On the direct browser path,
+the Gateway locks the setup into a single-use v1beta token; the Google key stays
+on the Gateway. The audio relay uses the same translation settings.
 
 For maintainer live verification, run
 `OPENAI_API_KEY=... GEMINI_API_KEY=... node --import tsx scripts/dev/realtime-talk-live-smoke.ts`.

@@ -281,6 +281,8 @@ export async function searchWorkspaceEntries(
     truncated: false,
     open: true,
   }));
+  // All open searches started together and have seen every visited entry.
+  // A search that reaches its match cap closes without stopping the others.
   let visited = 0;
   const shouldStop = () => {
     let open = false;
@@ -296,17 +298,21 @@ export async function searchWorkspaceEntries(
     }
     return !open;
   };
-  const visit = async (dir: string): Promise<void> => {
+  // Visit shallow entries before an earlier subtree can spend the walk budget.
+  const pending: string[] = [""];
+  while (pending.length > 0) {
     if (shouldStop()) {
-      return;
+      break;
     }
+    const dir = pending.shift()!;
     const dirents = await listWorkspacePath(readRoot, dir, assertCurrent);
     if (!dirents) {
-      return;
+      continue;
     }
+    const children: string[] = [];
     for (const dirent of sortDirents(dirents)) {
       if (shouldStop()) {
-        return;
+        break;
       }
       visited += 1;
       const browserPath = dir ? `${dir}/${dirent.name}` : dirent.name;
@@ -328,12 +334,12 @@ export async function searchWorkspaceEntries(
             result.truncated ||= result.open;
           }
         } else if (!SEARCH_IGNORED_DIRS.has(dirent.name)) {
-          await visit(browserPath);
+          children.push(browserPath);
         }
       }
     }
-  };
-  await visit("");
+    pending.push(...children);
+  }
   return results.map(({ entries, truncated }) => ({ entries, truncated }));
 }
 

@@ -283,7 +283,14 @@ when the plugin is enabled — for example, the browser plugin ships a
 
 Plugin skill directories merge at the same low-precedence level as
 `skills.load.extraDirs`, so a same-named bundled, managed, agent, or workspace
-skill overrides them. Gate a plugin skill's own eligibility via
+skill overrides them. When discovered plugin skills declare the same name in
+`SKILL.md`, the first plugin root in discovery order supplies that skill. If
+several copies in that root declare the same name, the last published SDK link
+in sorted order wins. If none of the matching copies has a published link, the
+last matching directory in discovery order wins. Increasing
+`skills.limits.maxSkillsLoadedPerSource` can reveal additional plugin skills.
+A name already visible from a plugin keeps its winning plugin root.
+Gate a plugin skill's own eligibility via
 `metadata.openclaw.requires` in its frontmatter, same as any other skill.
 
 For multi-account channel plugins, gate general messaging skills on the channel
@@ -316,7 +323,9 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. A single message can reference up to eight
+referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
+A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
 allowlist-hidden references. The `$` form is composable prompt text. On channel
 messages, `/release_notes ...` remains the standalone command form and may use

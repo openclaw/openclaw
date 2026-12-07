@@ -15,6 +15,7 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
@@ -22,10 +23,19 @@ import {
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
 import {
+  readUsageLatencyInDatabase,
+  type UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
+import {
   partitionUsageCostRollup,
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
-import { readSessionCostUsageRollupWithPartitionsInDatabase } from "./session-cost-usage-partitions.worker.js";
+import {
+  readSessionCostUsageRollupWithPartitionsInDatabase,
+  readSessionUsageSourceUpdatesInDatabase,
+  type SessionUsageRowsWrite,
+} from "./session-cost-usage-partitions.worker.js";
 import {
   deriveUsageCostQuarterBackfill,
   listUsageCostQuarterGapsInDatabase,
@@ -40,6 +50,7 @@ import {
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
   USAGE_COST_ROLLUP_VERSION,
@@ -174,9 +185,13 @@ export async function executeUsageCostWorker(
   if (!cacheDatabase) {
     throw new Error("Usage cache database is not owned by this worker operation");
   }
-  const readCache = <T>(read: (db: EngineConnection) => T, missing: T): T => {
+  const readCache = <T>(
+    read: (db: EngineConnection) => T,
+    missing: T,
+    database = cacheDatabase,
+  ): T => {
     const result = withOpenClawAgentDatabaseReadOnly(({ db }) => read(db), {
-      ...cacheDatabase,
+      ...database,
       env,
     });
     return result.found ? result.value : missing;
@@ -243,6 +258,55 @@ export async function executeUsageCostWorker(
     }
     return body;
   };
+  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
+  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
+  // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
+  const readCacheOrEmpty = <T>(
+    read: (db: EngineConnection) => T,
+    empty: () => T,
+    database = cacheDatabase,
+  ): Promise<T> =>
+    control.runNativeSection(() =>
+      readDatabase(database, () => {
+        try {
+          return readCache(read, empty(), database);
+        } catch (error) {
+          if (!isTransientSqliteError(error)) {
+            throw error;
+          }
+          return empty();
+        }
+      }),
+    );
+  const isCacheStore = (marker: SqliteSessionFileMarker) => {
+    const database = target(marker.agentId, marker.storePath);
+    return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+  };
+  if (operation.kind === "latency") {
+    // Turns live in the agent's session store, which a custom store path keeps apart from the cache.
+    return readCacheOrEmpty(
+      (db) => readUsageLatencyInDatabase(db, operation),
+      (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+      target(location.agentId, location.storePath),
+    );
+  }
+  if (operation.kind === "overview-sql") {
+    const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      listFiles: () =>
+        listUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      sessionFileOf: (sessionId) =>
+        formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
+      readCache: readCacheOrEmpty,
+      isCacheStore,
+    });
+  }
   const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
     loadUsageCostRollupEntry(row, envelope, {
       pricingFingerprint: operation.pricingFingerprint,
@@ -255,22 +319,6 @@ export async function executeUsageCostWorker(
         ),
     });
 
-  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
-  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
-  // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
-  const readCacheOrEmpty = <T>(read: (db: EngineConnection) => T, empty: () => T): Promise<T> =>
-    control.runNativeSection(() =>
-      readDatabase(cacheDatabase, () => {
-        try {
-          return readCache(read, empty());
-        } catch (error) {
-          if (!isTransientSqliteError(error)) {
-            throw error;
-          }
-          return empty();
-        }
-      }),
-    );
   if (operation.kind === "summary" || operation.kind === "overview") {
     return projectUsageCostQuartersInWorker({
       operation,
@@ -283,6 +331,7 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
+      isCacheStore,
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,
@@ -339,14 +388,25 @@ export async function executeUsageCostWorker(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
   // Read upgrade gaps before selecting expensive inputs; old live sources still own cache rows.
-  const quarterGaps = await readCacheOrEmpty(
-    (db) =>
-      listUsageCostQuarterGapsInDatabase(
-        db,
-        operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined,
-      ),
-    () => new Set<string>(),
+  const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
+  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty<
+    readonly [Set<string>, Map<string, number> | undefined]
+  >(
+    (db) => [
+      listUsageCostQuarterGapsInDatabase(db, gapIds),
+      readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+    ],
+    () => [new Set<string>(), undefined],
   );
+  // Rollups whose report rows belong to another update (upgrade or an older build's rewrite).
+  const gapIdSet = gapIds && new Set(gapIds);
+  if (sourceUpdates) {
+    for (const row of rows) {
+      if ((!gapIdSet || gapIdSet.has(row.key)) && sourceUpdates.get(row.key) !== row.updatedAt) {
+        quarterGaps.add(row.key);
+      }
+    }
+  }
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
   const maxFiles =
     operation.maxFiles !== undefined &&
@@ -471,19 +531,21 @@ export async function executeUsageCostWorker(
   let pendingTransfers: ArrayBuffer[] = [];
   let pendingBytes = 0;
   let pendingQuarters: UsageCostQuarterBackfillRow[] = [];
+  let pendingUsageRows: SessionUsageRowsWrite[] = [];
   let pendingQuarterBytes = 0;
   let flushAt = performance.now() + 1_000;
   const flush = async () => {
-    if (pendingQuarters.length > 0) {
+    if (pendingQuarters.length > 0 || pendingUsageRows.length > 0) {
       const written = await host(
         "write-quarters",
-        pendingQuarters,
+        { quarters: pendingQuarters, usage: pendingUsageRows },
         pendingQuarters.map((row) => row.blob.buffer),
       );
       if (!written) {
         throw new Error("Usage quarter batch was not committed");
       }
       pendingQuarters = [];
+      pendingUsageRows = [];
       pendingQuarterBytes = 0;
     }
     if (pending.length === 0) {
@@ -510,18 +572,39 @@ export async function executeUsageCostWorker(
       break;
     }
     control.throwIfCancelled();
-    if (backfill && row) {
-      const derived = deriveUsageCostQuarterBackfill(row.key, await readPartitionedBody(row));
-      if (derived) {
+    if (backfill && row && envelope) {
+      // One partition read derives both the packed quarter rows and the report table rows.
+      const loaded = await loadRollupEntry(row, envelope);
+      const derived =
+        loaded.entry &&
+        deriveUsageCostQuarterBackfill(row.key, {
+          partitions: loaded.priorPartitions,
+          quarterDates: loaded.priorQuarterDates,
+        });
+      if (loaded.entry && derived) {
+        const { partitions, untimestampedRows } = partitionUsageCostRollup(loaded.entry);
         pendingQuarters.push(...derived);
+        pendingUsageRows.push({
+          rollupId: row.key,
+          pricingFingerprint: loaded.entry.pricingFingerprint,
+          facts: encodeUsageCostRollupFacts(loaded.entry, row.updatedAt),
+          updatedAt: row.updatedAt,
+          months: partitions.map((partition) => ({ date: partition.date, rows: partition.rows })),
+          replace: true,
+          untimestamped: untimestampedRows,
+        });
         pendingQuarterBytes += derived.reduce(
           (bytes, quarter) => bytes + quarter.blob.byteLength,
           0,
         );
-        if (pendingQuarterBytes >= 1024 * 1024 || performance.now() >= flushAt) {
+        if (
+          pendingQuarterBytes >= 1024 * 1024 ||
+          pendingUsageRows.length >= 256 ||
+          performance.now() >= flushAt
+        ) {
           await flush();
         }
-        changed ||= derived.length > 0;
+        changed = true;
         completedFiles++;
         continue;
       }
@@ -554,6 +637,7 @@ export async function executeUsageCostWorker(
           : await scanUsageCostRollupInWorker({
               file,
               previous,
+              sqliteRollup: { kind: "quarters" },
               pricingFingerprint: operation.pricingFingerprint,
               resolveCosts,
               readGeneration,
@@ -582,8 +666,10 @@ export async function executeUsageCostWorker(
       }
       entry = carriedEntry;
     }
-    const { valueJson, blob, partitions } = partitionUsageCostRollup(entry);
-    const replacePartitions = previous === undefined || !envelope?.projection;
+    const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(entry);
+    // Without current report rows, every month rewrites so the rows cover the whole rollup.
+    const replacePartitions =
+      previous === undefined || !envelope?.projection || quarterGaps.has(file.filePath);
     const previousPartitions = new Map(
       priorPartitions.map((partition) => [partition.date, partition.valueJson]),
     );
@@ -609,7 +695,9 @@ export async function executeUsageCostWorker(
       retainedBytes <= 8 * 1024 * 1024
         ? {
             blob,
-            partitions: partitions.map(({ quarters: _quarters, ...partition }) => partition),
+            partitions: partitions.map(
+              ({ quarters: _quarters, rows: _rows, ...partition }) => partition,
+            ),
             quarterDates: dates,
           }
         : undefined;
@@ -622,6 +710,11 @@ export async function executeUsageCostWorker(
       partitions: changedPartitions,
       removedDates,
       replacePartitions,
+      usage: {
+        pricingFingerprint: entry.pricingFingerprint,
+        facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
+        untimestamped: untimestampedRows,
+      },
     });
     pendingRollups.push({
       row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },

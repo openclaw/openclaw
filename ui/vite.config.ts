@@ -22,10 +22,7 @@ import {
   isControlUiVersionedPublicAsset,
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
-import {
-  gzipControlUiAsset,
-  shouldPrecompressControlUiAsset,
-} from "./config/control-ui-asset-compression.ts";
+import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
   controlUiBootPreloadsPlugin,
@@ -108,21 +105,18 @@ export async function createControlUiPrecompressedAssetVariants(
   if (!shouldPrecompressControlUiAsset(fileName, body.byteLength, bootAssets.has(fileName))) {
     return [];
   }
+  // Gzip is synchronous WASM; run it while Brotli runs on the libuv pool.
+  const brotli = compressBrotli(body, {
+    // Spend maximum compression effort only where it shortens the first load.
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]:
+        fileName === "sw.js" || bootAssets.has(fileName) ? 11 : 10,
+    },
+  });
+  const gzipped = Buffer.from(gzip(body, 12));
   const variants = [
-    {
-      fileName: `${fileName}.br`,
-      source: await compressBrotli(body, {
-        // Spend maximum compression effort only where it shortens the first load.
-        params: {
-          [zlibConstants.BROTLI_PARAM_QUALITY]:
-            fileName === "sw.js" || bootAssets.has(fileName) ? 11 : 10,
-        },
-      }),
-    },
-    {
-      fileName: `${fileName}.gz`,
-      source: Buffer.from(gzipControlUiAsset(body, bootAssets.has(fileName))),
-    },
+    { fileName: `${fileName}.br`, source: await brotli },
+    { fileName: `${fileName}.gz`, source: gzipped },
   ];
   return variants.filter((variant) => variant.source.byteLength < body.byteLength);
 }
@@ -532,7 +526,7 @@ export async function refreshControlUiBuildOutput(
       })),
   };
   const bootPaths = new Set(selectedBootAssets);
-  const deferredSize = { count: 0, rawBytes: 0, gzipBytes: 0 };
+  const deferredSize = { count: 0, rawBytes: 0 };
   const deferredAssets = fs
     .readdirSync(path.join(buildOutDir, "assets"))
     .map((name) => `assets/${name}`)
@@ -545,10 +539,8 @@ export async function refreshControlUiBuildOutput(
     .toSorted()
     .map((file) => {
       const assetSource = fs.readFileSync(path.join(buildOutDir, file));
-      // Inventory must work before compression sidecars have been written.
       deferredSize.count++;
       deferredSize.rawBytes += assetSource.byteLength;
-      deferredSize.gzipBytes += gzip(assetSource, 12).byteLength;
       return {
         path: file,
         integrity: "sha256-" + createHash("sha256").update(assetSource).digest("base64"),
@@ -701,6 +693,9 @@ function compactControlUiDocument(html: string): string {
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
       node.value = " ";
     }
+    if ("content" in node) {
+      compactIndentation(node.content);
+    }
     if ("childNodes" in node) {
       node.childNodes.forEach(compactIndentation);
     }
@@ -770,7 +765,7 @@ function controlUiBuildOutputPlugin(
           .toSorted();
         fs.writeFileSync(path.join(buildOutDir, ".build-inputs.json"), JSON.stringify(inputs));
         this.environment.logger.info(
-          `Control UI deferred offline inventory: ${deferred.count} assets, ${deferred.rawBytes} B raw, ${deferred.gzipBytes} B gzip`,
+          `Control UI deferred offline inventory: ${deferred.count} assets, ${deferred.rawBytes} B raw`,
         );
       },
     },

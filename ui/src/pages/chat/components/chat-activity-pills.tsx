@@ -17,6 +17,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
 import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
@@ -139,13 +140,16 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
 }
 
 function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): PillView {
+  const { pane, card } = input;
+  const session = pane.selectedSession;
+  const runtime = projectProgressCardRuntime(session, pane, card.updatedAt, pane.connected);
   const view = progressCardPresentation(
-    input.card,
-    input.sessionStatus,
-    input.startedAt,
-    input.endedAt,
+    card,
+    session?.status,
+    session?.startedAt,
+    session?.endedAt,
     input.hasActiveRun,
-    input.runtime,
+    runtime,
   );
   let badge: Badge;
   if (input.refresh === "pending") {
@@ -156,22 +160,22 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       tone: "warn",
       label: t("chat.activityPills.progress.updateUnavailable"),
     };
-  } else if (input.runtime?.connected === false || input.runtime?.known === false) {
+  } else if (runtime.connected === false || runtime.known === false) {
     badge = {
       icon: "alertTriangle",
       tone: "warn",
       label: t(
-        input.runtime.connected === false
+        runtime.connected === false
           ? "sessionProgressCard.runtime.offline"
           : "sessionProgressCard.runtime.unknown",
       ),
     };
-  } else if (input.runtime?.children?.failed) {
+  } else if (runtime.children?.failed) {
     badge = {
       icon: "x",
       tone: "danger",
       label: t("sessionProgressCard.runtime.failed", {
-        count: String(input.runtime.children.failed),
+        count: String(runtime.children.failed),
       }),
     };
   } else if (!view.counts) {

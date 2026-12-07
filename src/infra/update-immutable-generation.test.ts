@@ -89,6 +89,8 @@ async function generation() {
   git("init", "--quiet");
   git("add", ".");
   git(
+    "-c",
+    "maintenance.auto=false",
     ..."-c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture".split(" "),
   );
   const sha = git("rev-parse", "HEAD");

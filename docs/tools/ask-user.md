@@ -42,6 +42,9 @@ You can answer from any supported conversation surface:
   composer stays available, including its draft and attachments. Collapsing the
   panel does not cancel the question. Answering in either session resolves the
   same question; its history stays in the child's transcript.
+  When `sessions_send` starts a peer's run, its ordinary questions and required
+  manual steps appear in the requesting chat if you can participate there and
+  answer the original question. Answering the panel resumes the waiting peer.
   Switching between pending questions preserves both selected choices and typed
   answers, even when typed text matches an option label.
   Use number keys to choose an option and Ctrl+Enter (Cmd+Enter on macOS) to
@@ -63,6 +66,8 @@ You can answer from any supported conversation surface:
   creator's. Reply with a number, an option label, or your own answer. For
   multi-select questions, separate choices with commas.
 
+With `messages.queue.allowCollaborativeSteering: false`, native channel buttons for a channel-started turn accept answers only from the person who started that turn. Other admitted participants can answer when collaborative steering is enabled. This does not change questions started by Gateway clients, including `chat.send` with `deliver: true`.
+
 Questions from a standalone [attached MCP client](/cli/attach) do not carry an
 OpenClaw run's creator binding. Answer those using the question controls in the
 Control UI, TUI, or native app, not an ordinary channel message.
@@ -83,6 +88,12 @@ If a standalone question link cannot refresh after reconnecting, use **Retry**
 to load it again without losing the answer you typed in that page. A question
 that is no longer available remains unavailable.
 
+The Control UI renders Markdown, including hyperlinks and fenced code blocks,
+in the question area. Other clients retain their platform formatting. Put only
+the actual question or human-action request in the question arguments. Send
+preamble, progress, context, commands, and explanatory prose in a regular
+assistant message **before calling the tool**, not in the question or its options.
+
 For ordinary decision questions, OpenClaw enables a free-text **Other** answer. The agent must not add an
 `Other` option to the authored option list.
 
@@ -96,6 +107,9 @@ If a tool fails to start, try supported recovery within the task's permissions
 and finish independent work. Use `requiredAction` instead of `questions` for an
 observed step only the human can perform, such as a browser sign-in. The panel
 shows the reason, instructions, and optional **Open link** while the run waits.
+Keep `reason` to the brief observed blocker and `instructions` to the actual
+human-only action request. Explain the background and detailed steps in a regular
+assistant message before calling the tool.
 Code Mode includes this guidance when `ask_user` is available, even if full tool
 descriptions are deferred.
 
@@ -227,7 +241,7 @@ text, including when they reopen a pending form.
   questions?: Array<{
     id: string; // unique snake_case answer key
     header: string; // short label; truncated to 12 characters
-    question: string; // one sentence
+    question: string; // actual question only; supports Markdown
     options: Array<{
       label: string;
       description?: string;
@@ -279,8 +293,11 @@ The model-facing contract tells the agent to:
 - verify the actual prerequisite after `ready_to_verify`;
 - keep dependent work blocked after `action_unresolved`.
 
-The agent should not use `ask_user` to ask whether it may proceed or to confirm
-its own plan.
+The agent should not use `ask_user` to ask whether it may proceed, to confirm
+its own plan, or to turn a blocked-status notice into an “I did that” question.
+Explain blockers in ordinary chat when no supported human action can resolve
+them. Genuine external prerequisites still use `requiredAction` and retain the
+existing pending-question attention indicator on supported surfaces.
 
 ## Related
 

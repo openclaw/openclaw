@@ -15,6 +15,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "containerEnvFileResource": {
+    "stagedEnvironment": {
+      "owner": "src/infra/container-env-file-staging.ts",
+      "start": "lazy",
+      "retire": "Release the staged environment and its directory descriptors when the container command settles. The shared native spawn broker owns process retirement.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",
@@ -61,6 +69,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "execRealpath": {
+    "pooledResolution": {
+      "owner": "src/infra/exec-realpath-worker.ts",
+      "start": "lazy",
+      "retire": "Reuse one worker per resolved module URL. Retire after one idle minute, extended to five for adaptive reuse or shortened under memory pressure. Runtime generation retirement and Gateway shutdown or restart join the pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "fileLog": {
     "writer": {
       "owner": "src/logging/logger-file-worker.ts",
@@ -73,6 +89,22 @@
       "start": "lazy",
       "retire": "Retire the separate tail reader after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Runtime cleanup closes the pool.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "fileToolPlanning": {
+    "pooledPlanning": {
+      "owner": "src/agents/sessions/tools/file-tool-planning.ts",
+      "start": "lazy",
+      "retire": "Share one dedicated pool for edit planning and write diffs. Retire idle workers after one minute, extended to five for adaptive reuse or shortened under memory pressure. Canceling a running task retires its slot.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "fileToolRead": {
+    "isolatedRead": {
+      "owner": "src/agents/sessions/tools/read-file.ts",
+      "start": "lazy",
+      "retire": "Start one subprocess per isolated full or paged read when no broker is available. Consume buffered stdout after successful exit. Cancellation requests termination and waits for scoped cleanup settlement.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
   "imageProcessor": {
@@ -203,6 +235,14 @@
       "start": "lazy",
       "retire": "Start with the first eligible endpoint and join the host when the last endpoint stops. A failed or overdue endpoint stop retires the host.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "shellSnapshotEnvironment": {
+    "snapshotCapture": {
+      "owner": "src/agents/shell-snapshot.ts",
+      "start": "lazy",
+      "retire": "Emit the environment once and exit. The shell capture has a five-second deadline that requests process-tree termination and cancels pending broker admission.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
   "skillsDiscovery": {

@@ -1,6 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
+import {
+  bindWorkerToolPreparation,
+  readReplyInputChannel,
+} from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
@@ -45,6 +48,7 @@ import {
   type FollowupRun,
 } from "./queue.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
+import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -119,7 +123,7 @@ export async function runActiveReplySteer(
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
   // Steer against the operation that owns THIS session's run slot. A native
-  // command continuation whose slot adoption was skipped (#104844) still
+  // command continuation whose slot adoption was skipped still
   // carries a source-keyed reservation; steering by its stale sessionId
   // would miss the live target run.
   const activeReplyOperation = params.providedReplyOperation;
@@ -159,15 +163,7 @@ export async function runActiveReplySteer(
     scheduleFollowupDrain(queueKey, runFollowup, mailbox.owner);
   }
   let custodyFinished = false;
-  const fallback = async (
-    reason: ActiveReplySteerFallbackReason,
-    activeRunId?: string,
-    error?: string,
-    runtimeReason?: MessageInjectionRuntimeReason,
-  ): Promise<"handled"> => {
-    assertReadCurrent();
-    parked.fallback();
-    custodyFinished = true;
+  const recordFollowupAdmission = (reason?: ActiveReplySteerFallbackReason): boolean => {
     const queueCapRejected =
       replyOperationRunState?.admission?.status === "skipped" &&
       replyOperationRunState.admission.reason === "queue-cap";
@@ -184,6 +180,18 @@ export async function runActiveReplySteer(
               : {}),
       };
     }
+    return queueCapRejected;
+  };
+  const fallback = async (
+    reason: ActiveReplySteerFallbackReason,
+    activeRunId?: string,
+    error?: string,
+    runtimeReason?: MessageInjectionRuntimeReason,
+  ): Promise<"handled"> => {
+    assertReadCurrent();
+    parked.fallback();
+    custodyFinished = true;
+    const queueCapRejected = recordFollowupAdmission(reason);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
@@ -273,7 +281,10 @@ export async function runActiveReplySteer(
           disableTools: followupRun.disableTools === true,
         })
       : undefined;
+    // Like the other joins, only host-recorded human ingress may borrow the active turn's authority.
     const collaborativeCaller =
+      inboundCaller &&
+      readReplyInputChannel(inboundCaller) &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering === true &&
       !isExplicitCommandTurn(resolveCommandTurnContext(params.sessionCtx))
         ? inboundCaller
@@ -498,6 +509,12 @@ export async function runActiveReplySteer(
           parked.consume("consumed");
         } else {
           parked.fallback();
+          // Exceptional pre-handoff cleanup retains the queued input only when the
+          // controller did not retire it; cancelled input keeps its terminal outcome.
+          const source = followupRun.controllerInput;
+          if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {
+            recordFollowupAdmission();
+          }
         }
       }
     } finally {

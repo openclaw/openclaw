@@ -46,6 +46,11 @@ function rolesConfig() {
             agents: ["main"],
             scopes: ["operator.sessions.read", "operator.sessions.write"],
           },
+          reviewer: {
+            sessions: { others: "view" },
+            agents: ["main"],
+            scopes: ["operator.sessions.read"],
+          },
         },
       },
     },
@@ -177,26 +182,79 @@ suite.define(() => {
     });
   });
 
-  it("drops an unsaved draft when another role opens", async () => {
+  it("lets a read-all role raise access in sessions it is invited to", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
-      await openRoles(page, undefined, "?role=collaborator");
-      await page.getByText("What this role allows").waitFor();
-      await page
-        .locator("label.roles-scope")
-        .filter({ hasText: "Approve agent actions" })
-        .locator("input")
-        .check();
-      await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
+      const gateway = await openRoles(page, undefined, "?role=operator");
+      const invitedHeading = page.getByText("When invited to a session", { exact: true });
+      await invitedHeading.evaluate((heading) => heading.scrollIntoView({ block: "start" }));
+      await expect
+        .poll(() => page.getByText("These settings apply when", { exact: false }).count())
+        .toBe(1);
+      await proof(page, "roles-editor-invitations-unused");
       await page.evaluate(() => {
-        history.pushState(null, "", "/settings/roles?role=operator");
+        history.pushState(null, "", "/settings/roles?role=reviewer");
         dispatchEvent(new PopStateEvent("popstate"));
       });
+      await expect
+        .poll(() => page.locator(".content-header .page-title").textContent())
+        .toBe("reviewer");
+      await page.getByText("What this role allows").scrollIntoViewIfNeeded();
+      const summary = page.locator(".roles-summary");
+      await expect.poll(() => summary.textContent()).toContain("Read every session, never send");
+      await proof(page, "roles-editor-view-invitations-off");
+      await page.locator('[id="role.sessions.invitations"] input').check();
+      await page
+        .getByRole("radiogroup", { name: "Most an invitation can give them" })
+        .getByRole("radio", { name: "Send" })
+        .click();
+      await expect
+        .poll(() => summary.textContent())
+        .toContain("Each invitation can give them up to Send");
+      expect(await summary.textContent()).not.toContain("never send");
+      await invitedHeading.evaluate((heading) => heading.scrollIntoView({ block: "start" }));
+      await proof(page, "roles-editor-view-invitations-on");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      const raw = JSON.parse(request.params.raw) as {
+        gateway: { roles: { definitions: { reviewer: { sessions: unknown } } } };
+      };
+      expect(raw.gateway.roles.definitions.reviewer.sessions).toEqual({
+        others: "view",
+        maxInvitedAccess: "send",
+      });
+    });
+  });
+
+  it("keeps unsaved edits with their role through browser Back", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      await openRoles(page);
+      const collaborator = page.locator(".settings-row--nav").filter({ hasText: "collaborator" });
+      await collaborator.click();
+      const access = page.locator('[id="role.sessions.others"] select');
+      await access.selectOption("view");
+      await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
+      await page.goBack();
+      await collaborator.getByText("Unsaved changes", { exact: true }).waitFor();
+      await page
+        .locator(".settings-row--nav")
+        .filter({ hasText: /^operator/ })
+        .click();
       await expect
         .poll(() => page.locator(".content-header .page-title").textContent())
         .toBe("operator");
       await expect
         .poll(() => page.getByRole("region", { name: "Unsaved changes" }).count())
         .toBe(0);
+      await page.goBack();
+      await collaborator.click();
+      await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
+      expect(await access.inputValue()).toBe("view");
+      await page.getByRole("button", { name: "Discard", exact: true }).click();
+      await page.goBack();
+      await collaborator.waitFor();
+      expect(await collaborator.getByText("Unsaved changes").count()).toBe(0);
     });
   });
 
@@ -220,6 +278,57 @@ suite.define(() => {
       await proof(page, "roles-editor-invalid");
     });
   });
+
+  it.each([390, 1280])(
+    "keeps names and role details readable in the people picker at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { ...pageOptions, viewport: { width, height: width === 390 ? 844 : 900 } },
+        async ({ page }) => {
+          const role = "regional-release-engineering-reviewers";
+          const name = "Morgan Example — Regional Integration Reviews";
+          const config = rolesConfig();
+          const definitions = {
+            ...config.gateway.roles.definitions,
+            [role]: config.gateway.roles.definitions.collaborator,
+          };
+          await openRoles(page, undefined, "?role=" + role, {
+            config: {
+              gateway: {
+                roles: {
+                  ...config.gateway.roles,
+                  definitions,
+                },
+              },
+            },
+            usersList: { profiles: [...PROFILES, profile("p-morgan", name, role, "assigned")] },
+          });
+          for (const action of ["Assign people", "Duplicate"]) {
+            await page.getByRole("button", { name: action, exact: true }).first().click();
+            const dialog = page.getByRole("dialog");
+            const row = dialog.locator(".roles-picker__row").filter({ hasText: name });
+            await row.scrollIntoViewIfNeeded();
+            const overlap = await row.evaluate(async (label) => {
+              await document.fonts.ready;
+              const lines = (selector: string) => {
+                const range = document.createRange();
+                range.selectNodeContents(label.querySelector(selector)!);
+                return [...range.getClientRects()];
+              };
+              return lines(".roles-picker__name").some((a) =>
+                lines(".roles-hint").some(
+                  (b) =>
+                    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom,
+                ),
+              );
+            });
+            expect.soft(overlap, action + ": name and role text overlap").toBe(false);
+            await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+          }
+        },
+      );
+    },
+  );
 
   it("assigns people to a role through users.setRole", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {

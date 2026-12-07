@@ -93,6 +93,11 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "This Gateway is not hosted by OpenClaw.app.")
         }
         guard self.gatewayHosting != hosting else { return }
+        guard OpenClawPaths.current.usesServicePaths(for: .current) else {
+            throw GatewayHostingError(
+                message: "To switch hosting modes, select the database in your profile’s standard openclaw.json " +
+                    "and relaunch the app with its standard state directory.")
+        }
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
         let service = try await Self.hostingServiceCustody()
@@ -123,7 +128,7 @@ extension GatewayProcessManager {
                             self.retainedServiceCLI = try GatewayLaunchAgentManager.InstalledServiceCLI(
                                 prefix: runtime.cliCommand,
                                 sqliteLibrary: runtime.sqliteLibrary.path,
-                                environment: self.appHostedEnvironment(runtime: runtime),
+                                environment: self.bundledGatewayEnvironment(runtime: runtime, hosting: .service),
                                 usesGeneratedEnvironment: change.expectedService.definition.environment != nil &&
                                     change.expectedService.definition.wrapper != nil)
                         }
@@ -171,8 +176,9 @@ extension GatewayProcessManager {
     {
         let change = HostingChange(manager: self, service: expectedService)
         change.runtime = preservedRuntime ?? runtime
-        let environment = try self.appHostedEnvironment(
+        let environment = try self.bundledGatewayEnvironment(
             runtime: runtime,
+            hosting: change.previous,
             capturedServiceEnvironment: change.previous == .service ? change.previousCLI?.environment ?? [:] : [:])
         defer {
             self.finishHostingRecoveryActivation(
@@ -324,7 +330,7 @@ extension GatewayProcessManager {
             generation: change.generation,
             runtimeForUpdate: cli == nil ? selectedRuntime : nil,
             runtimeEnvironment: cli == nil ? runtimeEnvironment ?? self
-                .appHostedEnvironment(runtime: selectedRuntime) : nil,
+                .bundledGatewayEnvironment(runtime: selectedRuntime, hosting: .service) : nil,
             serviceForRestoration: cli.map { ServiceRestoration(retained: $0, installer: runtime) },
             expectedServiceAuthority: change.expectedService.serviceAuthority(),
             mutationCheck: { try await self.checkHostingChange(change, requiresActive: true) })
@@ -353,8 +359,9 @@ extension GatewayProcessManager {
         let retained = try GatewayLaunchAgentManager.retainedServiceEnvironment(
             stateDirectory: profile.stateDirectoryURL(), profile: profile)
         func projected(_ environment: [String: String]) -> [String: String] {
-            GatewayChildSupervisor.environmentWithoutSupervisorMarkers(Self.appHostedEnvironment(
+            GatewayChildSupervisor.environmentWithoutSupervisorMarkers(Self.bundledGatewayEnvironment(
                 runtime: runtime,
+                hosting: .app,
                 profile: profile,
                 processEnvironment: [:],
                 retainedEnvironment: environment,

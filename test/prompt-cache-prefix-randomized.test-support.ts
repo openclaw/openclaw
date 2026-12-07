@@ -6,6 +6,8 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { connectGatewayClient, startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
@@ -142,8 +144,8 @@ const KNOWN_TOOL_ADDITIONS: ReadonlyArray<{
   tools: readonly string[];
   owner: string;
 }> = [
-  // Designed exception: with Tool Search off, each turn lists the tools it builds (#201710's opt-out
-  // note in docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
+  // Designed exception: with Tool Search off, each turn lists the tools it builds (see
+  // docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
   // provider, turns started by a subagent completion or an inter-session message list two more
   // tools than user turns do.
   {
@@ -173,8 +175,7 @@ export function unknownChange(
 }
 
 // A silent reply is dropped from replay, so the user turns around it merge into one message.
-// Bedrock merges every adjacent user pair. Accepted gap (closed
-// https://github.com/openclaw/openclaw/pull/201654: no production impact on our hosts).
+// Bedrock merges every adjacent user pair. This accepted gap has no production impact on our hosts.
 const SILENT_MERGE_APIS = new Set<Api>(["bedrock-converse-stream"]);
 // The known-break name for that merge.
 const SILENT_MERGE = "silent-merge";
@@ -304,10 +305,19 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       const model = requestModel;
       const latest = lastMessage(request);
       const toolResult = hasToolResult(latest);
-      // Only a compaction summary request has no session of its own.
+      // Warm and cold checkpoint requests carry the session's own prompt; the one checkpoint
+      // instruction, never replayed, marks them.
+      if (latest.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
+        return {
+          text: checkpointText({
+            Done: `- Summary ${++summaries}: the session ran a randomized journey.`,
+          }),
+        };
+      }
       const session = requestSession(request);
       if (!session) {
-        return { text: `Summary ${++summaries}: the session ran a randomized journey.` };
+        unclassified.push("(no session)");
+        return { text: "unclassified" };
       }
       if (session === SENDER) {
         return toolResult || !latest.includes("forward a ping")
@@ -424,9 +434,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         {
           thinkingDefault: "low",
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
-            recentTurnsPreserve: 0,
             memoryFlush: { enabled: false },
           },
         },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createPluginMaintenanceRetry,
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
   renderUpdateRunSummary,
@@ -65,6 +66,33 @@ describe("update conversation notices", () => {
       expect(record.status).toBe(status);
     },
   );
+
+  it("does not promote plugin diagnostics to retry guidance", () => {
+    const text = renderUpdateRunSummary({
+      status: "succeeded",
+      reason: null,
+      steps: [
+        {
+          step: "plugins",
+          status: "failed",
+          detail: "Download failed.\nRun `openclaw plugins update --all` to retry.",
+        },
+      ],
+    });
+    expect(text).toBe(
+      "⚠️ OpenClaw updated.\nFailed step: plugins.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+    );
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("uses whole fallback commands for unsafe and oversized plugin selectors", () => {
+    expect(createPluginMaintenanceRetry("update", ["--accept-capabilities"]).command).toBe(
+      "openclaw plugins update --all",
+    );
+    expect(createPluginMaintenanceRetry("reload", ["p".repeat(200)]).command).toBe(
+      "openclaw plugins reload --help",
+    );
+  });
 
   it("only announces the current milestone", () => {
     const requested = { status: "running" as const, phase: "requested" as const, reason: null };

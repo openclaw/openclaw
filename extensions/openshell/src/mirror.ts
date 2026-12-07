@@ -27,22 +27,54 @@ async function isOwnedMirrorStage(directory: string): Promise<boolean> {
   return marker?.isFile() === true && marker.size === 0;
 }
 
-function createExcludeMatcher(excludeDirs?: readonly string[]) {
+function createExcludeMatcher(
+  hostRoot: string,
+  relativeDir: string,
+  excludeDirs?: readonly string[],
+) {
   const literalNames = excludeDirs === NESTED_GIT_EXCLUDE_DIRS;
   const excluded = new Set((excludeDirs ?? []).map((d) => normalizeLowercaseStringOrEmpty(d)));
-  return (name: string) =>
-    excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name));
+  let aliases: Promise<ShadowMatcher> | undefined;
+  return async (name: string) => {
+    if (excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name))) {
+      return true;
+    }
+    if (
+      excluded.size === 0 ||
+      (process.platform !== "win32" &&
+        /^[ -~]+$/u.test(name) &&
+        [...excluded].every((entry) => /^[ -~]+$/u.test(entry)))
+    ) {
+      return false;
+    }
+    // Match against the host workspace, not the download's temporary volume.
+    const relative = (entry: string) => (relativeDir ? `${relativeDir}/${entry}` : entry);
+    aliases ??= createMirrorShadowMatcher(hostRoot, [...excluded].map(relative));
+    return (await aliases)(relative(name));
+  };
 }
 
-const excludedAtRoot = createExcludeMatcher(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
-const excludedBelowRoot = createExcludeMatcher(NESTED_GIT_EXCLUDE_DIRS);
+function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
+  return excludeDirs?.some((entry) => normalizeLowercaseStringOrEmpty(entry) === ".git")
+    ? NESTED_GIT_EXCLUDE_DIRS
+    : undefined;
+}
+
 export async function isMirrorWorkdir(
   root: string,
   parts: string[],
   checkRoot: boolean,
 ): Promise<boolean> {
-  if (parts.some((part, index) => (index === 0 ? excludedAtRoot(part) : excludedBelowRoot(part)))) {
-    return false;
+  for (const [index, part] of parts.entries()) {
+    if (
+      await createExcludeMatcher(
+        root,
+        parts.slice(0, index).join("/"),
+        index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS,
+      )(part)
+    ) {
+      return false;
+    }
   }
   let local = root;
   for (const part of checkRoot ? ["", ...parts] : parts) {
@@ -166,10 +198,10 @@ export type MirrorBaselineCapture = {
 async function mirrorSignature(
   file: string,
   relative: string,
-  excludeDirs?: readonly string[],
-  options?: Partial<MirrorBaselineCapture> & { host?: boolean },
+  excludeDirs: readonly string[] | undefined,
+  options: Partial<MirrorBaselineCapture> & { host?: boolean; hostRoot: string },
 ): Promise<string | undefined> {
-  if (options?.isShadow && (await options.isShadow(relative))) {
+  if (options.isShadow && (await options.isShadow(relative))) {
     return undefined;
   }
   const stat = await runLimitedFs(lstatIfExists, file, "ENOENT");
@@ -177,14 +209,14 @@ async function mirrorSignature(
   if (stat?.isFile()) {
     signature = await runLimitedFs(regularFileSignature, file, stat.mode);
   } else if (stat?.isDirectory()) {
-    if (options?.host && (await runLimitedFs(isOwnedMirrorStage, file))) {
+    if (options.host && (await runLimitedFs(isOwnedMirrorStage, file))) {
       return undefined;
     }
     const hash = createHash("sha256");
-    const excluded = createExcludeMatcher(excludeDirs);
-    const nested = excluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
+    const excluded = createExcludeMatcher(options.hostRoot, relative, excludeDirs);
+    const nested = nestedMirrorExclusions(excludeDirs);
     for (const name of (await runLimitedFs(() => fs.readdir(file))).toSorted()) {
-      if (!excluded(name)) {
+      if (!(await excluded(name))) {
         const child = await mirrorSignature(
           path.join(file, name),
           relative ? relative + "/" + name : name,
@@ -200,12 +232,19 @@ async function mirrorSignature(
   } else {
     return undefined;
   }
-  options?.entries?.set(relative, signature);
+  options.entries?.set(relative, signature);
   return signature;
 }
 
-export async function captureMirrorBaseline(stagedRoot: string, capture: MirrorBaselineCapture) {
-  await mirrorSignature(stagedRoot, "", DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS, capture);
+export async function captureMirrorBaseline(
+  stagedRoot: string,
+  capture: MirrorBaselineCapture,
+  hostRoot: string,
+) {
+  await mirrorSignature(stagedRoot, "", DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS, {
+    ...capture,
+    hostRoot,
+  });
 }
 
 type MirrorMerge = { baseline: ReadonlyMap<string, string>; recoveryRoot: string };
@@ -356,6 +395,7 @@ async function reportMirrorFailure(
 }
 
 async function reconcileMirrorPath(params: {
+  hostRoot: string;
   sourcePath?: string;
   isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
@@ -374,8 +414,15 @@ async function reconcileMirrorPath(params: {
   // Source symlinks and special files never cross the sandbox boundary.
   const sourceDir = sourceStats?.isDirectory() ? params.sourcePath : undefined;
   const sourceFile = sourceStats?.isFile() ? params.sourcePath : undefined;
-  if (!params.replace && !sourceDir && !sourceFile) {
-    return "none";
+  if (!sourceDir && !sourceFile) {
+    if (!params.replace) {
+      return "none";
+    }
+    if (sourceStats && targetStats?.isFile()) {
+      throw new Error(
+        `OpenShell mirror conflict at ${JSON.stringify(params.relativePath)}: kept the host file. The sandbox entry is a ${sourceStats.isSymbolicLink() ? "symlink" : "special file"} and was not copied.`,
+      );
+    }
   }
   const hostDir = params.replace ? targetStats?.isDirectory() && params.targetPath : sourceDir;
   if (hostDir && (await runLimitedFs(isOwnedMirrorStage, hostDir))) {
@@ -425,6 +472,7 @@ async function reconcileMirrorPath(params: {
         await runLimitedFs(fs.rm, params.targetPath, { force: true });
       }
       const preservedEntries = await reconcileMirrorDirectory({
+        hostRoot: params.hostRoot,
         sourceDir,
         targetDir: params.targetPath,
         merge: sourceDir ? merge : undefined,
@@ -457,7 +505,7 @@ async function reconcileMirrorPath(params: {
         if (local === remote) {
           return "other";
         }
-        return local === base ? await reconcileDirectoryEntry() : "conflict";
+        return local === base && (await reconcileDirectoryEntry()) === "none" ? "none" : "conflict";
       };
     } else {
       const kept = await reconcileDirectoryEntry();
@@ -501,6 +549,7 @@ async function reconcileMirrorPath(params: {
 }
 
 async function reconcileMirrorDirectory(params: {
+  hostRoot: string;
   isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
   sourceDir?: string;
@@ -510,19 +559,27 @@ async function reconcileMirrorDirectory(params: {
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
   const { sourceDir } = params;
-  const isExcluded = createExcludeMatcher(params.excludeDirs);
-  const nestedExcludeDirs = isExcluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
+  const isExcluded = createExcludeMatcher(params.hostRoot, params.relativePath, params.excludeDirs);
+  const nestedExcludeDirs = nestedMirrorExclusions(params.excludeDirs);
   await runLimitedFs(fs.mkdir, params.targetDir, { recursive: true });
   const sourceEntries = new Set(sourceDir ? await runLimitedFs(() => fs.readdir(sourceDir)) : []);
   const targetEntries = params.replace
     ? await runLimitedFs(() => fs.readdir(params.targetDir))
     : [];
+  const entries = [...new Set([...sourceEntries, ...targetEntries])];
+  const excludedEntries = new Set<string>();
+  for (const entry of entries) {
+    if (await isExcluded(entry)) {
+      excludedEntries.add(entry);
+    }
+  }
   // Finish every mutation before returning an error and releasing the workspace lease.
   const results = await Promise.allSettled(
-    [...new Set([...sourceEntries, ...targetEntries])]
-      .filter((entry) => !isExcluded(entry))
+    entries
+      .filter((entry) => !excludedEntries.has(entry))
       .map((entry) =>
         reconcileMirrorPath({
+          hostRoot: params.hostRoot,
           merge: params.merge,
           isShadow: params.isShadow,
           sourcePath:
@@ -534,7 +591,9 @@ async function reconcileMirrorDirectory(params: {
         }),
       ),
   );
-  let preservedEntries: PreservedEntry = targetEntries.some(isExcluded) ? "metadata" : "none";
+  let preservedEntries: PreservedEntry = targetEntries.some((entry) => excludedEntries.has(entry))
+    ? "metadata"
+    : "none";
   const errors: unknown[] = [];
   for (const result of results) {
     if (result.status === "rejected") {
@@ -590,7 +649,12 @@ export async function replaceDirectoryContents(params: {
   /** Root names to exclude; .git stays excluded at every depth when listed. */
   excludeDirs?: readonly string[];
 }): Promise<void> {
-  await reconcileMirrorDirectory({ ...params, relativePath: "", replace: true });
+  await reconcileMirrorDirectory({
+    ...params,
+    hostRoot: params.targetDir,
+    relativePath: "",
+    replace: true,
+  });
 }
 
 export async function stageDirectoryContents(params: {
@@ -599,5 +663,10 @@ export async function stageDirectoryContents(params: {
   /** Root names to exclude; .git stays excluded at every depth when listed. */
   excludeDirs?: readonly string[];
 }): Promise<void> {
-  await reconcileMirrorDirectory({ ...params, relativePath: "", replace: false });
+  await reconcileMirrorDirectory({
+    ...params,
+    hostRoot: params.sourceDir,
+    relativePath: "",
+    replace: false,
+  });
 }

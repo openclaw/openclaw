@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
@@ -67,18 +66,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { runExec } from "../process/exec.js";
-import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as workerTranscriptRuntime from "./embedded-agent-transcript.runtime.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
-import { runWorkerCommand } from "./worker-command.runtime.js";
 import { WorkerAdmissionDeadlineExceededError } from "./worker-connection-contract.js";
 import type { createWorkerConnection } from "./worker-connection.js";
-import {
-  buildWorkerProcessTurn,
-  parseWorkerProcessMessage,
-  type WorkerProcessResult,
-} from "./worker-process-protocol.js";
+import { createManagedWorkerCommandForTest } from "./worker-managed-command.test-support.js";
 import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
@@ -205,6 +198,7 @@ type InferenceOutput = {
 const USAGE = createUsageFixture(2, 3, 5);
 
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
+  onFirstTranscript?: (accept: () => void, reject: () => void) => void;
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
@@ -508,14 +502,42 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.droppedTranscript = true;
       return;
     }
-    this.acceptedTranscriptRequests.push(structuredClone(frame.params));
-    this.applicationOrder.push(`transcript:${frame.params.seq}`);
-    this.reply(socket, frame.id, {
-      entryIds: frame.params.messages.map(
-        (_message, index) => `entry-${frame.params.seq}-${index}`,
-      ),
-      newLeafId: `leaf-${frame.params.seq}`,
-    });
+    let settled = false;
+    const accept = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      this.acceptedTranscriptRequests.push(structuredClone(frame.params));
+      this.applicationOrder.push(`transcript:${frame.params.seq}`);
+      this.reply(socket, frame.id, {
+        entryIds: frame.params.messages.map(
+          (_message, index) => `entry-${frame.params.seq}-${index}`,
+        ),
+        newLeafId: `leaf-${frame.params.seq}`,
+      });
+    };
+    if (this.transcriptRequests.length === 1 && this.options.onFirstTranscript) {
+      this.options.onFirstTranscript(accept, () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.send(socket, {
+          type: "res",
+          id: frame.id,
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retryable: false,
+            message: "Worker transcript commit failed; check Gateway logs.",
+            details: { reason: "gateway-unavailable" },
+          },
+        });
+      });
+    } else {
+      accept();
+    }
   }
 
   private handleLiveEvent(socket: WebSocket, frame: WorkerLiveEventRequestFrame): void {
@@ -851,51 +873,7 @@ function nextTurn(launch: WorkerLaunchDescriptor, gateway: FakeWorkerGateway, in
   return next;
 }
 
-function managedCommand() {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const results: WorkerProcessResult[] = [];
-  const idleReady = createDeferred<string>();
-  output.on("data", (chunk: Buffer) => {
-    const message = parseWorkerProcessMessage(JSON.parse(chunk.toString("utf8")));
-    if (message?.type === "result") {
-      results.push(message);
-    } else if (message?.type === "idle-ready") {
-      idleReady.resolve(message.turnId);
-    }
-  });
-  const command = runWorkerCommand({ managed: true, input, output });
-  const settled = vi.fn();
-  void command.then(settled, settled);
-  const scopeKey = `worker:${SESSION_ID}`;
-  const supervisor = getProcessSupervisor();
-  return {
-    results,
-    idleReady,
-    command,
-    settled,
-    scopeKey,
-    send(this: void, launch: WorkerLaunchDescriptor, idleRetention = false) {
-      input.write(`${JSON.stringify(buildWorkerProcessTurn(launch, idleRetention))}\n`);
-      return launch.assignment.turnId;
-    },
-    cancel(this: void, turnId: string) {
-      input.write(`${JSON.stringify({ type: "cancel", turnId })}\n`);
-    },
-    waitResults(this: void, count: number) {
-      return waitForFast(() => expect(results).toHaveLength(count), { timeout: 30_000 });
-    },
-    async close(this: void) {
-      input.end();
-      try {
-        await command;
-      } finally {
-        supervisor.cancelScope(scopeKey, "manual-cancel");
-        await waitForExecScope(scopeKey);
-      }
-    },
-  };
-}
+const managedCommand = () => createManagedWorkerCommandForTest(SESSION_ID);
 
 registerWorkerBackgroundExecLifecycleTests({
   setup,
@@ -950,6 +928,64 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 });
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
+
+it.for(["accepted", "failed"] as const)(
+  "pipelines initial input before its ACK (%s commit)",
+  async (outcome, context) => {
+    const firstCommit = createDeferred<{ accept: () => void; reject: () => void }>();
+    const { gateway, launch } = await setup({
+      inferencePlans: [outcome === "failed" ? "hold" : "text"],
+      onFirstTranscript: (accept, reject) => firstCommit.resolve({ accept, reject }),
+    });
+    // Exercise both initial messages: they must share a commit before inference.
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "fixture context" }];
+    let completed = false;
+    const running = runWorkerDescriptor(launch).then(
+      (value) => {
+        completed = true;
+        return { kind: "completed", value };
+      },
+      (error: unknown) => {
+        completed = true;
+        return { kind: "failed", error };
+      },
+    );
+    const commit = await withinTest(firstCommit.promise, context.signal);
+    try {
+      await withinTest(gateway.waitForInferenceStart(), context.signal);
+      expect(completed).toBe(false);
+      expect(gateway.transcriptRequests).toHaveLength(1);
+      expect(gateway.transcriptRequests[0]?.messages.map((message) => message.role)).toEqual([
+        "user",
+        "custom",
+      ]);
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      const result = await running;
+      expect(gateway.inferenceRequests).toHaveLength(1);
+      if (outcome === "failed") {
+        expect(result).toMatchObject({
+          kind: "failed",
+          error: { message: "Worker transcript commit failed; check Gateway logs." },
+        });
+        expect(
+          gateway.methods.filter((method) => method === "worker.inference.cancel"),
+        ).toHaveLength(1);
+        expect(gateway.acceptedTranscriptRequests).toEqual([]);
+        expect(gateway.transcriptRequests).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ kind: "completed", value: { status: "completed" } });
+        expect(gateway.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+        expect(gateway.liveEventRequests.at(-1)?.event).toMatchObject({
+          kind: "lifecycle",
+          payload: { phase: "finishing" },
+        });
+      }
+    } finally {
+      commit[outcome === "accepted" ? "accept" : "reject"]();
+      await running;
+    }
+  },
+);
 
 registerWorkerGatewayToolAvailabilityTests({ setup });
 
@@ -1330,13 +1366,13 @@ it("fails closed when a heartbeat is rejected without fencing", async () => {
 });
 
 it.each(["oversized-text", "oversized-error"] as const)(
-  "turns %s output into a persistable failed turn",
+  "preserves %s output above the control-frame budget",
   async (plan) => {
     const { gateway, launch } = await setup({ inferencePlans: [plan] });
 
     await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({
-      status: "failed",
-      reason: "turn-failed",
+      status: plan === "oversized-text" ? "completed" : "failed",
+      ...(plan === "oversized-error" ? { reason: "turn-failed" } : {}),
       transcriptLeafId: expect.any(String),
       transcriptNextSeq: expect.any(Number),
     });
@@ -1344,15 +1380,19 @@ it.each(["oversized-text", "oversized-error"] as const)(
       .flatMap((request) => request.messages)
       .toReversed()
       .find((message) => message.role === "assistant");
-    expect(assistant).toMatchObject({ role: "assistant", stopReason: "error", content: [] });
+    const text = Array.from({ length: 1_700 }, (_, i) => sha256(String(i)).slice(0, 40)).join("");
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      stopReason: plan === "oversized-text" ? "stop" : "error",
+      content: [{ type: "text", text }],
+    });
     if (plan === "oversized-text") {
       expect(assistant).toMatchObject({
-        errorMessage: "Worker inference result exceeds the transcript message limit.",
         usage: USAGE,
       });
     }
     for (const request of gateway.transcriptRequests) {
-      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(64 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(25 * 1024 * 1024);
     }
   },
 );
@@ -1441,9 +1481,9 @@ it.skipIf(process.platform === "win32")(
         'printf "%s" "$GH_TOKEN" | if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi | cut -d " " -f1',
         'printf "github-token=%s\\n" "$GITHUB_TOKEN"',
         'printf "helpers-start\\n"',
-        "git config --get-all credential.helper",
+        "git config --get-all credential.https://github.com.helper",
         'printf "helpers-end\\n"',
-        "git config --show-scope --get-all credential.helper",
+        "git config --show-scope --get-all credential.https://github.com.helper",
         "git symbolic-ref HEAD",
         "git remote get-url origin",
         'printf "profile=%s\\n" "$GH_CONFIG_DIR"',
@@ -1731,4 +1771,3 @@ describe("worker reconnect clients", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

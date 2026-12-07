@@ -63,7 +63,10 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOwnershipVisibility: { readonly filters: boolean };
-  readonly sessionOrganizer: { readonly draggingSession: SidebarRecentSession | null };
+  readonly sessionOrganizer: {
+    readonly draggingSession: SidebarRecentSession | null;
+    readonly draggingPinToOther: boolean;
+  };
   readonly hiddenSessionCatalogIds: ReadonlySet<string>;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionOwnerFilterActive: boolean;
@@ -115,6 +118,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,
@@ -138,6 +142,7 @@ export function memoizedSidebarSections(
   // Clearing a group chat's category returns it to Groups, not Other. Don't insert
   // an empty Other under the pointer when that drag starts.
   const dragged = host.sessionOrganizer.draggingSession;
+  const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
     host.sessionData.sessionsResult?.hasMore === true ||
     host.sessionOwnershipVisibility.filters ||
@@ -153,10 +158,12 @@ export function memoizedSidebarSections(
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
       showEmptyOther,
+      draggingPinToOther,
       rosterLimits,
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
       host.sessionOwnerFilterId,
+      host.sessionData.sessionsResult,
       host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
@@ -207,11 +214,14 @@ export function memoizedSidebarSections(
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         showEmptyOther,
+        draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
           ? "owner"
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
+        roster: host.sessionData.sessionsResult,
+        ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,

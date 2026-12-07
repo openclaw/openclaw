@@ -64,14 +64,14 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import type { HumanMentionAccess } from "./components/chat-composer-mention-menu-state.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
-import { retireChatPairingQr } from "./history-merge.ts";
+import { retireChatPrivateDisplay } from "./history-merge.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
   currentInlineSessionApproval,
   currentParticipantSessionApproval,
 } from "./session-approval-projection.ts";
-import { retireCachedPairingQr } from "./session-message-cache.ts";
+import { retireCachedPrivateDisplay } from "./session-message-cache.ts";
 import { migrateLegacyDockVisibility } from "./sidebar-layout-legacy-migration.ts";
 import { normalizeSidebarLayout } from "./sidebar-layout.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
@@ -123,8 +123,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
   override dispose() {
     this.registeredHumanMentionAccess = undefined;
     if (this.state) {
-      retireChatPairingQr(this.state);
-      retireCachedPairingQr(this.state.chatMessagesBySession);
+      retireChatPrivateDisplay(this.state);
+      retireCachedPrivateDisplay(this.state.chatMessagesBySession);
     }
     this.pairingPresentationOwner = undefined;
     this.headerPresentation.continueInTerminalDialog = null;
@@ -338,7 +338,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       draftOwnerChanged ||
       (snapshot.phase === "connected" &&
         !readSessionMethodAccess(snapshot, {
-          method: "sessions.groups.put",
+          method: "sessions.groups.create",
           requiredScope: "operator.write",
         }).allowed)
     ) {
@@ -477,8 +477,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     const mediaAuthChanged = previousMediaAuthToken !== resolveControlUiAuthToken(state);
     if (sourceChanged || pairingOwnerChanged || mediaAuthChanged) {
-      retireChatPairingQr(state);
-      retireCachedPairingQr(state.chatMessagesBySession);
+      retireChatPrivateDisplay(state);
+      retireCachedPrivateDisplay(state.chatMessagesBySession);
     }
     if (!sourceChanged && mediaAuthChanged) {
       releaseChatMediaResourceOwner(state);

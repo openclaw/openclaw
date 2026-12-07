@@ -1,7 +1,7 @@
 import { createMemo, lazy, Show } from "solid-js";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
+import type { ChatProps } from "../chat-view-frame.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptSearchState } from "./chat-transcript-search-state.ts";
 
 const TranscriptSearchContent = lazy(() => import("./chat-transcript-search-content.tsx"), {
@@ -10,7 +10,7 @@ const TranscriptSearchContent = lazy(() => import("./chat-transcript-search-cont
 
 export type TranscriptSearchProps = {
   search: TranscriptSearchState;
-  chat: Pick<ChatThreadProps, "historyPagination" | "transcriptVisible">;
+  chat: Pick<ChatProps, "historyPagination" | "transcriptVisible" | "transcript">;
 };
 
 export function TranscriptSearch(props: TranscriptSearchProps) {

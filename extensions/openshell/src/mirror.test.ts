@@ -7,11 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorWorkdir,
   replaceDirectoryContents,
   stageDirectoryContents,
 } from "./mirror.js";
@@ -43,6 +45,59 @@ afterEach(async () => {
 });
 
 describe("replaceDirectoryContents", () => {
+  it.each([
+    ["hookſ", "hooks"],
+    ["git-hookſ", "git-hooks"],
+    ["ｈooks", "hooks"],
+    [".g\u200cit", ".git"],
+    ["nested/.g\u200cit", "nested/.git"],
+  ])("uses host filename equivalence for %j", async (spelling, protectedPath) => {
+    await writeFiles(source, { [`${spelling}/file.txt`]: "sandbox", "allowed.txt": "allowed" });
+    const entry = await fs.lstat(path.join(source, spelling));
+    const protectedEntry = await fs
+      .lstat(path.join(source, protectedPath))
+      .catch((error: unknown) => {
+        if (!hasNodeErrorCode(error, "ENOENT")) {
+          throw error;
+        }
+        return undefined;
+      });
+    const aliases = entry.dev === protectedEntry?.dev && entry.ino === protectedEntry?.ino;
+
+    // Neither direction may transport a physical alias, including an absent host entry.
+    await stageDirectoryContents({
+      sourceDir: source,
+      targetDir: outside,
+      excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+    });
+    const baseline = new Map<string, string>();
+    await captureMirrorBaseline(target, { entries: baseline }, target);
+    await replaceDirectoryContents({
+      sourceDir: source,
+      targetDir: target,
+      excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+      merge: { baseline, recoveryRoot: fixtureRoot },
+    });
+    for (const destination of [outside, target]) {
+      await expectFiles(destination, { "allowed.txt": "allowed" });
+      if (aliases) {
+        await expectPathMissing(path.join(destination, spelling));
+      } else {
+        await expectFiles(destination, { [`${spelling}/file.txt`]: "sandbox" });
+      }
+    }
+    expect(await isMirrorWorkdir(source, spelling.split("/"), false)).toBe(!aliases);
+
+    // An existing protected host directory and its contents survive remote deletion.
+    await writeFiles(target, { [`${protectedPath}/host.txt`]: "host" });
+    await fs.rm(path.join(source, spelling), { recursive: true });
+    await replace(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
+    await expectFiles(target, { [`${protectedPath}/host.txt`]: "host" });
+    if (!aliases) {
+      await expectPathMissing(path.join(target, spelling));
+    }
+  });
+
   it("protects a physical shadow alias but publishes deletions of distinct siblings", async () => {
     const shadow = ".openclaw/sandbox-skills";
     // ext4 casefold treats the Unicode long s as s; ordinary ext4 keeps both names.
@@ -53,7 +108,7 @@ describe("replaceDirectoryContents", () => {
     await stageDirectoryContents({ sourceDir: target, targetDir: outside });
     const isShadow = await createMirrorShadowMatcher(target, [shadow]);
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(outside, { entries: baseline, isShadow });
+    await captureMirrorBaseline(outside, { entries: baseline, isShadow }, target);
     await replaceDirectoryContents({
       sourceDir: source,
       targetDir: target,
@@ -102,7 +157,7 @@ describe("replaceDirectoryContents", () => {
     const targetFile = path.join(target, "report");
     await writeFiles(target, { report: "original" });
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(target, { entries: baseline });
+    await captureMirrorBaseline(target, { entries: baseline }, target);
     await writeFiles(source, { report: "sandbox edit" });
     const savedFile = path.join(outside, "editor-save");
     await fs.writeFile(savedFile, "host edit");
@@ -131,7 +186,7 @@ describe("replaceDirectoryContents", () => {
       await writeFiles(target, { report: "original" });
       await writeFiles(source, { report: "original" });
       const baseline = new Map<string, string>();
-      await captureMirrorBaseline(target, { entries: baseline });
+      await captureMirrorBaseline(target, { entries: baseline }, target);
       await fs.unlink(report);
       const marker = path.join(outside, "marker");
       await fs.writeFile(marker, "untouched");
@@ -162,6 +217,26 @@ describe("replaceDirectoryContents", () => {
         expect((await fs.lstat(report)).isFIFO()).toBe(true);
       }
       await expectFiles(outside, { marker: "untouched" });
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a host file replaced by a sandbox link (merge: %s)",
+    async (merge) => {
+      await writeFiles(target, { "config.json": "original", "deleted.txt": "obsolete" });
+      const baseline = new Map<string, string>();
+      await captureMirrorBaseline(target, { entries: baseline }, target);
+      await fs.symlink("missing", path.join(source, "config.json"));
+      await expect(
+        replaceDirectoryContents({
+          sourceDir: source,
+          targetDir: target,
+          merge: merge ? { baseline, recoveryRoot: outside } : undefined,
+        }),
+      ).rejects.toThrow('OpenShell mirror conflict at "config.json"');
+      await expectFiles(target, { "config.json": "original" });
+      await expectPathMissing(path.join(target, "deleted.txt"));
+      expect(await fs.readdir(outside)).toEqual([]);
     },
   );
 
@@ -301,7 +376,7 @@ describe("replaceDirectoryContents", () => {
     await writeFiles(target, { "nested/file": "host preimage" });
     await writeFiles(source, { "nested/file": "sandbox edit" });
     const initial = new Map<string, string>();
-    await captureMirrorBaseline(target, { entries: initial });
+    await captureMirrorBaseline(target, { entries: initial }, target);
     const rm = fs.rm.bind(fs);
     const cleanup = vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
       if (path.basename(String(file)) === "previous") {
@@ -333,7 +408,7 @@ describe("replaceDirectoryContents", () => {
     });
     await expectPathMissing(path.join(source, stage));
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(source, { entries: baseline });
+    await captureMirrorBaseline(source, { entries: baseline }, target);
     const lookalike = "nested/.openclaw-mirror-config";
     await writeFiles(source, {
       [lookalike + "/" + marker]: "",

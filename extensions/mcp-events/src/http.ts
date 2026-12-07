@@ -132,7 +132,11 @@ async function receiveCallback(
     throw new CallbackError(503, "Subscription activation is pending");
   }
   if (!binding.facts.refreshBefore || binding.facts.refreshBefore <= service.now) {
-    if (binding.pending || binding.facts.pendingSecret) {
+    if (
+      binding.pending ||
+      binding.facts.pendingSecret ||
+      binding.facts.lastError === "subscribe_failed"
+    ) {
       throw new CallbackError(503, "Subscription renewal is pending");
     }
     throw new CallbackError(410, "Subscription expired");

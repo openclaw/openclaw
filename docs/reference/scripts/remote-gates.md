@@ -15,6 +15,11 @@ Use PR CI for broad proof. Prefer focused local checks for trusted, bounded work
 - The Testbox Corepack launcher retains the prepared `COREPACK_HOME`, `PNPM_CONFIG_STORE_DIR`, and `PNPM_CONFIG_CACHE_DIR` as defaults for SSH commands. Both `pnpm` and `corepack pnpm` reuse hydration caches; explicit command environment overrides still take precedence. Dependency reconciliation preserves the selected pnpm launcher when adding the pinned Node directory to `PATH`.
 - Raw Crabbox payloads start in the synchronized transport checkout. `crabbox-wrapper.mjs` instead verifies/applies its source capsule and reconciles dependencies in the prepared execution workspace before running the payload. Preserve that intentional receiver handoff; its pathname alone does not identify stale source. Verify selected source bytes/patch as well as directory, and stop/re-warm leases when preparation changes.
 
+Testbox commands with a payload compare native uploads against the selected source commit.
+Committed changes still travel in the verified bundle, so an older local `origin/main`
+does not turn a small dirty change into a full upload. `check` and `check:changed`
+commands, bare runs, and `--sync-only` retain their captured comparison base.
+
 Ordinary Linux Boat runs use the same verified source capsule before the payload. The disposable transport checkout uses the captured base for native Git seeding, while the capsule retains the selected source commit and dirty bytes. This allows an origin that lacks the selected local commit to seed the base without changing the payload source. The receiver keeps the native transport Git directory aside while the selected source installs dependencies and runs the payload, then restores it after the payload process group stops. Source bytes, modes, caches, and artifacts remain in place. If child shutdown remains unverified, or the receiver is killed before cleanup, temporary Git state remains available for recovery. Native hydration supplies Node before the receiver runs; `--no-hydrate`, `--sync-only`, `--no-sync`, and `--fresh-pr` retain their native source behavior. Retained Boat claims are restored to the caller checkout after staged execution. If a claim carries a deletion receipt bound to the temporary checkout, the wrapper preserves both for a stop retry from that checkout.
 
 ## Optional remote gate modes

@@ -19,7 +19,7 @@ import { projectAgents, projectRuntimeConfig } from "../lib/reactive/domain-capa
 import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { projectTheme } from "../lib/reactive/theme.ts";
-import { canReturnToSidebarGroups } from "../lib/sessions/grouping.ts";
+import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
@@ -275,6 +275,14 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            onBrowseTemplates={
+              (view.enabledRouteIds?.includes("templates") ?? true)
+                ? () => {
+                    projected.closeAgentCreateDialog();
+                    view.onNavigate?.("templates");
+                  }
+                : undefined
+            }
             onCancel={() => projected.closeAgentCreateDialog()}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();
@@ -328,7 +336,6 @@ function renderSidebarMenus(
             {...{
               nativeGatewaySnapshot: view.nativeGatewaySnapshot,
               position: menu,
-              canPairDevice: view.canPairDevice,
               basePath: view.basePath,
               gatewayVersion: view.gatewayVersion,
               updateAvailable: updateAvailable(),
@@ -340,7 +347,6 @@ function renderSidebarMenus(
               triggerWidth: menu.width,
               ...projected.positionedMenuHandlers("identity"),
               onNavigate: (routeId, options) => view.onNavigate?.(routeId, options),
-              onPairMobile: () => view.onPairMobile?.(),
               onRetryConnect: view.onRetryConnect,
             }}
           />
@@ -363,7 +369,8 @@ function renderSidebarMenus(
             currentPluginSession() ??
             Object.values(view.sessionData.sessionResultsByAgent)
               .flatMap((result) => result.sessions)
-              .find((candidate) => candidate.key === menu.session.key);
+              .find((candidate) => candidate.key === menu.session.key) ??
+            view.pinnedSessions.observedRow(menu.session.key);
           return row?.sessionId === menu.session.sessionId ? row : undefined;
         };
         // Appearance editing keeps this menu open. Refresh its row without adopting
@@ -471,7 +478,9 @@ function renderSidebarMenus(
               color: batchRows() ? null : (session().color ?? null),
               categoryClearReturnsToGroups:
                 sharedCategory() !== null &&
-                rows().every((row) => canReturnToSidebarGroups(row, view.sessionsGrouping)),
+                rows().every(
+                  (row) => sidebarReturnSection(row, view.sessionsGrouping) === "groups",
+                ),
             }}
             involvingMeContext={view.sessionInvolvingMeFilterActive}
             selectionCount={rows().length}
@@ -603,7 +612,7 @@ function renderSidebarMenus(
       {(menu) => renderSidebarSessionSortMenuForMenus(projected, view, menu)}
     </Show>,
     <Show when={projected.peopleFilterMenuPosition} keyed>
-      {(menu) => renderSidebarPeopleFilterMenuForMenus(projected, view, menu)}
+      {(_menu) => renderSidebarPeopleFilterMenuForMenus(projected, view)}
     </Show>,
     <Show when={projected.automationsFilterMenuPosition}>
       {renderSidebarAutomationsFilterMenuForMenus(projected, view)}

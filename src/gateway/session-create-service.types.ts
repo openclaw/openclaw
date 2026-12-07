@@ -46,6 +46,8 @@ export type GatewaySessionTitleModelSelection = Pick<
 >;
 
 export type PreparedGatewaySessionLifecycle = {
+  /** Project whose source the worktree came from, so the child's own children can inherit it. */
+  projectId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
@@ -232,6 +234,8 @@ export type CreateGatewaySessionParams = {
     gitContributorProfileId?: string;
     /** Trusted owner status of the spawning invocation, never synthetic child launch authority. */
     requesterSenderIsOwner?: boolean;
+    /** Spawn label titles the child task and is stored without the agent-wide unique claim. */
+    unclaimedLabel?: true;
     sandbox?: "required";
     openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];

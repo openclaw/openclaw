@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
@@ -9,6 +10,7 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   getGatewaySuspendStatus,
   prepareGatewaySuspend,
@@ -102,6 +104,43 @@ afterEach(() => {
 });
 
 describe("deferGatewayRestartUntilIdle timeout", () => {
+  it.each(["preparation", "emission"] as const)(
+    "finishes delayed restart %s after the triggering work scope closes",
+    async (phase) => {
+      const caller = new AsyncWorkScope();
+      // Keep the caller context that a native restart timer would inherit.
+      const inCaller = caller.run(() => AsyncLocalStorage.snapshot());
+      const entered = createDeferred();
+      const release = createDeferred();
+      const prepare = async () => {
+        const signal = getAsyncWorkSignal();
+        entered.resolve();
+        await release.promise;
+        signal?.throwIfAborted();
+      };
+      const handle = caller.run(() =>
+        deferGatewayRestartUntilIdle({
+          getPendingCount: () => 0,
+          ...(phase === "preparation" ? { prepareEmission: prepare } : {}),
+          emitHooks: { ...(phase === "emission" ? { beforeEmit: prepare } : {}), emitRestart },
+        }),
+      );
+      try {
+        await entered.promise;
+        await caller.drain();
+        release.resolve();
+        await inCaller(() => vi.advanceTimersByTimeAsync(500));
+        expect(emitRestart).toHaveBeenCalledOnce();
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      } finally {
+        handle.cancel();
+        release.resolve();
+        await caller.drain();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
   it("waits indefinitely when maxWaitMs is not specified", () => {
     const hooks: RestartDeferralHooks = {
       onTimeout: vi.fn(),

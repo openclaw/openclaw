@@ -212,6 +212,18 @@ it("falls back to read-only add-on status rows without operator.admin", async ()
   expect(element.querySelector("a.memory-page__nav-row")?.textContent).toContain("All plugins");
 });
 
+it("skips plugins.list and config.schema.lookup without operator.read", async () => {
+  const { element, request, lookupSchemaPath, publishPluginGeneration } = createPage({
+    catalog: [addon("active-memory", true)],
+    scopes: ["operator.sessions.read"],
+  });
+  await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
+  publishPluginGeneration(1);
+  flush();
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.list");
+  expect(lookupSchemaPath).not.toHaveBeenCalled();
+});
+
 it("ignores an older catalog reload from a parallel add-on mutation", async () => {
   const firstReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
   const secondReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();

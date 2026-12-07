@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
@@ -14,19 +13,24 @@ import {
   backupDoctorMigrationDatabases,
   captureFreshDoctorMigrationTables,
 } from "../commands/doctor-migration-backup.js";
-import { maybeRepairCronInferenceBindings } from "../commands/doctor/cron/inference-binding-migration.js";
-import { inspectCronJobsForDoctor } from "../commands/doctor/cron/store-repair.js";
 import {
-  planLegacyConfigForUpdateChannel,
+  planDoctorStartupMigrations,
+  type DoctorStartupMigration,
+} from "../commands/doctor-startup-migrations.js";
+import {
+  planLegacyConfigWithPluginContracts,
   repairLegacyConfigForUpdateChannel,
+  type LegacyConfigUpdatePlan,
 } from "../commands/doctor/legacy-config-repair.js";
 import {
   commitAutomaticConfigRepair,
   planAutomaticConfigRepair,
+  type AutomaticConfigRepairPlan,
 } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
-import { resolveStateDir } from "../config/paths.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -45,10 +49,13 @@ import {
   recordDoctorMigrationFullBackup,
   runWithDoctorMigrationBackup,
 } from "../infra/update-doctor-migration-attribution.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces.js";
 import { preflightPostgresUpgrade } from "../snapshot/database-backup.js";
-import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
+import { writeConfigMachineStateAsync } from "./config-machine-state-async.js";
+import { readConfigMachineState } from "./config-machine-state.js";
 import { openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { ensureOpenClawAgentDatabaseSchemaSteps } from "./openclaw-agent-db-schema.js";
@@ -74,6 +81,7 @@ import {
   beginStateUpgradeRestore,
   pruneGenerations,
   publishStateUpgradeRestore,
+  type StateUpgradeRecoveryCleanup,
   type StateUpgradeRestore,
 } from "./state-upgrade-restore.js";
 
@@ -81,10 +89,13 @@ export type StateUpgradeResult =
   | { status: "current" | "upgraded" }
   | { status: "refused"; reason: string };
 
+const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
+
 /** The caller retains exclusive state ownership through migration and native close. */
 export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
   log: { info: (message: string) => void; warn: (message: string) => void };
+  deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -92,12 +103,36 @@ export async function upgradeStateDirectory(params: {
     return { status: "current" };
   }
   const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
-  const { snapshot, writeOptions } = await createConfigIO({
+  const configIO = createConfigIO({
     env,
     configPath: selectedSnapshot.path,
     observe: false,
     pluginValidation: "core-only",
-  }).readConfigFileSnapshotForWrite();
+  });
+  const { snapshot, writeOptions } = await configIO.readConfigFileSnapshotForWrite();
+  const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
+  const inventory = await withDatabaseEngineSelection(initialSelection, () =>
+    discoverDatabases(stateDir, snapshot.config, env),
+  );
+  const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
+  let convergenceClean = true;
+  const warnMigration = (id: string, error: unknown) => {
+    convergenceClean = false;
+    log.warn(`${id}: ${formatErrorMessage(error)} Run openclaw doctor --fix. Startup will retry.`);
+  };
+  // This exact-build receipt is independent of update verification and cannot
+  // treat a missing build ID as a match. Invalid config keeps its existing path.
+  let convergedBuild: string | undefined;
+  if (snapshot.valid && buildId) {
+    try {
+      convergedBuild = withDatabaseEngineSelection(initialSelection, () =>
+        readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
+      );
+    } catch {
+      // The ordinary schema/integrity admission below still owns refusal.
+    }
+  }
+  const convergenceNeeded = !buildId || convergedBuild !== buildId;
   const heartbeatSource = normalizeHeartbeatRepairSource(snapshot);
   const projectedHeartbeat = tryProjectRetiredHeartbeatConfig(heartbeatSource.sourceConfig);
   const heartbeatMigration =
@@ -108,23 +143,85 @@ export async function upgradeStateDirectory(params: {
           pendingStateMigration: true as const,
         }
       : undefined;
-  const configRepair = await withArtifactPreservingStateReads(() =>
-    planAutomaticConfigRepair(snapshot, heartbeatMigration),
-  );
+  let configRepair: AutomaticConfigRepairPlan | null = null;
+  if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
+    try {
+      configRepair = await planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory);
+    } catch (error) {
+      if (!snapshot.valid) {
+        throw error;
+      }
+      warnMigration("config migration", error);
+    }
+  }
   // Stateful retirement remains with the automatic Doctor owner; include-only
   // repairs use the existing update-channel planner and its captured identities.
-  const includePlan =
-    !configRepair && !heartbeatMigration && snapshot.includedPaths?.length
-      ? withArtifactPreservingStateReads(() =>
-          planLegacyConfigForUpdateChannel(snapshot, writeOptions),
-        )
-      : undefined;
-  const includeRepair = includePlan?.changes.length ? includePlan : undefined;
+  let includeRepair: LegacyConfigUpdatePlan | undefined;
+  if (
+    (convergenceNeeded || !snapshot.valid) &&
+    !configRepair &&
+    !heartbeatMigration &&
+    snapshot.includedPaths?.length
+  ) {
+    try {
+      const plan = await withArtifactPreservingStateReads(async () =>
+        planLegacyConfigWithPluginContracts(
+          await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            env,
+            surface: "configRepair",
+          }),
+          snapshot,
+          writeOptions,
+        ),
+      );
+      includeRepair = plan?.changes.length ? plan : undefined;
+    } catch (error) {
+      if (!snapshot.valid) {
+        throw error;
+      }
+      warnMigration("included config migration", error);
+    }
+  }
+  if (configRepair) {
+    const warnings = configRepair.snapshot.warnings.filter(
+      (warning) =>
+        !snapshot.warnings.some(
+          (existing) => existing.path === warning.path && existing.message === warning.message,
+        ),
+    );
+    if (warnings.length > 0) {
+      for (const warning of warnings) {
+        log.warn(`config migration: ${warning.message} Run openclaw doctor --fix.`);
+      }
+    }
+  }
   const includeBoundary = includeRepair
     ? resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: includeRepair.nextConfig })
     : null;
-  const includeTarget =
-    includeBoundary && writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath];
+  const includeTarget = includeBoundary
+    ? writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath]
+    : undefined;
+  let configWritePending =
+    configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
+  if (snapshot.valid && (configWritePending || includeRepair)) {
+    try {
+      const readOnly = resolveIsConfigReadOnly(env);
+      if (readOnly || configRepairMountRefusal(snapshot.path, includeTarget)) {
+        log.warn(
+          `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
+        );
+        configRepair = null;
+        includeRepair = undefined;
+        configWritePending = false;
+      }
+    } catch (error) {
+      warnMigration("config migration", error);
+      configRepair = null;
+      includeRepair = undefined;
+      configWritePending = false;
+    }
+  }
   if (snapshot.exists && !snapshot.valid && !configRepair && !includeRepair) {
     return {
       status: "refused",
@@ -135,55 +232,130 @@ export async function upgradeStateDirectory(params: {
     };
   }
   const config = configRepair?.config ?? includeRepair?.config ?? snapshot.config;
+  const mandatoryConfig = snapshot.valid ? snapshot.config : config;
   const selection = await resolveDatabaseEngineSelection(config, env);
   const result = await withDatabaseEngineSelection(
     selection,
     async (): Promise<StateUpgradeResult> => {
-      const inventory = await discoverDatabases(stateDir, config, env);
       const outdated = outdatedDatabases(inventory.targets);
       const protectedTargets = floorRaisingDatabases(inventory.targets);
+      let dataMigrations: readonly DoctorStartupMigration[] = [];
+      let dataPlanningFailed = false;
+      if (convergenceNeeded || heartbeatMigration) {
+        try {
+          dataMigrations = await withArtifactPreservingStateReads(() =>
+            planDoctorStartupMigrations({ cfg: config, env }),
+          );
+        } catch (error) {
+          dataPlanningFailed = true;
+          if (outdated.length === 0) {
+            warnMigration("automation migration planning", error);
+          }
+        }
+      }
+      const hasDataWork = dataMigrations.some((owner) => owner.pending !== "none");
+      let upgraded = outdated.length > 0;
+      let legacySources = false;
+      let bestEffortOnly = false;
       let restore: StateUpgradeRestore | undefined;
       try {
         restore = await beginStateUpgradeRestore(env);
-        const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory.targets);
+        const futureConfig = Boolean(
+          restore &&
+          snapshot.valid &&
+          shouldWarnOnTouchedVersion(VERSION, snapshot.sourceConfig.meta?.lastTouchedVersion),
+        );
+        const restampConfig =
+          futureConfig && !configWritePending && !includeRepair && !heartbeatMigration;
+        // Discovery used the original snapshot. A repaired mandatory config needs its own scan.
+        legacySources =
+          mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
+            ? inventory.legacySources
+            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory);
+        bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources && !futureConfig;
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
-        if (outdated.length === 0 && !configRepair && !includeRepair && !legacySources) {
-          (await publishStateUpgradeRestore(restore, { targets: [], config }))?.();
-          return { status: "current" };
-        }
-        if (process.platform === "linux" && (configRepair || includeRepair)) {
-          const rootTarget = fs.realpathSync(snapshot.path);
-          if (
-            fs
-              .readFileSync("/proc/self/mountinfo", "utf8")
-              .split("\n")
-              .some((line) => {
-                const mounted = decodeMountInfoPath(line.split(" ")[4] ?? "");
-                return mounted === rootTarget || mounted === includeTarget;
-              })
-          ) {
-            return {
-              status: "refused",
-              reason:
-                "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed.",
-            };
+        const skipMigration =
+          outdated.length === 0 &&
+          !configRepair &&
+          !includeRepair &&
+          !restampConfig &&
+          !legacySources &&
+          !hasDataWork &&
+          (!convergenceNeeded ||
+            !inventory.targets.some((target) => target.kind === "state" && target.version > 0));
+        if (((configRepair || includeRepair) && !snapshot.valid) || restampConfig) {
+          const reason = configRepairMountRefusal(snapshot.path, includeTarget);
+          if (reason) {
+            return { status: "refused", reason };
           }
         }
-        if (restore) {
-          if (includeTarget && !isUpgradeRestorePath(stateDir, includeTarget)) {
-            return {
-              status: "refused",
-              reason: `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
-            };
+        if (restore && !skipMigration) {
+          if (includeRepair && includeTarget && !isUpgradeRestorePath(stateDir, includeTarget)) {
+            const reason = `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`;
+            if (bestEffortOnly) {
+              warnMigration("included config migration", reason);
+              return { status: "current" };
+            }
+            return { status: "refused", reason };
           }
           const refusal = stateUpgradeRefusal(inventory, stateDir);
           if (refusal) {
+            if (bestEffortOnly) {
+              warnMigration("startup migration", refusal);
+              return { status: "current" };
+            }
             return { status: "refused", reason: refusal };
           }
         }
-        await closeOpenClawStateDatabaseAsync();
-        if (restore) {
+        if (!skipMigration) {
+          await closeOpenClawStateDatabaseAsync();
+        }
+        const restoreTargets = skipMigration
+          ? []
+          : [
+              ...protectedTargets,
+              ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+              ...(configWritePending || includeRepair || restampConfig
+                ? [{ path: snapshot.path, engine: "file" as const }]
+                : []),
+              ...(includeRepair && includeTarget
+                ? [{ path: includeTarget, engine: "file" as const }]
+                : []),
+            ];
+        const defer =
+          outdated.length === 0 && (!restore || restoreTargets.length === 0)
+            ? params.deferRecoveryCleanup
+            : undefined;
+        // A previous serving process may have stopped before its deferred unlink.
+        // Reclaim space inline only on the existing maintenance path.
+        if (!skipMigration || defer) {
+          await pruneGenerations(
+            stateDir,
+            restore?.generation ?? buildId ?? VERSION,
+            () => [
+              ...readPinnedVersions(path.join(stateDir, "state", "openclaw.sqlite")),
+              ...(restore?.existing?.files.flatMap(({ preimage }) =>
+                preimage ? [preimage] : [],
+              ) ?? []),
+            ],
+            new Set([
+              ...inventory.targets.map((target) => target.path),
+              snapshot.path,
+              ...(restore?.existing?.files.map((file) => file.live) ?? []),
+            ]),
+            {
+              config,
+              activeAnchors: inventory.targets
+                .filter((target) => target.engine === "postgres")
+                .map((target) => target.path),
+              warn: log.warn,
+              defer,
+              deferOnly: skipMigration,
+            },
+          );
+        }
+        if (restore && !skipMigration) {
           const postgres = protectedTargets.filter((target) => target.engine === "postgres");
           if (postgres.length > 0) {
             await preflightPostgresUpgrade(
@@ -193,15 +365,13 @@ export async function upgradeStateDirectory(params: {
           }
         }
         const completeRestore = await publishStateUpgradeRestore(restore, {
-          targets: [
-            ...protectedTargets,
-            ...(configRepair || includeRepair
-              ? [{ path: snapshot.path, engine: "file" as const }]
-              : []),
-            ...(includeTarget ? [{ path: includeTarget, engine: "file" as const }] : []),
-          ],
+          targets: restoreTargets,
           config,
         });
+        if (skipMigration) {
+          completeRestore?.();
+          return { status: "current" };
+        }
         const migrationResult = await runWithDoctorMigrationBackup(
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
@@ -292,23 +462,29 @@ export async function upgradeStateDirectory(params: {
                   },
                 );
               }
-              if (protectedTargets.length > 0 || configRepair || includeRepair || legacySources) {
-                const legacySessionSurfaces = await prepareLegacySessionSurfaces({ config, env });
+              if (
+                protectedTargets.length > 0 ||
+                (!snapshot.valid && (configRepair || includeRepair)) ||
+                heartbeatMigration ||
+                legacySources
+              ) {
+                const legacySessionSurfaces = await prepareLegacySessionSurfaces({
+                  config: mandatoryConfig,
+                  env,
+                });
                 const legacyState = await detectLegacyStateMigrations({
-                  cfg: config,
+                  cfg: mandatoryConfig,
                   env,
                   doctorOnlyStateMigrations: true,
                   legacySessionSurfaces,
                 });
                 const legacyWork = hasRealLegacyWork(legacyState, env, inventory.targets);
-                if (outdated.length === 0 && !configRepair && !includeRepair && !legacyWork) {
-                  return { status: "current" };
-                }
+                upgraded ||= legacyWork;
                 // File imports retain their existing Doctor owner, not a subprocess or copy.
                 if (legacyWork) {
                   const legacy = await autoMigrateLegacyState({
                     reuseCleanCloseIntegrity: true,
-                    cfg: config,
+                    cfg: mandatoryConfig,
                     env,
                     doctorOnlyStateMigrations: true,
                     configIncludedPaths: snapshot.includedPaths,
@@ -319,7 +495,7 @@ export async function upgradeStateDirectory(params: {
                   const { noteSessionTranscriptHealth } =
                     await import("../commands/doctor-session-transcripts.js");
                   await noteSessionTranscriptHealth({
-                    cfg: config,
+                    cfg: mandatoryConfig,
                     env,
                     shouldRepair: true,
                     ...(legacy.postSessionPluginMigration
@@ -335,7 +511,22 @@ export async function upgradeStateDirectory(params: {
                   });
                 }
               }
-              if (configRepair) {
+            } finally {
+              await closeOpenClawStateDatabaseAsync();
+            }
+            if (restampConfig) {
+              await configIO.writeConfigFile(snapshot.sourceConfig, {
+                ...writeOptions,
+                lastTouchedVersionOverride: VERSION,
+                skipOutputLogs: true,
+                skipRuntimeSnapshotRefresh: true,
+              });
+              upgraded = true;
+            }
+            let migrationName = "config migration";
+            const applyConfigRepairs = async () => {
+              migrationName = "config migration";
+              if (configRepair && (configWritePending || heartbeatMigration)) {
                 await commitAutomaticConfigRepair(
                   configRepair,
                   snapshot,
@@ -355,69 +546,90 @@ export async function upgradeStateDirectory(params: {
                       }
                     : undefined,
                 );
+                log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
+                upgraded ||= configWritePending;
               }
               if (includeRepair) {
+                migrationName = "included config migration";
                 const repaired = await repairLegacyConfigForUpdateChannel({
                   configSnapshot: snapshot,
                   plan: includeRepair,
                   jsonMode: true,
                 });
-                if (repaired.warnings?.length) {
-                  log.warn(repaired.warnings.join("\n"));
+                upgraded ||= repaired.repaired;
+                for (const warning of repaired.warnings ?? []) {
+                  log.warn(warning);
                 }
               }
+            };
+            // Invalid config and a trial's writer reconciliation must finish before startup.
+            if (!snapshot.valid || futureConfig) {
+              await applyConfigRepairs();
+            }
+            admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
+            if (upgraded || heartbeatMigration || dataPlanningFailed) {
+              try {
+                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
+              } catch (error) {
+                warnMigration("automation migration planning", error);
+              }
+            }
+            try {
+              if (snapshot.valid && !futureConfig) {
+                await applyConfigRepairs();
+              }
+              for (const owner of dataMigrations) {
+                if (owner.pending === "none") {
+                  continue;
+                }
+                migrationName = owner.id;
+                if (owner.pending === "undecidable") {
+                  log.warn(`${owner.id}: migration needs your choice. Run openclaw doctor.`);
+                  continue;
+                }
+                const migrated = await owner.apply();
+                logStateMigrationResult(migrated, log);
+                upgraded ||= migrated.changes.length > 0;
+              }
+            } catch (error) {
+              warnMigration(migrationName, error);
+              log.warn(
+                "Startup convergence stopped; earlier migration changes remain committed. The next start will retry.",
+              );
             } finally {
               await closeOpenClawStateDatabaseAsync();
             }
-            if (restore) {
-              await pruneGenerations(
-                stateDir,
-                restore.generation,
-                readPinnedVersions(path.join(stateDir, "state", "openclaw.sqlite")),
-                new Set(
-                  restore.existing?.files
-                    .filter((file) => file.preimage !== null)
-                    .map((file) => file.live),
-                ),
-                {
-                  config,
-                  activeAnchors: inventory.targets.map((target) => target.path),
-                  warn: log.warn,
-                },
-              );
+            completeRestore?.();
+            // A trial can restore config or another store without restoring this record.
+            if (
+              convergenceNeeded &&
+              convergenceClean &&
+              !restore &&
+              buildId &&
+              inventory.targets.some((target) => target.kind === "state" && target.version > 0)
+            ) {
+              try {
+                await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env });
+              } catch (error) {
+                warnMigration("converged build record", error);
+              } finally {
+                await closeOpenClawStateDatabaseAsync();
+              }
             }
-            return { status: "upgraded" };
+            return { status: upgraded ? "upgraded" : "current" };
           },
         );
-        completeRestore?.();
         return migrationResult;
       } catch (error) {
+        if (bestEffortOnly) {
+          warnMigration("startup migration", error);
+          return { status: upgraded ? "upgraded" : "current" };
+        }
         return { status: "refused", reason: formatErrorMessage(error) };
       }
     },
   );
-  if (result.status === "refused") {
-    return result;
-  }
-  return withDatabaseEngineSelection(selection, async () => {
-    try {
-      admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
-      const inventory = await inspectCronJobsForDoctor({ env });
-      if (
-        inventory.jobs.some(
-          ({ definition }) => definition && definition.inferenceBinding === undefined,
-        )
-      ) {
-        logStateMigrationResult(
-          await maybeRepairCronInferenceBindings({ cfg: config, env, shouldRepair: true }),
-          log,
-        );
-      }
-      return result;
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-    }
-  });
+  return result;
 }
 
 /** Pins written by released generic rebuilds remain an operator recovery contract. */

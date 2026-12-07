@@ -3,7 +3,7 @@ import { prepareOpenShellAgentWorkspace } from "./worker-workspace.js";
 
 const workspace = { agentId: "main" } as Parameters<typeof prepareOpenShellAgentWorkspace>[1];
 
-// The loader's activation policy decides; a hand-read check missed normalized ids (#205672).
+// The loader's activation policy decides; a hand-read check missed normalized ids.
 it.each([
   { deny: [" File-Transfer "] },
   { allow: ["browser"] },

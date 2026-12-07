@@ -106,7 +106,7 @@ const enSessionOrganization = {
     pagination: "{start}-{end} of {total} rows",
     pageSize: "Rows per page",
     rowsPerPage: "{count} per page",
-    showAll: "Show all",
+    clearFilters: "Clear filters",
     inherit: "inherit",
     offExplicit: "off (explicit)",
     auto: "auto",
@@ -150,6 +150,7 @@ const enSessionOrganization = {
     space: "Space",
     sessionId: "Session ID",
     activeRun: en.sessionsView.activeRun,
+    waitingForBackgroundProcess: en.sessionsView.waitingForBackgroundProcess,
     subagentsWorking: en.sessionsView.subagentsWorking,
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
@@ -221,7 +222,7 @@ const enSessionOrganization = {
     archiveGroupSessionOther: "{count} sessions",
     archiveGroupEmpty: "There are no unarchived sessions in this group.",
     archiveGroupListFailed: "Couldn’t load all sessions in the group. Try again.",
-    automationPauseArchiveOne: 'Archiving "{session}" pauses its automations.',
+    automationPauseArchiveOne: "This session’s automations will pause.",
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
     automationDeleteWarningOne:
@@ -353,6 +354,7 @@ const enSessionOrganization = {
     typeCheckout: "Git checkout",
     typeClone: "Git checkout · cloned",
     empty: "No projects yet.",
+    waitingForGateway: "Projects will load when the Gateway reconnects.",
     noMatches: "No projects match your search.",
     adminRequired: "You can view projects, but only admins can register or change them.",
     register: "Register project",

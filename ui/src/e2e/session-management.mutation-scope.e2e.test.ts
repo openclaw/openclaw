@@ -181,7 +181,7 @@ suite.define(() => {
             await selectResearchAgent();
           }
           await ui.visible(rowFor(researchRows[1]!.key));
-          const loadMore = ui.button(sidebar, "Load more sessions");
+          const loadMore = ui.button(sidebar, "Show more");
           await ui.visible(loadMore);
 
           const listsBefore = await countLists({

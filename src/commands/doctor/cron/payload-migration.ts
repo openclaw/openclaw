@@ -4,14 +4,12 @@ import {
   normalizeOptionalString,
   readStringValue as readString,
 } from "../../../../packages/normalization-core/src/string-coerce.js";
-import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import {
   hasCronShellToolAccess,
   parseCronAgentTurnCommandPrompt,
 } from "../../../cron/agent-turn-command-prompt.js";
 import { buildCronCommandShellArgv } from "../../../cron/command-shell.js";
 import { toCanonicalOpenAIModelRef } from "../shared/codex-route-model-ref.js";
-import { migrateGeminiModelRef } from "../shared/gemini-pilot-migration.js";
 import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
   migrateLegacyToolNameList,
@@ -200,34 +198,9 @@ export function migrateLegacyCronPayload(
   options: {
     migrateCodexModelRefs?: boolean;
     shouldMigrateCodexModelRef?: (modelRef: string, legacyModelRef: string) => boolean;
-    authProfileIdMap?: ReadonlyMap<string, string>;
-    migrateUnpinnedGemini?: boolean;
   } = {},
 ): boolean {
   let mutated = false;
-  const migrateGeminiRef = (ref: string) =>
-    options.authProfileIdMap &&
-    (options.migrateUnpinnedGemini !== false || splitTrailingAuthProfile(ref).profile)
-      ? migrateGeminiModelRef(ref, options.authProfileIdMap)
-      : null;
-  for (const key of ["model", "fallbacks"]) {
-    const value = payload[key];
-    if (typeof value === "string") {
-      const replacement = migrateGeminiRef(value);
-      if (replacement) {
-        payload[key] = replacement;
-        mutated = true;
-      }
-    } else if (Array.isArray(value)) {
-      payload[key] = value.map((ref) => {
-        const replacement = typeof ref === "string" ? migrateGeminiRef(ref) : null;
-        if (replacement) {
-          mutated = true;
-        }
-        return replacement ?? ref;
-      });
-    }
-  }
 
   if (migrateLegacyToolNameList(payload.toolsAllow, TASK_SUGGESTION_TOOL_NAME_MIGRATION)) {
     mutated = true;
