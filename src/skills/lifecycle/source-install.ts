@@ -224,8 +224,7 @@ export function isSkillSourceInstallSpec(raw: string): boolean {
     trimmed.toLowerCase().startsWith("git:") ||
     trimmed === "." ||
     trimmed === ".." ||
-    trimmed.startsWith("./") ||
-    trimmed.startsWith("../") ||
+    /^\.\.?[/\\]/.test(trimmed) ||
     trimmed.startsWith("~/") ||
     path.isAbsolute(trimmed)
   );

@@ -90,9 +90,11 @@ and verification. Claimed or ClawHub-scanned skills use `@owner/<slug>`.
 ./path` copies a local skill directory. If the path is a directory symlink, the
 installer copies the target directory rather than installing the link. Use
 `openclaw skills install .` from the skill directory, or `openclaw skills install ..`
-from a child directory. The source folder must not contain the destination
-`skills/` directory. If your `SKILL.md` is at the workspace root, put the skill
-in its own folder and install from there.
+from a child directory. On Windows, `openclaw skills install .\path` and
+`openclaw skills install ..\path` also install local directories.
+The source folder must not contain the destination `skills/` directory. If your
+`SKILL.md` is at the workspace root, put the skill in its own folder and install
+from there.
 Both Git and local installs fail before copying when the root `SKILL.md` is not
 loadable under the same content rules: frontmatter with a description, within
 `skills.limits.maxSkillFileBytes`. A hardlinked source file

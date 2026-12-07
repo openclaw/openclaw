@@ -351,6 +351,8 @@ describe("skills cli commands", () => {
     ["git:owner/tools", "git"],
     [".", "path"],
     ["..", "path"],
+    [".\\local-skill", "path"],
+    ["..\\local-skill", "path"],
   ])("installs %s under --as with noninteractive policy acknowledgement", async (spec, source) => {
     setTty(false);
     mocks.sourceInstall.mockResolvedValue({
