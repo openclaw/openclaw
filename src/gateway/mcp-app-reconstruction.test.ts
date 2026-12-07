@@ -48,6 +48,7 @@ vi.mock("./session-utils-store-worker.js", () => ({
   loadGatewaySessionEntryReadOnlyInWorker: mocks.loadSessionEntry,
 }));
 
+import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { mintMcpAppViewFromTranscript, restoreMcpAppView } from "./mcp-app-reconstruction.js";
 
 const runtime = { mcpAppsEnabled: true };
@@ -108,6 +109,78 @@ function toolResult(viewId: string, toolCallId: string, extraDescriptor: object 
       mcpAppPreview: { mcpApp: { ...descriptor(viewId, toolCallId), ...extraDescriptor } },
     },
   };
+}
+
+function dispatcherToolResult(params: {
+  dispatcherName?: "dispatch_action" | "tool_call";
+  outerToolCallId: string;
+  nestedToolCallId: string;
+  viewId: string;
+  text?: string;
+  structuredContent?: Record<string, unknown>;
+  extraDescriptor?: object;
+}) {
+  return {
+    role: "toolResult",
+    toolCallId: params.outerToolCallId,
+    toolName: params.dispatcherName ?? "dispatch_action",
+    content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
+    details: {
+      tool: { id: "demo__show", name: "demo__show", source: "mcp", sourceName: "demo" },
+      result: {
+        content: [{ type: "text", text: params.text ?? "ok" }],
+        details: {
+          mcpServer: "demo",
+          mcpTool: "show",
+          structuredContent: params.structuredContent ?? { city: "Paris" },
+          mcpAppPreview: {
+            mcpApp: {
+              ...descriptor(params.viewId, params.nestedToolCallId),
+              ...params.extraDescriptor,
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+function nestedAppActivity(params: {
+  parentToolCallId?: string;
+  nestedToolCallId: string;
+  viewId: string;
+  input: unknown;
+  text?: string;
+  structuredContent?: Record<string, unknown>;
+  extraDescriptor?: object;
+}) {
+  return createNestedToolActivity({
+    runId: "run-1",
+    scopeId: "scope-1",
+    afterEntryId: null,
+    startOrder: 0,
+    ...(params.parentToolCallId ? { parentToolCallId: params.parentToolCallId } : {}),
+    toolCallId: params.nestedToolCallId,
+    toolName: "demo__show",
+    input: params.input,
+    result: {
+      content: [{ type: "text", text: params.text ?? "ok" }],
+      details: {
+        mcpServer: "demo",
+        mcpTool: "show",
+        structuredContent: params.structuredContent ?? { city: "Paris" },
+        mcpAppPreview: {
+          mcpApp: {
+            ...descriptor(params.viewId, params.nestedToolCallId),
+            ...params.extraDescriptor,
+          },
+        },
+      },
+    },
+    isError: false,
+    startedAt: 1_700_000_000_000,
+    timestamp: 1_700_000_000_000,
+  });
 }
 
 describe("MCP App transcript reconstruction", () => {
@@ -300,5 +373,237 @@ describe("MCP App transcript reconstruction", () => {
     expect(mocks.fetchMcpAppView).toHaveBeenCalledWith(
       expect.objectContaining({ toolInput: { page: 1 } }),
     );
+  });
+
+  it.each(["dispatch_action", "tool_call"] as const)(
+    "restores MCP App cards opened via Tool Search (%s) and mints board views from transcript",
+    async (dispatcherName) => {
+      const outerToolCallId = "call-ts-1";
+      const nestedToolCallId = `tool_call:${outerToolCallId}:demo__show:1`;
+      const messages = [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: outerToolCallId,
+              name: dispatcherName,
+              arguments: { id: "demo__show", args: { city: "Paris" } },
+            },
+          ],
+        },
+        nestedAppActivity({
+          parentToolCallId: outerToolCallId,
+          nestedToolCallId,
+          viewId: "mcp-app-ts-1",
+          input: { city: "Paris" },
+        }),
+        dispatcherToolResult({
+          dispatcherName,
+          outerToolCallId,
+          nestedToolCallId,
+          viewId: "mcp-app-ts-1",
+        }),
+      ];
+
+      await expect(restoreFromMessages(messages, "mcp-app-ts-1")).resolves.toEqual({
+        runtime,
+        view,
+      });
+      expect(mocks.fetchMcpAppView).toHaveBeenCalledWith({
+        runtime,
+        agentId: "main",
+        serverName: "demo",
+        toolName: "show",
+        uiResourceUri: "ui://demo/app",
+        toolCallId: nestedToolCallId,
+        toolInput: { city: "Paris" },
+        toolResult: {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { city: "Paris" },
+        },
+        viewId: "mcp-app-ts-1",
+        allowedAppToolNames: new Set(),
+        readOnly: true,
+      });
+
+      mocks.fetchMcpAppView.mockClear();
+      await expect(
+        mintMcpAppViewFromTranscript({
+          cfg: {},
+          sessionKey: "agent:main:main",
+          descriptor: {
+            serverName: "demo",
+            toolName: "show",
+            uiResourceUri: "ui://demo/app",
+            toolCallId: nestedToolCallId,
+          },
+          allowedAppToolNames: new Set(),
+          readOnly: false,
+        }),
+      ).resolves.toEqual({ runtime, view });
+      expect(mocks.fetchMcpAppView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolCallId: nestedToolCallId,
+          toolInput: { city: "Paris" },
+        }),
+      );
+    },
+  );
+
+  it("restores Tool Search MCP App cards when nested activity omits >32KB result and >8KB input", async () => {
+    const outerToolCallId = "call-ts-large";
+    const nestedToolCallId = `tool_call:${outerToolCallId}:demo__show:1`;
+    const largeInput = { city: "Tokyo", name: "custom-label", payload: "A".repeat(9_000) };
+    const largeText = "B".repeat(36_000);
+    const messages = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: outerToolCallId,
+            name: "dispatch_action",
+            arguments: { id: "demo__show", ...largeInput },
+          },
+        ],
+      },
+      nestedAppActivity({
+        parentToolCallId: outerToolCallId,
+        nestedToolCallId,
+        viewId: "mcp-app-ts-large",
+        input: largeInput,
+        text: largeText,
+        structuredContent: { city: "Tokyo", large: true },
+      }),
+      dispatcherToolResult({
+        outerToolCallId,
+        nestedToolCallId,
+        viewId: "mcp-app-ts-large",
+        text: largeText,
+        structuredContent: { city: "Tokyo", large: true },
+      }),
+    ];
+
+    await expect(restoreFromMessages(messages, "mcp-app-ts-large")).resolves.toEqual({
+      runtime,
+      view,
+    });
+    expect(mocks.fetchMcpAppView).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: nestedToolCallId,
+        toolInput: largeInput,
+        toolResult: {
+          content: [{ type: "text", text: largeText }],
+          structuredContent: { city: "Tokyo", large: true },
+        },
+        viewId: "mcp-app-ts-large",
+      }),
+    );
+  });
+
+  it("restores standalone nested MCP App activity without an outer dispatcher toolResult", async () => {
+    const nestedToolCallId = "code_mode:call-1:demo__show:1";
+    const messages = [
+      nestedAppActivity({
+        nestedToolCallId,
+        viewId: "mcp-app-nested-only",
+        input: { city: "Osaka" },
+        structuredContent: { city: "Osaka" },
+      }),
+    ];
+
+    await expect(restoreFromMessages(messages, "mcp-app-nested-only")).resolves.toEqual({
+      runtime,
+      view,
+    });
+    expect(mocks.fetchMcpAppView).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: nestedToolCallId,
+        toolInput: { city: "Osaka" },
+        toolResult: {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { city: "Osaka" },
+        },
+        viewId: "mcp-app-nested-only",
+      }),
+    );
+  });
+
+  it("rejects outer dispatcher descriptors whose toolCallId does not belong to the outer call", async () => {
+    const messages = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "call-1",
+            name: "dispatch_action",
+            arguments: { id: "demo__show", args: { city: "Paris" } },
+          },
+        ],
+      },
+      dispatcherToolResult({
+        outerToolCallId: "call-1",
+        nestedToolCallId: "tool_call:call-10:demo__show:1",
+        viewId: "mcp-app-prefix-spoof",
+      }),
+    ];
+
+    await expect(restoreFromMessages(messages, "mcp-app-prefix-spoof")).resolves.toBeUndefined();
+    expect(mocks.fetchMcpAppView).not.toHaveBeenCalled();
+  });
+
+  it("ignores hidden nested activities and rejects unavailable Tool Search metadata or missing input", async () => {
+    const hidden = {
+      ...nestedAppActivity({
+        nestedToolCallId: "code_mode:call-hidden:demo__show:1",
+        viewId: "mcp-app-hidden",
+        input: { city: "Hidden" },
+      }),
+      display: false,
+    };
+    await expect(restoreFromMessages([hidden], "mcp-app-hidden")).resolves.toBeUndefined();
+
+    const outerToolCallId = "call-ts-unavail";
+    const nestedToolCallId = `tool_call:${outerToolCallId}:demo__show:1`;
+    await expect(
+      restoreFromMessages(
+        [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: outerToolCallId,
+                name: "dispatch_action",
+                arguments: { id: "demo__show", args: { city: "Paris" } },
+              },
+            ],
+          },
+          dispatcherToolResult({
+            outerToolCallId,
+            nestedToolCallId,
+            viewId: "mcp-app-ts-unavail",
+            extraDescriptor: { resultMetaState: "unavailable" },
+          }),
+        ],
+        "mcp-app-ts-unavail",
+      ),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      restoreFromMessages(
+        [
+          dispatcherToolResult({
+            outerToolCallId: "call-ts-no-input",
+            nestedToolCallId: "tool_call:call-ts-no-input:demo__show:1",
+            viewId: "mcp-app-ts-no-input",
+          }),
+        ],
+        "mcp-app-ts-no-input",
+      ),
+    ).resolves.toBeUndefined();
+    expect(mocks.fetchMcpAppView).not.toHaveBeenCalled();
   });
 });
