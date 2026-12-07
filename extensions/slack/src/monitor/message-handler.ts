@@ -10,7 +10,7 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveSlackAccount } from "../accounts.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
-import { hasSlackMessageTableBlock } from "./block-text.js";
+import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -218,13 +218,16 @@ export function createSlackMessageHandler(params: {
                 surviving.length === 1
                   ? (last.message.text ?? "")
                   : surviving
-                      .map((entry) => entry.message.text ?? "")
+                      .map(({ message }) =>
+                        resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }),
+                      )
                       .filter(Boolean)
                       .join("\n");
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
               const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
+                blocks: surviving.length === 1 ? last.message.blocks : undefined,
                 // Entries in this batch share a sender and thread. The preview may already be gone.
                 [draftReplySession]: surviving.find((entry) => entry.replyRootSessionKey)
                   ?.replyRootSessionKey,
