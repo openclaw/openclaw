@@ -181,6 +181,7 @@ final class NodeAppModel {
         fileprivate(set) var pluginId: String?
         fileprivate(set) var toolName: String?
         fileprivate(set) var pluginSeverity: String?
+        fileprivate(set) var scope: ExecApprovalScope?
         // Discovery provenance is transient: cached approvals must rediscover their
         // source under the current operator before contributing session attention.
         var attentionSource: ApprovalAttentionSource?
@@ -189,7 +190,7 @@ final class NodeAppModel {
         private enum CodingKeys: String, CodingKey {
             case id, kind, gatewayStableID, commandText, commandPreview, warningText
             case allowedDecisions, host, nodeId, agentId, expiresAtMs
-            case descriptionText, pluginId, toolName, pluginSeverity
+            case descriptionText, pluginId, toolName, pluginSeverity, scope
         }
 
         var allowsAllowOnce: Bool {
@@ -8392,7 +8393,8 @@ extension NodeAppModel {
                 host: self.approvalPresentationString(presentation.host),
                 nodeId: self.approvalPresentationString(presentation.nodeid),
                 agentId: self.approvalPresentationString(presentation.agentid),
-                expiresAtMs: Int64(snapshot.expiresatms))
+                expiresAtMs: Int64(snapshot.expiresatms),
+                scope: presentation.scope.map(ExecApprovalScope.init))
         case let .plugin(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,
@@ -8405,7 +8407,8 @@ extension NodeAppModel {
                 descriptionText: presentation.description,
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
-                pluginSeverity: presentation.severity.rawValue)
+                pluginSeverity: presentation.severity.rawValue,
+                scope: presentation.scope.map(ExecApprovalScope.init))
         case let .systemAgent(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,

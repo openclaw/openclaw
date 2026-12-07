@@ -2788,6 +2788,12 @@ private fun ExecApprovalCard(
       } else {
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
       }
+      approval.scope?.let { scope ->
+        Text(text = scope.summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+        scope.command?.takeIf { it != approval.commandText.resolveNativeTextResource() }?.let { command ->
+          ExecApprovalCommandReview(command)
+        }
+      }
       approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
       approval.warningText?.let { warningText ->
         Text(text = warningText, style = ClawTheme.type.body, color = ClawTheme.colors.warning)

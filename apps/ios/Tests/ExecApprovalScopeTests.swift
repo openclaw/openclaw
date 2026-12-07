@@ -1,0 +1,70 @@
+import Foundation
+import Testing
+@testable import OpenClaw
+
+struct ExecApprovalScopeTests {
+    private static let scopes: [(json: String?, summary: String?, command: String?)] = [
+        (nil, nil, nil),
+        (
+            #"{"kind":"standing-grant","automation":"Daily digest","command":"echo digest"}"#,
+            #"Always allow runs this exact command for "Daily digest" without asking, until revoked (revocable)"#,
+            "echo digest"),
+        (
+            #"{"kind":"standing-grant","automation":"Daily digest","command":"echo digest","expiresInDays":7}"#,
+            #"Always allow runs this exact command for "Daily digest" without asking, for 7 days (revocable)"#,
+            "echo digest"),
+        (
+            #"{"kind":"message-send","target":"email","recipientCount":2,"recipients":["a@example.test","b@example.test"],"audience":"external"}"#,
+            "Sends to 2 recipient(s) via email",
+            nil),
+        (
+            #"{"kind":"payment","amount":"12.50","currency":"USD","target":"Example Shop"}"#,
+            "Pays 12.50 USD to Example Shop",
+            nil),
+        (
+            #"{"kind":"external-post","target":"Example Forum","visibility":"public"}"#,
+            "Posts externally to Example Forum",
+            nil),
+    ]
+
+    @Test(arguments: ["exec", "plugin"])
+    @MainActor func `canonical approval scope reaches the card and survives caching`(_ kind: String) throws {
+        for scope in Self.scopes {
+            let fields = kind == "exec"
+                ? #""commandText":"echo digest""#
+                : #""title":"Review action","description":"Review this action.","severity":"warning""#
+            let scopeField = scope.json.map { #","scope":\#($0)"# } ?? ""
+            let payload = #"""
+            {"approval":{
+              "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
+              "createdAtMs":100,"expiresAtMs":200,
+              "presentation":{"kind":"\#(kind)",\#(fields),"allowedDecisions":["allow-once","allow-always","deny"]\#(scopeField)}
+            }}
+            """#
+            let prompt = try #require(NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                payload,
+                approvalID: "scope-approval"))
+            #expect(prompt.scope?.summary == scope.summary)
+            #expect(prompt.scope?.command == scope.command)
+            #expect(prompt.allowedDecisions == ["allow-once", "allow-always", "deny"])
+
+            let restored = try JSONDecoder().decode(
+                NodeAppModel.ExecApprovalPrompt.self,
+                from: JSONEncoder().encode(prompt))
+            #expect(restored.scope == prompt.scope)
+            #expect(restored.scope?.summary == scope.summary)
+        }
+    }
+
+    @Test @MainActor func `cached prompts from older apps have no scope`() throws {
+        let payload = #"""
+        {"id":"old-approval","kind":"exec","gatewayStableID":"test-gateway",
+         "commandText":"echo old","allowedDecisions":["allow-once","deny"]}
+        """#
+        let prompt = try JSONDecoder().decode(
+            NodeAppModel.ExecApprovalPrompt.self,
+            from: Data(payload.utf8))
+        #expect(prompt.scope == nil)
+        #expect(prompt.commandText == "echo old")
+    }
+}

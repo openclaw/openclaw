@@ -25,6 +25,11 @@ enum class GatewayApprovalKind(
   SystemAgent("system-agent", "openclaw"),
 }
 
+data class GatewayApprovalScope(
+  val summary: NativeText,
+  val command: String? = null,
+)
+
 data class GatewayExecApprovalSummary(
   val id: String,
   val commandText: NativeText,
@@ -43,6 +48,7 @@ data class GatewayExecApprovalSummary(
   val title: String? = null,
   val externalResolutionLabel: String? = null,
   val externalResolutionDecisions: List<String> = emptyList(),
+  val scope: GatewayApprovalScope? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -411,6 +417,7 @@ private fun parseGatewayExecApprovalPresentation(
       title = title,
       externalResolutionLabel = external?.strictNonEmptyString("label"),
       externalResolutionDecisions = externalDecisions,
+      scope = presentation["scope"]?.let { parseGatewayApprovalScope(it) ?: return null },
     )
   }
   if (!presentation.hasOnlyKeys(EXEC_APPROVAL_PRESENTATION_KEYS)) return null
@@ -437,6 +444,7 @@ private fun parseExecApprovalCommand(
     commandText = verbatimText(commandText),
     commandPreview = commandPreview.value?.takeIf { it != commandText },
     warningText = warningText.value,
+    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it) ?: return null },
     allowedDecisions = allowedDecisions,
     host = host.value,
     nodeId = nodeId.value,
@@ -444,6 +452,49 @@ private fun parseExecApprovalCommand(
     createdAtMs = createdAtMs,
     expiresAtMs = expiresAtMs,
   )
+}
+
+// Keep the wording aligned with ui/src/app/approval-presentation.ts and execApproval.scope.
+private fun parseGatewayApprovalScope(value: JsonElement): GatewayApprovalScope? {
+  val scope = value as? JsonObject ?: return null
+  return when (scope.strictString("kind")) {
+    "standing-grant" -> {
+      val automation = scope.strictNonEmptyString("automation") ?: return null
+      val command = scope.strictNonEmptyString("command") ?: return null
+      val days = scope["expiresInDays"]?.let { scope.strictNonNegativeLong("expiresInDays")?.takeIf { it in 1..3650 } ?: return null }
+      GatewayApprovalScope(
+        summary =
+          if (days == null) {
+            nativeText("Always allow runs this exact command for \"\${automation}\" without asking, until revoked (revocable)", automation)
+          } else {
+            nativeText("Always allow runs this exact command for \"\${automation}\" without asking, for \${days} days (revocable)", automation, days)
+          },
+        command = command,
+      )
+    }
+
+    "message-send" -> {
+      val target = scope.strictNonEmptyString("target") ?: return null
+      val count = scope.strictNonNegativeLong("recipientCount")?.takeIf { it in 1..1_000_000 } ?: return null
+      GatewayApprovalScope(nativeText("Sends to \${count} recipient(s) via \${target}", count, target))
+    }
+
+    "payment" -> {
+      val amount = scope.strictNonEmptyString("amount") ?: return null
+      val currency = scope.strictNonEmptyString("currency") ?: return null
+      val target = scope.strictNonEmptyString("target") ?: return null
+      GatewayApprovalScope(nativeText("Pays \${amount} \${currency} to \${target}", amount, currency, target))
+    }
+
+    "external-post" -> {
+      val target = scope.strictNonEmptyString("target") ?: return null
+      GatewayApprovalScope(nativeText("Posts externally to \${target}", target))
+    }
+
+    else -> {
+      null
+    }
+  }
 }
 
 private fun parseAllowedDecisions(items: JsonArray?): List<String>? {
