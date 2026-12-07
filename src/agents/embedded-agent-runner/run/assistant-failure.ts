@@ -289,6 +289,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     stage: "assistant",
     runId: runInput.runParams.runId,
     rawError: failedAssistant?.errorMessage?.trim(),
+    errorCode: failedAssistant?.errorCode,
     failoverReason: effectiveFailoverReason,
     profileFailureReason: assistantProfileFailureReason,
     provider: activeErrorContext.provider,

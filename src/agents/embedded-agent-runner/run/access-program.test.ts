@@ -10,9 +10,9 @@ import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-publ
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import type { OAuthCredential } from "../../auth-profiles/types.js";
+import { buildApiErrorObservationFields } from "../../embedded-agent-error-observation.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
-import { classifyProviderRuntimeFailureKind } from "../../embedded-agent-helpers/provider-runtime-failure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import type { ModelCatalogSnapshot } from "../../model-catalog.types.js";
 import { setPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
@@ -204,7 +204,8 @@ it("preserves an unavailable access program through the Responses transport", as
   expect({
     code: result.errorCode,
     classification: classifyFailoverSignal(buildAssistantFailoverSignal(result)),
-    kind: classifyProviderRuntimeFailureKind(buildAssistantFailoverSignal(result)),
+    kind: buildApiErrorObservationFields(result.errorMessage, { code: result.errorCode })
+      .providerRuntimeFailureKind,
     retryable: isRetryableAssistantError(result),
     text: formatUserFacingAssistantErrorText(result),
   }).toEqual({
@@ -212,7 +213,7 @@ it("preserves an unavailable access program through the Responses transport", as
     classification: { kind: "reason", reason: "format" },
     kind: "schema",
     retryable: false,
-    text: expect.stringMatching(/Daybreak.*model menu/),
+    text: expect.stringMatching(/Daybreak.*another model/),
   });
 });
 
