@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 
 const originalArgv = process.argv;
 
@@ -27,20 +27,24 @@ it.each([false, true])(
       vi.spyOn(loader, "loadAnthropicProviderInternals").mockResolvedValue({
         ...internals,
         streamAnthropic(model, context, options) {
-          if (requests++ === 1) {
-            const carrier = context.messages.find(
-              (message) => message.role === "user" && message.runtimeContextCarrier,
-            );
-            context = {
+          if (requests++ !== 1) {
+            return internals.streamAnthropic(model, context, options);
+          }
+          const carrier = context.messages.find(
+            (message) => message.role === "user" && message.runtimeContextCarrier,
+          );
+          assert(carrier?.role === "user" && typeof carrier.content === "string");
+          const changed = { ...carrier, content: `${carrier.content} rewritten` };
+          return internals.streamAnthropic(
+            model,
+            {
               ...context,
               messages: context.messages.map((message) =>
-                message.role === "user" && message === carrier
-                  ? { ...message, content: `${message.content} rewritten` }
-                  : message,
+                message === carrier ? changed : message,
               ),
-            };
-          }
-          return internals.streamAnthropic(model, context, options);
+            },
+            options,
+          );
         },
       });
     }
