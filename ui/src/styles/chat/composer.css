@@ -4424,7 +4424,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 
   .chat-controls__model-pane .chat-controls__model-option {
-    min-height: 44px;
+    min-height: 37px;
     padding: 0 12px 0 10px;
   }
 
