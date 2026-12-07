@@ -67,22 +67,26 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
 ): { config: OpenClawConfig; modelRef: string; profileId: string } {
   const provider = resolveMergedModelProviderConfig(params.cfg, params.providerId);
   const model = findConfiguredProviderModel(provider, params.providerId, params.modelId);
-  const savedReasoning =
-    normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl
-      ? model?.reasoning
-      : undefined;
+  // Settings belong to the endpoint for which they were authored.
+  const savedProvider =
+    normalizeBaseUrl(provider?.baseUrl) === params.baseUrl ? provider : undefined;
+  const savedModel =
+    normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl ? model : undefined;
   const contextWindow =
-    params.contextWindow ?? model?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+    params.contextWindow ?? savedModel?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
   const configuredModel: ModelDefinitionConfig = {
+    ...savedModel,
     id: params.modelId,
-    name: params.modelId,
-    reasoning: params.reasoning ?? savedReasoning ?? isSelfHostedReasoningModelId(params.modelId),
-    input: params.input ?? ["text"],
-    cost: SELF_HOSTED_DEFAULT_COST,
+    name: savedModel?.name ?? params.modelId,
+    reasoning:
+      params.reasoning ?? savedModel?.reasoning ?? isSelfHostedReasoningModelId(params.modelId),
+    input: params.input ?? savedModel?.input ?? ["text"],
+    cost: savedModel?.cost ?? SELF_HOSTED_DEFAULT_COST,
     contextWindow,
-    maxTokens: params.maxTokens ?? model?.maxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
+    maxTokens:
+      params.maxTokens ?? savedModel?.maxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
   };
-  const models = [...(provider?.models ?? [])];
+  const models = [...(savedProvider?.models ?? [])];
   const modelIndex = models.findIndex((entry) => entry.id === model?.id);
   if (modelIndex === -1) {
     models.push(configuredModel);
@@ -100,7 +104,7 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
         providers: {
           ...params.cfg.models?.providers,
           [params.providerId]: {
-            ...provider,
+            ...savedProvider,
             baseUrl: params.baseUrl,
             api: "openai-completions",
             apiKey: params.providerApiKey,

@@ -488,7 +488,14 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
     async (provider) => {
       const ctx = createContext({ providerId: provider.providerId, modelId: "served-model" });
       const other = expectedModel("other-model", { contextWindow: 65_536, maxTokens: 2048 });
-      const saved = expectedModel("served-model", { contextWindow: 200_000, maxTokens: 8192 });
+      const saved = expectedModel("served-model", {
+        name: "My local model",
+        input: ["text", "image"],
+        cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 200_000,
+        maxTokens: 8192,
+        params: { temperature: 0.4 },
+      });
       const existing = {
         baseUrl: vllmUrl,
         api: "openai-completions" as const,
@@ -508,6 +515,33 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
       });
     },
   );
+
+  it("starts the new endpoint with its own catalog and keeps other providers unchanged", async () => {
+    const ctx = createContext({ modelId: "served-model", baseUrl: llamaUrl });
+    const other = { baseUrl: "https://unrelated.example.invalid/v1", models: [] };
+    ctx.config.models = {
+      providers: {
+        other,
+        vllm: {
+          baseUrl: vllmUrl,
+          timeoutSeconds: 456,
+          models: [expectedModel("old-only"), expectedModel("served-model", { maxTokens: 1024 })],
+        },
+      },
+    };
+
+    const cfg = await configureSelfHostedTestProvider({ ctx });
+
+    expect(cfg?.models?.providers).toEqual({
+      other,
+      vllm: {
+        baseUrl: llamaUrl,
+        api: "openai-completions",
+        apiKey: "VLLM_API_KEY",
+        models: [expectedModel("served-model", { contextWindow: 128_000, maxTokens: 32_768 })],
+      },
+    });
+  });
 
   it.each([
     { contextWindow: 65_536, maxTokens: 2048, expectedContext: 65_536, expectedMax: 2048 },
