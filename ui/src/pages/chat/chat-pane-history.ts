@@ -9,6 +9,7 @@ import {
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { scheduleLayout } from "../../lib/layout-frame.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
   scopedAgentParamsForSession,
@@ -190,7 +191,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected reconcileHistoryAfterRender(): void {
-    this.evaluateHistoryEdge();
+    // The commit's DOM writes are still pending layout. Reading the transcript
+    // size now would force an extra layout pass, so read it with the frame's
+    // other layout reads. The paint still comes after that read.
+    scheduleLayout(this, () => this.evaluateHistoryEdge());
     if (this.conversationPresented) {
       // A query can precede the first history page, a reconnect, or a pane reveal.
       void getTranscriptState(this.presentationId).search.resumeEarlierHistory?.();

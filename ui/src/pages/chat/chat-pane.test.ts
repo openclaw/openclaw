@@ -87,7 +87,9 @@ describe("chat pane retained presentation", () => {
       const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
       pane.presented = presentation !== "hidden";
       if (presentation === "no-frame") {
-        vi.stubGlobal("requestAnimationFrame", undefined);
+        // Frames never fire, as in a background tab. Id 0 keeps the shared
+        // layout frame free to request a real frame after this test.
+        vi.stubGlobal("requestAnimationFrame", () => 0);
       }
       const rendered: Array<ChatPageHost["sessionsResult"]> = [];
       pane.render = () => {
