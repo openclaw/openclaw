@@ -278,6 +278,11 @@ Older Gateways retain ordinary Bearer authentication and its existing recovery
 behavior. Keep their authentication responses intact, and use the same auth
 configuration across backends during a rolling deployment.
 
+These receipts prevent authentication fallback from replaying an accepted write.
+They do not guarantee exactly-once execution if a browser or network transport
+retries a request after losing its response. Operations that need that guarantee
+must provide their own idempotency contract.
+
 The Control UI verifies this transport once for the current connection and
 credentials. Warm writes then send their actual request without a preliminary
 HTTP request. A reconnect, Gateway selection, credential replacement, or renewed

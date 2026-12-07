@@ -285,7 +285,9 @@ async function fetchWithGatewayHttpAuthorization(
   ) {
     state.result = undefined;
   }
-  if (!readOnly || !requiresBasicAuthorization(response)) {
+  // Safari can complete the proxy's Basic challenge internally and expose only
+  // the Gateway's final denial. A read can safely try the independent header.
+  if (!readOnly || response.status !== 401 || acceptedGatewayHttpAuthorization(response)) {
     return response;
   }
   init.signal?.throwIfAborted();

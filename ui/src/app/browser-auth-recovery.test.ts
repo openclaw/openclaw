@@ -78,41 +78,46 @@ describe("browser sign-in recovery", () => {
     vi.useRealTimers();
   });
 
-  it("preserves working Bearer routes and negotiates independent Basic reads", async () => {
-    getAuth = () => ({ settings: { token: "secret" } });
-    const requests: Array<{ path: string; authorization: string | null }> = [];
-    vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
-      const headers = new Headers(init.headers);
-      const path = new URL(url, window.location.origin).pathname;
-      const authorization = headers.get("Authorization");
-      requests.push({ path, authorization });
-      if (path.endsWith("/ordinary") && authorization === "Bearer secret") {
-        return new Response("ordinary");
-      }
-      if (
-        path.endsWith("/basic") &&
-        authorization === null &&
-        headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret"
-      ) {
-        return new Response("dual");
-      }
-      return new Response(null, {
-        status: 401,
-        headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
+  it.each([
+    { status: 401, challenge: true },
+    { status: 401, challenge: false },
+  ])(
+    "preserves Bearer routes and recovers a Basic read ($status, challenge=$challenge)",
+    async ({ status, challenge }) => {
+      getAuth = () => ({ settings: { token: "secret" } });
+      const requests: Array<{ path: string; authorization: string | null }> = [];
+      vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        const path = new URL(url, window.location.origin).pathname;
+        const authorization = headers.get("Authorization");
+        requests.push({ path, authorization });
+        if (path.endsWith("/ordinary") && authorization === "Bearer secret") {
+          return new Response("ordinary");
+        }
+        if (
+          path.endsWith("/basic") &&
+          authorization === null &&
+          headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret"
+        ) {
+          return new Response("dual");
+        }
+        return new Response(null, {
+          status,
+          headers: challenge ? { "WWW-Authenticate": 'Basic realm="proxy"' } : {},
+        });
       });
-    });
-    const read = (path: string) =>
-      fetchControlUiResource(`/nested/${path}`, {
-        headers: { Authorization: "Bearer secret" },
-      });
-    expect(await (await read("ordinary")).text()).toBe("ordinary");
-    expect(await (await read("basic")).text()).toBe("dual");
-    expect(requests.filter((r) => r.path.endsWith("/ordinary"))).toHaveLength(1);
-    expect(requests.filter((r) => r.path.endsWith("/basic")).map((r) => r.authorization)).toEqual([
-      "Bearer secret",
-      null,
-    ]);
-  });
+      const read = (path: string) =>
+        fetchControlUiResource(`/nested/${path}`, {
+          headers: { Authorization: "Bearer secret" },
+        });
+      expect(await (await read("ordinary")).text()).toBe("ordinary");
+      expect(await (await read("basic")).text()).toBe("dual");
+      expect(requests.filter((r) => r.path.endsWith("/ordinary"))).toHaveLength(1);
+      expect(requests.filter((r) => r.path.endsWith("/basic")).map((r) => r.authorization)).toEqual(
+        ["Bearer secret", null],
+      );
+    },
+  );
 
   it.each([true, false])(
     "requires a verified transport receipt before a Basic-protected write (ack=%s)",
@@ -695,11 +700,13 @@ describe("browser sign-in recovery", () => {
     let signedIn = false;
     const credentials: string[] = [];
     mockFailedRead((init) => {
-      expect(init.redirect).toBe("manual");
+      const headers = new Headers(init.headers);
+      const dedicated = headers.get("X-OpenClaw-Gateway-Authorization");
+      expect(init.redirect).toBe(dedicated ? "error" : "manual");
       if (!signedIn) {
         return redirectResponse();
       }
-      const authorization = new Headers(init.headers).get("Authorization") ?? "";
+      const authorization = headers.get("Authorization") ?? dedicated ?? "";
       credentials.push(authorization);
       return authorization === "Bearer stored-password"
         ? new Response(null, { headers: { "content-type": "application/json" } })
@@ -716,6 +723,8 @@ describe("browser sign-in recovery", () => {
     await expect.poll(() => restored.mock.calls.length).toBe(1);
     expect(credentials).toEqual([
       "Bearer expired-device-token",
+      "Bearer expired-device-token",
+      "Bearer stored-token",
       "Bearer stored-token",
       "Bearer stored-password",
     ]);
