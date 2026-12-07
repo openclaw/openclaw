@@ -10,6 +10,7 @@ import {
 } from "../lib/sessions/session-placement-recovery.ts";
 import { chatStartupStatusLabel } from "../pages/chat/chat-run-startup.ts";
 import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
+import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import createRuntime from "./session-placement-startup.runtime.ts";
 import {
@@ -38,7 +39,7 @@ describe("application placement delivery recovery", () => {
     async (order) => {
       vi.useFakeTimers();
       const dispatch = createDeferred<unknown>();
-      const active = createStartupPlacement("active", 5);
+      const active = createActiveSessionPlacement({ generation: 5 });
       const request = startupRequest({
         "sessions.dispatch": () => dispatch.promise,
         "sessions.describe": () => Promise.resolve({ session: null }),
@@ -87,7 +88,7 @@ describe("application placement delivery recovery", () => {
     async (order) => {
       vi.useFakeTimers();
       const ack = createDeferred<unknown>();
-      const active = createStartupPlacement("active", 5);
+      const active = createActiveSessionPlacement({ generation: 5 });
       let placement = createStartupPlacement("requested", 1);
       const request = startupRequest({
         "agents.list": () =>
