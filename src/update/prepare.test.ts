@@ -1,9 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
+import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
@@ -706,6 +708,7 @@ describe("package release conversion", () => {
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
+      const activate = Boolean(gitChannel && build === "installed");
       const runningRoot = adopt
         ? path.join(resolvePrefix(), "releases", "resident", "openclaw")
         : path.join(root, "global", "node_modules", "openclaw");
@@ -757,7 +760,21 @@ if (!(await forwardToReleaseLauncher(new URL('${relative}', import.meta.url)))) 
       const packedRoot = path.join(root, "packed", "package");
       await fs.mkdir(packedRoot, { recursive: true });
       await fs.mkdir(path.join(packedRoot, "dist"));
-      await fs.writeFile(path.join(packedRoot, "dist", "entry.js"), "");
+      await fs.writeFile(
+        path.join(packedRoot, "dist", "entry.js"),
+        activate ? "console.log('package runtime');" : "",
+      );
+      if (activate) {
+        await fs.writeFile(
+          path.join(packedRoot, "dist", "index.js"),
+          `process.on('message', message => {
+  if (message.type === 'openclaw.stop') process.exit(0);
+  if (message.type === 'openclaw.trial' && message.trial?.phase === 'committed') console.log('package ready');
+});
+process.on('disconnect', () => process.exit(0));
+process.send({type:'openclaw.ready',buildId:'2026.11.21-installed'});`,
+        );
+      }
       if (releaseAware) {
         for (const name of ["check-release", "gateway-trial"]) {
           await fs.writeFile(path.join(packedRoot, "dist", `${name}-fixture.mjs`), "");
@@ -962,6 +979,34 @@ if (process.argv[2] !== 'install') {
           expect(result.stdout.trim()).toBe("running");
         }
         expect((await readTrial(prefix))?.phase).toBe("pending");
+        if (activate) {
+          const gateway = spawn(
+            node,
+            [path.join(prefix, "openclaw-launcher.mjs"), "gateway", "run"],
+            {
+              env: { ...env, OPENCLAW_STATE_DIR: path.dirname(prefix) },
+              stdio: ["ignore", "pipe", "pipe"],
+            },
+          );
+          try {
+            await once(gateway.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+            expect(await readTrial(prefix)).toMatchObject({
+              phase: "committed",
+              version: runningVersion,
+              outcome: { status: "succeeded", buildId: "2026.11.21-installed" },
+            });
+            for (const entry of ["openclaw.mjs", "dist/index.js"]) {
+              const result = await exec(node, [path.join(frontend, entry), "--version"], { env });
+              expect(result.stdout.trim()).toBe("package runtime");
+            }
+            expect(await fs.readFile(path.join(runningRoot, "dist", "entry.js"), "utf8")).toBe(
+              "console.log('running');",
+            );
+          } finally {
+            await stopChildProcess(gateway, 5_000);
+          }
+          return;
+        }
         vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
         await writeTrial({
           ...(await readTrial(prefix))!,
