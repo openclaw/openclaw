@@ -217,6 +217,23 @@ it.each([false, true])(
   },
 );
 
+it("finishes an offline tool before reporting an empty timeout", async () => {
+  await h.tool("read", "start");
+  const result = { type: "tool_result", tool_use_id: "read", content: "File contents" };
+  h.request.mockImplementation(async (method) =>
+    method === "agent.wait"
+      ? { status: "timeout", endedAt: 1, terminalReply: { disposition: "empty" } }
+      : { messages: [{ role: "assistant", content: [result], __openclaw: { runId: h.runId } }] },
+  );
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await expect(h.prompt).resolves.toEqual({ stopReason: "cancelled" });
+  expect(h.updates()).toEqual([
+    ...readUpdates,
+    "[OpenClaw interruption] The run timed out before replying.",
+  ]);
+});
+
 it("finishes the answer after reconnecting during an unseen tool call", async () => {
   const text = "Reading the file.";
   const { runId } = h;

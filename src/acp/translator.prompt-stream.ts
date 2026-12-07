@@ -790,12 +790,12 @@ export class AcpTranslatorPromptStream {
         return;
       }
     }
+    const reply = await this.readCommittedReply(pending, result);
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
     }
-    const reply = await this.readCommittedReply(pending, result);
     if (
       reply.unavailable === "history-request-failed" &&
       pending.disconnectContext &&
