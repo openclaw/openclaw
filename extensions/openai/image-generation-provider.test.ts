@@ -722,6 +722,26 @@ describe("openai image generation provider", () => {
     expect(postJsonRequestMock).not.toHaveBeenCalled();
   });
 
+  it("allows OpenAI-compatible private image endpoints when provider request policy opts in", async () => {
+    const result = await generateOpenAIImage("Private proxy image", {
+      cfg: openAIImageConfig({
+        baseUrl: "http://192.168.1.15:8082/v1",
+        request: { allowPrivateNetwork: true },
+      }),
+    });
+
+    expect(httpConfigCall()).toMatchObject({
+      baseUrl: "http://192.168.1.15:8082/v1",
+      request: { allowPrivateNetwork: true },
+      allowPrivateNetwork: undefined,
+    });
+    expect(jsonRequestCall()).toMatchObject({
+      url: "http://192.168.1.15:8082/v1/images/generations",
+      allowPrivateNetwork: true,
+    });
+    expect(result.images).toHaveLength(1);
+  });
+
   it("keeps explicit OpenAI request settings on the native transport", async () => {
     resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openai-key", mode: "api-key" });
     await generateOpenAIImage("Explicit settings", {
@@ -737,8 +757,10 @@ describe("openai image generation provider", () => {
     expect(httpConfigCall()).toMatchObject({
       api: "openai-responses",
       request: { allowPrivateNetwork: true },
+      allowPrivateNetwork: undefined,
     });
     expect(jsonRequestCall().url).toBe("https://api.openai.com/v1/images/generations");
+    expect(jsonRequestCall().allowPrivateNetwork).toBe(true);
     expect(jsonRequestCall().headers?.get("X-Test-OpenAI")).toBe("direct");
   });
 

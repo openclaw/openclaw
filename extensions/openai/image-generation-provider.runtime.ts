@@ -111,7 +111,7 @@ function buildAzureImageUrl(
   return `${cleanBase}/openai/deployments/${model}/images/${action}?api-version=${resolveAzureApiVersion()}`;
 }
 
-function shouldAllowPrivateImageEndpoint(req: ImageGenerationRequest) {
+function shouldAllowPrivateImageEndpoint(req: ImageGenerationRequest): boolean | undefined {
   if (req.provider === MOCK_OPENAI_PROVIDER_ID) {
     return true;
   }
@@ -119,10 +119,12 @@ function shouldAllowPrivateImageEndpoint(req: ImageGenerationRequest) {
     return true;
   }
   const baseUrl = resolveConfiguredOpenAIImageBaseUrl(req.cfg, req.model);
-  if (!baseUrl.startsWith("http://127.0.0.1:") && !baseUrl.startsWith("http://localhost:")) {
-    return false;
+  const isQaLoopback =
+    baseUrl.startsWith("http://127.0.0.1:") || baseUrl.startsWith("http://localhost:");
+  if (isQaLoopback && process.env.OPENCLAW_QA_ALLOW_LOCAL_IMAGE_PROVIDER === "1") {
+    return true;
   }
-  return process.env.OPENCLAW_QA_ALLOW_LOCAL_IMAGE_PROVIDER === "1";
+  return undefined;
 }
 
 async function resolveRequestAuthStore(
