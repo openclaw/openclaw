@@ -1,5 +1,6 @@
 import {
   parseStrictInteger,
+  parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
 
@@ -59,6 +60,7 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
   }
   return {
     fields,
+    runs: parseStrictNonNegativeInteger(fields.get("runs")),
     runtime,
     propertyTokens: fields.get("properties")?.split(/[\s|]+/),
     arguments: argumentsBlock

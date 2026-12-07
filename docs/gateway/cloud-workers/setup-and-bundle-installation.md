@@ -95,6 +95,8 @@ Successful worker starts log the `openclaw-bootstrap-*` phase durations at info 
 
 The node log separates worker-bundle acquisition, extraction and verification, and first-turn compile-cache prewarm durations.
 
+Dedicated cloud devices start the worker's Gateway connection when a prepared workspace binds to its session, allowing the network handshake to overlap the remaining session setup. An unused connection closes after five seconds or when the workspace is released. This does not start a worker process; worker authentication still happens in its hello frame. Debug logs record DNS lookup, TCP connect, TLS connect, and WebSocket upgrade timings under `Worker Gateway proxy phase`.
+
 Concurrent workspace installs on the same node share an in-progress integrity scan of the same already prewarmed bundle. Later requests scan the installed files again, so edits or damage still trigger repair. Retention and replacement separate scans; each request keeps its own cancellation and download credentials.
 
 For source builds, run `pnpm build` and restart the Gateway before dispatching. Bootstrap does not compile an unbuilt checkout or copy arbitrary source files. Missing or mismatched build metadata gives a rebuild-and-restart error. Runtime modules and installation scripts come from the package's published file list; custom distributions must declare their launcher helpers there. Private QA-only build chunks are excluded only when build metadata verifies their ownership; incomplete metadata or imports fail preparation.

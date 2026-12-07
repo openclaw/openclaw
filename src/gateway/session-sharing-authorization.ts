@@ -244,9 +244,13 @@ export function resolveOwnSessionProfileAuthorization(params: {
 
 export function sessionMutationTargetChanged(method: string, sessionKey: string) {
   return new SessionMutationAuthorizationChangedError(
-    errorShape(ErrorCodes.INVALID_REQUEST, `session changed before ${method}; retry the request`, {
-      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
-    }),
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      `session changed before ${method}; ${method === "sessions.dispatch" ? "retry dispatch" : "retry the request"}`,
+      {
+        details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
+      },
+    ),
   );
 }
 

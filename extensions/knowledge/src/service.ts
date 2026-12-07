@@ -485,6 +485,11 @@ export function createKnowledgeService(
                   (s: string) => s === "operator.write" || s === "operator.admin",
                 ),
               )));
+        const partition = opened.kind === "ready" ? opened.access.scope : opened.scope;
+        const scope =
+          partition.visibility === "conversation"
+            ? `conversation:${partition.sessionId}`
+            : "private";
         const notReady = (
           agentId: string,
           store: Exclude<StoreState, "ready">,
@@ -495,7 +500,7 @@ export function createKnowledgeService(
           vault: "",
           agent: agentId,
           store,
-          scope: "private",
+          scope,
           // A never-written store is created by the caller's first Knowledge tool
           // call, so it reports the access that call will have. Any other
           // non-ready store cannot take writes.
@@ -513,10 +518,6 @@ export function createKnowledgeService(
           return notReady(opened.agentId, opened.kind, opened.message);
         }
         const { runtime, access } = opened;
-        const scope =
-          access.scope.visibility === "conversation"
-            ? `conversation:${access.scope.sessionId}`
-            : "private";
         let catalog;
         try {
           catalog = await runtime.enqueue(access.assertCurrent, () =>

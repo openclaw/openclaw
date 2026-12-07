@@ -26,7 +26,7 @@ const embedded = await vi.hoisted(async () => {
 vi.mock("./embedded-agent.runtime.js", async () => {
   embedded.entered.resolve();
   await embedded.release.promise;
-  return { runWorkerEmbeddedTurn: embedded.run };
+  return { runWorkerEmbeddedTurn: embedded.run, prepareWorkerEmbeddedTurn: async () => ({}) };
 });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {

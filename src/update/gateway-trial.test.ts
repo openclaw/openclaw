@@ -1143,7 +1143,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   const prefix = resolvePrefix();
   const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
   const publish = async (id: string) => {
-    const staging = await allocateStaging({ kind: "package", id }, prefix);
+    const staging = await allocateStaging({ id }, prefix);
     await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });
     await fs.writeFile(path.join(staging.releaseRoot, "package.json"), manifest);
     await fs.writeFile(

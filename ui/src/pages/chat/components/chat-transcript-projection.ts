@@ -1,6 +1,6 @@
 import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n } from "../../../i18n/index.ts";
+import { i18n, t } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -110,6 +110,13 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
+  const waitingForBackgroundProcess =
+    activeSession?.waitingForBackgroundProcess === true &&
+    !activeSession.archived &&
+    !activeSession.hasActiveRun &&
+    !props.runActive &&
+    !props.runWorking &&
+    !searchFiltering;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -271,6 +278,7 @@ export function projectChatTranscript(
     transcriptItems.length === 0 &&
     !props.loading &&
     !subagents.wait &&
+    !waitingForBackgroundProcess &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
@@ -543,6 +551,12 @@ export function projectChatTranscript(
       sessionKey: props.sessionKey,
       wait: subagents.wait,
       options: streamGroupOptions,
+    });
+  }
+  if (waitingForBackgroundProcess) {
+    appendContent("waiting-background-process", {
+      kind: "status",
+      label: t("sessionsView.waitingForBackgroundProcess"),
     });
   }
   if (props.typingActors?.length) {

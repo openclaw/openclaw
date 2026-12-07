@@ -1,7 +1,9 @@
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
+import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
   createRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
@@ -172,10 +174,12 @@ export function resolveStartupRestartMarker(
     parked,
     skip,
     windows,
+    retained,
   }: {
     parked: ReturnType<typeof resolveSessionYieldWait>;
     skip: ReturnType<typeof restartResumeSkipReason>;
     windows: PreparedRestartStore["windows"];
+    retained?: SubagentRunRecord;
   },
 ) {
   const orphanedRun =
@@ -183,9 +187,11 @@ export function resolveStartupRestartMarker(
     selected.lifecycleRunId &&
     sameRunAsSnapshot &&
     selected.status === undefined &&
-    // Accepted limit: after a crash (kill -9) a running child is not resumed. It has no
-    // shutdown marker, and the registry sweep settles it once as interrupted.
-    !skip &&
+    // A crashed child resumes only while its open registry row still owes this exact run.
+    (!skip ||
+      (skip === "subagent" &&
+        retained !== undefined &&
+        isRestartRecoveryPending(selected, { runId: retained.runId }))) &&
     !hasAgentRunContextExecutionOwner(selected.lifecycleRunId) &&
     (!selected.activeWriterRunId || !hasAgentRunContextExecutionOwner(selected.activeWriterRunId))
       ? selected.lifecycleRunId
@@ -209,7 +215,16 @@ export function resolveStartupRestartMarker(
         selected.status === "interrupted" &&
         selected.updatedAt <= performance.timeOrigin &&
         selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-        ? createRestartResumeMarker(orphanedRun ? { sourceRunId: orphanedRun } : {})
+        ? createRestartResumeMarker(
+            orphanedRun
+              ? {
+                  sourceRunId: orphanedRun,
+                  ...(retained?.requesterOperatorSource
+                    ? { operatorSource: retained.requesterOperatorSource }
+                    : {}),
+                }
+              : {},
+          )
         : undefined));
   return { orphanedRun, stale, marker };
 }

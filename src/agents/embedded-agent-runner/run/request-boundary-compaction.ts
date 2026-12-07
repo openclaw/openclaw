@@ -18,6 +18,7 @@ import type { runCompactionHooks, runPostCompactionSideEffects } from "../compac
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import {
+  estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
   shouldPreemptivelyCompactBeforePrompt,
@@ -28,17 +29,29 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  * An engine that owns compaction compacts its own history. When its latest tool-loop
  * assembly asked for that, the boundary stops at a settled tool batch before sending the
  * request; run recovery then calls the engine's `compact()` and continues the turn.
+ * Every other request is the engine's assembled view. Like the host boundary's own hard
+ * limit, a view over the window is refused here as a context overflow, so overflow
+ * recovery compacts it through the engine instead of sending it. Reserve pressure is the
+ * engine's to act on.
  */
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
   runId: string;
+  contextTokenBudget: number;
   isToolBoundarySafe: () => boolean;
   compactionRequested: () => boolean;
   onRequested: () => void;
 }) {
   // The request context is the engine's assembled view, which may fold tool results away;
   // settlement is read from the host-owned execution history.
-  return async (_streamFn: unknown, _model: Model, _context: Context): Promise<void> => {
+  return async (
+    _streamFn: unknown,
+    model: Model,
+    context: Context,
+    _options?: unknown,
+    requestAnchor?: MeasuredRequestContext,
+    fixedTokenPressure?: FixedRequestTokenPressure,
+  ): Promise<void> => {
     if (
       params.compactionRequested() &&
       !isEngineCompactionDeclined(params.runId) &&
@@ -49,6 +62,19 @@ export function createEngineRequestedCompactionBoundary(params: {
     ) {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
+    }
+    const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
+      context,
+      model,
+      previousRequest: requestAnchor,
+      fixedTokenPressure,
+    });
+    const window = model.contextWindow ?? params.contextTokenBudget;
+    if (estimatedPromptTokens > window) {
+      throw new Error(
+        `Context overflow: prompt is too long: ${estimatedPromptTokens} tokens > ` +
+          `${window} maximum (context engine view refused before sending)`,
+      );
     }
   };
 }

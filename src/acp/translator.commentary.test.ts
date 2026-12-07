@@ -140,6 +140,38 @@ it("delivers missed tool calls and results once before ending a reconnected prom
 });
 
 it.each([false, true])(
+  "recovers the post-tool answer from saved history (cumulative=%s)",
+  async (cumulative) => {
+    const narration = "Reading the file.";
+    const answer = "The file names two colors.";
+    await h.chat(narration);
+    await h.tool("read", "start", narration.length);
+    await h.tool("read", "result");
+    await h.chat(narration + "\n\nThe file");
+    h.request.mockImplementation(async (method) => {
+      if (method === "agent.wait") {
+        return { status: "ok", terminalReply: { disposition: "visible" } };
+      }
+      return method === "chat.history"
+        ? {
+            messages: [
+              {
+                role: "assistant",
+                content: cumulative ? narration + "\n\n" + answer : answer,
+                __openclaw: { runId: h.runId },
+              },
+            ],
+          }
+        : {};
+    });
+    h.agent.handleGatewayDisconnect("closed");
+    h.agent.handleGatewayReconnect();
+    await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.updates()).toEqual([narration, ...readUpdates, "\n\nThe file", " names two colors."]);
+  },
+);
+
+it.each([false, true])(
   "finishes a tool from committed history after its turn ended offline (error=%s)",
   async (isError) => {
     await h.tool("read", "start");
@@ -184,6 +216,23 @@ it.each([false, true])(
     );
   },
 );
+
+it("finishes an offline tool before reporting an empty timeout", async () => {
+  await h.tool("read", "start");
+  const result = { type: "tool_result", tool_use_id: "read", content: "File contents" };
+  h.request.mockImplementation(async (method) =>
+    method === "agent.wait"
+      ? { status: "timeout", endedAt: 1, terminalReply: { disposition: "empty" } }
+      : { messages: [{ role: "assistant", content: [result], __openclaw: { runId: h.runId } }] },
+  );
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await expect(h.prompt).resolves.toEqual({ stopReason: "cancelled" });
+  expect(h.updates()).toEqual([
+    ...readUpdates,
+    "[OpenClaw interruption] The run timed out before replying.",
+  ]);
+});
 
 it("finishes the answer after reconnecting during an unseen tool call", async () => {
   const text = "Reading the file.";

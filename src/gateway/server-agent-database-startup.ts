@@ -200,7 +200,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
           if (input && getPreparedModelRuntimeSnapshot(input)) {
             return undefined;
           }
-          const replacement = getPendingPreparedModelRuntimeReplacement();
+          const replacement = getPendingPreparedModelRuntimeReplacement(input);
           if (replacement) {
             try {
               await racePromiseWithAbortSignal(replacement, signal);
@@ -295,9 +295,9 @@ export function activateGatewayAgentDatabaseStartup(params: {
           throw new Error(`Agent ${agentId} model preparation is no longer configured`);
         }
         if (!getPreparedModelRuntimeSnapshot(preparedInput)) {
-          const replacement = getPendingPreparedModelRuntimeReplacement();
+          const replacement = getPendingPreparedModelRuntimeReplacement(preparedInput);
           if (replacement) {
-            await replacement;
+            await racePromiseWithAbortSignal(replacement, signal);
             throw new AgentDatabaseStartupSupersededError(agentId, "startup");
           }
           throw new Error(`Agent ${agentId} model preparation has not published`);

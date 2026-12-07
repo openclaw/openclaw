@@ -152,6 +152,8 @@ export function connectWorkerConnectionAttempt(
             new WorkerConnectionInterruptedError(`admission send failed: ${error.message}`),
           );
           socket.terminate();
+        } else if (isActive()) {
+          connectionOptions.onHelloSent?.();
         }
       });
       logWorkerStartupPhase("hello-sent");
@@ -160,6 +162,14 @@ export function connectWorkerConnectionAttempt(
       // Closing sockets can still deliver buffered frames after local stop or invalid input.
       if (!isActive()) {
         return;
+      }
+      if (admission === "pending") {
+        logWorkerStartupPhase(
+          "hello-frame-received",
+          Array.isArray(data)
+            ? data.reduce((total, part) => total + part.byteLength, 0)
+            : data.byteLength,
+        );
       }
       const parsed = parseFrame(data);
       if (!parsed.ok) {

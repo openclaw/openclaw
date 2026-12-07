@@ -157,7 +157,7 @@ Pages are a live view, not a frozen snapshot. Concurrent updates, pinning, reass
 
 Transcript-derived fields are opt-in: `includeDerivedTitles`, `includeLastMessage`, or `messageLimit` (at most 20 messages per selected row). Metadata-only calls do not read transcripts or start sessions. Previews are hydrated only after session visibility filtering. If a row becomes inaccessible or its session is replaced while enrichment is in progress, it is omitted from the completed inventory. If the first enriched row cannot fit the result budget, the call returns metadata without inline messages or transcript-derived previews and sets `enrichmentOmitted: true`; use `sessions_history` for the full conversation. A metadata row that still exceeds 64 KiB fails explicitly rather than silently losing identity or associations.
 
-Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool archives, restores, or deletes a session, so a stale key cannot target a replacement. Delivery routing, detailed runtime settings, cost estimates, and transcript paths remain omitted. Restricted inventories include `visibility` metadata explaining the effective session-tool scope.
+Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool archives or restores a session, so a stale key cannot target a replacement. Delete accepts it too. A worker the calling session spawned can be deleted by its `sessionKey` alone, even when `sessions_list` does not show it: delete uses the incarnation recorded when it was spawned, so a worker that was reset or replaced since is not deleted. Delivery routing, detailed runtime settings, cost estimates, and transcript paths remain omitted. Restricted inventories include `visibility` metadata explaining the effective session-tool scope.
 
 For conservative cleanup, combine explicit `hasBoard: false` with `updatedAt`, pin/archive state, visible parent/child links, and current run status. Confirm the session actually completed the associated work through permitted history/search and verify any PR is merged at its source; a title or PR mention alone is not proof. Preserve running or queued sessions, active descendants, pending inputs, and ambiguous work. Inventory rows and `activeOnly` are observations, not atomic archival preconditions: refresh candidates and active work immediately before archiving with the listed `sessionId` as `expectedSessionId`. This metadata does not grant archival permission or change existing session access checks.
 
@@ -509,8 +509,8 @@ retention, including its transcript copy after consumption. They are excluded fr
 display history and model input. A transcript copy cannot authorize recovery;
 only the exact unconsumed pending input can be re-admitted.
 
-- **Fire-and-forget:** set `timeoutSeconds: 0` to return after input admission without waiting for a reply.
-- **Wait for reply:** set a timeout and get the response inline.
+- **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after input admission without waiting for a reply.
+- **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
 - **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so several messages that arrive during one turn are read in that turn instead of each starting its own turn after it ends. The message is labelled with its sender and carries no authority of its own: the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"` without an inline reply. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A send that waits for a reply (`timeoutSeconds` above 0) and `mode: "followup"` start separately admitted turns with their existing correlated completion. Explicit `mode: "steer"` joins the active run when that run accepts it, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
 - **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn and leaves the paused task intact.
 
@@ -546,7 +546,7 @@ and their existing explicit resume and cancellation controls. Newly registered
 tasks record their store and can use automatic continuation.
 
 `timeoutSeconds` limits only the reply wait after acceptance, not the receiver's
-execution budget. The default reply wait is 30 seconds; `timeoutSeconds: 0` skips it.
+execution budget. By default a send does not wait (`timeoutSeconds: 0`).
 A separate fixed 30-second admission ceiling covers target lookup, preparation and
 admission for every send. The sending tool declares
 an upper deadline of its start time plus the admission ceiling plus the reply wait
