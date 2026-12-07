@@ -5,7 +5,7 @@ let sessionStore: Record<string, Record<string, unknown>> = {};
 const configOverride = { session: { mainKey: "main", scope: "per-sender" } } as const;
 const isActive = vi.fn((_sessionId: string) => false);
 const waitForEnd = vi.fn(async (_sessionId: string, _timeoutMs?: number, _runId?: string) => true);
-const pendingDescendants = vi.fn(async (_sessionKey: string) => 0);
+const pendingDescendants = vi.fn(async () => 0);
 const ownChildren = vi.fn((): unknown[] => []);
 let chatHistoryMessages: Array<Record<string, unknown>> = [];
 
@@ -89,7 +89,7 @@ vi.mock("./subagent-announce.runtime.js", async (importOriginal) => ({
 }));
 // mock-isolation: Timeout scenarios use synthetic requester state instead of the live subagent registry.
 vi.mock("../registry/subagent-registry-read.js", () => ({
-  countPendingDescendantRuns: (sessionKey: string) => pendingDescendants(sessionKey),
+  countPendingDescendantRuns: () => pendingDescendants(),
   getLatestSubagentRunByChildSessionKey: () => undefined,
   listSubagentRunsForRequester: () => ownChildren(),
   isSubagentSessionRunActive: () => true,
@@ -219,21 +219,8 @@ describe("subagent announce timeout config", () => {
 
     await expect(announce("followup-descendant")).resolves.toBe("delivered");
 
-    // This run's own helper finished and was delivered: the follow-up's helper still doesn't hold it.
-    pendingDescendants.mockImplementation(async (key) =>
-      key === "agent:main:subagent:worker" ? 1 : 0,
-    );
-    const ownChild = {
-      runId: "own-child",
-      childSessionKey: "agent:main:subagent:own",
-      execution: { endedAt: 1 },
-      delivery: { status: "delivered" },
-    };
-    ownChildren.mockReturnValue([ownChild]);
-    await expect(announce("own-settled")).resolves.toBe("delivered");
-
-    ownChildren.mockReturnValue([{ ...ownChild, execution: {}, delivery: undefined }]);
-    await expect(announce("own-running")).resolves.toBe("undelivered");
+    ownChildren.mockReturnValue([{ runId: "own-child" }]);
+    await expect(announce("own-descendant")).resolves.toBe("undelivered");
   });
 
   it("does not announce cached reply text when the child run terminally failed", async () => {

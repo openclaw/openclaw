@@ -30,7 +30,6 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
-import { isDeliveryTerminalForRequesterSettle } from "../registry/subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
@@ -43,7 +42,6 @@ import {
 } from "../registry/subagent-registry-read.js";
 import type { PendingFinalDeliveryPayload } from "../registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
-import { hasSubagentRunEnded } from "../registry/subagent-run-liveness.js";
 import { getSubagentTerminalReplySummary } from "../registry/subagent-run-payload-facts.js";
 import { deleteSubagentSessionForCleanup } from "../registry/subagent-session-cleanup.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../spawn/subagent-depth.js";
@@ -277,22 +275,13 @@ async function runSubagentAnnounceFlowBound(
           { excludeSettledDelivery: true },
         );
         // Descendants started by a later run in the session (a queued follow-up) don't hold
-        // this completion; only this run's own unsettled children (or theirs) do.
-        let ownPending = !runScoped;
-        for (const child of runScoped
-          ? listSubagentRunsForRequester(params.childSessionKey, {
-              requesterRunId: params.childRunId,
-            })
-          : []) {
-          ownPending ||=
-            !hasSubagentRunEnded(child) ||
-            (typeof child.cleanupCompletedAt !== "number" &&
-              !isDeliveryTerminalForRequesterSettle(child)) ||
-            (await countPendingDescendantRuns(child.childSessionKey, assertChildSessionCurrent, {
-              excludeSettledDelivery: true,
-            })) > 0;
-        }
-        if (unsettledDescendantRuns > 0 && ownPending) {
+        // this completion; only this run's own children do.
+        const ownChildren =
+          !runScoped ||
+          listSubagentRunsForRequester(params.childSessionKey, {
+            requesterRunId: params.childRunId,
+          }).length > 0;
+        if (unsettledDescendantRuns > 0 && ownChildren) {
           return "undelivered";
         }
       }
