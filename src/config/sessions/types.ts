@@ -291,6 +291,7 @@ type SessionEntryCore = SessionEntryProvenance &
     updatedAt: number;
     /** Process-lifetime session whose entry and transcript stay in the in-memory agent database. */
     incognito?: true;
+    privateSession?: true;
     /** Opaque owner revision used to reject stale lifecycle mutations. */
     lifecycleRevision?: string;
     /** Current provider precaution; only its acknowledged continuation may start work. */

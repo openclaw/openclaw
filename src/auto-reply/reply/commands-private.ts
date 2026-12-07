@@ -1,0 +1,95 @@
+import { randomUUID } from "node:crypto";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
+import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
+import { emitResetCommandHooks } from "./commands-reset-hooks.js";
+import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
+import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
+
+const PRIVATE_ON_REPLY =
+  "Started a private session. I can still use what I remember, but nothing said here will be saved to memory or be searchable from other sessions.";
+const PRIVATE_OFF_REPLY = "Private session closed and sealed. Started a fresh normal session.";
+const SHARED_MAIN_REPLY =
+  "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.";
+
+async function endRoutedSession(params: HandleCommandsParams): Promise<void> {
+  await emitResetCommandHooks({
+    ...params,
+    action: "new",
+    sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
+    onObservedReplyDelivery: params.opts?.onObservedReplyDelivery,
+  });
+}
+
+export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
+  { label: "/private", match: (body) => matchCommandPrefix(body, "/private") },
+  async (params, rawMode) => {
+    const mode = rawMode.trim().toLowerCase();
+    if (mode !== "" && mode !== "on" && mode !== "off") {
+      return commandReply("Usage: /private on|off");
+    }
+    if (params.isGroup) {
+      return commandReply("/private works only in direct messages.");
+    }
+    if ((params.cfg.session?.dmScope ?? "main") === "main") {
+      return commandReply(SHARED_MAIN_REPLY);
+    }
+    if (mode === "") {
+      return commandReply(
+        params.sessionEntry?.privateSession
+          ? "This session is private: nothing said here is saved to memory. Send /private off to leave it."
+          : "This session is not private. Send /private on to start a private session.",
+      );
+    }
+    const conversation = resolveConversationBindingContextFromMessage({
+      cfg: params.cfg,
+      ctx: params.ctx,
+      commandTo: params.command.to,
+    });
+    if (!conversation) {
+      return commandReply("/private is unavailable in this conversation.");
+    }
+    const bindings = getSessionBindingService();
+    try {
+      if (mode === "off") {
+        await endRoutedSession(params);
+        const bound = await bindings.resolveByConversationAsync(conversation);
+        if (bound && params.sessionEntry?.privateSession) {
+          await bindings.unbind({
+            bindingId: bound.bindingId,
+            scope: bound.conversation,
+            reason: "private-off",
+          });
+        }
+        return commandReply(PRIVATE_OFF_REPLY);
+      }
+      await endRoutedSession(params);
+      const { createGatewaySession } = await import("../../gateway/session-create-service.js");
+      const created = await createGatewaySession({
+        cfg: params.cfg,
+        key: `agent:${params.agentId}:private:${randomUUID()}`,
+        agentId: params.agentId,
+        displayName: "Private session",
+        privateSession: true,
+        commandSource: `${conversation.channel}:private`,
+        creation: {
+          via: "channel",
+          actor: { type: "human", source: "channel", id: params.command.senderId },
+        },
+      });
+      if (!created.ok) {
+        throw new Error(created.error.message);
+      }
+      await bindings.bind({
+        targetSessionKey: created.key,
+        targetKind: "session",
+        placement: "current",
+        conversation,
+        metadata: { boundBy: params.command.senderId },
+      });
+      return commandReply(PRIVATE_ON_REPLY);
+    } catch (error) {
+      return commandReply(`Could not complete /private ${mode}: ${formatErrorMessage(error)}.`);
+    }
+  },
+);

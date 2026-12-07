@@ -239,6 +239,16 @@ Incognito does not restrict the agent's normal tools. An explicit request to sav
 
 On multi-user gateways, incognito threads are visible only to admin-scope connections and never appear through another session's agent session tools or transcript search. This limits persisted session history and access through other gateway-mediated sessions; it does not make all tool, upload, approval, or configured diagnostic data ephemeral. The gateway owner or process operator can still observe live sessions.
 
+## Private DM sessions
+
+In a direct message, `/private on` starts a fresh private session. The agent still reads and uses existing memory, but nothing said in the private session is ever saved to memory, and other sessions cannot find or read it. `/private off` seals the private session for good and starts a fresh normal session. `/private` with no argument reports the current state, and `/status` marks a private session.
+
+- Both `on` and `off` end the current session the way `/new` does.
+- `/new` and `/reset` inside a private session keep it private.
+- The private flag is set when the session is created and is never cleared, by any command, RPC, or Doctor repair.
+- `/private` needs DMs that do not share the main session. Set `session.dmScope` to `per-channel-peer` (or another non-`main` scope); under `main`, `/private` refuses.
+- The transcript is still stored like any session. Your channel keeps its own copy of the messages.
+
 ## Remember across conversations
 
 Separate transcripts control each conversation's local history. For a personal

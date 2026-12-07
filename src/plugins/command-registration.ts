@@ -57,6 +57,7 @@ function getReservedCommands(): Set<string> {
     "restart",
     "reset",
     "new",
+    "private",
     "compact",
     "config",
     "debug",

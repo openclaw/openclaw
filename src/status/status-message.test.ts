@@ -386,6 +386,19 @@ describe("buildStatusMessage context window", () => {
     expect(text).toContain("⏳ live switch pending");
   });
 
+  it("shows a private session on the session line", () => {
+    const text = buildStatusMessage({
+      ...displayParams,
+      modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.5" }),
+      config: {},
+      sessionKey: "agent:main:private:status",
+      agent: {},
+      sessionEntry: { sessionId: "private-status", updatedAt: 0, privateSession: true },
+    });
+
+    expect(text).toContain("Session: agent:main:private:status • private •");
+  });
+
   it("keeps trusted runtime context for config-backed runtime aliases", () => {
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: ({ backend }) =>

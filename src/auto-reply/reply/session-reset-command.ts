@@ -13,6 +13,8 @@ import {
 } from "./history.js";
 import { stripMentions } from "./mentions.js";
 
+const PRIVATE_SESSION_TRIGGERS = ["/private on", "/private off"] as const;
+
 type ResolvedSessionResetCommand = {
   matchedResetTriggerLower?: string;
   payload?: string;
@@ -227,6 +229,20 @@ export function resolveSessionResetCommand(
   }
 
   const normalizedResetBodyLower = normalizeLowercaseStringOrEmpty(normalizedResetBody);
+  const privateToggle = PRIVATE_SESSION_TRIGGERS.find(
+    (trigger) => trigger === normalizedResetBodyLower,
+  );
+  if (privateToggle) {
+    if (
+      params.isGroup ||
+      (params.cfg.session?.dmScope ?? "main") === "main" ||
+      resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: privateToggle }) !==
+        ""
+    ) {
+      return result;
+    }
+    return { ...result, matchedResetTriggerLower: privateToggle, payload: "" };
+  }
   for (const trigger of params.resetTriggers) {
     const triggerLower = normalizeLowercaseStringOrEmpty(trigger);
     if (
