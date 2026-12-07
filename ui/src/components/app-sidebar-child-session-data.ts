@@ -19,6 +19,8 @@ import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
 
+export type RejectedLineageTarget = { key: string; agentId: string | null };
+
 export function sessionLineageFailure(error: unknown): "rejected" | "retryable" {
   return error instanceof GatewayProtocolRequestError &&
     !error.retryable &&
@@ -83,14 +85,14 @@ export async function fetchSessionLineage(params: {
 }): Promise<{
   rowsByParent: Record<string, GatewaySessionRow[]>;
   topmostRow: GatewaySessionRow | null;
-  lookupFailure?: ReturnType<typeof sessionLineageFailure>;
+  lookupFailure?: "retryable" | RejectedLineageTarget;
   selectedObservation?: SessionLineageObservation;
 } | null> {
   const rowsByParent: Record<string, GatewaySessionRow[]> = {};
   let currentKey = params.sessionKey;
   let currentAgentId = parseAgentSessionKey(currentKey)?.agentId ?? null;
   let topmostRow: GatewaySessionRow | null = null;
-  let lookupFailure: ReturnType<typeof sessionLineageFailure> | undefined;
+  let lookupFailure: "retryable" | RejectedLineageTarget | undefined;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
   try {
@@ -167,7 +169,10 @@ export async function fetchSessionLineage(params: {
       currentKey = parentKey;
     }
   } catch (error) {
-    lookupFailure = sessionLineageFailure(error);
+    lookupFailure =
+      sessionLineageFailure(error) === "rejected"
+        ? { key: currentKey, agentId: currentAgentId }
+        : "retryable";
   }
   return { rowsByParent, topmostRow, lookupFailure, selectedObservation };
 }

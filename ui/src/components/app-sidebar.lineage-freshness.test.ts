@@ -69,9 +69,12 @@ function selectChat(sidebar: SidebarLifecycleState, key: string) {
   sidebar.sessionKey = key;
 }
 
-it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
-  "stops retrying a %s lineage read and reads it again after navigation",
-  async (code) => {
+it.each([
+  ["INVALID_REQUEST", "roster"],
+  ["FORBIDDEN", "navigation"],
+] as const)(
+  "keeps a %s lineage read dormant until relevant %s evidence",
+  async (code, recovery) => {
     vi.useFakeTimers();
     const key = "agent:main:unavailable";
     const nextKey = "agent:main:available";
@@ -89,8 +92,9 @@ it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
       }
       return { session: row };
     });
+    const roster: GatewaySessionRow[] = [];
     const { sidebar, provider, sessions, data } = await mountRoster(
-      lineageRequest(() => sessionsResult([], 1), describe),
+      lineageRequest(() => sessionsResult([...roster], 1), describe),
       mainAgents,
     );
     const reads = () => describe.mock.calls.filter(([params]) => params.key === key).length;
@@ -99,15 +103,24 @@ it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
       await data.loadActiveSessionLineage(key);
       expect(reads()).toBe(1);
       await vi.advanceTimersByTimeAsync(15_000);
+      roster.push(mainRow(nextKey, "other-session", 1));
+      const revision = sessions.canonicalListRevision;
+      await sessions.refresh({ agentId: "main", force: true });
+      expect(sessions.canonicalListRevision).toBeGreaterThan(revision);
       await data.loadActiveSessionLineage(key);
       expect(reads()).toBe(1);
 
-      selectChat(sidebar, nextKey);
-      await data.loadActiveSessionLineage(nextKey);
       visible = true;
-      selectChat(sidebar, key);
+      if (recovery === "roster") {
+        roster.push(row);
+        await sessions.refresh({ agentId: "main", force: true });
+      } else {
+        selectChat(sidebar, nextKey);
+        await data.loadActiveSessionLineage(nextKey);
+        selectChat(sidebar, key);
+      }
       await data.loadActiveSessionLineage(key);
-      expect(reads()).toBe(2);
+      expect(reads()).toBe(recovery === "roster" ? 1 : 2);
       expect(data.activeSessionLineageSelectedRow?.sessionId).toBe(row.sessionId);
     } finally {
       disposeRoster({ provider, sessions });

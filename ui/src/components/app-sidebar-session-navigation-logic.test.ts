@@ -664,7 +664,7 @@ describe("sidebar navigation lineage ownership", () => {
     expect(lineage).toMatchObject({
       rowsByParent: { [navigationParent.key]: [child] },
       topmostRow: navigationParent,
-      lookupFailed: false,
+      lookupFailure: undefined,
     });
   });
 
@@ -701,7 +701,7 @@ describe("sidebar navigation lineage ownership", () => {
     expect(lineage).toMatchObject({
       rowsByParent: { [controlParent.key]: [childWithBlankParent] },
       topmostRow: controlParent,
-      lookupFailed: false,
+      lookupFailure: undefined,
     });
   });
 });
