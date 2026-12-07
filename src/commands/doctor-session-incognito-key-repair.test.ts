@@ -174,6 +174,22 @@ describe("doctor reserved incognito session key repair", () => {
     ).toBeUndefined();
   });
 
+  it("skips malformed TUI last-session rows while repairing valid references", async () => {
+    const { env } = createState("openclaw-doctor-incognito-malformed-tui-");
+    const stateDatabase = openStateDatabase({ env });
+    const stateSql = sessionSqlFixture(stateDatabase.db);
+    const oldKey = "agent:main:dashboard:incognito-malformed-tui";
+    const newKey = "agent:main:dashboard:legacy-incognito-malformed-tui";
+    writeConfigMachineState("tui.lastSession.main", oldKey, { env });
+    stateSql`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('tui.lastSession.corrupt', '{bad json', 1)`.run();
+
+    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(readConfigMachineState<string>("tui.lastSession.main", { env })).toBe(newKey);
+    expect(
+      stateSql`SELECT value_json FROM config_machine_state WHERE state_key = 'tui.lastSession.corrupt'`.get(),
+    ).toEqual({ value_json: "{bad json" });
+  });
+
   it("settles readers before returning a repair of a previously closed database", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-closed-");
     const database = openAgentDatabase({ agentId: "main", env });
