@@ -25,6 +25,7 @@ import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db-contract.js";
+import { findOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import {
   hasAgentDatabaseMaintenanceAuthority,
   readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim,
@@ -35,6 +36,7 @@ import { assertAgentDatabaseMaintenanceAuthority } from "./openclaw-agent-db-mai
 import {
   drainAgentDatabaseResources,
   hasOpenClawAgentDatabaseAsyncResources,
+  joinAgentDatabaseAliasReaders,
   matchesAgentDatabaseClose,
   registerAgentDatabaseResourceReleaseHandler,
   revokeAgentDatabaseResources,
@@ -515,6 +517,12 @@ export async function closeOpenClawAgentDatabaseByPathAsync(
     await Promise.allSettled(pending.map((owner) => owner.promise));
     const database = cache.databases.get(selection.path);
     if (database && (expectedAgentId === undefined || database.agentId === expectedAgentId)) {
+      // The writer must close last; readers may retire under the canonical spelling admitted at open.
+      const admitted = findOpenClawAgentDatabaseIdentity(database)?.canonicalPath;
+      await joinAgentDatabaseAliasReaders(
+        selection,
+        admitted ? [selection.path, admitted] : [selection.path],
+      );
       await stopAgentDatabaseWalMaintenance(database);
     }
     return closeOpenClawAgentDatabaseByPath(selection.path, expectedAgentId);

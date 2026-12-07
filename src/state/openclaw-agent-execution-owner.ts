@@ -688,6 +688,7 @@ export function createAgentDatabaseExecution(
           revoke,
           close: () => acceptedWork.closeAccepted(() => owner.close()),
           retireAfterResources: true,
+          physicalPath: identity.canonicalPath,
         },
         options,
       );

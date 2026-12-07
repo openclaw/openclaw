@@ -23,6 +23,8 @@ export type OpenClawAgentDatabaseAsyncResource = {
   close: () => Promise<void>;
   /** A native executor retains its database lease until dependent readers and publications settle. */
   retireAfterResources?: true;
+  /** Canonical location admitted with this database's physical identity; its spellings retire together. */
+  physicalPath?: string;
 };
 export type OpenClawAgentDatabaseReadCandidateResource = Omit<
   OpenClawAgentDatabaseAsyncResource,
@@ -162,6 +164,7 @@ function registerAgentDatabaseResource(
   const owned: AgentDatabaseResource = {
     ...resource,
     path: path.resolve(resource.path),
+    ...(resource.physicalPath ? { physicalPath: path.resolve(resource.physicalPath) } : {}),
   };
   owned.cleanupOwner = captureAgentDeletionResourceOwner((target) =>
     matchesAgentDatabaseClose(target, owned),
@@ -306,6 +309,13 @@ export async function drainAgentDatabaseResources<T>(
     if (errors.length > 0) {
       throw new AggregateError(errors, "Agent database resource drainage failed");
     }
+    await joinAgentDatabaseAliasReaders(
+      selection,
+      nativeOwners.flatMap((resource) =>
+        resource.physicalPath ? [resource.path, resource.physicalPath] : [resource.path],
+      ),
+      cleanupOwner,
+    );
     const nativeResults = await Promise.allSettled(
       nativeOwners.map((resource) => closeAgentDatabaseResource(resource)),
     );
@@ -333,6 +343,43 @@ export async function drainAgentDatabaseResources<T>(
     }
     return result;
   });
+}
+
+/**
+ * Spellings of one physical database drain under separate lexical selections. Before its writer
+ * retires, join readers that another selection is already closing under a spelling captured with
+ * the writer's admitted identity. Nothing is selected or closed here, so cleanup stays lexical.
+ */
+export async function joinAgentDatabaseAliasReaders(
+  selection: Pick<AgentDatabaseCloseSelection, "agentId">,
+  admittedPaths: readonly string[],
+  cleanupOwner?: object,
+): Promise<void> {
+  const admitted = new Set(admittedPaths.map((pathname) => path.resolve(pathname)));
+  if (admitted.size === 0) {
+    return;
+  }
+  const spellings = new Set(admitted);
+  for (const resource of [...resources.active, ...resources.closing.keys()]) {
+    if (resource.physicalPath !== undefined && admitted.has(resource.physicalPath)) {
+      spellings.add(resource.path);
+    }
+  }
+  const pending = [...resources.closing].flatMap(([resource, operation]) =>
+    operation &&
+    !resource.retireAfterResources &&
+    (!cleanupOwner || resource.cleanupOwner === cleanupOwner) &&
+    [...spellings].some((pathname) =>
+      matchesAgentDatabaseClose({ path: pathname, agentId: selection.agentId }, resource),
+    )
+      ? [operation]
+      : [],
+  );
+  const results = await Promise.allSettled(pending);
+  const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Agent database alias reader drainage failed");
+  }
 }
 
 /** Keep the complete selection fenced while its physical databases retire independently. */

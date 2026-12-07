@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { settleSqliteTestAgentCloses } from "../../test/sqlite-test-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -498,3 +498,109 @@ it.each([
     release();
   },
 );
+
+describe("writer retirement across path spellings of one database", () => {
+  // Captured spellings only: the lexical alias and the canonical path admitted at open.
+  const alias = path.join(root, "link-state", "agents", "main", "agent.sqlite");
+  const canonical = path.join(root, "real-state", "agents", "main", "agent.sqlite");
+
+  function registerWriter(order: string[]) {
+    let closing: Promise<void> | undefined;
+    const close = vi.fn(
+      () => (closing ??= Promise.resolve().then(() => void order.push("writer"))),
+    );
+    const unregister = [alias, canonical].map((pathname) =>
+      registerKnown({
+        agentId: "worker",
+        path: pathname,
+        physicalPath: canonical,
+        revoke: () => {},
+        close,
+        retireAfterResources: true,
+      }),
+    );
+    return { close, unregister: () => unregister.forEach((release) => release()) };
+  }
+
+  function registerReader(pathname: string, name: string, order: string[], close = async () => {}) {
+    const reader = {
+      agentId: "worker",
+      path: pathname,
+      revoke: vi.fn(),
+      close: vi.fn(async () => {
+        await close();
+        order.push(name);
+      }),
+    };
+    return { ...reader, unregister: registerKnown(reader) };
+  }
+
+  it("closes the writer after a delayed reader registered under the other spelling", async () => {
+    const order: string[] = [];
+    const gate = createDeferredCore();
+    const writer = registerWriter(order);
+    const delayed = registerReader(alias, "alias reader", order, () => gate.promise);
+    const prompt = registerReader(canonical, "canonical reader", order);
+    const closing = closeDatabases(root);
+    try {
+      await vi.waitFor(() => expect(prompt.close).toHaveBeenCalledOnce());
+      for (let turn = 0; turn < 10; turn += 1) {
+        await nextTurn();
+      }
+      expect(writer.close).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
+      await closing;
+    }
+    expect(order).toEqual(["canonical reader", "alias reader", "writer"]);
+    writer.unregister();
+    delayed.unregister();
+    prompt.unregister();
+  });
+
+  it("keeps the writer lease when a reader under the other spelling fails to close", async () => {
+    const order: string[] = [];
+    const writer = registerWriter(order);
+    const failing = registerReader(alias, "alias reader", order, async () => {
+      throw new Error("reader close failed");
+    });
+    try {
+      await expect(closeDatabases(root)).rejects.toThrow("Agent database close failed");
+      expect(writer.close).not.toHaveBeenCalled();
+    } finally {
+      failing.close.mockImplementation(async () => {});
+      await closeDatabases(root);
+      writer.unregister();
+      failing.unregister();
+    }
+    expect(writer.close).toHaveBeenCalled();
+  });
+
+  it("keeps cleanup lexical and lets unrelated databases retire independently", async () => {
+    const order: string[] = [];
+    const gate = createDeferredCore();
+    const writer = registerWriter(order);
+    const canonicalReader = registerReader(canonical, "canonical reader", order);
+    const unrelated = registerReader(
+      path.join(root, "other", "agent.sqlite"),
+      "unrelated reader",
+      order,
+      () => gate.promise,
+    );
+    // A path close selects lexically; it neither closes nor waits for an idle reader elsewhere.
+    await closePathAsync(alias, "worker");
+    expect(canonicalReader.close).not.toHaveBeenCalled();
+    expect(writer.close).toHaveBeenCalledOnce();
+    const closing = closeDatabases(root);
+    try {
+      await vi.waitFor(() => expect(order).toEqual(["writer", "canonical reader"]));
+    } finally {
+      gate.resolve();
+      await closing;
+    }
+    expect(order).toEqual(["writer", "canonical reader", "unrelated reader"]);
+    writer.unregister();
+    canonicalReader.unregister();
+    unrelated.unregister();
+  });
+});
