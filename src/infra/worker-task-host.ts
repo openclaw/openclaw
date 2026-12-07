@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types";
 import { MessageChannel } from "node:worker_threads";
 import type { WorkerTaskHost } from "@openclaw/worker-runtime";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -8,7 +9,6 @@ import { getDatabaseEngineSelection } from "./database-engine/context.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
-import type { UsageCostWorkerOperation } from "./session-cost-usage-worker.types.js";
 import {
   claimsSharedHostSlot,
   createHostedWorker,
@@ -66,21 +66,23 @@ const diagnosticTaskKinds = new Set([
   "combined-store-topology",
 ]);
 
-const usageOperationKinds = {
-  inventory: true,
-  summary: true,
-  sessions: true,
-  overview: true,
-  "overview-sql": true,
-  latency: true,
-  refresh: true,
-} satisfies Record<UsageCostWorkerOperation["kind"], true>;
+const diagnosticUsageOperations = new Set([
+  "inventory",
+  "summary",
+  "sessions",
+  "overview",
+  "overview-sql",
+  "latency",
+  "refresh",
+]);
 
-// Inspect only own data properties. Diagnosing a worker must not invoke input getters.
+// Read only cloned data fields. Diagnostics must not call getters or proxy traps.
 function taskField(input: unknown, key: string): unknown {
-  return input !== null && typeof input === "object"
-    ? Object.getOwnPropertyDescriptor(input, key)?.value
-    : undefined;
+  if (input === null || typeof input !== "object" || isProxy(input)) {
+    return undefined;
+  }
+  const field = Object.getOwnPropertyDescriptor(input, key);
+  return field?.enumerable ? field.value : undefined;
 }
 
 const prepareResources = createLazyRuntimeModule(() => import("./temp-artifact-cleanup.js"));
@@ -226,7 +228,7 @@ export function createWorkerTaskHost(
       const kind = taskField(input, "kind");
       if (worker === "sessionTranscript" && kind === "usage-cost") {
         const usage = taskField(taskField(input, "operation"), "kind");
-        if (typeof usage === "string" && Object.hasOwn(usageOperationKinds, usage)) {
+        if (typeof usage === "string" && diagnosticUsageOperations.has(usage)) {
           return `${worker}.${kind}.${usage}`;
         }
       }

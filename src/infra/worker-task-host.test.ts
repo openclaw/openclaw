@@ -5,22 +5,31 @@ import * as postgres from "./postgres-sync/pool.js";
 import { createWorkerTaskHost } from "./worker-task-host.js";
 import type { WorkerTaskContext } from "./worker-task-transport.js";
 
-it("names the failed usage operation without reading caller-controlled labels or getters", () => {
-  const describe = createWorkerTaskHost().describeTask!;
-  const url = new URL("file:///workers/session-transcript.worker.js");
+it("names the failed usage operation without executing caller code or exposing unknown labels", () => {
+  const host = createWorkerTaskHost();
+  const transcript = new URL("file:///workers/session-transcript.worker.js");
+  const describe = (task: unknown, worker = transcript) => host.describeTask!(worker, task);
   const input = (kind: string) => ({ kind: "usage-cost", operation: { kind } });
-  expect(describe(url, input("overview"))).toBe("sessionTranscript.usage-cost.overview");
-  expect(describe(url, input("refresh"))).toBe("sessionTranscript.usage-cost.refresh");
-  expect(describe(url, input("private-session-id"))).toBe("sessionTranscript.usage-cost");
-  const getter = () => {
-    throw new Error("diagnostics invoked an input getter");
+  expect(describe(input("overview"))).toBe("sessionTranscript.usage-cost.overview");
+  expect(describe(input("refresh"))).toBe("sessionTranscript.usage-cost.refresh");
+  expect(describe(input("private-session-id"))).toBe("sessionTranscript.usage-cost");
+
+  const accessor = {
+    enumerable: true,
+    get() {
+      throw new Error("diagnostics invoked an input getter");
+    },
   };
-  expect(describe(url, Object.defineProperty(input("refresh"), "operation", { get: getter }))).toBe(
+  expect(describe(Object.defineProperty(input("refresh"), "operation", accessor))).toBe(
     "sessionTranscript.usage-cost",
   );
-  const operation = Object.defineProperty({}, "kind", { get: getter });
-  expect(describe(url, { kind: "usage-cost", operation })).toBe("sessionTranscript.usage-cost");
-  expect(describe(new URL("file:///workers/custom.worker.js"), input("overview"))).toBe(
+  for (const operation of [
+    Object.defineProperty({}, "kind", accessor),
+    new Proxy({ kind: "refresh" }, {}),
+  ]) {
+    expect(describe({ kind: "usage-cost", operation })).toBe("sessionTranscript.usage-cost");
+  }
+  expect(describe(input("overview"), new URL("file:///workers/custom.worker.js"))).toBe(
     "extension.usage-cost",
   );
 });
