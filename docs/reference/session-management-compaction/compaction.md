@@ -72,9 +72,18 @@ client maintenance threshold also enters recovery. The hard check uses the
 prepared provider-bound projection and adds only pending content to a matching
 previous response's usage; it does not add a compaction reserve to the hard
 window. Text tool results use the same CJK-aware character estimate as other
-text, with dense encoded-data accounting. The hard check uses nominal occupancy;
-compaction planning retains its separate safety margin. Deferring threshold maintenance does not disable
+text, with dense encoded-data accounting. Content appended after a measured
+response carries the estimator's safety margin; a request with no measurement
+yet uses nominal occupancy. Deferring threshold maintenance does not disable
 hard admission. Recovery still requires settled, replay-safe tool work.
+
+The checkpoint request must also leave room for its output. The warm request
+(the next request plus the checkpoint instruction) is sent only when it fits the
+window together with the requested output; otherwise the cold request serves the
+checkpoint. Built-in cold text compaction tightens its history budget when the
+provider measured more tokens than OpenClaw estimated for the same prefix. This
+leaves more room for the summary output when history contains dense content such
+as JSON or source code.
 
 ## Compaction settings
 

@@ -8,6 +8,10 @@ import { createZeroUsage } from "../../../../ai/src/usage.test-support.js";
 import type { AgentMessage } from "../../types.js";
 import { convertToLlm } from "../messages.js";
 import { SummaryOutputBudgetError } from "../types.js";
+import {
+  estimateMeasuredCompactionPrefix,
+  resolveColdCompactionInputScale,
+} from "./compaction-preparation.js";
 import { createCompactionModel } from "./compaction.test-support.js";
 import {
   assistant,
@@ -59,6 +63,54 @@ function createCapturingStream(overflowAbove?: (prompt: string) => boolean): {
   };
   return { streamFn, prompts };
 }
+
+it("calibrates cold history from the measured prefix without charging the pending tail", () => {
+  const history = [
+    user("measured input"),
+    assistant("measured answer", {
+      usage: { ...createZeroUsage(), input: 790, output: 10, totalTokens: 800 },
+    }),
+  ];
+  const measured = estimateMeasuredCompactionPrefix(history);
+  expect(measured?.usageTokens).toBe(800);
+  expect(estimateMeasuredCompactionPrefix([...history, user("pending ".repeat(5_000))])).toEqual(
+    measured,
+  );
+  expect(resolveColdCompactionInputScale(measured, 0)).toBeGreaterThan(1);
+  expect(resolveColdCompactionInputScale(measured, 800)).toBe(1);
+  expect(resolveColdCompactionInputScale(undefined, 0)).toBe(1);
+});
+
+it("uses the smaller serving window and measured density for the cold input budget", async () => {
+  const budgets: number[] = [];
+  const { streamFn } = createCapturingStream();
+  const model = createModel(32_000);
+  for (const inputScale of [1, 2]) {
+    const result = await runSummarizationCompletionFromSource(
+      {
+        model,
+        maxTokens: 4_000,
+        prompt: "summarize",
+        apiKey: "test-key",
+        streamFn,
+        errorLabel: "summary",
+        runtime: {
+          completeSimple: vi.fn(),
+          internalSummaryInputBudget: { contextWindow: 16_000, inputScale },
+        },
+      },
+      (maxChars) => {
+        budgets.push(maxChars);
+        return serializeConversationWithinBudget(convertToLlm([user("brief history")]), maxChars);
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+  }
+  // Scaling only the input side leaves the reserved 4k output intact.
+  const [unscaled, scaled] = budgets;
+  assert(unscaled !== undefined && scaled !== undefined);
+  expect(unscaled - scaled).toBe(20_000);
+});
 
 function toolCallMessage(
   calls: Array<{ id: string; name: string; cmd: string }>,

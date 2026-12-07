@@ -117,18 +117,29 @@ const isSummaryRequest = (payload: Payload) =>
   textOf(payload.messages.at(-1)!).includes("context checkpoint summary");
 
 async function fixture(
-  options: { boundary?: boolean; history?: SessionManager; systemPrompt?: string } = {},
+  options: {
+    boundary?: boolean;
+    history?: SessionManager;
+    systemPrompt?: string;
+    model?: typeof model;
+  } = {},
 ) {
+  const activeModel = options.model ?? model;
   const systemPrompt = options.systemPrompt ?? "stable system";
   const sessionManager = options.history ?? SessionManager.inMemory();
   if (!options.history) {
     sessionManager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
     sessionManager.appendMessage(
-      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+      createAssistant(
+        activeModel,
+        [{ type: "text", text: "Old detail. ".repeat(3_500) }],
+        "stop",
+        7_000,
+      ),
     );
   }
   const { session } = await createTestSession({
-    model,
+    model: activeModel,
     sessionManager,
     systemPrompt,
     settingsManager: SettingsManager.inMemory({
@@ -155,8 +166,8 @@ async function fixture(
       inHistorySystemUpdates: true,
     });
   session[agentSessionDeferThresholdCompaction] = true;
-  const providerStream: StreamFn = (activeModel, context, streamOptions) =>
-    streamSimpleAnthropic(activeModel as Model<"anthropic-messages">, context, {
+  const providerStream: StreamFn = (requestModel, context, streamOptions) =>
+    streamSimpleAnthropic(requestModel as Model<"anthropic-messages">, context, {
       ...streamOptions,
       apiKey: "sk-test",
       cacheRetention: "short",
@@ -321,6 +332,17 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("routes to cold compaction without sending a warm request that cannot carry its output", async () => {
+    // The foreground text fits 12k on its own but not with the warm request's 4k output.
+    const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
+    await f.submit();
+    expect(requests).toHaveLength(0);
+    expect(f.onPrecheck).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pressure: "maintenance", route: "compact_only" }),
+    );
+    expect(completedCompactions(f.events)).toHaveLength(0);
   });
 
   it("commits the summary with the retained tail and continues from it", async () => {

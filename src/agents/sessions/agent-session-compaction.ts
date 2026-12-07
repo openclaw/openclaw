@@ -1,6 +1,10 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { compactFromSource } from "../../../packages/agent-core/src/harness/compaction/compaction-assembly.js";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import {
+  estimateMeasuredCompactionPrefix,
+  resolveColdCompactionInputScale,
+} from "../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
 import { formatSummaryInstructions } from "../../../packages/agent-core/src/harness/compaction/summarization-completion.js";
 import { prepareCompactionSummaryRequest } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { InvalidSummaryOutputError, ok } from "../../../packages/agent-core/src/harness/types.js";
@@ -44,6 +48,7 @@ import {
   replayTokenBudget,
 } from "./compaction/request-budget.js";
 import { createCompactionRuntime } from "./compaction/runtime.js";
+import { createFixedRequestTokenEstimator } from "./context-token-pressure.js";
 import type { WarmCompactionSummary } from "./extensions/compaction-events.types.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
@@ -378,6 +383,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         preparation.latestUnresolvedUserRequest,
       );
       const { warmSummary } = options;
+      const fixed = !warmSummary ? createFixedRequestTokenEstimator()(this.agent.state) : undefined;
+      const coldSizing = fixed
+        ? {
+            contextWindow: requestBudget?.contextWindow,
+            inputScale: resolveColdCompactionInputScale(
+              estimateMeasuredCompactionPrefix(this.agent.state.messages),
+              fixed.systemTokens + fixed.toolTokens,
+            ),
+          }
+        : undefined;
       const runCoreCompaction = () =>
         warmSummary
           ? // One warm request covers the history and any split turn.
@@ -407,8 +422,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               options.signal,
               compactionThinkingLevel,
               this.agent.streamFn,
-              createCompactionRuntime((usage) =>
-                recordSessionModelUsage(this.sessionManager, usage),
+              createCompactionRuntime(
+                (usage) => recordSessionModelUsage(this.sessionManager, usage),
+                coldSizing,
               ),
             );
       let result = await runCoreCompaction();

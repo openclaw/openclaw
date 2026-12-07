@@ -126,13 +126,16 @@ export async function runSummarizationCompletionFromSource(
    * summarizer's own window cannot hold it next to the prompt and the largest
    * completion the transport may request.
    */
-  const contextWindow = model.contextWindow ?? 0;
+  const sizing = params.runtime?.internalSummaryInputBudget;
+  const window = model.contextWindow || sizing?.contextWindow || 0;
+  const contextWindow = sizing?.contextWindow ? Math.min(window, sizing.contextWindow) : window;
   let fullBudget: number;
   if (contextWindow <= 0) {
     fullBudget = MAX_SUMMARY_INPUT_CHARS;
   } else {
     const windowChars =
-      ((contextWindow - completionTokens - SUMMARY_FRAMING_TOKENS) * CHARS_PER_TOKEN_ESTIMATE) /
+      (((contextWindow - completionTokens) / (sizing?.inputScale ?? 1) - SUMMARY_FRAMING_TOKENS) *
+        CHARS_PER_TOKEN_ESTIMATE) /
       SUMMARY_WINDOW_SAFETY_MARGIN;
     const available = Math.floor(
       windowChars -
@@ -144,7 +147,7 @@ export async function runSummarizationCompletionFromSource(
   const budgetError = () =>
     err<string, CompactionError>(
       new SummaryOutputBudgetError(
-        `${params.errorLabel} needs more room than ${model.provider}/${model.id} has: its ${model.contextWindow}-token window cannot hold the conversation next to the instructions, previous summary and ${completionTokens}-token output. Set agents.defaults.compaction.model to a model with a larger context window.`,
+        `${params.errorLabel} needs more room than ${model.provider}/${model.id} has: its ${contextWindow}-token window cannot hold the conversation next to the instructions, previous summary and ${completionTokens}-token output. Set agents.defaults.compaction.model to a model with a larger context window.`,
       ),
     );
   // A negative budget means the instructions alone overflow the window.

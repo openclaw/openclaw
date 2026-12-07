@@ -3,6 +3,7 @@ import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   captureOpenAIResponsesCompaction,
   requestPreparedOpenAIResponsesCompaction,
+  resolveCompletionTokenReservation,
   usesNativeOpenAICodexResponsesBackend,
 } from "@openclaw/ai/transports";
 import type { AssistantHistoryMessage, Context, Model } from "@openclaw/llm-core";
@@ -32,6 +33,7 @@ import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js
 import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
 import {
   estimateLlmBoundaryTokenPressure,
+  estimateRenderedLlmBoundaryTokenPressure,
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
   shouldPreemptivelyCompactBeforePrompt,
@@ -257,10 +259,25 @@ export function createRequestBoundaryCompaction(params: {
           },
         });
       }
+      const completionTokens = resolveCompletionTokenReservation(
+        model,
+        requestOptions.maxTokens ?? model.maxTokens,
+        requestOptions.reasoning,
+      );
       let failure = "compaction did not complete";
       const compacted = await params.session[agentSessionRunWarmCompaction](
         async (instructions, signal) => {
           try {
+            // Preserve the warm request's output settings and let the existing cold
+            // recovery serve the summary when its added instruction cannot fit.
+            if (
+              outgoing.estimatedPromptTokens +
+                estimateRenderedLlmBoundaryTokenPressure({ prompt: instructions }) +
+                completionTokens >
+              (model.contextWindow ?? params.contextTokenBudget)
+            ) {
+              throw new Error("the request, instruction and output exceed the context window");
+            }
             const response = await compactWithSafetyTimeout(
               (timeoutSignal) =>
                 // The unchanged request plus one instruction reads the warm prompt cache;

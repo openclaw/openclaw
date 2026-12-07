@@ -11,6 +11,7 @@ import {
 } from "../../../packages/agent-core/src/harness/compaction/utils.js";
 import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { createZeroUsage } from "../../../packages/ai/src/usage.test-support.js";
 import * as contextFacts from "../agent-hooks/compaction-safeguard-context.js";
 import {
   prepareCompactionSafeguardHistory,
@@ -106,6 +107,52 @@ it("keeps long row-number selections separate from bounded textual facts", () =>
   expect(result.plan.retainedSequences).toEqual([1_000_019_999]);
   expect(JSON.stringify(result.plan).length).toBeGreaterThan(MAX_SUMMARY_INPUT_CHARS);
   expect(result.plan.floor.userLines.join("").length).toBeLessThan(8000);
+});
+
+it("carries measured cold sizing in the private plan, not the summary preparation", () => {
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const entries: SessionEntry[] = [
+    {
+      type: "message",
+      id: "past",
+      parentId: null,
+      timestamp,
+      message: { role: "user", content: "Earlier input", timestamp: 1 },
+    },
+    {
+      type: "message",
+      id: "answer",
+      parentId: "past",
+      timestamp,
+      message: {
+        role: "assistant",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "test-model",
+        usage: { ...createZeroUsage(), input: 790, output: 10, totalTokens: 800 },
+        content: [{ type: "text", text: "Measured answer" }],
+        stopReason: "stop",
+        timestamp: 2,
+      },
+    },
+    {
+      type: "message",
+      id: "pending",
+      parentId: "answer",
+      timestamp,
+      message: { role: "user", content: "unmeasured ".repeat(1_000), timestamp: 3 },
+    },
+  ];
+  const result = prepareCompactionPlan(
+    entries,
+    new Map(entries.map((entry, index) => [entry.id, index])),
+    options,
+  );
+  expect(result.status).toBe("prepared");
+  if (result.status === "prepared") {
+    expect(result.plan.coldInputScale).toBeGreaterThan(1);
+    expect(result.plan.preparation).not.toHaveProperty("measuredPrefix");
+  }
 });
 
 it("records equal projected wrappers from their distinct source rows", () => {

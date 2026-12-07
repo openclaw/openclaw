@@ -398,8 +398,12 @@ export async function prepareEmbeddedCompactionSession(
                   signal: options.signal,
                   thinkingLevel: options.thinkingLevel,
                   streamFn: options.streamFn,
-                  runtime: createCompactionRuntime((usage) =>
-                    recordSessionModelUsage(effects, usage),
+                  runtime: createCompactionRuntime(
+                    (usage) => recordSessionModelUsage(effects, usage),
+                    {
+                      contextWindow: plan.requestBudget?.contextWindow,
+                      inputScale: plan.coldInputScale,
+                    },
                   ),
                 },
                 (maxChars) => render(source, maxChars),

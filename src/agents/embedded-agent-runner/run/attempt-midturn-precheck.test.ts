@@ -594,7 +594,9 @@ describe("warm summary admission at the request boundary", () => {
     const fixture = await createFixture({ exerciseTerminalMerges: false });
     const runId = fixture.input.attempt.runId;
     onTestFinished(() => clearBoundaryMaintenance(runId));
-    const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
+    // The positive case leaves room for the transport completion as well as the instruction.
+    // The 32k control still fits the foreground request but cannot fit the warm summary.
+    const model = { ...testModel, contextWindow: 32_768, maxTokens: 2_048 };
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
       retry: { enabled: false },
