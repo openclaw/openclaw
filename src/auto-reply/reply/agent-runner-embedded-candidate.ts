@@ -247,6 +247,8 @@ export async function runEmbeddedFallbackCandidate(
         onExecutionPhase: (info) => {
           if (info.phase === "model_call_started" && attemptCompactionCount > 0) {
             postCompactionModelAttempted = true;
+          } else if (info.phase === "tool_execution_started") {
+            postCompactionModelAttempted = false;
           }
           params.signalExecutionPhaseForTyping(info);
         },

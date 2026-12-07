@@ -12,7 +12,11 @@ import type { ReplyPayload } from "../types.js";
 import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import { createDefaults, createTurn as createBaseTurn } from "./followup-delivery.test-helpers.js";
+import {
+  createAccounting,
+  createDefaults,
+  createTurn as createBaseTurn,
+} from "./followup-delivery.test-helpers.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 
 const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
@@ -408,6 +412,53 @@ describe("follow-up delivery channel boundary", () => {
       payloads: [
         {
           text: "⚠️ Context compaction succeeded, but the later model request still failed. Provider billing failed.",
+          isError: true,
+        },
+      ],
+    });
+  });
+
+  it("prefixes only the model failure payload when a failed turn also carries a tool error warning", async () => {
+    const providerFailure = setReplyPayloadMetadata(
+      { text: "⚠️ Provider billing failed.", isError: true },
+      { terminalProviderError: true },
+    );
+    const toolWarning = setReplyPayloadMetadata(
+      { text: "⚠️ 🛠️ Wait for Agents failed", isError: true },
+      { toolErrorWarning: { toolName: "agents_wait" } },
+    );
+    const decision = await resolveFollowupDeliveryDecision({
+      turn: createTurn(),
+      execution: {
+        runId: "run-1",
+        outcome: {
+          kind: "settled",
+          status: "failed",
+          result: {
+            payloads: [providerFailure, toolWarning],
+            meta: {
+              durationMs: 100,
+              error: { kind: "incomplete_turn", message: "Provider billing failed." },
+            },
+          },
+          resolved: { provider: "anthropic", model: "claude" },
+          fallback: { exhausted: true, attempts: [] },
+          autoCompactionCount: 1,
+          postCompactionModelFailure: true,
+        },
+      },
+      accounting: createAccounting([providerFailure, toolWarning]),
+    });
+
+    expect(decision).toMatchObject({
+      kind: "deliver",
+      payloads: [
+        {
+          text: "⚠️ Context compaction succeeded, but the later model request still failed. Provider billing failed.",
+          isError: true,
+        },
+        {
+          text: "⚠️ 🛠️ Wait for Agents failed",
           isError: true,
         },
       ],

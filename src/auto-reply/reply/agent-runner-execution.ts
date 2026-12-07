@@ -60,6 +60,7 @@ import type {
   AgentTurnExecutionResult,
   AgentTurnInternalResult,
   AgentTurnParams,
+  EmbeddedAgentRunResult,
 } from "./agent-runner-execution.types.js";
 import { resolveSharedProviderFailureText } from "./agent-runner-failure-audience.js";
 import {
@@ -86,6 +87,27 @@ import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 import { resolveReplySessionEventDelivery } from "./reply-operation-run-state.js";
 import { isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+
+function isNonModelSettledFailure(runResult: EmbeddedAgentRunResult): boolean {
+  const meta = runResult.meta;
+  if (!meta) {
+    return false;
+  }
+  if (meta.error?.kind === "hook_block") {
+    return true;
+  }
+  if (meta.timeoutPhase !== undefined && meta.timeoutPhase !== "provider") {
+    return true;
+  }
+  if (
+    meta.modelFallbackStopReason === "agent_run_terminal_timeout" &&
+    meta.timeoutPhase === undefined &&
+    meta.providerStarted !== true
+  ) {
+    return true;
+  }
+  return false;
+}
 
 async function executeAgentTurnInternalLoop(
   inputParams: AppContextTurnParams,
@@ -604,7 +626,8 @@ async function executeAgentTurnInternalLoop(
       ? {
           status: "failed" as const,
           terminalFailurePayload,
-          ...(fallbackCycleState.postCompactionModelAttempted
+          ...(fallbackCycleState.postCompactionModelAttempted &&
+          !isNonModelSettledFailure(runResult)
             ? { postCompactionModelFailure: true as const }
             : {}),
         }

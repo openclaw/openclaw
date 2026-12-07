@@ -479,9 +479,12 @@ export function markPostCompactionModelFailurePayload(
   postCompactionModelFailure: true | undefined,
   payload: ReplyPayload,
 ): ReplyPayload {
+  const metadata = getReplyPayloadMetadata(payload);
   return postCompactionModelFailure === true &&
     payload.isError === true &&
     isReplyPayloadTerminalContent(payload) &&
+    !metadata?.toolErrorWarning &&
+    !metadata?.nonTerminalToolErrorWarning &&
     payload.text !== undefined
     ? setReplyPayloadMetadata(payload, { postCompactionModelFailure: true })
     : payload;

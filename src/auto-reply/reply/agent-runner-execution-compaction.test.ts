@@ -175,6 +175,153 @@ describe("executeAgentTurn: compaction events", () => {
     expect(result.postCompactionModelFailure).toBeUndefined();
   });
 
+  it("clears post-compaction model attribution once the turn moves into tool execution", async () => {
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await params.onAgentEvent?.({
+        stream: "compaction",
+        data: { phase: "end", completed: true },
+      });
+      params.onExecutionPhase?.({ phase: "model_call_started" });
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "agents_wait" });
+      throw new Error("tool execution failed");
+    });
+
+    const result = await executeTestTurn();
+
+    expect(result).toMatchObject({ kind: "final" });
+    expect(result.postCompactionModelFailure).toBeUndefined();
+  });
+
+  it("re-arms post-compaction model attribution when a later model call after tools fails", async () => {
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await params.onAgentEvent?.({
+        stream: "compaction",
+        data: { phase: "end", completed: true },
+      });
+      params.onExecutionPhase?.({ phase: "model_call_started" });
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+      params.onExecutionPhase?.({ phase: "model_call_started" });
+      return {
+        payloads: [
+          {
+            text: "The model did not produce a response before the model idle timeout.",
+            isError: true,
+          },
+        ],
+        meta: {
+          modelFallbackStopReason: "agent_run_terminal_timeout",
+          timeoutPhase: "provider",
+          providerStarted: true,
+          error: {
+            kind: "incomplete_turn",
+            message: "The model did not produce a response before the model idle timeout.",
+            fallbackSafe: false,
+          },
+        },
+      };
+    });
+
+    const result = await executeTestTurn();
+
+    expect(result).toMatchObject({
+      kind: "success",
+      autoCompactionCount: 1,
+      postCompactionModelFailure: true,
+    });
+  });
+
+  it.each([
+    {
+      name: "tool execution timeout",
+      meta: {
+        modelFallbackStopReason: "agent_run_terminal_timeout",
+        timeoutPhase: "tool_execution",
+        error: {
+          kind: "incomplete_turn",
+          message: "Tool execution timed out with an unknown outcome.",
+          fallbackSafe: false,
+        },
+      },
+    },
+    {
+      name: "later compaction timeout",
+      meta: {
+        modelFallbackStopReason: "agent_run_terminal_timeout",
+        stopReason: "timeout",
+        error: {
+          kind: "incomplete_turn",
+          message:
+            "Context compaction timed out before a response was generated. Please try again.",
+          fallbackSafe: false,
+        },
+      },
+    },
+    {
+      name: "hook block",
+      meta: {
+        error: {
+          kind: "hook_block",
+          message: "blocked by policy hook",
+        },
+      },
+    },
+  ])("keeps settled $name out of post-compaction model failure attribution", async ({ meta }) => {
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onAutoCompactionSucceeded?.(1);
+      params.onExecutionPhase?.({ phase: "model_call_started" });
+      return {
+        payloads: [{ text: meta.error.message, isError: true }],
+        meta,
+      };
+    });
+
+    const result = await executeTestTurn();
+
+    expect(result).toMatchObject({ kind: "success", autoCompactionCount: 1 });
+    expect(result.postCompactionModelFailure).toBeUndefined();
+  });
+
+  it("clears fallback post-compaction attribution when the next embedded candidate enters tool execution", async () => {
+    state.runEmbeddedAgentMock
+      .mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        params.onAutoCompactionSucceeded?.(1);
+        params.onExecutionPhase?.({ phase: "model_call_started" });
+        throw new Error("LLM request timed out.");
+      })
+      .mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        params.onExecutionPhase?.({ phase: "model_call_started" });
+        params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "agents_wait" });
+        throw new Error("tool execution failed");
+      });
+    state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => {
+      await params
+        .run("openai", "gpt-5.5", initialFallbackAttemptOptions(params))
+        .catch(() => undefined);
+      return {
+        result: await params.run(
+          "anthropic",
+          "claude-sonnet-4-6",
+          initialFallbackAttemptOptions(params),
+        ),
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        attempts: [
+          {
+            provider: "openai",
+            model: "gpt-5.5",
+            error: "LLM request timed out.",
+            reason: "timeout",
+          },
+        ],
+      };
+    });
+
+    const result = await executeTestTurn();
+
+    expect(result).toMatchObject({ kind: "final" });
+    expect(result.postCompactionModelFailure).toBeUndefined();
+  });
+
   it("delivers compaction hook messages alongside notifyUser notices (#90185)", async () => {
     const onBlockReply = vi.fn();
     mockCompaction({ messages: ["Hook before"] }, { messages: ["Hook after"] });

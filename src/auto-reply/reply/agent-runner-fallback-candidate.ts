@@ -338,6 +338,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               (info.phase === "model_call_started" || info.phase === "process_spawned")
             ) {
               params.state.postCompactionModelAttempted = true;
+            } else if (!runtime.useCliExecution && info.phase === "tool_execution_started") {
+              params.state.postCompactionModelAttempted = false;
             }
             runStart.signalExecutionPhaseForTyping(info);
           };
