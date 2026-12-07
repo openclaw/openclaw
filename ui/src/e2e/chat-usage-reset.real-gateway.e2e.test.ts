@@ -6,7 +6,6 @@ import { expect, it } from "vitest";
 import type { CronJob } from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.js";
-import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { navigateToControlUiSession } from "../test-helpers/control-ui-e2e-session-urls.ts";
@@ -154,6 +153,15 @@ suite.define(() => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
+        const cancelRequests: Array<{ id?: unknown; expectedConfigRevision?: unknown }> = [];
+        page.on("websocket", (socket) =>
+          socket.on("framesent", ({ payload }) => {
+            const packet = JSON.parse(String(payload));
+            if (packet.type === "req" && packet.method === "cron.remove") {
+              cancelRequests.push(packet.params);
+            }
+          }),
+        );
         let handoff = await instance.cli(["dashboard", "--json"]);
         await expect
           .poll(
@@ -241,33 +249,48 @@ suite.define(() => {
         );
         if (process.env.OPENCLAW_USAGE_RESET_STATE_PROOF === "1") {
           for (const width of [400, 820, 1280]) {
-            await page.setViewportSize({ width, height: 900 });
-            await evaluateControlUiContext(page, (app) => app.navigate("usage"));
-            await waitForControlUiRoute(page, { routeId: "usage" });
-            const shifts = await observeLayoutShifts(page);
+            // Fix the viewport before loading the app, not during responsive CSS activation.
+            const layoutPage = await page.context().newPage();
             try {
-              await navigateToControlUiSession(page, "agent:main:main");
-              await failure.getByRole("button", { name: "Try again", exact: true }).waitFor();
-              if (stage === "after") {
-                await schedule.waitFor();
+              await layoutPage.setViewportSize({ width, height: 900 });
+              const layoutHandoff = await instance.cli(["dashboard", "--json"]);
+              expect(layoutHandoff.code, layoutHandoff.stderr).toBe(0);
+              const layoutUrl: string = JSON.parse(layoutHandoff.stdout).browserUrl;
+              const usage = new URL("usage", layoutUrl);
+              usage.hash = new URL(layoutUrl).hash;
+              await layoutPage.goto(usage.href);
+              await waitForControlUiGatewayReady(layoutPage);
+              await waitForControlUiRoute(layoutPage, { routeId: "usage" });
+              const shifts = await observeLayoutShifts(layoutPage);
+              try {
+                await navigateToControlUiSession(layoutPage, "agent:main:main");
+                const notice = layoutPage.locator(".chat-run-failure").last();
+                await notice.getByRole("button", { name: "Try again", exact: true }).waitFor();
+                if (stage === "after") {
+                  await notice
+                    .getByRole("button", { name: "Try again at reset", exact: true })
+                    .waitFor();
+                }
+                await writeFile(
+                  path.join(suite.artifactDir, `${stage}-${width}-clean.png`),
+                  (
+                    await takeControlUiScreenshotFrame(layoutPage, notice, [notice], {
+                      animations: "disabled",
+                    })
+                  ).png,
+                );
+                const layout = await shifts.evaluate((probe) => probe.read());
+                await writeFile(
+                  path.join(suite.artifactDir, `${stage}-layout-${width}.json`),
+                  JSON.stringify(layout),
+                );
+                expect.soft(layout.value, `Chat navigation layout shift at ${width}px`).toBe(0);
+              } finally {
+                await shifts.evaluate((probe) => probe.stop());
+                await shifts.dispose();
               }
-              await writeFile(
-                path.join(suite.artifactDir, `${stage}-${width}-clean.png`),
-                (
-                  await takeControlUiScreenshotFrame(page, failure, [failure], {
-                    animations: "disabled",
-                  })
-                ).png,
-              );
-              const layout = await shifts.evaluate((probe) => probe.read());
-              await writeFile(
-                path.join(suite.artifactDir, `${stage}-layout-${width}.json`),
-                JSON.stringify(layout),
-              );
-              expect(layout.value, `Chat navigation layout shift at ${width}px`).toBe(0);
             } finally {
-              await shifts.evaluate((probe) => probe.stop());
-              await shifts.dispose();
+              await layoutPage.close();
             }
           }
         }
@@ -310,6 +333,11 @@ suite.define(() => {
         expect(saved[0]?.sessionTarget).toBe("session:agent:main:main");
         await cancel.click();
         await expect.poll(async () => (await jobs()).jobs.length).toBe(0);
+        expect(saved[0]?.configRevision).toBeTypeOf("string");
+        expect(cancelRequests).toContainEqual({
+          id: saved[0]?.id,
+          expectedConfigRevision: saved[0]?.configRevision,
+        });
         if (process.env.OPENCLAW_USAGE_RESET_STATE_PROOF === "1") {
           // Keep real Gateway responses; reject only cron reads through its parameter validation.
           let rejectReads = true;
@@ -363,11 +391,10 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         await cancel.waitFor({ timeout: 30_000 });
         expect((await jobs()).jobs[0]?.id).toBe(scheduledId);
-        await page
-          .getByText("I found the saved checkpoint and continued without repeating the write.", {
-            exact: true,
-          })
-          .waitFor({ timeout: 240_000 });
+        const completedReply = page.getByRole("paragraph").filter({
+          hasText: /^I found the saved checkpoint and continued without repeating the write\.$/,
+        });
+        await completedReply.waitFor({ timeout: 240_000 });
         expect((await stat(checkpoint)).mtimeMs).toBe(writtenAt);
         await writeFile(
           path.join(suite.artifactDir, "provider-requests.json"),
@@ -399,12 +426,7 @@ suite.define(() => {
             await takeControlUiScreenshotFrame(
               page,
               page.locator(".chat-thread"),
-              [
-                page.getByText(
-                  "I found the saved checkpoint and continued without repeating the write.",
-                  { exact: true },
-                ),
-              ],
+              [completedReply],
               { animations: "disabled" },
             )
           ).png,

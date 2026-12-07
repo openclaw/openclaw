@@ -11,6 +11,7 @@ import {
 import type {
   CronAddParams,
   CronAddResult,
+  CronJob,
 } from "../../../../../packages/gateway-protocol/src/schema/cron.types.js";
 import type { GatewayEventFrame } from "../../../api/gateway.ts";
 import type { CronStatus } from "../../../api/types.ts";
@@ -46,16 +47,19 @@ export function ChatScheduledRetry(props: {
     const client = gateway.client;
     const sessionKey = props.sessionKey;
     const agentId = props.agentId;
+    const key = declarationKey();
     if (!client || !canManage()) {
       return undefined;
     }
     const [page, status] = await Promise.all([
-      readCompactCronInventory(client, { sessionKey, sessionAgentId: agentId }),
+      readCompactCronInventory(client, { sessionKey, sessionAgentId: agentId }, { refresh: true }),
       client.request<CronStatus>("cron.status", {}),
     ]);
-    return { jobs: page.jobs, enabled: status.enabled };
+    const match = page.jobs.find((entry) => entry.declarationKey === key);
+    const job = match ? await client.request<CronJob>("cron.get", { id: match.id }) : undefined;
+    return { job, enabled: status.enabled };
   });
-  const job = () => inventory()?.jobs.find((entry) => entry.declarationKey === declarationKey());
+  const job = () => inventory()?.job;
   const [saving, setSaving] = createOptimistic(false);
   const change = action(function* () {
     const client = gateway.client;
@@ -80,7 +84,13 @@ export function ChatScheduledRetry(props: {
     setSaving(true);
     try {
       if (current) {
-        yield client.request("cron.remove", { id: current.id });
+        if (!current.configRevision) {
+          throw new Error(t("chat.recovery.retryScheduleUnavailable"));
+        }
+        yield client.request("cron.remove", {
+          id: current.id,
+          expectedConfigRevision: current.configRevision,
+        });
       } else {
         const result: CronAddResult = yield client.request<CronAddResult>("cron.add", spec);
         if (result.warning) {
