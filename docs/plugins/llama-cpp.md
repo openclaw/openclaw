@@ -185,7 +185,8 @@ warning without stopping setup.
 | ---------------------------------------------------- | ------------------------- |
 | macOS on Apple silicon                               | Metal with unified memory |
 | macOS on Intel                                       | CPU                       |
-| Linux x64 or arm64                                   | CPU                       |
+| Linux x64 with a single qualified NVIDIA L40S        | CUDA 12.8                 |
+| Other Linux x64 or arm64 hosts                       | CPU                       |
 | Windows x64 with a supported NVIDIA GPU              | CUDA 12.4                 |
 | Windows x64 without supported CUDA, or Windows arm64 | CPU                       |
 
@@ -359,6 +360,33 @@ asks before downloading. Invalid sources produce a model-specific error instead
 of a different recommendation. Declining leaves the configured routes unchanged.
 The hardware recommendation applies when no managed chat models are configured;
 custom models remain subject to the source's checksum and runtime verification.
+
+### Automatic draft companions
+
+Managed setup can download a small matching model that helps the selected model
+finish answers faster. There is no draft-model setting: the existing catalog owns
+the exact pairing and setup selects it only on tested hardware with enough memory
+and disk space. Other models and machines keep running the target alone.
+
+The initial combination is Muse Glimmer 30B Q4_K_M with its DFlash2 Q4_K_M
+companion, on Linux x64 with a single NVIDIA L40S and the managed CUDA 12.8
+runtime. The Linux runtime requires NVIDIA driver 570.26 or newer
+([CUDA 12.8 release notes](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html),
+checked December 7, 2026). The companion adds a 1.65 GB download and reserves
+3 GiB of extra memory. CPU,
+Metal, Windows, other GPUs, larger contexts, and custom model files do not
+automatically use a drafter. The selected model and context are never reduced
+to make the companion fit.
+
+Run managed setup again to add the companion to an existing installation. Its
+download and memory cost appear in the usual confirmation, and verified cached
+files are reused. Ordinary chat does not download a companion. If its download
+or verification fails, setup explains this and continues with the target alone.
+Rerun setup after moving the installation to another machine.
+
+Custom pairs remain available through a separately configured
+[existing llama-server](/plugins/llama-cpp#existing-llama-server). OpenClaw does
+not guess compatibility from nearby filenames.
 
 ## Managed local OCR and vision
 
