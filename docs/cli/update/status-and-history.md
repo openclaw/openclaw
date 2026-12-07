@@ -17,6 +17,12 @@ While an update is active, the table shows its phase instead of advertising anot
 update, and the final line points to `openclaw update status`. JSON still includes
 registry/Git `availability` separately from `activeRun`.
 
+When offline SQLite maintenance prevents status from reading update history, JSON
+reports `runStatusPending: "offline-maintenance"`. The diagnostic includes the holder
+PID when available. A missing `activeRun` then means progress is unknown, not that
+the update finished. Status still identifies the selected resident release. Leave
+maintenance running and retry after it finishes to see available update commands.
+
 A failed or interrupted attempt becomes history only when its saved observation
 of a running Gateway differs in version or build ID from the live serving
 Gateway. Text status then shows a past-failure note without recovery advice.
@@ -33,8 +39,8 @@ and names the unavailable sections. JSON includes these diagnostics in
 `inspectionErrors` with `section` and `message` fields. An unavailable section
 does not mean that no update, history, or migration exists. Shared-state reads
 run asynchronously so a blocked snapshot does not freeze the command.
-A fresh profile without Gateway credentials can report a `channels` inspection
-error while still returning update availability and empty recovery history.
+Channel connectivity and account warnings belong to `openclaw channels status`,
+not update inspection. A fresh profile does not need Gateway credentials to check updates.
 
 Status does not acquire the managed handoff file lock. A live holder of
 `managed-update-handoffs.sqlite.lock` therefore does not prevent read-only status.
@@ -118,6 +124,10 @@ record takes precedence over an external update manager.
 For Git installs, `update status --json` can include `update.git.artifacts`.
 `ready: true` includes the installed artifact `version` and immutable `buildId` after the native verifier checks the observed source commit, build stamps, runtime entry, and Control UI assets.
 `ready: false` means that verification failed; an absent field means artifact readiness is unknown.
+For a built Git installation, missing or unverified artifacts replace the “up to date”
+headline with `openclaw update` as the repair step. Running directly from source
+keeps the source-checkout wording. Healthy dependency checks and unavailable npm
+Dev tags for Git installs do not clutter the human summary; actionable failures remain.
 This observation does not establish remote target freshness, candidate validation, or the identity or health of the running Gateway, and does not authorize state recovery.
 The version prefers recorded build metadata and falls back to the package version when the build has no version, following the CLI's version precedence.
 
@@ -161,11 +171,9 @@ status becomes `completed` once the step is settled. A later run that still owes
 the step records its own row and leaves the earlier one unchanged, so the earlier
 run owes the step again if that later run fails.
 
-When the Gateway is reachable, status also reads its recorded channel warnings
-without checking channel services. JSON exposes these as `channelIssues`. This
-includes blocked channel startup after a local plugin requests trusted runtime
-state, with the source and supported installation remedy. An unavailable Gateway
-does not prevent availability or run-history output.
+`openclaw channels status` reports recorded channel warnings, including blocked
+startup after a local plugin requests trusted runtime state, with the source and
+supported installation remedy. Use `openclaw status` for overall Gateway health.
 
 For a local Gateway, status also shows when its last shutdown recorded an
 installation replacement, even after the successor starts. JSON exposes the
@@ -185,10 +193,8 @@ openclaw update status --timeout 10
 | `--timeout <seconds>` | Unset   | Cap each update check within the shared 30-second limit. |
 
 Longer timeouts extend the overall limit; shorter values only cap each update
-check and do not shorten local history inspection. The Gateway channel-warning
-read defaults to 5 seconds and uses the explicit timeout when supplied, within
-the remaining overall limit. Local installation discovery keeps its own
-inspection budget.
+check and do not shorten local history inspection. Local installation discovery
+keeps its own inspection budget.
 
 For extended-stable package installs, status performs the same public selector
 and exact-package verification as foreground update. It can report
@@ -246,8 +252,9 @@ and the bounded run report show the cause after the campaign clears. This requir
 the updated Gateway; older runs cannot recover a cause that was never recorded.
 
 For release updates, `openclaw update --json` returns the observed run record
-directly. If no status was observed after Gateway
-acknowledgement, they return `{ "status": "unknown", "runId": "..." }`. A status
+directly. If local preparation refuses an explicit `--tag`, the command reports the recorded
+failure, including its `runId` and `reason`. If no status was observed after Gateway
+acknowledgement, the command returns `{ "status": "unknown", "runId": "..." }`. A status
 lookup error retains the ID in the CLI error response. A capability-consent retry
 reports its own acknowledged ID. An ID alone does not confirm completion.
 The in-place updater reports `runId` and adds the record under `run` when history
@@ -425,7 +432,7 @@ openclaw gateway call update.runs.list --params '{"limit":10}'
 openclaw gateway call update.runs.get --params '{"runId":"<run-id>"}'
 ```
 
-`update.runs.list` returns `{ runs }`; `limit` defaults to 20 and is capped at 100. `update.runs.get` returns `{ run }`, with `run: null` when the ID is unknown. `update.status` retains its existing
+`update.runs.list` returns `{ runs }`; `limit` defaults to 20 and is capped at 100. `update.runs.get` returns `{ run }`, with `run: null` when the ID is unknown. Pass `"debugReport": true` to also receive `debugReport`: a Markdown report of at most 8 KB with the run ID, trigger, versions, target, admission checks, OS and Node version, a step timing table, failure facts and the last 2 KB of stderr from each failed step. The Gateway removes tokens, URL credentials, private hosts, IP addresses and chat identifiers, and replaces home and state paths with `~` and `$OPENCLAW_STATE_DIR`. `update.status` retains its existing
 fields and adds optional `activeRun` and `lastRun` records. While a run is active,
 the Gateway broadcasts `update.run.changed` with `runId`, `phase`, `status`, and
 `updatedAtMs`. Reconnect and read the row to recover changes missed during restart.

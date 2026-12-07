@@ -7,6 +7,8 @@ import { access } from "node:fs/promises";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
+import { captureTelegramPostingRestrictions } from "../channels/telegram-posting-restrictions.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -19,8 +21,8 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { decodeGatewayOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
@@ -31,7 +33,7 @@ import {
   type ScheduledExecutionContextResult,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
-import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
+import { cronExecutionActor } from "./human-owner.js";
 import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -60,25 +62,16 @@ function ingressFor(boundary: string | undefined): ScheduledAdmissionFacts["ingr
   return boundary === "gateway.hooks.agent" ? "webhook" : "channel-join";
 }
 
-/**
- * The stored parent key, with the builder's principal precedence: the operator source,
- * then the creating conversation. Shared with the development replay.
- */
-export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
-  if (job.operatorSource) {
-    try {
-      const source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
-      return source.kind === "gateway" ? job.sourceConversation?.sessionKey : source.sessionKey;
-    } catch {
-      return undefined;
-    }
-  }
-  return job.sourceConversation?.sessionKey;
+/** The same parent address occurrence admission uses, for Doctor and the development replay. */
+export function scheduledParentOf(job: CronStoredJob, agentId: string) {
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
+  return "parent" in principal ? principal.parent : undefined;
 }
 
-async function readParent(parentSessionKey: string, storePath: string) {
+async function readParent(cfg: OpenClawConfig, parent: { agentId: string; sessionKey: string }) {
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: parent.agentId });
   const entry = await readSessionEntryInWorker({
-    sessionKey: parentSessionKey,
+    sessionKey: parent.sessionKey,
     storePath,
     readConsistency: "latest",
     projection: "list",
@@ -90,7 +83,11 @@ async function readParent(parentSessionKey: string, storePath: string) {
         () => false,
       )
     : false;
-  return { entry, row: parentRowFactsFromEntry(entry, worktreeExists) };
+  return {
+    entry,
+    ref: chatRef({ ...parent, storePath }),
+    row: parentRowFactsFromEntry(entry, worktreeExists),
+  };
 }
 
 type ParentEntry = Pick<
@@ -200,14 +197,23 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
-    if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
+    // Every source-less requester is admitted at mint, even where its check decides nothing.
+    if (params.trigger === "cron" && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
     }
+    // Child and detached runs; `main` and `session:<key>` run inside their session.
+    const ownRunSession =
+      job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
+    if (!("error" in principal) && principal.kind === "unbound-parent" && ownRunSession) {
+      // A key-only link reads its conversation's current row for memory only. A failed
+      // read keeps the run's own memory and never fails or pauses the occurrence.
+      parentRow = await readParent(params.cfg, principal.parent).then(
+        (parent) => parent.row,
+        () => undefined,
+      );
+    }
     if (!("error" in principal) && principal.kind === "parent") {
-      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-        agentId: params.agentId,
-      });
-      const parent = await readParent(principal.parent.sessionKey, storePath);
+      const parent = await readParent(params.cfg, principal.parent);
       parentRow = parent.row;
       requester ??= principal.requester;
       const live = classifyScheduledParent(parentRow);
@@ -220,9 +226,7 @@ export async function admitScheduledOccurrence(
       }
       // A child run takes its parent's persisted workspace binding and never runs
       // looser than its parent; in-session runs keep their own session's binding.
-      const childPlacement =
-        job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
-      if (typeof live !== "string" && !pause && childPlacement && parent.entry) {
+      if (typeof live !== "string" && !pause && ownRunSession && parent.entry) {
         const entry = parent.entry;
         childParent = {
           ...(live.workspaceDir || live.cwd || live.worktree
@@ -241,7 +245,7 @@ export async function admitScheduledOccurrence(
       if (typeof live !== "string") {
         // The link is key-only; this occurrence holds the incarnation it was admitted in.
         generation = await acquireTranscriptLease(
-          chatRef({ agentId: params.agentId, storePath, sessionKey: parentSessionKey }),
+          parent.ref,
           { sessionId: live.sessionId, lifecycleRevision: live.lifecycleRevision },
           { exact: "lifecycle" },
         );
@@ -268,10 +272,12 @@ export async function admitScheduledOccurrence(
     ...(childParent ? { childParent } : {}),
     async mint(run) {
       let result: ScheduledExecutionContextResult;
+      let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
+      let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
-        const requesterGrant =
+        const requesterAdmission =
           !operatorSourceRequester &&
           (requester?.kind === "channel" || requester?.kind === "profile")
             ? await admitScheduledRequesterGrant(
@@ -294,9 +300,21 @@ export async function admitScheduledOccurrence(
           parentRow,
           operatorSourceRequester
             ? run.operatorAuthority?.grant.owner === true
-            : requesterGrant?.owner,
+            : requesterAdmission?.grant.owner,
         );
+        requesterCeiling = requesterAdmission?.ceiling;
         result = buildScheduledExecutionContext(job, facts);
+        if (
+          result.status === "ready" &&
+          (params.trigger === "cron" ||
+            result.facts.placement !== "in-session" ||
+            !hasExternalDeliveryTarget(run.executionSessionDelivery))
+        ) {
+          telegramPostingRestrictions = await captureTelegramPostingRestrictions(
+            run.cfg,
+            run.agentId,
+          );
+        }
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
@@ -324,6 +342,8 @@ export async function admitScheduledOccurrence(
           };
           context = {
             ...result.facts,
+            telegramPostingRestrictions,
+            ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

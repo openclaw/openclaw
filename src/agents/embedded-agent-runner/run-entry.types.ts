@@ -67,6 +67,7 @@ export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = {
 
 export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
   preparedRunAdmission?: PreparedAgentRunAdmission;
+  implicitChildSettlement?: "turn-end";
   modelResolve?: RunEntryModelResolve;
   selection: {
     cfg: OpenClawConfig;
@@ -76,6 +77,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     fallbacksOverride?: string[];
     agentDir?: string;
     userLockedAuthProfileId?: string;
+    resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
   } & ModelManifestNormalizationContext;
   identity: {

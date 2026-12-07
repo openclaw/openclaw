@@ -42,10 +42,12 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
   }
 }
 
+export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
+
 // Only publication can replace a retired owner's facts; retrying the same generation cannot.
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
   if (!agent.owner.isCurrent()) {
-    throw new ChatMetadataSnapshotUnavailableError(
+    throw new ChatMetadataOwnerRetiredError(
       `prepared chat metadata owner retired for agent "${agent.agentId}"`,
     );
   }

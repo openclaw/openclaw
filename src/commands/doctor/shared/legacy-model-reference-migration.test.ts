@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { normalizeCompatibilityConfigValues } from "./legacy-config-core-migrate.js";
 import { normalizeLegacyRuntimeModelRefs as normalizeRefs } from "./legacy-config-core-normalizers.js";
@@ -28,7 +29,11 @@ function audio(preferredModel: string, provider = "google"): OpenClawConfig {
   };
 }
 
-const migrate = (raw: unknown) => migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+const migrate = (raw: unknown) =>
+  migrateLegacyConfig(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
 const selection = (primary: string, ...fallbacks: string[]) => ({ primary, fallbacks });
 const mediaModels = (provider: string) => ({
   image: `${provider}/image-model`,
@@ -315,7 +320,10 @@ describe("canonical model-reference migration", () => {
   it("keeps both selected routes through the complete Doctor normalization pass", async () => {
     const model = selection("anthropic/claude-opus-4-7", "claude-cli/claude-opus-4-7");
     const raw = defaults({ model });
-    const seeded = applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
+    const seeded = applyLegacyDoctorMigrations(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     const result = await normalizeCompatibilityConfigValues(seeded.next ?? raw);
     expect(result.config.agents?.defaults?.model).toEqual(model);
     expect(runtime(result.config, "anthropic", "claude-opus-4-7")?.id).not.toBe("claude-cli");
@@ -324,12 +332,15 @@ describe("canonical model-reference migration", () => {
   it("canonicalizes a seeded legacy Claude CLI allowlist in one doctor pass", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", "");
-    // #124952: the seeded allowlist and its model map must migrate in one pass.
+    // The seeded allowlist and its model map must migrate in one pass.
     const raw = defaults({
       model: { primary: "anthropic/claude-opus-4-7" },
       models: { "claude-cli/claude-opus-4-7": {}, "claude-cli/claude-sonnet-4-6": {} },
     });
-    const seeded = applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
+    const seeded = applyLegacyDoctorMigrations(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(seeded.next).toHaveProperty("agents.defaults.modelPolicy.allow", [
       "claude-cli/claude-opus-4-7",
       "claude-cli/claude-sonnet-4-6",

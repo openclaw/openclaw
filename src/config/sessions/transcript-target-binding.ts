@@ -2,28 +2,14 @@ import path from "node:path";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import type { SqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import { resolveStateDir } from "../state-dir.js";
+import { pickConfigEnvValues } from "../config-env-values.js";
+import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../state-dir.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 
 type StorageEnvironment = Readonly<SqliteWorkerStateContext["environment"]>;
 
-const storageEnvironmentKeys = new Set([
-  "OPENCLAW_STATE_DIR",
-  "OPENCLAW_PROFILE",
-  "OPENCLAW_SUPERVISOR_MODE",
-  "OPENCLAW_HOME",
-  "HOME",
-  "USERPROFILE",
-  "PREFIX",
-  "ANDROID_DATA",
-  "OPENCLAW_TEST_FAST",
-  "VITEST",
-  "VITEST_POOL_ID",
-  "VITEST_WORKER_ID",
-  "NODE_ENV",
-]);
+const storageEnvironmentKeys = [...stateDirectoryEnvironmentKeys, "OPENCLAW_SUPERVISOR_MODE"];
 
 export type SessionTranscriptTargetBinding = SessionTranscriptRuntimeTarget & {
   env?: StorageEnvironment;
@@ -37,13 +23,7 @@ export type CapturedSessionTranscriptTargetBinding = SessionTranscriptRuntimeTar
 export function captureSessionTranscriptStorageEnvironment(
   source: NodeJS.ProcessEnv,
 ): StorageEnvironment {
-  const env = cloneEnvWithPlatformSemantics(
-    Object.fromEntries(
-      Object.keys(source)
-        .filter((key) => storageEnvironmentKeys.has(key.toUpperCase()))
-        .map((key) => [key, source[key]]),
-    ),
-  );
+  const env = pickConfigEnvValues(source, storageEnvironmentKeys);
   return {
     OPENCLAW_STATE_DIR: resolveStateDir(env),
     ...(isGatewayExternallySupervised(env) ? { OPENCLAW_SUPERVISOR_MODE: "external" } : {}),

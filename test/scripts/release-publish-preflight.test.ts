@@ -5,6 +5,7 @@ import {
   parsePublishPreflightArgs,
 } from "../../scripts/lib/release-publish-preflight-interface.mts";
 import * as publicationState from "../../scripts/lib/release-publish-state.mts";
+import { findPickFollowUps } from "../../scripts/release-backport-companions.mjs";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 const version = "2026.11.5-beta.1";
@@ -23,13 +24,25 @@ vi.mock("../../scripts/lib/release-publish-preflight-evidence.mts", async (impor
   },
   createPublishPreflightEvidenceClient: () =>
     evidenceFixture?.client ?? { loadManifest: () => null },
-  preflightApi: () =>
-    evidenceFixture?.parent ?? { status: "completed", conclusion: "success", run_attempt: 1 },
+  preflightApi: (_gh: unknown, _repo: string, endpoint: string) =>
+    endpoint === "git/ref/heads/main"
+      ? { object: { sha: "c".repeat(40) } }
+      : (evidenceFixture?.parent ?? { status: "completed", conclusion: "success", run_attempt: 1 }),
   resolvePreflightTag: (_gh: unknown, _repo: string, tag: string) =>
     tag.startsWith("release-publish/") ? toolingSha : targetSha,
   verifyPublishSourceLineage: () => undefined,
   validatePublishPreflightNpm: async () => ({ manifest: { tarballSha256: "c".repeat(64) } }),
   verifyPublishedPreflightTarball: async () => "d".repeat(128),
+}));
+// mock-isolation: this preflight fixture uses synthetic release and main SHAs.
+vi.mock("../../scripts/release-backport-companions.mjs", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  findPickFollowUps: vi.fn(() => ({
+    scanEndSha: "c".repeat(40),
+    pickCount: 0,
+    followUps: [],
+    blocked: false,
+  })),
 }));
 // mock-isolation: protected tooling identity reads live GitHub refs.
 vi.mock("../../scripts/npm-preflight-tooling-identity.mjs", () => ({
@@ -210,6 +223,40 @@ describe("extended-stable publication preflight", () => {
       }
     },
   );
+});
+
+it("refuses direct stable publication for a missing pick correction", async () => {
+  vi.mocked(findPickFollowUps).mockReturnValueOnce({
+    scanEndSha: "c".repeat(40),
+    pickCount: 1,
+    blocked: true,
+    followUps: [
+      {
+        sha: toolingSha,
+        source: targetSha,
+        pick: targetSha,
+        subject: "repair",
+        disposition: "missing",
+        evidence: "producer still ships",
+      },
+    ],
+  });
+  const report = await runReleasePublishPreflight({
+    repo: "openclaw/openclaw",
+    tag: "v2026.11.5",
+    workflowRef,
+    npmDistTag: "latest",
+    pluginPublishScope: "selected",
+    plugins: "@openclaw/fixture",
+    publishOpenclawNpm: false,
+    fullReleaseValidationRunId: "",
+  });
+  expect(findPickFollowUps).toHaveBeenCalledWith({ candidate: targetSha, scanEnd: "c".repeat(40) });
+  expect(report.rows.find((row) => row.id === "release.pick-follow-ups")).toMatchObject({
+    status: "FAIL",
+    message: expect.stringContaining("producer still ships"),
+  });
+  expect(report.failed).toBe(true);
 });
 
 it.each([

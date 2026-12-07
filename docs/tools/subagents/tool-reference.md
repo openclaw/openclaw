@@ -29,7 +29,8 @@ to select that person's authority for a new child. Omit it to keep the active
 execution's original requester, including after collaborative steering. New child
 admission resolves current destination policy for that requester; accepted work
 survives normal parent completion, while revocation still stops it. The child does
-not inherit the parent's participant roster. Selecting a person does not
+not inherit the parent's participant roster. Codex native `spawn_agent` retains the
+original requester and permits collaborative turns. Selecting a person does not
 establish that they requested or approved the work.
 
 Starts a sub-agent run on the spawning session's sub-agent queue, with
@@ -169,6 +170,8 @@ Then start the child using the selected identifiers:
 
 Cloud placement requires a live hosted Gateway session; standalone and local-embedded transports are rejected before creation. Cloud spawning waits for placement before returning acceptance; acceptance does not mean the task has finished. The result includes the resolved placement and the normal child session/run identifiers. The existing spawn policy, child limits, inherited tool restrictions, and Gateway placement authorization still apply.
 
+To run the child on a GitHub repository, add `projectGitUrl` (and optionally `worktreeBaseRef` for a branch, tag, or commit). With profile or device placement the remote worker checks the repository out itself after dispatch, through the same idle `repository` session flow as New session; the task is sent only once placement is active, and no Gateway clone is made. `worktreeName` is unavailable for this remote checkout.
+
 An error with `childSessionKey` means the child was retained. `initialTaskStatus: "not-sent"` means the tool did not submit its initial task; `"unknown"` means task admission was attempted but not confirmed. Inspect that child and its placement before retrying. Do not repeat the spawn merely because provisioning or the initial reply timed out. An attempted task that cannot be registered is settled through exact-run cancellation; its session and worker are preserved for inspection.
 
 To run the child on one paired device instead, pass that device's node ID (the `nodeId` the `nodes` tool reports):
@@ -236,7 +239,7 @@ In either mode, internal QA, research, coding, review, and test lanes use ordina
   Select a registered project through the same managed-project flow as New session. Native sub-agents only; hidden children ignore this selector unless `worktree: true`. Mutually exclusive with `projectGitUrl` and `cwd` when selecting a project. Registry selection does not grant arbitrary host-path access or bypass sandbox containment.
 </ParamField>
 <ParamField path="projectGitUrl" type="string">
-  Select a GitHub HTTPS or `git@github.com` repository URL for a managed clone through New session's existing preparation flow. Requires `visible: true`; mutually exclusive with `projectId` and `cwd`. Local paths, file URLs, and non-GitHub hosts are rejected. Existing Gateway GitHub credentials and sandbox checks apply.
+  Select a GitHub HTTPS or `git@github.com` repository URL for a managed clone through New session's existing preparation flow. Requires `visible: true`; mutually exclusive with `projectId` and `cwd`. With profile or device `placement`, the remote worker checks the repository out after dispatch instead (see [Cloud placement](#cloud-placement)). Local paths, file URLs, and non-GitHub hosts are rejected. Existing Gateway GitHub credentials and sandbox checks apply. Without `operator.write`, only a URL of a registered project you can open works; it opens like that project's `projectId`.
 </ParamField>
 <ParamField path="runtime" type='"subagent" | "acp"' default="subagent">
   `acp` is only for external ACP harnesses (`claude`, `droid`, `gemini`, `opencode`, or explicitly requested Codex ACP/acpx) and for `agents.entries.*` entries whose `runtime.type` is `acp`.
@@ -525,7 +528,8 @@ from user/model-provided spawn arguments.
 
 Later turns also include `Recently Completed Subagents`, capped at the eight
 newest children that ended in the last 30 minutes. This lists execution metadata,
-not an acknowledgment of result delivery.
+not an acknowledgment of result delivery. If a crash left a worker's execution
+unknown, the heading is `Recent Subagents` rather than `Recently Completed Subagents`.
 
 `Child results awaiting delivery` carries retained completion obligations for
 the requester or controller session, even when the child ended more than 30
@@ -570,6 +574,12 @@ Use `action: "cancel"` with a returned `runId` to stop that native run and its
 descendants. Cancellation requires current controller authority; read access to
 history or completion results does not grant control. ACP session controls,
 not this tool, own ACP cancellation.
+
+If the Gateway no longer has a live controller for the selected worker,
+cancellation can return `killed: true` with `reason: "no_controller_record"`.
+Local cancellation succeeded. The worker may still finish remotely.
+Check the original worker and its effects before retrying. If you requested
+`cleanup: "delete"`, cancellation can remove the local child session.
 
 Messages and control have distinct effects. `sessions_send` with
 `mode: "steer"` injects guidance into an active supported run and rejects an

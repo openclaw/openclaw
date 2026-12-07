@@ -164,12 +164,39 @@ function readPlacementOwner(gateway: WireGateway, key: string) {
       executeSqliteQueryTakeFirstSync(
         db,
         getNodeSqliteKysely<StateDatabase>(db)
-          .selectFrom("worker_session_placements")
-          .select(["state", "turn_claim_owner", "turn_claim_run_id"])
-          .where("session_key", "=", key),
+          .selectFrom("worker_session_placements as placement")
+          .leftJoin(
+            "worker_workspace_pending_results as pending",
+            "pending.session_id",
+            "placement.session_id",
+          )
+          .select([
+            "placement.state",
+            "placement.turn_claim_owner",
+            "placement.turn_claim_id",
+            "placement.turn_claim_run_id",
+            "pending.claim_id as pending_claim_id",
+            "pending.run_id as pending_run_id",
+          ])
+          .where("placement.session_key", "=", key),
       ),
     { env: gateway.runtimeEnv },
   );
+}
+
+function expectDrainingWithoutTurnExecution(gateway: WireGateway, key: string): void {
+  const placement = readPlacementOwner(gateway, key);
+  const claimId = placement?.turn_claim_id;
+  // The interrupted-drain sweep may already own the workspace result, not a chat turn.
+  const recoveryClaim = claimId?.startsWith("reclaim-") ? claimId : null;
+  expect(placement).toMatchObject({
+    state: "draining",
+    turn_claim_owner: recoveryClaim ? "worker" : null,
+    turn_claim_id: recoveryClaim,
+    turn_claim_run_id: recoveryClaim,
+    pending_claim_id: recoveryClaim,
+    pending_run_id: recoveryClaim,
+  });
 }
 
 async function readNode(
@@ -603,10 +630,7 @@ describe("paired node worker lifecycle wire", () => {
         await stopEntered.promise;
         await stopCompleted.promise;
         expect(processIsAlive(oldPid)).toBe(false);
-        expect(readPlacementOwner(gateway, unconfirmedKey)).toMatchObject({
-          turn_claim_owner: null,
-          turn_claim_run_id: null,
-        });
+        expectDrainingWithoutTurnExecution(gateway, unconfirmedKey);
 
         const launchCountBeforeSuccessor = workerNode.frames.filter(
           (frame) => frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
@@ -615,10 +639,7 @@ describe("paired node worker lifecycle wire", () => {
         await expect(
           operator.request("agent.wait", { runId: fencedRunId, timeoutMs: 0 }),
         ).resolves.toMatchObject({ status: "timeout" });
-        expect(readPlacementOwner(gateway, unconfirmedKey)).toMatchObject({
-          turn_claim_owner: null,
-          turn_claim_run_id: null,
-        });
+        expectDrainingWithoutTurnExecution(gateway, unconfirmedKey);
         expect(launchFrameForRun(workerNode, fencedRunId)).toBeUndefined();
         await expect(
           operator.request("chat.abort", { sessionKey: unconfirmedKey, runId: fencedRunId }),
@@ -628,27 +649,39 @@ describe("paired node worker lifecycle wire", () => {
         releaseStopAcknowledgement();
         releaseStopAcknowledgement = undefined;
 
-        await vi.waitFor(
-          async () =>
-            expect(await describePlacement(gateway!, unconfirmedKey)).toMatchObject({
-              state: "failed",
-            }),
+        const stoppedPlacement = await vi.waitFor(
+          async () => {
+            const placement = await describePlacement(gateway, unconfirmedKey);
+            expect(placement.state).toMatch(/^(failed|reclaimed)$/u);
+            return placement;
+          },
           { timeout: PROOF_TIMEOUT_MS, interval: 100 },
         );
-        const failedPlacement = await describePlacement(gateway, unconfirmedKey);
-        if (typeof failedPlacement.generation !== "number") {
-          throw new Error("failed placement omitted its recovery generation");
+        expect(readPlacementOwner(gateway, unconfirmedKey)).toMatchObject({
+          state: stoppedPlacement.state,
+          turn_claim_owner: null,
+          turn_claim_id: null,
+          turn_claim_run_id: null,
+          pending_claim_id: null,
+          pending_run_id: null,
+        });
+        // A successful background final save already completed reclaim. A failed drain
+        // still needs explicit recovery before a replacement can use the session.
+        if (stoppedPlacement.state === "failed") {
+          if (typeof stoppedPlacement.generation !== "number") {
+            throw new Error("failed placement omitted its recovery generation");
+          }
+          await expect(
+            gateway.call(
+              "sessions.reclaim",
+              {
+                key: unconfirmedKey,
+                recoverToGateway: { expectedGeneration: stoppedPlacement.generation },
+              },
+              { timeoutMs: PROOF_TIMEOUT_MS },
+            ),
+          ).resolves.toMatchObject({ placement: { state: "local" } });
         }
-
-        const reclaimed = (await gateway.call(
-          "sessions.reclaim",
-          {
-            key: unconfirmedKey,
-            recoverToGateway: { expectedGeneration: failedPlacement.generation },
-          },
-          { timeoutMs: PROOF_TIMEOUT_MS },
-        )) as { placement?: Placement };
-        expect(reclaimed).toMatchObject({ placement: { state: "local" } });
 
         const replacementPlacement = await dispatchNodeSession(gateway, unconfirmedKey, nodeId);
         expect(replacementPlacement).toMatchObject({
@@ -965,7 +998,7 @@ describe("paired node worker lifecycle wire", () => {
         );
         expect(await describePlacement(gateway, removalKey)).toMatchObject({
           state: "failed",
-          recoveryError: expect.stringContaining("not connected"),
+          recoveryError: expect.stringContaining("Worker provider no longer recognizes the lease"),
         });
         await expect(workerNode.publishInventory()).rejects.toBeTruthy();
         await vi.waitFor(

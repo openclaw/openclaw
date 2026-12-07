@@ -1,5 +1,6 @@
 import { action, createMemo, createOptimisticStore, createSignal, onSettled } from "solid-js";
 import type { ChannelsPairingListResult, ChannelsPairingRequest } from "../../api/types.ts";
+import { openAgentMainChat, openDefaultAgentMainChat } from "../../app/agent-main-chat.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
@@ -36,9 +37,17 @@ import {
   rebaseChannelConfigEdits,
 } from "./channel-config-draft.ts";
 import { createChannelConfigNavigation } from "./channel-config-navigation.ts";
+import { linkedChannel } from "./channel-link.ts";
+import {
+  formatPairingApprovalNotice,
+  pairingLinkLabel,
+  projectPairingPeople,
+  readPairingLinkTargets,
+} from "./pairing-link.ts";
 import { createChannelPluginPresentation } from "./plugin-presentation-loader.ts";
 import { ChannelsView, resolveChannelLabel, resolveChannelOrder } from "./view.tsx";
 import type { ChannelPairingPrompt, ChannelSaveFeedback, ChannelsProps } from "./view.types.ts";
+import { createWhatsAppSetupActions } from "./whatsapp-setup.tsx";
 import { createChannelSetup } from "./wizard-setup.ts";
 
 registerRouteSubtitlesEnglish();
@@ -51,7 +60,7 @@ export function ChannelsPage() {
   const channelCapability = context.acquireChannels(createChannelCapability);
   channelCapability.syncConfigEditsScope(gatewayPresentationScope(context.gateway).key);
   const [selectedChannel, setSelectedChannel] = createSignal<string | null>(
-    channelCapability.takeConfigReview(),
+    channelCapability.takeConfigReview() ?? linkedChannel(context),
   );
   const [savingChannel, setSavingChannel] = createSignal<string | null>(null);
   const [savedChannel, setSavedChannel] = createSignal<string | null>(null);
@@ -77,6 +86,7 @@ export function ChannelsPage() {
   const gatewayProjection = projectGateway(context.gateway);
   const channelsProjection = projectChannels(channelCapability);
   const configProjection = projectRuntimeConfig(context.runtimeConfig);
+  const people = projectPairingPeople(context.gateway);
   const settings = projectSource(context.theme, {
     read: () => loadSettings().showAdvancedSettings === true,
     // The projection owns theme observation for the persisted advanced-settings preference.
@@ -101,7 +111,10 @@ export function ChannelsPage() {
       retireMutation("wizard");
       retireMutation("whatsapp");
     },
-    startWhatsApp,
+    startWhatsApp: (force, accountId): Promise<void> =>
+      whatsapp.controls.onWhatsAppStart(force, accountId),
+    openChat: (agentId) =>
+      agentId ? openAgentMainChat(context, agentId) : openDefaultAgentMainChat(context),
   });
 
   let schemaLoadStarted = false;
@@ -215,6 +228,7 @@ export function ChannelsPage() {
       pairingPoll.stop();
     }
     if (snapshot.phase === "connected" && snapshot.client) {
+      whatsapp.resume(change, adminAccess);
       if (!initial) {
         ensureInitialData();
       }
@@ -441,6 +455,7 @@ export function ChannelsPage() {
 
   async function discardChannelConfig(channelId: string, onDiscarded?: () => void) {
     channelCapability.discardConfigEdits(channelId);
+    pluginPresentation.details.reset(channelId);
     if (interruptedSave?.channelId === channelId) {
       interruptedSave = null;
     }
@@ -457,7 +472,8 @@ export function ChannelsPage() {
 
   const { closeChannelDetail, resolveUnsavedConfig } = createChannelConfigNavigation({
     selectedChannel,
-    hasUnsavedConfig,
+    needsSaveDecision: (id) =>
+      hasUnsavedConfig(id) && (savingChannel() === id || saveFeedback()?.channelId === id),
     saveChannelConfig,
     discardChannelConfig,
     clearChannelDetail,
@@ -472,7 +488,7 @@ export function ChannelsPage() {
     setSelectedChannel(null);
   }
 
-  /** Setup reloads the config when it finishes, so unsaved edits get the same choice as closing. */
+  /** Setup reloads config when it finishes, so resolve every channel’s edits first. */
   async function startChannelSetup(channelId: string | null) {
     const open = selectedChannel();
     const edited = Object.keys(channelCapability.state.configEdits).toSorted(
@@ -565,13 +581,12 @@ export function ChannelsPage() {
         request,
         notify: false,
         bootstrapCommandOwner: false,
+        linkProfileId: null,
       },
     });
   }
 
-  function patchPairingPrompt(
-    patch: Partial<Pick<ChannelPairingPrompt, "notify" | "bootstrapCommandOwner">>,
-  ) {
+  function patchPairingPrompt(patch: Parameters<ChannelsProps["onPairingPromptChange"]>[0]) {
     if (!operations.prompt) {
       return;
     }
@@ -597,41 +612,28 @@ export function ChannelsPage() {
       return;
     }
 
+    const linked = prompt.linkProfileId
+      ? pairingLinkLabel(people.read(), prompt.linkProfileId)
+      : "";
     const result = await channelCapability.approvePairing({
       ...target,
       notify: prompt.notify,
       bootstrapCommandOwner: prompt.bootstrapCommandOwner,
+      ...(prompt.linkProfileId ? { linkProfileId: prompt.linkProfileId } : {}),
     });
     if (!result || operations.prompt !== prompt) {
       return;
     }
     updateOperations({ prompt: null });
-    setPairingNotice(
-      t(
-        result.commandOwnerBootstrap === "unavailable"
-          ? result.notification === "failed"
-            ? "channels.pairing.approvedFollowupsFailedNotice"
-            : "channels.pairing.approvedOwnerFailedNotice"
-          : result.notification === "failed"
-            ? "channels.pairing.approvedNotificationFailedNotice"
-            : result.commandOwnerBootstrap === "configured"
-              ? "channels.pairing.approvedOwnerNotice"
-              : "channels.pairing.approvedNotice",
-      ),
-    );
+    setPairingNotice(formatPairingApprovalNotice(result, linked));
   }
 
-  function presentWhatsApp(pending: Promise<void>) {
-    void runMutation("whatsapp", pending).then(() => {
-      // Plugin views receive imperative snapshots, including the settled saving flag.
-      onSettled(() => pluginPresentation.details.sync());
-    });
-    return pending;
-  }
-
-  function startWhatsApp(force: boolean, accountId = wizardHost.whatsappAccountId()) {
-    return presentWhatsApp(channelCapability.startWhatsApp(force, accountId));
-  }
+  const whatsapp = createWhatsAppSetupActions(
+    channelCapability,
+    () => wizardHost,
+    (pending) => runMutation("whatsapp", pending),
+    () => pluginPresentation.details.sync(),
+  );
 
   function viewProps(): ChannelsProps {
     operationState.read();
@@ -653,6 +655,11 @@ export function ChannelsPage() {
       pairingNotice: pairingNotice(),
       canManagePairing,
       canAdmin,
+      // Only an administrator approving a request reads the people directory.
+      pairingLinkTargets:
+        canAdmin && operations.prompt?.kind === "approve"
+          ? readPairingLinkTargets(people.read(), context.gateway.snapshot.selfUser?.id)
+          : null,
       showAdvancedSettings: settings.read(),
       onPairingRoot: (element) => {
         pairingRoot = element;
@@ -677,10 +684,7 @@ export function ChannelsPage() {
         updateOperations({ prompt: null });
       },
       onPairingPromptConfirm: () => void runMutation("pairing", confirmPairingPrompt()),
-      onWhatsAppStart: startWhatsApp,
-      onWhatsAppWait: () =>
-        presentWhatsApp(channelCapability.waitWhatsApp(wizardHost.whatsappAccountId())),
-      onWhatsAppLogout: (accountId) => presentWhatsApp(channelCapability.logoutWhatsApp(accountId)),
+      ...whatsapp.controls,
       onShowAdvancedSettings: setShowAdvancedSettings,
       onConfigPatch: (channelId, path, value) => {
         setSavedChannel(null);
@@ -722,6 +726,10 @@ export function ChannelsPage() {
     // Navigation intent releases presentation before Solid parks the departing page.
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
+        setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        if (state.location.hash !== location.hash || state.location.search !== location.search) {
+          pluginPresentation.details.sync();
+        }
         location = state.location;
         retireMutation();
       }
@@ -741,11 +749,7 @@ export function ChannelsPage() {
     <openclaw-channels-page>
       <SettingsPageHeader
         title={t("tabs.channels")}
-        subtitle={
-          <>
-            <LearnMoreLink url={CHANNELS_DOCS_URL} />
-          </>
-        }
+        subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
       />
       <SettingsWorkspace>
         <ChannelsView {...presentedProps()} mutationBusy={presentation().busy} />

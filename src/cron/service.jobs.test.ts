@@ -1,5 +1,8 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
+import type { CronConfig } from "../config/types.cron.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
@@ -13,6 +16,7 @@ import {
 } from "./service/jobs-scheduling.js";
 import { recomputeNextRunsForMaintenance } from "./service/jobs-scheduling.test-support.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./service/jobs.js";
+import { planCronJobMutation } from "./store/job-mutations.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "./types.js";
 
 const NOW = Date.parse("2026-07-21T12:00:00.000Z");
@@ -91,6 +95,17 @@ it("clears a completion webhook explicitly", () => {
   applyJobPatch(current, { delivery: { completionDestination: null } });
   expect(current.delivery?.mode).toBe("announce");
   expect(current.delivery?.completionDestination).toBeUndefined();
+});
+
+it("keeps the explicit topic only for the same Telegram chat", ({ onTestFinished }) => {
+  setActivePluginRegistry(createSessionConversationTestRegistry());
+  onTestFinished(() => resetPluginRuntimeStateForTest());
+  const to = "-100123:topic:77";
+  const current = agentJob({ mode: "announce", to: `telegram:group:${to}`, threadId: 42 });
+  applyJobPatch(current, { delivery: { to } });
+  expect(current.delivery?.threadId).toBe(42);
+  applyJobPatch(current, { delivery: { to: "tg:-100999" } });
+  expect(current.delivery?.threadId).toBeUndefined();
 });
 
 it("normalizes delivery overrides and preserves the account until explicitly cleared", () => {
@@ -370,6 +385,66 @@ it.each<InvalidPatch>([
   expect(() => applyJobPatch(makeJob(), patch, opts)).toThrow(patchErrors[error]);
 });
 
+const routeless = () => agentInput({ delivery: { mode: "announce" } });
+const createWithCron = (cronConfig: CronConfig, jobInput = routeless()) =>
+  createJob({ deps: { nowMs: () => NOW, cronConfig, defaultAgentId: "main" } }, jobInput, options);
+it.each<[string, CronConfig]>([
+  ["gateway", { delivery: { channel: "reef", to: "123" } }],
+  ["agent", { agents: { main: { delivery: { channel: "discord", to: "456" } } } }],
+  ["prefixed recipient", { delivery: { to: "reef:123" } }],
+])("accepts a route-less announce job covered by a %s default destination", (_, cronConfig) => {
+  expect(createWithCron(cronConfig).delivery).toEqual({ mode: "announce" });
+});
+
+it.each<[string, CronConfig]>([
+  ["no default", {}],
+  ["a default with no channel", { delivery: { to: "123" } }],
+  ["another agent's default", { agents: { ops: { delivery: { channel: "reef", to: "1" } } } }],
+])("still requires a channel with %s", (_, cronConfig) => {
+  expect(() => createWithCron(cronConfig)).toThrow(patchErrors.channel);
+});
+
+it("rejects clearing the channel when no default destination covers the job", () => {
+  const job = createWithCron({}, agentInput({ delivery: { mode: "announce", channel: "reef" } }));
+  expect(() => applyJobPatch(job, { delivery: { channel: "last" } }, options)).toThrow(
+    patchErrors.channel,
+  );
+  applyJobPatch(
+    job,
+    { delivery: { channel: "last" } },
+    { ...options, cronConfig: { delivery: { channel: "reef", to: "123" } } },
+  );
+  expect(job.delivery?.channel).toBe("last");
+});
+
+it("resolves creator defaults with trusted creation attribution during planning", () => {
+  const alice = { type: "human", source: "profile", id: "alice" } as const;
+  const planFor = (cronConfig: CronConfig) =>
+    planCronJobMutation(
+      { version: 1, jobs: [] },
+      { kind: "add", input: routeless(), options: { captured: false, createdActor: alice } },
+      {
+        nowMs: NOW,
+        defaultAgentId: "main",
+        cronConfig,
+        configuredChannels: options.configuredChannels,
+      },
+    );
+
+  const creatorOnly = planFor({
+    creators: { alice: { delivery: { channel: "reef", to: "123" } } },
+  });
+  expect(creatorOnly.job?.delivery).toEqual({ mode: "announce" });
+  expect(creatorOnly.job?.createdActor).toEqual(alice);
+
+  expect(() =>
+    planFor({
+      delivery: { channel: "reef", to: "-100123456789" },
+      creators: { alice: { delivery: { to: "456" } } },
+    }),
+  ).toThrow(patchErrors.channel);
+});
+
 const creationErrors = {
   interval: "cron every schedule has no upcoming run time and would never fire",
   timestamp: "Date-valid absolute timestamp",
@@ -440,3 +515,23 @@ it.each(["systemEvent", "agentTurn"] as const)(
     });
   },
 );
+
+it("keeps an older explicit account pin until a model or agent edit, or a reminder clear", () => {
+  const legacyPin = { version: 1, provider: "openai", profileId: "openai:work", source: "user" };
+  const job = {
+    ...cronTestJob({ id: "pinned", payload: agentPayload() }),
+    inferenceBinding: legacyPin,
+  };
+  const update = (patch: CronJobPatch, mutationOptions: { inferenceBinding?: null } = {}) =>
+    planCronJobMutation(
+      { version: 1, jobs: [job] },
+      { kind: "update", id: job.id, patch, options: { captured: false, ...mutationOptions } },
+      { nowMs: NOW, defaultAgentId: "main" },
+    ).job?.inferenceBinding;
+
+  expect(update({ name: "renamed" })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", message: "new text" } })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", model: "openai/gpt-5" } })).toBeUndefined();
+  expect(update({ agentId: "other" })).toBeUndefined();
+  expect(update({}, { inferenceBinding: null })).toBeUndefined();
+});

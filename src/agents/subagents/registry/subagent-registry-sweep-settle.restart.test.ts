@@ -2,17 +2,24 @@ import { writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as announceOutput from "../announce/subagent-announce-output.js";
-import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_COMPLETE,
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+} from "./subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
-import { settleRestartInterruptedSubagentRun } from "./subagent-registry-sweep-settle.js";
+import {
+  settleRestartInterruptedSubagentRun,
+  settleUnreachableYieldedSubagentRun,
+} from "./subagent-registry-sweep-settle.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -58,7 +65,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("fails a running child restored from an earlier Gateway so its requester wakes", () =>
+it("wakes the requester with an interruption when the child has no saved final answer", () =>
   withOpenClawTestState({ label: "child-restart-no-final" }, async () => {
     setRuntimeConfigSnapshot({});
     using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
@@ -82,7 +89,7 @@ it("fails a running child restored from an earlier Gateway so its requester wake
         restartResult: "unconfirmed",
         outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
         terminalReply: { disposition: "empty" },
-        reason: SUBAGENT_ENDED_REASON_ERROR,
+        reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
         sendFarewell: true,
         accountId: "primary",
         triggerCleanup: true,
@@ -109,6 +116,8 @@ it("settles with one interruption after a second unreadable transcript read", ()
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete.mock.calls[0]?.[0]).toMatchObject({
       runId: entry.runId,
+      restartResult: "unconfirmed",
+      reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
       terminalReply: { disposition: "empty" },
     });
@@ -165,6 +174,7 @@ it("recovers only the stopped run's saved answer, even after a later turn", () =
           ? {
               endedAt: finalAt,
               restartResult: "confirmed",
+              reason: SUBAGENT_ENDED_REASON_COMPLETE,
               outcome: { status: "ok" },
               terminalReply: { disposition: "visible", text: "saved child answer" },
             }
@@ -222,3 +232,89 @@ it.each([
   expect(complete).not.toHaveBeenCalled();
   expect(warning).not.toHaveBeenCalled();
 });
+
+it("waits for fresh requester custody and restart-resume markers before settling a restored yielded child", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    using warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+    const entry = restoredRunningRow({
+      runId: "yielded-restored-child",
+      childSessionKey: "agent:main:subagent:yielded-restored",
+      childAgentId: "main",
+      childSessionIdentity: { sessionId: "yielded-session", lifecycleRevision: "rev-1" },
+    });
+    markSubagentRunPausedAfterYield({ entry, endedAt: PROCESS_STARTED_AT - 5_000 });
+    entry.execution.lifecycleGeneration = "previous-gateway";
+    subagentRuns.set(entry.runId, entry);
+    const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+      async () => {},
+    );
+
+    // 1. Before prepareRestartCompletionCustody restores custody, do not settle a required notice.
+    subagentRuns.retireCompletionAuthority(entry);
+    expect(
+      await settleUnreachableYieldedSubagentRun({
+        runId: entry.runId,
+        entry,
+        complete,
+        processStartedAt: PROCESS_STARTED_AT,
+      }),
+    ).toBe(false);
+    expect(complete).not.toHaveBeenCalled();
+
+    // 2. After fresh custody is restored, a child with a restart-resume marker stays open.
+    subagentRuns.delete(entry.runId);
+    subagentRuns.set(entry.runId, { ...entry });
+    const restored = subagentRuns.get(entry.runId)!;
+    expect(subagentRuns.isCompletionAuthorityRetired(restored)).toBe(false);
+    const childScope = { agentId: "main", sessionKey: restored.childSessionKey };
+    replaceSessionEntrySync(childScope, {
+      sessionId: "yielded-session",
+      lifecycleRevision: "rev-1",
+      updatedAt: NOW,
+    });
+    replaceSessionEntrySync(childScope, {
+      sessionId: "yielded-session",
+      lifecycleRevision: "rev-1",
+      updatedAt: NOW,
+      resumeAfterRestart: {
+        sourceRunId: restored.runId,
+        operatorSource: {
+          kind: "channel-owner",
+          sender: { channelId: "telegram", accountId: "default", senderId: "111" },
+        },
+      },
+    });
+    expect(
+      await settleUnreachableYieldedSubagentRun({
+        runId: restored.runId,
+        entry: restored,
+        complete,
+        processStartedAt: PROCESS_STARTED_AT,
+      }),
+    ).toBe(false);
+    expect(complete).not.toHaveBeenCalled();
+
+    // 3. Without a restart-resume marker (e.g. crash), fresh custody settles the unreachable yield once.
+    replaceSessionEntrySync(childScope, {
+      sessionId: "yielded-session",
+      lifecycleRevision: "rev-1",
+      updatedAt: NOW,
+      resumeAfterRestart: undefined,
+    });
+    expect(
+      await settleUnreachableYieldedSubagentRun({
+        runId: restored.runId,
+        entry: restored,
+        complete,
+        processStartedAt: PROCESS_STARTED_AT,
+      }),
+    ).toBe(true);
+    expect(warning).toHaveBeenCalledWith("Settling unreachable yielded subagent", {
+      runId: restored.runId,
+      requesterSessionKey: restored.requesterSessionKey,
+      reason: "Descendant completion can no longer continue this yielded requester.",
+      yieldedAt: restored.execution.endedAt,
+    });
+    expect(complete).toHaveBeenCalledOnce();
+  }));

@@ -242,17 +242,17 @@ export function normalizeBaseUrl(
 
 // Header keys are compared case-insensitively and prototype-polluting names are
 // dropped before values are attached to outbound provider requests.
-function mergeProviderRequestHeaders(
-  ...headerSets: Array<ModelRequestHeaders | undefined>
-): ModelRequestHeaders | undefined {
-  let merged: ModelRequestHeaders | undefined;
+export function mergeProviderRequestHeaders<T>(
+  ...headerSets: Array<Record<string, T> | undefined>
+): Record<string, T> | undefined {
+  let merged: Record<string, T> | undefined;
   const headerNamesByLowerKey = new Map<string, string>();
   for (const headers of headerSets) {
     if (!headers) {
       continue;
     }
     if (!merged) {
-      merged = Object.create(null) as ModelRequestHeaders;
+      merged = Object.create(null) as Record<string, T>;
     }
     for (const [key, value] of Object.entries(headers)) {
       const normalizedKey = normalizeLowercaseStringOrEmpty(key);
@@ -548,7 +548,10 @@ export function resolveProviderRequestPolicyConfig(
         ),
       )
     : undefined;
-  const mergedDefaults = mergeProviderRequestHeaders(extraHeaders, capabilities.attributionHeaders);
+  const mergedDefaults = mergeProviderRequestHeaders<ModelRequestHeaders[string]>(
+    extraHeaders,
+    capabilities.attributionHeaders,
+  );
   const headers =
     params.precedence === "caller-wins"
       ? mergeProviderRequestHeaders(mergedDefaults, unprotectedCallerHeaders)

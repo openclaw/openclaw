@@ -11,7 +11,7 @@ import type { ToolCard, ToolCardOutcome } from "../../lib/chat/chat-types.ts";
 import { resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isUnfinishedSubagent } from "../../lib/session-run-state.ts";
 import {
   areUiSessionKeysEquivalent,
   isDashboardSessionKey,
@@ -224,7 +224,7 @@ function readAddressedSessionKey(card: LaunchCard): string | undefined {
  * unresolved session leaves `name` empty and the caller keeps the action.
  */
 export function addressedSession(
-  card: LaunchCard,
+  card: LaunchCard & Pick<ToolCard, "recordedStopName">,
   rows: readonly GatewaySessionRow[] | undefined,
   recordedStopNames?: ReadonlyMap<string, string>,
 ): { name?: string; names?: string[] } | undefined {
@@ -236,7 +236,12 @@ export function addressedSession(
         ? areUiSessionKeysEquivalent(candidate.key, cancellation.sessionKey)
         : cancellation.runId && candidate.activeRunIds?.includes(cancellation.runId),
     );
-    return { name: rosterName(row) ?? recordedStopNames?.get(subagentStopIdentity(card) ?? "") };
+    return {
+      name:
+        rosterName(row) ??
+        recordedStopNames?.get(subagentStopIdentity(card) ?? "") ??
+        card.recordedStopName,
+    };
   }
   if (call.name.trim().toLowerCase() === "agents_wait") {
     const args = asRecord(call.args);
@@ -285,17 +290,7 @@ export function isSubagentsPanelSession(row: GatewaySessionRow): boolean {
   return row.classification === "subagent" || isSubagentSessionKey(row.key);
 }
 
-/**
- * A subagent that handed off to its own subagents, or paused on sessions_yield
- * and still owes its result, is still at work.
- */
-export function isUnfinishedSubagent(row: GatewaySessionRow): boolean {
-  return (
-    isSessionRunStateActive(row) ||
-    row.hasActiveSubagentRun === true ||
-    row.subagentRunState === "paused"
-  );
-}
+export { isUnfinishedSubagent } from "../../lib/session-run-state.ts";
 
 function finishedRuntimeMs(row: GatewaySessionRow): number | null {
   const { runtimeMs, startedAt, endedAt } = row;
@@ -403,13 +398,16 @@ const COMPLETION_SENTENCE_KEYS = {
   timeout: "agentsTimedOut",
   failed: "agentsFailed",
   killed: "agentsStopped",
-} as const;
+  interrupted: "agentsTrackingInterrupted",
+} as const satisfies Record<NonNullable<SubagentCompletion["outcome"]> | "finished", string>;
 
 /** One sentence per settled outcome, finished first, each in receipt order. */
 export function groupSubagentCompletions(entries: readonly SubagentCompletion[]) {
   return Object.entries(COMPLETION_SENTENCE_KEYS).flatMap(([outcome, key]) => {
     const group = entries.filter((entry) => (entry.outcome ?? "finished") === outcome);
-    return group.length ? [{ key, failed: outcome !== "finished", entries: group }] : [];
+    return group.length
+      ? [{ key, failed: outcome !== "finished" && outcome !== "interrupted", entries: group }]
+      : [];
   });
 }
 

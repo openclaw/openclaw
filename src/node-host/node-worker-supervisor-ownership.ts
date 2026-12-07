@@ -20,6 +20,7 @@ import {
   type NodeWorkerManagedIdentityTransport,
   type NodeWorkerPlatformTrust,
 } from "./node-worker-environment.js";
+import type { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerTerminalOutcome } from "./node-worker-launch-observation.js";
 import type {
   NodeWorkerContainerIdentity,
@@ -98,6 +99,7 @@ export function nodeWorkerEnvironmentMatches(
 }
 
 export type NodeWorkerActiveTurn = {
+  gatewayProxy?: Awaited<ReturnType<typeof openNodeWorkerGatewayProxy>>;
   claim: NodeWorkerLaunchClaim;
   mcp?: ReturnType<typeof createNodeWorkerMcpTurn>;
   done: Promise<void>;
@@ -318,6 +320,7 @@ export function nodeWorkerReceiptMatchesOwner(
 }
 
 export type NodeWorkerChildLifecycleOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
   onProcessesChanged?: NodeWorkerSupervisorOptions["onProcessesChanged"];
   bundleRoot: string;
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;

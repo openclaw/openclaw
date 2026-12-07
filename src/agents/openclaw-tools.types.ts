@@ -14,6 +14,7 @@ import type {
 import type { PreparedPairedComputerUse } from "./computer-use-node-capabilities.js";
 import type { resolveConversationQuestionInputMode } from "./conversation-capability-profile.js";
 import type { ConversationRecallContext } from "./conversation-recall.types.js";
+import type { EmbeddedRunFastModeParam } from "./embedded-agent-runner/run/types.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "./exec-defaults.js";
 import type { InstalledSkill } from "./installed-skill-catalog.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
@@ -30,6 +31,7 @@ import type {
 
 /** Options shared by the coding-tool factory and its OpenClaw tool surface. */
 export type OpenClawSharedToolsOptions = {
+  requesterFastMode?: EmbeddedRunFastModeParam;
   spillOwner?: SpillOwner;
   /** Reads the sticky untrusted-content flag for the current user turn. */
   isTurnTainted?: () => boolean;
@@ -126,6 +128,11 @@ export type OpenClawSharedToolsOptions = {
   recordToolPrepStage?: (name: string) => void;
 };
 
+/** A missing catalog is a prepared result, distinct from a recorded empty catalog. */
+export type OpenClawToolsWithListing = OpenClawToolsOptions & {
+  listingClientCaps: string[] | undefined;
+};
+
 export type OpenClawToolsOptions = {
   /** Host-owned admission policy, separate from model and tool-listing config. */
   readDelegationConfig?: () => OpenClawConfig;
@@ -190,6 +197,8 @@ export type OpenClawToolsOptions = {
   sandboxReadOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
   /** Prepared effective read authorization for exporting sandbox workspace media. */
   sandboxWorkspaceMediaReadAllowed?: boolean;
+  /** Admitted turn policy for media-reference host-root expansion. */
+  mediaHostReadAllowed?: boolean;
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
   cronSandboxContext?: CronToolOptions["sandboxContext"];

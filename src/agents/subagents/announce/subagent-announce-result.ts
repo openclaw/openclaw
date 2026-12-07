@@ -12,7 +12,10 @@ import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+  SUBAGENT_ENDED_REASON_KILLED,
+} from "../registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
@@ -31,7 +34,11 @@ type SubagentAnnounceResultDeps = Pick<
   findSessionTranscriptArchiveEventReadOnly: typeof import("../../../config/sessions/session-history.js").findSessionTranscriptArchiveEventReadOnly;
 };
 
-export type PreparedAnnounceResult = { text: string | undefined; isCurrent: () => boolean };
+export type PreparedAnnounceResult = {
+  text: string | undefined;
+  turnTainted?: true;
+  isCurrent: () => boolean;
+};
 
 type SubagentFinalAnswerDeps = Omit<SubagentAnnounceResultDeps, "readSubagentRun">;
 
@@ -84,7 +91,7 @@ export async function readSubagentRunAnnounceResultUsing(
       isCurrent,
     };
   }
-  return { text: answer.text, isCurrent };
+  return { text: answer.text, turnTainted: answer.turnTainted, isCurrent };
 }
 
 /**
@@ -95,7 +102,7 @@ export async function readSubagentRunFinalAnswerUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
   assertCurrent?: () => void,
-): Promise<{ text: string; completedAt?: number } | undefined> {
+): Promise<{ text: string; completedAt?: number; turnTainted?: true } | undefined> {
   const runId = child.runId;
   const childAgentId = resolveSubagentChildAgentId(child);
   if (!childAgentId) {
@@ -146,13 +153,14 @@ export async function readSubagentRunFinalAnswerUsing(
               ).text,
             ).text,
           ).text;
+    const metadata = asOptionalObjectRecord(message?.["__openclaw"]);
     return answer
       ? {
           text: answer,
+          ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
           // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
           completedAt:
-            message?.stopReason === "stop" &&
-            asOptionalObjectRecord(message["__openclaw"])?.runTerminal === true
+            message?.stopReason === "stop" && metadata?.runTerminal === true
               ? asFiniteNumber(message.timestamp)
               : undefined,
         }
@@ -162,6 +170,9 @@ export async function readSubagentRunFinalAnswerUsing(
 
 function describeSubagentOutcome(child: ChildCompletionRow): string {
   const outcome = child.execution.outcome;
+  if (child.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART) {
+    return outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown";
+  }
   if (child.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
     const error = outcome?.error?.trim();
     return error ? `cancelled: ${error}` : "cancelled";
@@ -184,6 +195,7 @@ export type ChildCompletionRow = Pick<
   "childSessionKey" | "task" | "taskName" | "label" | "createdAt" | "endedReason"
 > & {
   announceResult?: string;
+  turnTainted?: true;
   execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
   completion?: Partial<
     Pick<
@@ -193,9 +205,7 @@ export type ChildCompletionRow = Pick<
   >;
 };
 
-export function buildChildCompletionFindings(
-  children: Array<ChildCompletionRow>,
-): string | undefined {
+export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   const sorted = children.toSorted((a, b) => {
     if (a.createdAt !== b.createdAt) {
       return a.createdAt - b.createdAt;
@@ -246,6 +256,7 @@ export function buildChildCompletionFindings(
     };
     const resultBlock = wrapPromptDataBlock(result) || "Child result: (no output)";
     sections.push({
+      turnTainted: child.turnTainted,
       result,
       childSessionKey: child.childSessionKey,
       resultBlock,
@@ -315,9 +326,12 @@ export function buildChildCompletionFindings(
     }
     remaining -= section.resultBlock.length - section.minimumChars;
   }
-  return [
-    heading,
-    ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
-    ...(summary ? [summary] : []),
-  ].join("\n\n");
+  return {
+    text: [
+      heading,
+      ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
+      ...(summary ? [summary] : []),
+    ].join("\n\n"),
+    ...(visible.some((section) => section.turnTainted) ? { turnTainted: true as const } : {}),
+  };
 }

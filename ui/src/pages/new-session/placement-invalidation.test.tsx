@@ -6,6 +6,7 @@ import type { AgentsListResult } from "../../api/types.ts";
 import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import { terminalOpenResult } from "../../components/terminal/terminal-panel.test-support.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { PaletteDraftHost } from "../../test-helpers/palette-session-draft.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -74,9 +75,7 @@ it("retains project artwork while current labels and selection remain live", asy
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/fixture",
-    projectId: "",
     selectedRemoteProject: null,
-    projects,
     recents: [],
     projectQuery: "Sample",
   }));
@@ -91,7 +90,7 @@ it("retains project artwork while current labels and selection remain live", asy
   flush();
   expect(observer.takeRecords()).toHaveLength(0);
   projects[0]!.displayName = "Sample Project refreshed";
-  browser.selectProject({ kind: "local", id: "sample" });
+  browser.selectProject({ kind: "local", project: projects[0]! });
   changed();
   flush();
   expect(view.container.querySelector('[data-value="project:sample"]')).toBe(row);
@@ -151,7 +150,8 @@ function submitFromClick(flow: DraftSubmissionFlow, background = false) {
 
 it.each([
   ["web", true],
-  ["native", false],
+  ["web", false],
+  ["native", true],
 ] as const)(
   "prompts %s synchronously and only once (background=%s)",
   async (surface, background) => {
@@ -171,6 +171,29 @@ it.each([
     expect(permissionGestures).toHaveLength(1);
   },
 );
+
+it("leaves the Mac app's ask until the reply ends when the new session opens in front", async () => {
+  const { context, flow, permissionGestures } = notificationFixture("native");
+  const { gateway, publishEvent } = createApplicationGateway(context.gateway.snapshot);
+  vi.spyOn(context.gateway, "subscribeEvents").mockImplementation(gateway.subscribeEvents);
+  const key = "agent:main:dashboard:notification-onboarding";
+  vi.mocked(context.sessions.createResult).mockResolvedValue({
+    key,
+    initialRun: { status: "started", runId: "foreground" },
+  });
+  const finish = (sessionKey: string, runId: string) =>
+    publishEvent({ type: "event", event: "chat", payload: { sessionKey, runId, state: "final" } });
+
+  await submitFromClick(flow, false);
+  finish("agent:main:other", "foreground");
+  finish(key, "subagent-announcement");
+  await Promise.resolve();
+  expect(permissionGestures).toEqual([]);
+  finish(key, "foreground");
+  finish(key, "foreground");
+  await Promise.resolve();
+  expect(permissionGestures).toHaveLength(1);
+});
 
 it.each(["programmatic", "empty", "command", "blocked"] as const)(
   "does not prompt on %s submission",

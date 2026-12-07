@@ -181,7 +181,7 @@ export default definePluginEntry({
       store.runOperation(async () => {
         await syncWorkboardSubagentEnded({
           store,
-          worktrees: api.runtime.worktrees,
+          runtime: api.runtime,
           event,
           onMatched: automationNudge.nudge,
         });
@@ -264,14 +264,13 @@ export default definePluginEntry({
               parameters: sessionsBoardMoveSchema,
               execute: async (_toolCallId, rawParams) => {
                 const record = asNonArrayRecord(rawParams);
-                return jsonResult(
-                  await sessionsBoard.move(
-                    await resolveBoardId(record),
-                    readStringParam(record, "sessionKey", { required: true }),
-                    readStringParam(record, "columnId", { required: true }),
-                    caller,
-                  ),
+                const { placement: _placement, ...snapshot } = await sessionsBoard.move(
+                  await resolveBoardId(record),
+                  readStringParam(record, "sessionKey", { required: true }),
+                  readStringParam(record, "columnId", { required: true }),
+                  caller,
                 );
+                return jsonResult(snapshot);
               },
             },
           ];

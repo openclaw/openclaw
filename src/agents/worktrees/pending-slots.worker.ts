@@ -164,6 +164,25 @@ export function reservePendingWorktreeInDatabase(
   );
 }
 
+function retainCheckoutForRecovery(
+  db: EngineConnection,
+  slot: ReturnType<typeof decodeSlot>,
+): void {
+  // Reclaim admission only: native children may still write the retained checkout.
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .updateTable("state_leases")
+      .set({
+        payload_json: JSON.stringify({ ...slot, state: "recovering" }),
+        updated_at: Date.now(),
+      })
+      .where("scope", "=", PENDING_SCOPE)
+      .where("lease_key", "=", slot.record.id)
+      .where("owner", "=", slot.record.id),
+  );
+}
+
 export function recoverPendingWorktreesInDatabase(
   db: EngineConnection,
   _input: undefined,
@@ -178,28 +197,23 @@ export function recoverPendingWorktreesInDatabase(
     if (slot.state !== "pending" || readStateLeaseProcessOwnerStatus(slot.owner) !== "dead") {
       continue;
     }
-    // Reclaim admission only: native children may still write the retained checkout.
-    executeSqliteQuerySync(
-      db,
-      query(db)
-        .updateTable("state_leases")
-        .set({
-          payload_json: JSON.stringify({ ...slot, state: "recovering" }),
-          updated_at: Date.now(),
-        })
-        .where("scope", "=", PENDING_SCOPE)
-        .where("lease_key", "=", slot.record.id)
-        .where("owner", "=", slot.record.id),
-    );
+    retainCheckoutForRecovery(db, slot);
   }
 }
 
 export function releasePendingWorktreeInDatabase(
   db: EngineConnection,
-  { id }: { id: string },
+  { id, retainCheckout }: { id: string; retainCheckout?: boolean },
   leases: readonly OpenClawStateLeaseIdentity[] = [],
 ): void {
   assertPendingWorktreeMutationLease(id, leases);
+  if (retainCheckout) {
+    const slot = readSlots(db).find((candidate) => candidate.record.id === id);
+    if (slot?.state === "pending") {
+      retainCheckoutForRecovery(db, slot);
+    }
+    return;
+  }
   executeSqliteQuerySync(
     db,
     query(db)

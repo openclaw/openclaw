@@ -4,19 +4,20 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
-import type { ScopeUpgradeState } from "../app/device-scope-upgrade-availability.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
 const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "outbox",
   "modelAuthExpired",
+  "modelAuthDeadline",
   "openClawIdKeys",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
   "openClawIdRecoveryUse",
-  "scopeUpgrade",
   "updateAvailable",
+  "automationResult",
+  "automationScriptOffer",
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
@@ -143,22 +144,30 @@ export function dismissSidebarAttention(
   return next;
 }
 
-export function resolveScopeUpgradeDismissal(params: {
-  scopes: readonly string[] | undefined;
-  state: ScopeUpgradeState;
-}): SidebarAttentionDismissal | null {
-  // Manual repair and an actionable upgrade are distinct incidents.
-  return (params.state.phase === "guidance" || params.state.phase === "available") && params.scopes
-    ? {
-        kind: "scopeUpgrade",
-        signature: JSON.stringify([
-          params.state.phase === "guidance" && params.state.reason === "role"
-            ? "role-guidance"
-            : params.state.phase,
-          ...params.scopes.toSorted(),
-        ]),
-      }
-    : null;
+/** An automation keeps one read mark: its latest result read here replaces any earlier one. */
+export function markAutomationResultRead(
+  key: string | null,
+  jobId: string,
+  atMs: number,
+): SidebarAttentionDismissals {
+  if (!key) {
+    return {};
+  }
+  const stored = loadDismissals(key);
+  const signature = automationResultSignature(jobId, atMs);
+  const next = {
+    ...stored,
+    automationResult: [
+      ...(stored.automationResult ?? []).filter((entry) => !entry.startsWith(`${jobId}\n`)),
+      signature,
+    ],
+  };
+  saveDismissals(key, next);
+  return next;
+}
+
+export function automationResultSignature(jobId: string, atMs: number): string {
+  return `${jobId}\n${atMs}`;
 }
 
 export function resolveUpdateAttentionDismissal(params: {
@@ -216,9 +225,15 @@ export function reconcileSidebarAttentionDismissals(params: {
       continue;
     }
     const current = stored.filter((signature) => {
-      // A recovery use is an immutable event, not a nag that can recur. Other inventories
-      // and a pending owner history read cannot re-arm an already dismissed event.
-      if (kind === "openClawIdRecoveryUse") {
+      // Immutable events, grant deadlines, read automation results and declined script offers
+      // cannot recur. Pending
+      // lazy inventories must not erase their saved dismissals before their notices have loaded.
+      if (
+        kind === "openClawIdRecoveryUse" ||
+        kind === "modelAuthDeadline" ||
+        kind === "automationResult" ||
+        kind === "automationScriptOffer"
+      ) {
         return true;
       }
       // A selected-agent response can only re-arm its own auth warnings.
@@ -244,18 +259,4 @@ export function reconcileSidebarAttentionDismissals(params: {
     saveDismissals(params.key, pruned);
   }
   return pruned;
-}
-
-export function clearSidebarAttentionDismissal(
-  key: string | null,
-  kind: SidebarAttentionKind,
-): SidebarAttentionDismissals {
-  const stored = loadDismissals(key);
-  if (!stored[kind]) {
-    return stored;
-  }
-  const next = { ...stored };
-  delete next[kind];
-  saveDismissals(key, next);
-  return next;
 }

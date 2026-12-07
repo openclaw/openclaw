@@ -10,7 +10,7 @@ vi.mock(import("./i18n/locales/translated.json"), async (importOriginal) => {
     ...catalog,
     default: {
       ...catalog.default,
-      es: { mcpRelay: { connectedApps: { title: "Apps conectadas" } } },
+      "es-x-fixture": { mcpRelay: { connectedApps: { title: "Apps conectadas" } } },
     },
   };
 });
@@ -47,7 +47,7 @@ function fixture(responses: unknown[], props: Record<string, string> = {}) {
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
   const controller = new AbortController();
   const host = {
-    locale: "en-US",
+    locale: "en",
     signal: controller.signal,
     connection: { connected: true, canRead: true, canWrite: true, canAdmin: false },
     redact: (text: string) => text,
@@ -95,7 +95,8 @@ function fixture(responses: unknown[], props: Record<string, string> = {}) {
 it("renders the host locale without reloading grants and keeps untranslated English copy", async () => {
   const { locale, request } = fixture([ownedGrants]);
   await shows("Personal app");
-  locale("es");
+  locale("es-x-fixture");
+  await vi.dynamicImportSettled();
   await shows("Apps conectadas");
   expect(button("Revoke")).toBeDefined();
   expect(request).toHaveBeenCalledExactlyOnceWith("mcp-relay.grants", {});

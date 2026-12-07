@@ -233,19 +233,26 @@ struct ChatConnectionStrip: ViewModifier {
         }
     }
 
-    /// The name the sidebar's connection control shows for this Gateway, without an address's port. Read
-    /// only when the connection changes, not on every render.
+    /// Read only when the connection changes, not on every render.
     private var hostName: String {
+        ChatConnectionStatus.hostName(appModel: self.appModel, state: self.input.state)
+    }
+}
+
+extension ChatConnectionStatus {
+    /// The name the sidebar's connection control shows for this Gateway, without an address's port.
+    @MainActor
+    static func hostName(appModel: NodeAppModel, state: GatewayDisplayState) -> String {
         let presentation = SidebarGatewayPresentation(
-            registry: self.appModel.loadDisplayedGatewayRegistry(),
-            connectionID: self.appModel.activeGatewayConnectConfig?.effectiveStableID,
-            connectedID: self.appModel.connectedGatewayID,
-            state: self.input.state)
-        let serverName = self.appModel.gatewayServerName
-        let address = self.appModel.gatewayRemoteAddress
+            registry: appModel.loadDisplayedGatewayRegistry(),
+            connectionID: appModel.activeGatewayConnectConfig?.effectiveStableID,
+            connectedID: appModel.connectedGatewayID,
+            state: state)
+        let serverName = appModel.gatewayServerName
+        let address = appModel.gatewayRemoteAddress
         let fallback = [serverName, address].contains { !($0?.trimmingCharacters(in: .whitespaces) ?? "").isEmpty }
             ? RootSidebar.gatewayName(serverName: serverName, remoteAddress: address)
             : "OpenClaw"
-        return ChatConnectionStatus.displayHost(presentation.connectionName(fallback: fallback))
+        return self.displayHost(presentation.connectionName(fallback: fallback))
     }
 }

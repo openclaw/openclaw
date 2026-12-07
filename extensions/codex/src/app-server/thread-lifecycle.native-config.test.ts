@@ -403,7 +403,7 @@ describe("Codex native configuration lifecycle", () => {
   });
 
   // The native-owned incognito continuation sends nothing, so reports keep the creation base.
-  it("reports the creation base on a native-owned incognito continuation", async () => {
+  it("preserves the creation base and generation config on a native-owned incognito continuation", async () => {
     params.sessionKey = "agent:main:dashboard:incognito-native-owned";
     registerCodexTestSessionIdentity(sessionFile, "session-1", params.sessionKey);
     const fixture = await createAgentLifecycleHarness({
@@ -412,7 +412,8 @@ describe("Codex native configuration lifecycle", () => {
           ? threadStartResult("native-owned-thread", { cwd: workspaceDir })
           : readNativeConfig(method),
     });
-    const first = await startOrResumeThread(lifecycleParams(fixture.client));
+    const common = { ...lifecycleParams(fixture.client), config: { model_verbosity: "low" } };
+    const first = await startOrResumeThread(common);
     const creationBase = first.preparedOpenClawBaseInstructions;
     const stored = await readCodexAppServerBinding(sessionFile);
     if (stored?.threadId !== first.threadId) {
@@ -421,7 +422,8 @@ describe("Codex native configuration lifecycle", () => {
     await writeCodexAppServerBinding(sessionFile, { ...stored, preserveNativeModel: true });
     await retainLiveThread(fixture.client, first);
     params.promptMode = "minimal"; // a base this live thread never receives
-    const continued = await startOrResumeThread(lifecycleParams(fixture.client));
+    common.config.model_verbosity = "high";
+    const continued = await startOrResumeThread(common);
 
     expect(continued).toMatchObject({ threadId: first.threadId, lifecycle: { action: "resumed" } });
     expect(continued.preparedOpenClawBaseInstructions).toBe(creationBase);
@@ -429,6 +431,7 @@ describe("Codex native configuration lifecycle", () => {
       /"thread\/(?:start|resume)"/u.test(line),
     );
     expect(threadRequests).toHaveLength(1);
+    expect(threadRequests[0]).toContain('"model_verbosity":"low"');
   });
 
   it("refuses warm incognito reuse when OpenClaw's base changes beside an authored native base", async () => {

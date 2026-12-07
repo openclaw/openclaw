@@ -249,4 +249,53 @@ describe("Google catalog transport defaults", () => {
     });
     expect(resolved?.api).toBe(api);
   });
+
+  it.each([
+    ["google-generative-ai", endpoints[0], "preferred"],
+    ["google-interactions", endpoints[0], "preferred"],
+    ["google-generative-ai", endpoints[1], undefined],
+    ["google-interactions", endpoints[1], undefined],
+    ["openai-responses", endpoints[0], undefined],
+  ] as const)("defaults the known model preference only on %s at %s", (api, baseUrl, expected) => {
+    const resolved = provider.normalizeResolvedModel?.({
+      provider: "google",
+      modelId: "gemini-4-neon",
+      model: model({ provider: "google", id: "gemini-4-neon", api, baseUrl }),
+      config: {},
+    });
+    expect(resolved?.compat?.codeMode).toBe(expected);
+  });
+
+  it.each([undefined, "capable"] as const)(
+    "retains live compat while defaulting a missing preference (%s)",
+    (codeMode) => {
+      const resolved = provider.normalizeResolvedModel?.({
+        provider: "google",
+        modelId: "gemini-4-neon",
+        model: {
+          ...model({
+            provider: "google",
+            id: "gemini-4-neon",
+            api: "google-interactions",
+            baseUrl: endpoints[0],
+          }),
+          compat: { supportsTemperature: false, ...(codeMode ? { codeMode } : {}) },
+        },
+        config: {},
+      });
+      expect(resolved?.compat).toEqual({
+        supportsTemperature: false,
+        codeMode: codeMode ?? "preferred",
+      });
+    },
+  );
+});
+
+it("names the base model and thinking setting for a thinking-level model id", () => {
+  const hint = (modelId: string) =>
+    provider.buildUnknownModelHint?.({ provider: "google", modelId, env: {} });
+  expect(hint("gemini-4-neon-medium")).toBe(
+    "Thinking level is a separate setting, not part of the model id. Use google/gemini-4-neon and set thinking to medium (for example `/think medium`).",
+  );
+  expect(hint("gemini-4-neon")).toBeUndefined();
 });

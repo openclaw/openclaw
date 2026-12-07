@@ -50,10 +50,6 @@ vi.mock("../../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../../config/config.js")>("../../config/config.js")),
   getRuntimeConfig,
 }));
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
-}));
 vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
   resolveCronDeliveryFailurePreview: async () => undefined,
@@ -493,7 +489,7 @@ describe("cron ownership access matrix", () => {
     }
     expect(violations).toEqual([]);
   }, 300_000);
-  it("never converges a conversation's declaration onto its trusted job", () => {
+  it("converges declarations only onto caller-owned, non-trusted jobs", () => {
     const callerScope = readCronCallerScope(createCronCallerClient("ops", "default", S_A));
     const owner = { agentId: "ops", sessionKey: S_A, accountId: "default" };
     const input: CronJobCreate = {
@@ -505,8 +501,8 @@ describe("cron ownership access matrix", () => {
       wakeMode: "now",
       payload: { kind: "systemEvent", text: "replacement" },
     };
-    const matches = (job: CronJob) =>
-      cronJobMatchesDeclarationScope({ job, input, callerScope, defaultAgentId: "ops" });
+    const matches = (job: CronJob, scope = callerScope) =>
+      cronJobMatchesDeclarationScope({ job, input, callerScope: scope, defaultAgentId: "ops" });
     for (const legacyOwner of [owner, { agentId: "ops", sessionKey: S_A }]) {
       const trustedJob = createCronJob({
         agentId: "ops",
@@ -525,6 +521,18 @@ describe("cron ownership access matrix", () => {
       payload: { kind: "agentTurn", message: "m", toolsAllow: ["read"] },
     });
     expect(matches(accountJob)).toBe(true);
+    const participant = {
+      ...callerScope!,
+      personalEditsOnly: true as const,
+      personalProfileId: "alice",
+    };
+    const aliceJob = {
+      ...accountJob,
+      createdActor: { type: "human", source: "profile", id: "alice" } as const,
+    };
+    expect(matches(aliceJob, participant)).toBe(true);
+    expect(matches({ ...aliceJob, ownerProfileId: "bob" }, participant)).toBe(false);
+    expect(matches({ ...accountJob, ownerProfileId: "bob" }, participant)).toBe(false);
   });
 
   it("lets the owner conversation pause or remove its trusted job and narrows other edits", async () => {

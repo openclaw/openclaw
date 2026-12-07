@@ -32,6 +32,8 @@ export type BuildStatusTextParams = {
   /** Model metadata prepared by the caller; status rendering never loads a catalog. */
   thinkingCatalog?: ThinkingCatalogEntry[];
   resolvedThinkLevel?: ThinkLevel;
+  /** False for a supplied model default that may be refreshed from the selected route. */
+  thinkingExplicit?: boolean;
   resolvedFastMode?: FastMode;
   resolvedHarness?: string;
   resolvedVerboseLevel: VerboseLevel;

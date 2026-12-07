@@ -11,7 +11,7 @@ describe("resetLifecycleTestState", () => {
   it("closes per-agent state databases so teardown can remove the state dir", async () => {
     // A processed inbound update opens the per-agent DB through the real session
     // accessor inside the envelope builder; teardown must release that handle or
-    // Windows cannot remove the temp state dir (EBUSY, issue #119796).
+    // Windows cannot remove the temp state dir (EBUSY).
     const handle = openOpenClawAgentDatabase({ agentId: "main" });
     expect(handle.db.isOpen).toBe(true);
 

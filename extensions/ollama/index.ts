@@ -55,6 +55,7 @@ import {
   type OllamaPluginConfig,
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
+import { formatOllamaModelPullHint } from "./src/model-errors.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -83,6 +84,7 @@ import {
 import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
+  resolveOllamaConfiguredNumCtx,
 } from "./src/stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
@@ -610,6 +612,25 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       matchesOllamaContextOverflowError(errorMessage),
     classifyFailoverReason: ({ errorMessage }) =>
       errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR ? "server_error" : undefined,
+    formatUserFacingError: ({ provider, modelId, status, errorMessage }) => {
+      if (
+        status !== 404 ||
+        !modelId ||
+        !/model.*not found/i.test(errorMessage) ||
+        provider === OLLAMA_CLOUD_PROVIDER_ID ||
+        isHostedOllamaCloud(
+          readProviderBaseUrl(
+            resolveConfiguredOllamaProviderConfig({
+              config: api.config,
+              providerId: provider ?? OLLAMA_PROVIDER_ID,
+            }),
+          ),
+        )
+      ) {
+        return undefined;
+      }
+      return `Ollama model "${modelId}" was not found. ${formatOllamaModelPullHint(modelId)} Choose another model in the OpenClaw app instead.`;
+    },
   }) satisfies Partial<ProviderPlugin>;
 
 export default definePluginEntry({
@@ -693,10 +714,11 @@ export default definePluginEntry({
           entries: ctx.entries,
           resolveProviderApiKey: ctx.resolveProviderApiKey,
         }),
-      buildUnknownModelHint: () =>
-        "Ollama Cloud requires an API key. " +
-        'Set OLLAMA_API_KEY or run "openclaw onboard --auth-choice ollama-cloud". ' +
-        "See: https://docs.openclaw.ai/providers/ollama",
+      buildUnknownModelHint: ({ env }) =>
+        readConcreteOllamaApiKey(env.OLLAMA_API_KEY)
+          ? undefined
+          : "Ollama Cloud requires an API key. If needed, set OLLAMA_API_KEY (not ollama-local). " +
+            "Check IDs: `openclaw models list --refresh --provider ollama-cloud`.",
     });
     api.registerProvider({
       id: OLLAMA_PROVIDER_ID,
@@ -816,14 +838,20 @@ export default definePluginEntry({
           methodId: "local",
         },
       },
-      onModelSelected: async ({ config, model, prompter }) => {
-        if (!model.startsWith("ollama/")) {
+      onModelSelected: async (ctx) => {
+        if (!ctx.model.startsWith("ollama/")) {
           return;
         }
         const { ensureOllamaModelPulled } = await loadOllamaSetup();
-        await ensureOllamaModelPulled({ config, model, prompter });
+        await ensureOllamaModelPulled(ctx);
       },
       ...providerHooks,
+      classifyFailoverReason: (error) =>
+        error.errorType === "local_daemon_connection_refused" &&
+        error.status === undefined &&
+        error.code === "ECONNREFUSED"
+          ? "route_unavailable"
+          : providerHooks.classifyFailoverReason(error),
       augmentModelCatalog: async (ctx) =>
         await augmentConfiguredOllamaCatalogModels({
           config: ctx.config,
@@ -837,6 +865,29 @@ export default definePluginEntry({
       resolveSyntheticAuth: ollamaProviderDiscovery.resolveSyntheticAuth,
       shouldDeferSyntheticProfileAuth: ({ resolvedApiKey }) =>
         resolvedApiKey?.trim() === OLLAMA_DEFAULT_API_KEY,
+      preferRuntimeResolvedModel: (ctx) => {
+        if (resolveCurrentPluginConfig(ctx.config).discovery?.enabled === false) {
+          return false;
+        }
+        const provider = resolveConfiguredOllamaProviderConfig({
+          config: ctx.config,
+          providerId: ctx.provider,
+        });
+        const model = provider?.models?.find((entry) => entry.id === ctx.modelId);
+        const baseUrl = readProviderBaseUrl(provider);
+        // A configured row can resolve before discovery. Consult the live model
+        // only for the same native route when no explicit context cap is set.
+        return Boolean(
+          model &&
+          !isHostedOllamaCloud(baseUrl) &&
+          !isOllamaCloudModel(model.id) &&
+          (model.api ?? provider?.api ?? "ollama") === "ollama" &&
+          (!model.baseUrl ||
+            resolveOllamaApiBase(model.baseUrl) === resolveOllamaApiBase(baseUrl)) &&
+          model.contextTokens === undefined &&
+          resolveOllamaConfiguredNumCtx(model) === undefined,
+        );
+      },
       prepareDynamicModel: async (ctx) => {
         const providerConfig = resolveConfiguredOllamaProviderConfig({
           config: ctx.config,
@@ -886,26 +937,56 @@ export default definePluginEntry({
           api: dynamicApi,
         };
         const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
-        if (discoveredModel) {
-          return toDynamicOllamaModel({
-            provider: ctx.provider,
-            providerConfig: dynamicProvider,
-            model: discoveredModel,
-          });
-        }
-        return await resolveRequestedDynamicOllamaModel({
-          provider: ctx.provider,
-          providerConfig: dynamicProvider,
-          modelId: ctx.modelId,
-          showApiKey: discoveryApiKey,
-          capContextTokens: true,
-        });
+        const configuredModel = providerConfig?.models?.find((model) => model.id === ctx.modelId);
+        const configuredWindow = configuredModel?.contextWindow;
+        const resolvedModel = discoveredModel
+          ? toDynamicOllamaModel({
+              provider: ctx.provider,
+              providerConfig: dynamicProvider,
+              model: discoveredModel,
+            })
+          : await resolveRequestedDynamicOllamaModel({
+              provider: ctx.provider,
+              providerConfig: dynamicProvider,
+              modelId: ctx.modelId,
+              showApiKey: discoveryApiKey,
+              capContextTokens: true,
+            });
+        // Apply the authored window to the discovered cap regardless of how discovery found the model.
+        const preparedModel =
+          resolvedModel?.contextTokens !== undefined && configuredWindow !== undefined
+            ? {
+                ...resolvedModel,
+                contextTokens: Math.min(resolvedModel.contextTokens, configuredWindow),
+              }
+            : resolvedModel;
+        // Dynamic metadata fills gaps; an explicit map on this native route still wins.
+        return preparedModel?.api === "ollama" &&
+          configuredModel?.thinkingLevelMap !== undefined &&
+          (configuredModel.api ?? dynamicApi) === "ollama" &&
+          (!configuredModel.baseUrl ||
+            resolveOllamaApiBase(configuredModel.baseUrl) ===
+              resolveOllamaApiBase(preparedModel.baseUrl))
+          ? { ...preparedModel, thinkingLevelMap: configuredModel.thinkingLevelMap }
+          : preparedModel;
       },
-      buildUnknownModelHint: () =>
-        "Ollama requires authentication to be registered as a provider. " +
-        'Set OLLAMA_API_KEY="ollama-local" (any value works) or run "openclaw configure". ' +
-        "See: https://docs.openclaw.ai/providers/ollama",
+      buildUnknownModelHint: ({ config, provider, env }) => {
+        const entry = resolveConfiguredOllamaProviderConfig({ config, providerId: provider });
+        const local = isLocalOllamaBaseUrl(readProviderBaseUrl(entry));
+        if (
+          local
+            ? env.OLLAMA_API_KEY?.trim() || shouldUseSyntheticOllamaAuth(entry)
+            : readConcreteOllamaApiKey(env.OLLAMA_API_KEY)
+        ) {
+          return undefined;
+        }
+        return (
+          "Check the model ID with `openclaw models list --refresh --provider ollama`. " +
+          (local
+            ? "If discovery is not configured, set OLLAMA_API_KEY=ollama-local for a keyless server."
+            : "If the server requires a key, check its configured credentials.")
+        );
+      },
     });
   },
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -27,6 +27,8 @@ export function couldMatchDefaultRedactPatterns(text: string): boolean {
     /%3d/iu.test(text) ||
     ((text.includes("-") || text.includes("_")) && SEPARATED_VENDOR_PREFILTER_RE.test(text)) ||
     DEFAULT_REDACT_PREFILTER_RE.test(text) ||
+    text.includes("/j/") ||
+    text.includes("Scan this with the OpenClaw mobile app") ||
     (text.includes("://") && text.includes("@")) ||
     (text.includes("=") && OBFUSCATED_KEY_CHAR_RE.test(text)) ||
     AWS_SECRET_ACCESS_KEY_MATCHER.couldMatch(text)

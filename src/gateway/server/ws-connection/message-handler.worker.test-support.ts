@@ -138,7 +138,7 @@ type InferenceSink = {
 };
 
 function createLogger() {
-  return { warn: vi.fn() };
+  return { warn: vi.fn(), debug: vi.fn() };
 }
 
 export function createRateLimiter(overrides: Partial<AuthRateLimiter> = {}): AuthRateLimiter {
@@ -298,6 +298,7 @@ export function attachHarness(
     setClient,
     setCloseCause,
     setLastFrameMeta,
+    sendFrame: send,
     sendRequest: (method: string, params: unknown, id = "request-1") =>
       send({ type: "req", id, method, params }),
     sendConnect: () =>

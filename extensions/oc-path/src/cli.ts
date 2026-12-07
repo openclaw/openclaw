@@ -91,10 +91,11 @@ function tryParse(pathStr: string, mode: OutputMode): OcPath | null {
 
 async function loadOcPathFile(
   absPath: string,
-  kind: OcAst["kind"] | null,
+  addressKind: OcAst["kind"] | null,
   mode: OutputMode,
   params: { requireUtf8?: boolean } = {},
 ): Promise<OcAst | null> {
+  const kind = addressKind ?? inferKind(absPath);
   // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
   // preserves regular-file and symlink reads while making that check reachable.
   const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
@@ -124,9 +125,8 @@ async function loadOcPathFile(
       process.exitCode = 2;
       return null;
     }
-    // Only the editing verb re-emits the whole file, so only it asks for strict
-    // admission: replacement decoding there would rewrite bytes the edit never
-    // touched. The read-only verbs keep their existing decode contract.
+    // Both set and emit return file contents. Replacement decoding would
+    // silently change bytes before either command can report the result.
     if (params.requireUtf8 === true && !isUtf8(bytes)) {
       emitError(
         mode,
@@ -471,7 +471,9 @@ export function registerPathCli(program: Command): void {
       options.file !== undefined
         ? resolvePath(options.file)
         : resolvePath(options.cwd ?? process.cwd(), fileArg);
-    const ast = await loadOcPathFile(fsPath, inferKind(fsPath) ?? inferKind(fileArg), mode);
+    const ast = await loadOcPathFile(fsPath, inferKind(fsPath) ?? inferKind(fileArg), mode, {
+      requireUtf8: true,
+    });
     if (ast === null) {
       return;
     }
@@ -484,7 +486,7 @@ export function registerPathCli(program: Command): void {
   });
 
   // Bare `openclaw path` prints help and exits 0 (matches the core
-  // applyParentDefaultHelpAction contract — see openclaw#73077).
+  // applyParentDefaultHelpAction contract).
   path.action(() => {
     path.outputHelp();
     process.exitCode = 0;

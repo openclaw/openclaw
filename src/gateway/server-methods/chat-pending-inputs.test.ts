@@ -29,6 +29,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { withAgentDatabaseMaintenanceLease } from "../../state/openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "../../state/openclaw-agent-db-maintenance.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -127,22 +128,26 @@ describe("pending input read boundary", () => {
       await patchSessionEntryCore(scope, () => ({ status: "done", lastRunId: "previous-run" }));
       await using inputs = pendingInputs(scope);
       const context = await createHistoryReadContext();
-      // Startup projection runs after the original pending read but before the final row read.
-      const rendezvous = vi.fn(async () => {
+      const rendezvous = vi.fn(async () => undefined);
+      // Finish the run after the first transcript read; leave the retry undisturbed.
+      context.readChatStartupProjection = rendezvous.mockImplementationOnce(async () => {
         await inputs.stage("followup");
+        await appendTranscriptMessage(scope, { message: { role: "assistant", content: "Done" } });
         await patchSessionEntryCore(scope, () => ({ status: "done", lastRunId: "in-flight" }));
         return undefined;
       });
-      context.readChatStartupProjection = rendezvous;
       const payload = await read(
         context,
         { sessionKey: scope.sessionKey },
         "chat.history",
         queueObservationClient(optIn),
       );
-      expect(rendezvous).toHaveBeenCalledOnce();
-      expect(payload.sessionInfo).toMatchObject({ status: "done", lastRunId: "in-flight" });
-      expect(payload.pendingInputs).toMatchObject({ total: 1, items: [{ state: "queued" }] });
+      expect(rendezvous).toHaveBeenCalledTimes(2);
+      expect(payload).toMatchObject({
+        messages: [{ role: "assistant", content: "Done" }],
+        sessionInfo: { status: "done", lastRunId: "in-flight" },
+        pendingInputs: { total: 1, items: [{ runId: "followup", state: "queued" }] },
+      });
     }),
   );
 
@@ -354,7 +359,7 @@ describe("pending input read boundary", () => {
         activeRunIds: ["followup"],
         status: "queued",
       });
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
       for (const receipt of inputs.receipts) {
         await receipt.run(() => appendTranscriptMessage(scope, { message: receipt.message }));
       }
@@ -486,20 +491,22 @@ describe("pending input read boundary", () => {
           if (index === 3) {
             retireSessionControllerSourceCancellation(ref.input);
           } else if (index === 4) {
-            requestRpcSourceCancellation(ref);
+            requestRpcSourceCancellation(ref, undefined);
           }
         }
         const readPage = async () => {
           readDisplay.mockClear();
           const page = await read(context, { sessionKey: scope.sessionKey });
           const pending = expectDefined(asOptionalRecord(page.pendingInputs), "pending inputs");
-          expect(pending).toMatchObject({ total: 20, queuedCount: 1 });
+          expect(pending).toMatchObject({ total: 20, queuedCount: 2 });
           expect(readDisplay.mock.calls.filter(([id]) => id === profile.id)).toHaveLength(1);
           return pending.items as Array<Record<string, unknown>>;
         };
         const initial = await readPage();
+        // A stale captured session id does not move queued input out of its chat.
         expect(initial.filter((item) => item.queued).map((item) => item.runId)).toEqual([
           "pending-display-run-0",
+          "pending-display-run-1",
         ]);
         expect(initial).toMatchObject(
           receipts.map((receipt, index) => {
@@ -617,8 +624,8 @@ describe("pending input read boundary", () => {
           ALTER TABLE session_pending_inputs DROP COLUMN end_cause;
           ALTER TABLE session_pending_inputs DROP COLUMN origin_source_json;
           PRAGMA user_version = 42;
-          UPDATE schema_meta SET schema_version = 42 WHERE meta_key = 'primary';
         `);
+        persistAgentSchemaMetadata(old, scope.agentId, 42);
         old
           .prepare("UPDATE session_pending_inputs SET message_json = ? WHERE input_id = ?")
           .run(legacyMessage, receipt.inputId);
@@ -749,7 +756,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         queuedCount: 1,
         items: [{ runId: "retained-20" }],
       });
-      expect(requestRpcSourceCancellation(retainedSource)).toBe(true);
+      expect(requestRpcSourceCancellation(retainedSource, undefined)).toBe(true);
       retained[0]?.finish("cancelled", "failed");
       await retained[0]?.settled?.();
       const cancelledPage = await call({ inputRunIds: ["retained-0"], limit: 1 });

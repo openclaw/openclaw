@@ -183,6 +183,10 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
     Object.assign(context, { runtimeConfig });
   }
   const page = await mount(context);
+  if (config) {
+    // Workshop loads the config editor lazily before it can read from the Gateway.
+    await vi.dynamicImportSettled();
+  }
   await waitForSolid(() => expect(read).toHaveBeenCalledOnce());
   firstRead.reject(new Error("Read unavailable"));
   await waitText(page, "Read unavailable");
@@ -327,9 +331,10 @@ describe("without the skill-workshop plugin", () => {
     expect(document.activeElement).toBe(enable);
     expect(enable.textContent).toBe("Turning on…");
     enable.click();
-    flush();
-    expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
-      1,
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
+        1,
+      ),
     );
     expect(workshopCalls(request)).toEqual([]);
   });
@@ -583,6 +588,44 @@ it("compares saved metadata against today's", async () => {
 });
 
 it.each([
+  { label: "Compare", live: true },
+  { label: "View", live: false },
+])(
+  "opens an inline version with $label when live content is empty or absent",
+  async ({ label, live }) => {
+    const page = await mount(
+      gateway({
+        list: { ...list, skills: live ? [skill] : [], archived: [archived(SKILL, VERSION, live)] },
+        read: ({ versionId }) => ({
+          ...skillRead,
+          content: versionId
+            ? "---\ndescription: Saved summary\n---\n# Procedure\n\n    example"
+            : "",
+        }),
+      }),
+      { search: `?skill=${SKILL}` },
+    );
+    await click(page, /^History /);
+    const timeline = page.querySelector<HTMLElement>(".sw-timeline")!;
+    await click(timeline, label);
+    if (live) {
+      await waitForSolid(() =>
+        expect(text(timeline, ".sw-timeline__body > .sw-diff .sw-diff__key--remove")).toBe(
+          "Before",
+        ),
+      );
+      expect(text(timeline, ".sw-diff__key--add")).toBe("Today");
+      expect(text(timeline, ".sw-diff__line--remove .sw-diff__text")).toBe("---");
+    } else {
+      const body = ".sw-timeline__body > .sw-well > .sw-markdown.chat-text";
+      await waitForSolid(() => expect(text(timeline, `${body} h1`)).toBe("Procedure"));
+      expect(text(timeline, `${body} pre code`)).toBe("example\n");
+      expect(text(timeline, body)).not.toContain("Saved summary");
+    }
+  },
+);
+
+it.each([
   { accepted: true, label: "Propose", mode: "propose" },
   { accepted: false, label: "Off", mode: "off" },
 ])("sets learning mode $mode (accepted: $accepted)", async ({ accepted, label, mode }) => {
@@ -794,12 +837,21 @@ it("names the open page in the URL so Back returns to the list and a reload keep
   await waitForSolid(() => expect(summary(reloaded)).toBe(draft.summary));
 });
 
-it("shows the list for a page link whose skill is gone", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?skill=missing-skill" });
+it.each([
+  ["?skill=missing-skill", "The skill “missing-skill” is not available"],
+  ["?draft=missing-draft", "This draft is not available"],
+])("keeps an unavailable page %s instead of opening the next draft", async (search, message) => {
+  const waiting = draftFor("waiting");
+  const request = gateway({ list: { ...list, drafts: [waiting] }, read: skillRead });
+  const context = createContext(request, { search });
   const page = await mount(context);
-  await waitForSolid(() => expect(page.querySelector(".sw-library")).not.toBeNull());
-  expect(page.querySelector(".sw-detail")).toBeNull();
-  expect(context.replace).toHaveBeenCalledWith("skill-workshop", { search: "" });
+  await waitText(page, message);
+  expect(context.router.getState().location.search).toBe(search);
+  expect(request).not.toHaveBeenCalledWith("skills.workshop.read", expect.anything());
+  expect(button(page, "Apply")).toBeNull();
+  getByRole<HTMLAnchorElement>(page, "link", { name: "Back to workshop" }).click();
+  await click(page, "Open draft");
+  await waitForSolid(() => expect(summary(page)).toBe(waiting.summary));
 });
 
 it("keeps inline Apply in Drafts and rejects a discarded draft in history", async () => {
@@ -842,14 +894,7 @@ it("keeps inline Apply in Drafts and rejects a discarded draft in history", asyn
 
   context.navigate("skill-workshop", { search: draftSearch });
 
-  await waitForSolid(() => expect(context.router.getState().location.search).toBe(""));
-  expect(page.querySelector(".sw-detail")).toBeNull();
-});
-
-it("opens the default view when an Auto-mode draft link is missing", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?draft=missing-draft" });
-  const page = await mount(context);
-  await waitForSolid(() => expect(button(page, "History", true)).not.toBeNull());
-  expect(context.router.getState().location.search).toBe("");
+  await waitText(page, "This draft is not available");
+  expect(context.router.getState().location.search).toBe(draftSearch);
   expect(page.querySelector(".sw-detail")).toBeNull();
 });

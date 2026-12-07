@@ -1,0 +1,289 @@
+/* Settings → Updates: a timeline beside a facts column. Shared classes carry the rest:
+   settings-group and settings-row, btn, muted, InlineAlert. */
+
+.updates-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 300px);
+  gap: var(--space-8);
+  align-items: start;
+}
+
+.updates-layout__main,
+.updates-layout__facts,
+.updates-event__main,
+.updates-steps__step,
+.updates-disclosure__body,
+.updates-report,
+.updates-report-notice,
+.updates-facts__links {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.updates-layout__main {
+  gap: var(--space-4);
+}
+
+.updates-layout__facts {
+  gap: var(--space-3);
+}
+
+.updates-facts .settings-row__control {
+  max-width: none;
+}
+
+.updates-facts__version {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  color: var(--text-strong);
+}
+
+:is(.updates-facts__version, .updates-commits) code {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--control-ui-text-xs);
+}
+
+.updates-report,
+.updates-report-notice,
+.updates-facts__links {
+  justify-items: start;
+}
+
+.updates-back {
+  justify-self: start;
+}
+
+:is(.updates-facts__links, .updates-card__note) a,
+.updates-back {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+}
+
+.updates-timeline {
+  display: grid;
+}
+
+.updates-event {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding-bottom: var(--space-6);
+}
+
+/* The rail joins each mark to the next event. */
+.updates-event::before {
+  content: "";
+  position: absolute;
+  inset-block: 30px 2px;
+  inset-inline-start: 13.5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+.updates-event:last-child::before {
+  display: none;
+}
+
+.updates-event__mark {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  color: var(--muted-strong);
+
+  svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/* Each tone sets --tone on its mark. */
+.updates-event__mark[style] {
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  color: var(--tone);
+}
+
+.updates-event[data-tone="quiet"] .updates-event__mark {
+  width: 10px;
+  height: 10px;
+  margin: 9px;
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+.updates-event__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: baseline;
+  min-height: 28px;
+  padding-top: 3px;
+}
+
+.updates-event__title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-md);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.updates-event__when,
+.updates-event__meta,
+.updates-card__note,
+.updates-failure-facts,
+.updates-facts__links,
+.updates-back,
+.updates-disclosure > summary,
+.updates-steps__title,
+.updates-more {
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+}
+
+.updates-event__body {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.updates-event__meta {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+
+  > span + span::before {
+    content: "·";
+    margin-inline: var(--space-2);
+  }
+}
+
+.updates-card {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-4);
+}
+
+:is(.updates-card, .updates-disclosure__body, .updates-report, .updates-report-notice) p {
+  margin: 0;
+}
+
+.updates-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.updates-commits {
+  display: grid;
+  gap: var(--space-1);
+
+  li {
+    display: flex;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Prepare, Check, Restart, Verify. Restart is the step that takes the Gateway offline. */
+.updates-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.updates-timeline,
+.updates-steps,
+.updates-commits {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.updates-steps__bar {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.updates-steps__step[data-status="done"] .updates-steps__bar {
+  background: color-mix(in srgb, var(--ok) 60%, transparent);
+}
+
+.updates-steps__step[data-status="current"] .updates-steps__bar {
+  background: var(--accent);
+}
+
+.updates-steps__step[data-status="failed"] .updates-steps__bar {
+  background: var(--danger);
+}
+
+.updates-steps__title {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.updates-steps__step:not([data-status="todo"]) .updates-steps__title {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+.updates-steps__detail {
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.updates-disclosure__body {
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+
+.updates-facts-list {
+  margin: 0;
+  padding: 0;
+}
+
+.updates-failure-facts {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
+.updates-month,
+.updates-more {
+  padding: var(--space-2) 0 var(--space-3) 40px;
+}
+
+@media (max-width: 900px) {
+  .updates-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Phones: the strip keeps only the step that matters now. */
+@media (max-width: 560px) {
+  .updates-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .updates-steps:has(> [data-status="current"], > [data-status="failed"])
+    > .updates-steps__step:not([data-status="current"], [data-status="failed"]) {
+    display: none;
+  }
+}

@@ -194,8 +194,9 @@ export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>
 /** Explicit execution-error disposition used consistently by retry, history, and alerts. */
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
-  | { kind: "permanent" }
+  | { kind: "permanent"; retryOnEnable?: true }
   | { kind: "session-conflict" }
+  | { kind: "transient-preflight" }
   /** Operator cancellation or lifecycle retirement, never an execution timeout. */
   | { kind: "aborted" };
 
@@ -209,10 +210,7 @@ export type CronFailureNotificationDetail =
       source: "payload" | "trigger";
       code: CronTriggerFailureCode;
     }
-  /** A deterministic setup refusal: the operator must record the intended account. */
-  | { kind: "inference-account-unrecorded" }
-  /** The recorded account was removed, signed out or replaced: the job pauses until the operator acts. */
-  | { kind: "inference-account-retired" }
+  | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
   /** A stuck-session recovery aborted the run for a known semantic cause (e.g. `blocked_tool_call`). */
   | { kind: "agent-stall"; classification: string };
 
@@ -278,7 +276,17 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
+    scriptEvidence?: CronScriptEvidence;
   };
+
+/**
+ * What one agent run showed the script comparison: the instructions and tools it ran with and,
+ * when its whole tool use was one `exec`, that call's arguments and the numbers it printed.
+ */
+export type CronScriptEvidence = {
+  definition: string;
+  reading?: { args: Record<string, unknown>; value: number };
+};
 
 /** One run's requested delay before the same paced job or one-shot continuation runs again. */
 export type CronNextCheckProposal = {
@@ -427,13 +435,12 @@ export type CronJob = CronJobBase<
   displayName?: string;
   /** Read-only execution placement derived from the stored stream target. */
   streamExecutionHost?: "gateway" | "sandbox";
-  /**
-   * Read-only stored payload kind when `payload` is a compatibility placeholder. A plugin command
-   * schedule keeps its reserved agentTurn sentinel in `payload` for existing readers.
-   */
-  payloadSource?: { kind: "pluginCommand"; pluginId: string; command: string };
+  /** Public description of a stored payload, independent of the viewer. */
+  payloadSource?: CronJobWire["payloadSource"];
   /** Human allowed to manage this automation; separate from its execution envelope. */
   ownerProfileId?: string;
+  /** An offered handoff. It grants no right to run, edit, or use the recipient’s account. */
+  pendingOwnerProfileId?: string;
   owner?: {
     agentId?: string;
     sessionKey?: string;
@@ -472,6 +479,8 @@ export type CronToolsAllowProvenance =
 
 /** Persisted row shape; public Gateway and wire contracts use CronJob. */
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  /** This script never runs under ambient scheduler authority, even after an ownership transfer. */
+  requiresOperatorSource?: true;
   /** Immutable host-captured scheduled command invocation; never public create/patch input. */
   pluginCommand?: PluginCommandSchedule;
   /** Original authenticated source for a same-conversation continuation, never a public grant. */
@@ -481,6 +490,8 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   };
   /** A human transfer retired inference authority; only fresh capture clears this marker. */
   ownerTransferPending?: true;
+  /** An accepted transfer resolves credentials in the receiving human's authorized context. */
+  useTransferredOwnerAccount?: true;
   /** Captured inference owner; private and independent of scheduled tool authority. */
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   /** New main-session events follow the chat; an absent source leaves legacy account repair in charge. */
@@ -492,7 +503,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
     lifecycleRevision?: string;
   };
   /** Original native process grant, independent of mutable payload authority; store-private. */
-  streamOperatorSource?: import("../gateway/operator-run-recovery-source.codec.js").OperatorRunRecoverySnapshot;
+  streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   /** Trusted logical sandbox and original access basis, never public create/patch input. */
   streamSandbox?: CronStreamSandboxTarget;
   /** Immutable revisions inherited from the authorized creator session, never human mutation authority. */
@@ -519,6 +530,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "scriptOffer"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
@@ -545,9 +557,12 @@ export type CronJobCreate = Omit<
   | "state"
   | "scheduledToolPolicy"
   | "ownerProfileId"
+  | "pendingOwnerProfileId"
   | "streamExecutionHost"
   | "payloadSource"
 > & {
+  /** Save a paused script copy with the authenticated creator's permissions. */
+  activationPending?: true;
   /** Internal callers can reserve a durable id before creation; public cron.add omits this. */
   id?: string;
   state?: CronJobStateInput;
@@ -566,6 +581,7 @@ export type CronJobPatch = Partial<
     | "declarationKey"
     | "displayName"
     | "owner"
+    | "pendingOwnerProfileId"
     | "scheduledToolPolicy"
     | "streamExecutionHost"
     | "payloadSource"

@@ -153,7 +153,8 @@ On a shared Gateway, identified operators can keep a personal skill library
 without receiving permission to change everybody's workspace skills or Gateway
 configuration. Open **Plugins → Skills** to create a skill, import a `SKILL.md`
 or ZIP bundle, or add a skill from ClawHub. The editor keeps supporting scripts,
-references, and assets with the instructions.
+references, and assets with the instructions. Removing a supporting file changes
+only the draft. Use **Undo** to put the last removed file back before saving.
 
 The ordinary single-admin setup stays unchanged: workspace authoring still
 uses `<workspace>/skills`, and existing file-backed skills are not moved into
@@ -282,7 +283,14 @@ when the plugin is enabled — for example, the browser plugin ships a
 
 Plugin skill directories merge at the same low-precedence level as
 `skills.load.extraDirs`, so a same-named bundled, managed, agent, or workspace
-skill overrides them. Gate a plugin skill's own eligibility via
+skill overrides them. When discovered plugin skills declare the same name in
+`SKILL.md`, the first plugin root in discovery order supplies that skill. If
+several copies in that root declare the same name, the last published SDK link
+in sorted order wins. If none of the matching copies has a published link, the
+last matching directory in discovery order wins. Increasing
+`skills.limits.maxSkillsLoadedPerSource` can reveal additional plugin skills.
+A name already visible from a plugin keeps its winning plugin root.
+Gate a plugin skill's own eligibility via
 `metadata.openclaw.requires` in its frontmatter, same as any other skill.
 
 For multi-account channel plugins, gate general messaging skills on the channel
@@ -299,8 +307,11 @@ Type `$` in the Control UI composer to search the skills available to the
 current agent. Selecting a result inserts its stable command name, for example
 `$release_notes`, without replacing the rest of your message. Chat and New session
 show the selected skill as a highlighted display name without the `$`. The whole
-name acts as one unit when moving the caret or deleting; copying and sending keep
-the original `$release_notes` reference. A prompt can reference more than one skill:
+name acts as one unit when moving the caret or deleting. Chat also highlights
+recognized skill references in sent messages. The original `$release_notes`
+reference is preserved when sending or using **Copy message**. In chat search,
+either the displayed name or the original reference finds the message. A prompt can
+reference more than one skill:
 
 ```text
 Use $github and $release_notes to summarize this change for the release.
@@ -312,7 +323,9 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. A single message can reference up to eight
+referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
+A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
 allowlist-hidden references. The `$` form is composable prompt text. On channel
 messages, `/release_notes ...` remains the standalone command form and may use

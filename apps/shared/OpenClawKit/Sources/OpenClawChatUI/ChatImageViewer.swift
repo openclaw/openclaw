@@ -144,7 +144,7 @@ struct ChatImageViewerThumbnail: UIViewRepresentable {
     /// The bubble's corner, so the thumbnail and its reserved box share one outline.
     static let cornerRadius: CGFloat = 16
 
-    let image: UIImage
+    let image: UIImage?
     let artifactId: String
     /// Fill the proposed box (the transcript's reserved box) instead of the image's own aspect.
     var fillsProposal = false
@@ -169,11 +169,10 @@ struct ChatImageViewerThumbnail: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
-        let size = self.image.size
-        guard size.width > 0, size.height > 0 else { return .zero }
         if self.fillsProposal, let width = proposal.width, let height = proposal.height {
             return CGSize(width: width, height: height)
         }
+        guard let size = self.image?.size, size.width > 0, size.height > 0 else { return .zero }
         let width = proposal.width ?? size.width
         let height = proposal.height ?? size.height
         let scale = min(width / size.width, height / size.height)
@@ -194,6 +193,10 @@ final class ChatImageViewerChrome {
     /// pixels are not in hand. Empty for a single image, which has no row.
     var strip: [UIImage?] = []
     var stripIndex = 0
+    var commentOpen = false
+    var commentText = ""
+    var submittingComment = false
+    @ObservationIgnored var editingChanged: (Bool) -> Void = { _ in }
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored var selectStrip: (Int) -> Void = { _ in }
 }
@@ -267,7 +270,7 @@ struct ChatImageViewerBar: View {
 }
 
 /// The chat header's interactive glass circle.
-private struct ChatImageViewerGlass: ViewModifier {
+struct ChatImageViewerGlass: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.glassEffect(.regular.interactive(), in: .circle)
@@ -284,6 +287,8 @@ final class ChatImageViewerController: UIViewController,
     UIPageViewControllerDataSource, UIPageViewControllerDelegate
 {
     typealias Load = @MainActor @Sendable (String) async throws -> OpenClawChatLoadedMedia?
+    /// A small rendition for the row of thumbnails, for pages the opener holds no pixels for.
+    typealias StripLoad = @MainActor @Sendable (String) async -> UIImage?
 
     private let items: [ChatImageViewerItem]
     private let load: Load
@@ -293,9 +298,13 @@ final class ChatImageViewerController: UIViewController,
         navigationOrientation: .horizontal,
         options: [.interPageSpacing: 16])
     private var bar: UIHostingController<ChatImageViewerBar>?
-    private var filmstrip: UIHostingController<ChatImageViewerFilmstrip>?
+    private var filmstrip: UIHostingController<ChatImageViewerFooter>?
+    private let comment: ChatImageComment?
     /// Pixels the opener already holds (a draft's staged photos), keyed like the items.
     private let providedThumbnails: [String: UIImage]
+    fileprivate let usesReducedThumbnails: Bool
+    private let stripLoad: StripLoad?
+    private var loadedStripThumbnails: [String: UIImage] = [:]
     private var pages: [Int: ChatImageViewerPageController] = [:]
     private(set) var currentIndex: Int
     /// The text view that had the keyboard when the viewer opened.
@@ -305,12 +314,16 @@ final class ChatImageViewerController: UIViewController,
     static func present(
         items: [ChatImageViewerItem],
         artifactId: String,
-        thumbnail: UIImage,
+        thumbnail: UIImage?,
         thumbnails: [String: UIImage] = [:],
+        usesReducedThumbnails: Bool = false,
+        comment: ChatImageComment? = nil,
+        zoomSourceID: String? = nil,
+        stripLoad: StripLoad? = nil,
         load: @escaping Load)
     {
         guard let index = items.firstIndex(where: { $0.artifactId == artifactId }),
-              let source = ChatImageViewerSources.view(for: artifactId),
+              let source = ChatImageViewerSources.view(for: zoomSourceID ?? artifactId),
               // Transcript rows can live in detached hosting controllers; present from the window.
               var presenter = source.window?.rootViewController
         else { return }
@@ -318,7 +331,14 @@ final class ChatImageViewerController: UIViewController,
             presenter = presented
         }
         let viewer = ChatImageViewerController(
-            items: items, index: index, thumbnail: thumbnail, thumbnails: thumbnails, load: load)
+            items: items,
+            index: index,
+            thumbnail: thumbnail,
+            thumbnails: thumbnails,
+            usesReducedThumbnails: usesReducedThumbnails,
+            comment: comment,
+            stripLoad: stripLoad,
+            load: load)
         // The keyboard would cover the image: put it away for the viewer and bring it back, with the
         // same cursor, once the viewer closes.
         if let responder = ChatFirstResponder.current(), responder.resignFirstResponder() {
@@ -332,7 +352,7 @@ final class ChatImageViewerController: UIViewController,
         // The system zoom transition already cross-fades under Reduce Motion, and keeps the drag.
         let options = UIViewController.Transition.ZoomOptions()
         options.interactiveDismissShouldBegin = { [weak viewer] context in
-            context.willBegin && Self.allowsInteractiveDismiss(
+            context.willBegin && viewer?.chrome.commentOpen != true && Self.allowsInteractiveDismiss(
                 velocity: context.velocity,
                 isZoomed: viewer?.currentPage?.isZoomed == true)
         }
@@ -343,7 +363,7 @@ final class ChatImageViewerController: UIViewController,
         options.dimmingColor = .clear
         viewer.preferredTransition = .zoom(options: options) { context in
             guard let viewer = context.zoomedViewController as? ChatImageViewerController else { return nil }
-            return ChatImageViewerSources.view(for: viewer.currentItem.artifactId)
+            return ChatImageViewerSources.view(for: zoomSourceID ?? viewer.currentItem.artifactId)
         }
         presenter.present(viewer, animated: true)
     }
@@ -351,14 +371,20 @@ final class ChatImageViewerController: UIViewController,
     init(
         items: [ChatImageViewerItem],
         index: Int,
-        thumbnail: UIImage,
+        thumbnail: UIImage?,
         thumbnails: [String: UIImage] = [:],
+        usesReducedThumbnails: Bool = false,
+        comment: ChatImageComment? = nil,
+        stripLoad: StripLoad? = nil,
         load: @escaping Load)
     {
         self.items = items
+        self.comment = comment
+        self.stripLoad = stripLoad
         self.load = load
         self.currentIndex = index
         self.providedThumbnails = thumbnails
+        self.usesReducedThumbnails = usesReducedThumbnails
         super.init(nibName: nil, bundle: nil)
         self.pages[index] = ChatImageViewerPageController(
             item: items[index],
@@ -367,6 +393,28 @@ final class ChatImageViewerController: UIViewController,
             load: load,
             host: self)
         self.chrome.close = { [weak self] in self?.dismiss(animated: true) }
+        self.chrome.editingChanged = { [weak self] open in
+            guard let self else { return }
+            self.pager.dataSource = !open && self.items.count > 1 ? self : nil
+            // The image moves between the bar and the field; the keyboard's own animation carries
+            // it from there. The bars' soft edge stays until the image has left from under them.
+            if !open { self.applyEdgeEffects() }
+            let relayout = {
+                self.view.setNeedsLayout()
+                self.view.layoutIfNeeded()
+            }
+            if UIAccessibility.isReduceMotionEnabled {
+                relayout()
+                self.applyEdgeEffects()
+            } else {
+                UIView.animate(
+                    withDuration: 0.25,
+                    delay: 0,
+                    options: [.beginFromCurrentState, .allowUserInteraction],
+                    animations: relayout,
+                    completion: { _ in self.applyEdgeEffects() })
+            }
+        }
         self.chrome.selectStrip = { [weak self] index in self?.showPage(index) }
     }
 
@@ -449,15 +497,38 @@ final class ChatImageViewerController: UIViewController,
         bar.didMove(toParent: self)
         self.bar = bar
 
-        if ChatImageViewerFilmstrip.isShown(count: self.items.count) {
-            let strip = UIHostingController(rootView: ChatImageViewerFilmstrip(chrome: self.chrome))
+        if self.comment != nil || ChatImageViewerFilmstrip.isShown(count: self.items.count) {
+            let strip = UIHostingController(rootView: ChatImageViewerFooter(
+                chrome: self.chrome,
+                comment: self.comment,
+                loadVisible: { [weak self] in await self?.loadStripThumbnails(visible: $0) },
+                submit: { [weak self] text in
+                    guard let self, let comment = self.comment else { throw CancellationError() }
+                    let item = self.currentItem
+                    guard case let .data(media) = try await self.load(item.artifactId),
+                          media.mimeType.lowercased().hasPrefix("image/")
+                    else {
+                        throw ChatImageComment.Failure(message: String(localized: "Couldn’t load image."))
+                    }
+                    let attachment = OpenClawPendingAttachment(
+                        url: nil,
+                        data: media.data,
+                        fileName: item.title ?? item.label,
+                        mimeType: media.mimeType,
+                        type: "image",
+                        preview: nil)
+                    try await comment.send(text, attachment)
+                    self.restoresFirstResponder = nil
+                    self.dismiss(animated: true)
+                }))
+            strip.safeAreaRegions = []
             strip.sizingOptions = .intrinsicContentSize
             strip.view.backgroundColor = .clear
             self.addChild(strip)
             strip.view.translatesAutoresizingMaskIntoConstraints = false
             self.view.addSubview(strip.view)
             NSLayoutConstraint.activate([
-                strip.view.bottomAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.bottomAnchor),
+                strip.view.bottomAnchor.constraint(equalTo: self.view.keyboardLayoutGuide.topAnchor),
                 strip.view.leadingAnchor.constraint(equalTo: self.view.leadingAnchor),
                 strip.view.trailingAnchor.constraint(equalTo: self.view.trailingAnchor),
             ])
@@ -471,7 +542,7 @@ final class ChatImageViewerController: UIViewController,
         super.viewDidLayoutSubviews()
         let insets = self.obstructedInsets
         for page in self.pages.values {
-            page.obstructedInsets = insets
+            page.setObstructedInsets(insets, fitsBetween: self.chrome.commentOpen)
         }
     }
 
@@ -521,13 +592,18 @@ final class ChatImageViewerController: UIViewController,
 
     func pageDidTap(_ page: ChatImageViewerPageController) {
         guard page === self.currentPage else { return }
+        if self.chrome.commentOpen {
+            self.view.endEditing(true)
+            if self.chrome.commentText.isEmpty, !self.chrome.submittingComment { self.chrome.commentOpen = false }
+            return
+        }
         self.chrome.isHidden.toggle()
         self.applyChromeVisibility(animatedWith: nil)
     }
 
     func page(_ page: ChatImageViewerPageController, didChangeZoomed zoomed: Bool) {
         guard page === self.currentPage else { return }
-        guard self.chrome.isHidden != zoomed else { return }
+        guard !self.chrome.commentOpen, self.chrome.isHidden != zoomed else { return }
         self.chrome.isHidden = zoomed
         self.applyChromeVisibility(animatedWith: nil)
     }
@@ -544,10 +620,7 @@ final class ChatImageViewerController: UIViewController,
         let alpha: CGFloat = self.chrome.isHidden ? 0 : 1
         let bar = self.bar?.view
         let strip = self.filmstrip?.view
-        if #available(iOS 26, *) {
-            self.currentPage?.scrollView?.topEdgeEffect.isHidden = self.chrome.isHidden
-            self.currentPage?.scrollView?.bottomEdgeEffect.isHidden = self.chrome.isHidden || strip == nil
-        }
+        self.applyEdgeEffects()
         for view in [bar, strip] {
             view?.isUserInteractionEnabled = !self.chrome.isHidden
             view?.accessibilityElementsHidden = self.chrome.isHidden
@@ -570,7 +643,7 @@ final class ChatImageViewerController: UIViewController,
         let item = self.currentItem
         self.chrome.title = item.title
         self.chrome.position = ChatImageViewerItem.positionText(index: self.currentIndex, count: self.items.count)
-        self.chrome.shareImage = self.currentPage?.image
+        self.chrome.shareImage = self.currentPage?.shareImage
         self.chrome.shareName = item.title ?? item.label
         self.updateStrip()
         if #available(iOS 26, *), let scroll = self.currentPage?.scrollView {
@@ -584,10 +657,9 @@ final class ChatImageViewerController: UIViewController,
                 if interaction.view == nil { container.addInteraction(interaction) }
             }
             scroll.topEdgeEffect.style = .soft
-            scroll.topEdgeEffect.isHidden = self.chrome.isHidden
             scroll.bottomEdgeEffect.style = .soft
-            scroll.bottomEdgeEffect.isHidden = self.chrome.isHidden || self.filmstrip == nil
         }
+        self.applyEdgeEffects()
         // VoiceOver moves to the new page's image, which reads its name and, for a message with
         // several images, its position as the value.
         if let page = self.currentPage, self.isViewLoaded {
@@ -595,14 +667,46 @@ final class ChatImageViewerController: UIViewController,
         }
     }
 
-    /// The row's thumbnails come from pixels already in hand, never a request of their own: a page's
-    /// image, the opener's, or the transcript's memory and on-screen thumbnails.
+    /// The bars' soft edge over the image: hidden with the chrome, and while a comment is written,
+    /// when the image sits between the bar and the field instead of under them.
+    private func applyEdgeEffects() {
+        guard #available(iOS 26, *), let scroll = self.currentPage?.scrollView else { return }
+        let hidden = self.chrome.isHidden || self.chrome.commentOpen
+        scroll.topEdgeEffect.isHidden = hidden
+        scroll.bottomEdgeEffect.isHidden = hidden || self.filmstrip == nil
+    }
+
+    /// Fetch the visible row first, then nearby thumbnails so a short scroll has pixels ready.
+    func loadStripThumbnails(visible: [Int]) async {
+        guard let stripLoad, let first = visible.min(), let last = visible.max() else { return }
+        let margin = (last - first + 2) / 2
+        let window = max(0, first - margin)...min(self.items.count - 1, last + margin)
+        let ids = Set(self.items[window].map(\.artifactId))
+        self.loadedStripThumbnails = self.loadedStripThumbnails.filter { ids.contains($0.key) }
+        self.updateStrip()
+        let visibleRange = first...last
+        for index in Array(visibleRange) + window.filter({ !visibleRange.contains($0) }) {
+            guard !Task.isCancelled else { return }
+            let id = self.items[index].artifactId
+            guard self.stripThumbnail(for: id) == nil else { continue }
+            guard let image = await stripLoad(id), !Task.isCancelled else { continue }
+            self.loadedStripThumbnails[id] = image
+            self.updateStrip()
+        }
+    }
+
+    private func stripThumbnail(for id: String) -> UIImage? {
+        self.providedThumbnails[id] ?? self.loadedStripThumbnails[id]
+            ?? ChatMediaImageMemory.image(for: id) ?? ChatImageViewerSources.view(for: id)?.image
+    }
+
+    /// The row's thumbnails: a page's image, the opener's, a small rendition fetched for the row, or
+    /// the transcript's memory and on-screen thumbnails.
     private func updateStrip() {
         guard ChatImageViewerFilmstrip.isShown(count: self.items.count) else { return }
         self.chrome.strip = self.items.indices.map { index in
             let id = self.items[index].artifactId
-            return self.pages[index]?.image ?? self.providedThumbnails[id]
-                ?? ChatMediaImageMemory.image(for: id) ?? ChatImageViewerSources.view(for: id)?.image
+            return self.pages[index]?.image ?? self.stripThumbnail(for: id)
         }
         self.chrome.stripIndex = self.currentIndex
     }
@@ -634,10 +738,11 @@ final class ChatImageViewerController: UIViewController,
             position: ChatImageViewerItem.positionText(index: index, count: self.items.count),
             // The transcript's memory holds every image it decoded, on screen or not.
             thumbnail: ChatMediaImageMemory.image(for: item.artifactId)
-                ?? ChatImageViewerSources.view(for: item.artifactId)?.image,
+                ?? ChatImageViewerSources.view(for: item.artifactId)?.image
+                ?? self.loadedStripThumbnails[item.artifactId],
             load: self.load,
             host: self)
-        page.obstructedInsets = self.obstructedInsets
+        page.setObstructedInsets(self.obstructedInsets, fitsBetween: self.chrome.commentOpen)
         self.pages[index] = page
         return page
     }
@@ -686,12 +791,14 @@ final class ChatImageViewerPageController: UIViewController {
     private let load: ChatImageViewerController.Load
     private weak var host: ChatImageViewerController?
     private(set) var image: UIImage?
+    private(set) var shareImage: UIImage?
     fileprivate(set) var scrollView: ChatZoomableImageScrollView?
     private var loadTask: Task<Void, Never>?
 
-    var obstructedInsets: UIEdgeInsets = .zero {
-        didSet { self.scrollView?.obstructedInsets = self.obstructedInsets }
-    }
+    private var obstructedInsets: UIEdgeInsets = .zero
+    /// While a comment is written the whole image fits between the bar and the field; otherwise it
+    /// fits the screen and only rests clear of them.
+    private var fitsBetweenChrome = false
 
     init(
         item: ChatImageViewerItem,
@@ -705,6 +812,7 @@ final class ChatImageViewerPageController: UIViewController {
         self.load = load
         self.host = host
         self.image = thumbnail
+        self.shareImage = host.usesReducedThumbnails ? nil : thumbnail
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -724,6 +832,24 @@ final class ChatImageViewerPageController: UIViewController {
     func imageFrame(in view: UIView) -> CGRect? {
         guard let scrollView, scrollView.window != nil else { return nil }
         return scrollView.imageView.convert(scrollView.imageView.bounds, to: view)
+    }
+
+    func setObstructedInsets(_ insets: UIEdgeInsets, fitsBetween: Bool) {
+        self.obstructedInsets = insets
+        self.fitsBetweenChrome = fitsBetween
+        self.layoutScrollView()
+    }
+
+    private func layoutScrollView() {
+        guard let scrollView else { return }
+        scrollView.obstructedInsets = self.fitsBetweenChrome ? .zero : self.obstructedInsets
+        // The scroll view fits its image to its own bounds, so the gap becomes its frame.
+        scrollView.frame = self.fitsBetweenChrome ? self.view.bounds.inset(by: self.obstructedInsets) : self.view.bounds
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        self.layoutScrollView()
     }
 
     func resetZoom() {
@@ -753,9 +879,6 @@ final class ChatImageViewerPageController: UIViewController {
 
     private func installScrollView(image: UIImage?, pixelSize: CGSize) {
         let scrollView = ChatZoomableImageScrollView(image: image, pixelSize: pixelSize)
-        scrollView.frame = self.view.bounds
-        scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        scrollView.obstructedInsets = self.obstructedInsets
         scrollView.imageView.isAccessibilityElement = true
         scrollView.imageView.accessibilityLabel = self.item.label
         scrollView.imageView.accessibilityTraits = .image
@@ -770,6 +893,7 @@ final class ChatImageViewerPageController: UIViewController {
         scrollView.addGestureRecognizer(tap)
         self.view.addSubview(scrollView)
         self.scrollView = scrollView
+        self.layoutScrollView()
     }
 
     @objc private func didTap() {
@@ -777,7 +901,7 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func loadFullImageIfNeeded() {
-        if let image = self.image,
+        if let image = self.shareImage,
            ChatImageViewerItem.thumbnailIsFullResolution(
                thumbnailPixelSize: CGSize(
                    width: image.size.width * image.scale,
@@ -810,6 +934,7 @@ final class ChatImageViewerPageController: UIViewController {
     private func show(_ decoded: UIImage) {
         let hadImage = self.image != nil
         self.image = decoded
+        self.shareImage = decoded
         if let scrollView {
             scrollView.setImage(decoded)
             if !hadImage, !UIAccessibility.isReduceMotionEnabled {

@@ -215,6 +215,9 @@ describe("Agent Cron native reads and actions", () => {
     expect(container.querySelector<HTMLButtonElement>(".cron-load-more")?.disabled).toBe(true);
     expect(jobRow(container, "Job 00")).toBe(row);
     await waitForSolid(() => expect(container.textContent).toContain("Job 50"));
+    expect(jobRow(container, "Job 50").querySelector("a")?.getAttribute("href")).toBe(
+      "/automations?job=50&tab=settings",
+    );
     expect(jobRow(container, "Job 00")).toBe(row);
   });
 
@@ -250,7 +253,7 @@ describe("Agent Cron native reads and actions", () => {
     await waitForSolid(() => expect(container.textContent).toContain("Job other"));
     expect(button(container, "Run now").disabled).toBe(false);
     secondRun.reject(new Error("Retired run failure"));
-    await waitForSolid(() => expect(previous.cronBusy).toBe(false));
+    await waitForSolid(() => expect(previous.cronMutations.size).toBe(0));
     expect(container.textContent).not.toContain("Retired run failure");
     expect(runs).toBe(2);
   });

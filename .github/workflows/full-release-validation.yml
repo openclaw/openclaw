@@ -1442,11 +1442,16 @@ jobs:
 
             if [[ "${CHILD_EVIDENCE_REUSE:-false}" == true && "$CHILD_WORKFLOW_KIND" != artifact-* ]]; then
               if TARGET_VERSION="${{ needs.resolve_target.outputs.target_version }}" \
+                OPENCLAW_RELEASE_WAIVERS_PATH="$GITHUB_WORKSPACE/workflow/scripts/lib/release-validation-waivers.json" \
                 CHILD_WORKFLOW_DIRECTORY="$GITHUB_WORKSPACE/workflow/.github/workflows" \
                 node "$reuse_script" "$workflow" "$@"; then
                 return 0
               else
                 dispatch_status=$?
+                if [[ "$dispatch_status" == 4 ]]; then
+                  echo "::error::A waiver covers ${workflow}, but its evidence could not be reused; refusing fresh dispatch." >&2
+                  return 1
+                fi
                 if [[ "$dispatch_status" != 3 ]]; then
                   echo "::warning::Child reuse lookup exited ${dispatch_status}; dispatching fresh work." >&2
                 fi
@@ -2179,6 +2184,9 @@ jobs:
           DESCRIPTOR_JSON: ${{ needs.evidence_reuse.outputs.plugin_npm_descriptor_json }}
         run: |
           printf '%s\n' "descriptor_json=$DESCRIPTOR_JSON" "run_id=$(jq -er .runId <<< "$DESCRIPTOR_JSON")" "run_attempt=$(jq -er .runAttempt <<< "$DESCRIPTOR_JSON")" >> "$GITHUB_OUTPUT"
+      - *child_reuse_checkout
+      - *qualification_evidence_verifier_checkout
+      - *child_reuse_runtime
       - name: Dispatch exact plugin npm artifact preflight
         id: dispatch
         if: github.run_attempt == 1 && env.PUBLICATION_ARTIFACTS_REUSED != 'true'

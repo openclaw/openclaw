@@ -7,13 +7,14 @@ import { getMachineDisplayName } from "../infra/machine-name.js";
 import { resolveRuntimeOsLabel } from "../infra/os-summary.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { normalizeMessageChannel } from "../utils/message-channel-normalize.js";
+import { resolveExecConfigState, type ExecPolicyOverrides } from "./exec-defaults.js";
 import { resolveSessionGitCoauthorPrompt } from "./git-coauthor-prompt.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
 } from "./runtime-capabilities.js";
-import { detectRuntimeShell } from "./shell-utils.js";
+import { resolveRuntimeShell } from "./shell-utils.js";
 import type { SpawnRequesterConversationSource } from "./spawn-requester-origin.js";
 import { buildSystemPromptParams, resolveSystemPromptRepoRoot } from "./system-prompt-params.js";
 
@@ -35,6 +36,8 @@ export async function resolveAgentRuntimePrompt(params: {
   chatType?: ChatType;
   requesterProfileId?: string;
   remoteWorkspace?: boolean;
+  sandboxed?: boolean;
+  execOverrides?: ExecPolicyOverrides;
   /** Blind spawned child: the rendered prompt omits its model, identity and workspace path. */
   blind?: boolean;
 }) {
@@ -85,7 +88,18 @@ export async function resolveAgentRuntimePrompt(params: {
       node: params.remoteWorkspace ? "" : process.version,
       model: params.model,
       defaultModel: defaultModel && `${defaultModel.provider}/${defaultModel.model}`,
-      shell: params.remoteWorkspace ? undefined : detectRuntimeShell(),
+      shell: params.remoteWorkspace
+        ? undefined
+        : await resolveRuntimeShell({
+            execHost: resolveExecConfigState({
+              cfg: params.config,
+              agentId: params.agentId,
+              sessionKey: params.sessionKey,
+              sessionEntry: params.preparedSessionEntry,
+              execOverrides: params.execOverrides,
+            }).host,
+            sandboxed: params.sandboxed,
+          }),
       channel: runtimeChannel,
       chatType: promptRoute.chatType,
       capabilities: runtimeCapabilities,

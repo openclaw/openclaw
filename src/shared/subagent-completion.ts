@@ -3,39 +3,41 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
 import { readTranscriptDisplayPosition } from "../chat/transcript-display-position.js";
+import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
 
-/** Producer-confirmed completion, independent of the child's later session state. */
+/** A recorded child result, independent of the child's later session state. */
 export type SubagentCompletion = {
   runId: string;
   sessionKey: string;
   label?: string;
-  /** Absent for a finished child; a collected child that ended without finishing. */
+  /** Absent for success; interrupted means tracking ended without a confirmed worker outcome. */
   outcome?: SubagentCompletionOutcome;
 };
 
-const SUBAGENT_COMPLETION_OUTCOMES = ["failed", "killed", "timeout"] as const;
+export const SUBAGENT_COMPLETION_OUTCOMES = ["failed", "interrupted", "killed", "timeout"] as const;
 type SubagentCompletionOutcome = (typeof SUBAGENT_COMPLETION_OUTCOMES)[number];
 
 function readOutcome(value: unknown): SubagentCompletionOutcome | undefined {
   return SUBAGENT_COMPLETION_OUTCOMES.find((outcome) => outcome === value);
 }
 
-/** A child's terminal producer status as a display fact; an unknown end yields none. */
+/** A child's `subagentWorkerOutcomeStatus` as a display fact; an unknown end yields none. */
 export function subagentCompletionForOutcome(
   child: { runId: string; sessionKey: string; label?: string },
   status: string | undefined,
-  killed = false,
 ): SubagentCompletion | undefined {
-  const outcome = killed
-    ? "killed"
-    : status === "timeout"
-      ? "timeout"
-      : status === "error"
-        ? "failed"
-        : undefined;
+  const outcome =
+    status === "killed"
+      ? "killed"
+      : status === "timeout"
+        ? "timeout"
+        : status === "error"
+          ? "failed"
+          : undefined;
   return outcome || status === "ok" ? { ...child, ...(outcome ? { outcome } : {}) } : undefined;
 }
 
+/** Recorded receipts identify delegated runs; interactive dashboard chats are the exception. */
 export function readSubagentCompletions(value: unknown): SubagentCompletion[] {
   if (!Array.isArray(value)) {
     return [];
@@ -46,17 +48,24 @@ export function readSubagentCompletions(value: unknown): SubagentCompletion[] {
     const sessionKey = normalizeOptionalString(record?.sessionKey);
     const label = normalizeOptionalString(record?.label);
     const outcome = readOutcome(record?.outcome);
-    return runId && sessionKey
+    return runId && sessionKey && !isDashboardSessionKey(sessionKey)
       ? [{ runId, sessionKey, ...(label ? { label } : {}), ...(outcome ? { outcome } : {}) }]
       : [];
   });
 }
 
-export function messageSubagentCompletions(message: unknown): SubagentCompletion[] {
+export function isSubagentCompletionMessage(message: unknown): message is Record<string, unknown> {
   const record = asOptionalRecord(message);
-  return Array.isArray(record?.content) &&
+  return (
+    record?.role === "assistant" &&
+    Array.isArray(record.content) &&
     record.content.some((block) => asOptionalRecord(block)?.type === "subagent_completion")
-    ? readSubagentCompletions(record.subagentCompletions)
+  );
+}
+
+export function messageSubagentCompletions(message: unknown): SubagentCompletion[] {
+  return isSubagentCompletionMessage(message)
+    ? readSubagentCompletions(message.subagentCompletions)
     : [];
 }
 
@@ -74,7 +83,10 @@ export function subagentCompletionMessage(
   const runId =
     normalizeOptionalString(metadata?.steerTargetRunId) ??
     normalizeOptionalString(metadata?.runId) ??
-    normalizeOptionalString(record?.runId);
+    normalizeOptionalString(record?.runId) ??
+    // A wake that started its own run carries that run's send key, so the
+    // receipt opens the turn the parent spends on the result.
+    normalizeOptionalString(record?.idempotencyKey)?.match(/^(.+):user$/)?.[1];
   return {
     role: "assistant",
     phase: "commentary",

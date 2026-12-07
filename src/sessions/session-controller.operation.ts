@@ -9,11 +9,14 @@ import {
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   initialReplyOperationState,
+  replyOperationWaitReasons,
+  startReplyInput,
   transitionReplyOperation,
   type ReplyOperationEvent,
   type ReplyOperationResult,
@@ -29,7 +32,7 @@ import {
   type ReplyBackendCancelReason,
   type ReplyOperation,
   sessionControllerOperationState,
-  type SessionControllerOperation,
+  type LiveSessionControllerOperation,
 } from "./session-controller.contracts.js";
 import { createReplyOperationExecutionCustody } from "./session-controller.execution-custody.js";
 import {
@@ -44,6 +47,7 @@ import {
   type CreateReplyOperationParams,
 } from "./session-controller.operation-admission.js";
 import { createReplyOperationRecovery } from "./session-controller.operation-recovery.js";
+import { noteSteeredReplyInput } from "./session-controller.original-reply.js";
 import {
   clearReplyRunState,
   evictReplyOperationByOperation,
@@ -61,6 +65,7 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
+import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -85,7 +90,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let staleExpiryReason: replyRunSettle.ReplyOperationStaleReason | undefined;
   let terminalRecovery = false;
   let acceptedSteeredInboundAudio = false;
-  let sourceReplyDelivered = false;
+  let sourceReply = startReplyInput();
   const sourceReplyListeners = new Set<() => void>();
   // A recorded yield ends the turn's work before settlement records it as the result.
   const ended = () => state.result !== null || state.phase === "yielded";
@@ -167,18 +172,19 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
 
   const apply = (event: ReplyOperationEvent) => {
     const transition = transitionReplyOperation(state, event);
+    const changedProgress =
+      (state.phase === "waiting_for_global_lane") !==
+        (transition.state.phase === "waiting_for_global_lane") ||
+      state.result !== transition.state.result;
     state = transition.state;
+    if (installed && changedProgress) {
+      notifyGatewayWorkMetricsChanged(owner.aliases);
+    }
     notifyBackendReady();
     for (const effect of transition.effects) {
       if (effect === "activity") {
         recordActivity();
       } else {
-        const reasons = {
-          "maintenance-wait": "deferred_maintenance:waiting",
-          "maintenance-ready": "deferred_maintenance:wait_ended",
-          "lane-wait": "global_lane:waiting",
-          "lane-ready": "global_lane:wait_ended",
-        };
         phaseWait?.close();
         phaseWait = undefined;
         if (effect === "maintenance-wait" || effect === "lane-wait") {
@@ -188,9 +194,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
             isCurrent: () => owner.active === operation && !state.result && state.phase === phase,
           });
         } else {
-          watchdog.progress("semantic", reasons[effect]);
+          watchdog.progress("semantic", replyOperationWaitReasons[effect]);
         }
-        markProgress(reasons[effect]);
+        markProgress(replyOperationWaitReasons[effect]);
       }
     }
   };
@@ -299,10 +305,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readBackend: () => getAttachedBackend(operation),
     requestStop: (effect) => expireOwner(effect, false),
     expireCleanup: (effect) => expireOwner(effect, true),
-    onBlocked: (decision) =>
-      diag.warn(
-        `reply watchdog: sessionKey=${currentSessionKey} action=${decision.action} reason=${decision.reason}`,
-      ),
+    onRecovery: (decision) => logReplyWatchdog(operation, decision),
   });
 
   const abortOperation = (
@@ -341,8 +344,11 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     return true;
   };
 
-  const operation: SessionControllerOperation = {
+  const operation: LiveSessionControllerOperation = {
     [sessionControllerOperationState]: {
+      get sourceReplyProgress() {
+        return sourceReply.progress;
+      },
       get phase() {
         return state.phase;
       },
@@ -381,13 +387,16 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return acceptedSteeredInboundAudio;
     },
     get sourceReplyDelivered() {
-      return sourceReplyDelivered;
+      return sourceReply.delivered;
     },
     get toolAuthorityFingerprint() {
       return toolAuthority.toolAuthorityFingerprint;
     },
     get requesterPrincipalKey() {
       return toolAuthority.requesterPrincipalKey;
+    },
+    get questionAnswerPrincipalKey() {
+      return toolAuthority.questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return toolAuthority.personalToolParticipants;
@@ -465,12 +474,13 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       terminalRecovery = true;
     },
     markSteeredInputAccepted({ inboundAudio }) {
+      noteSteeredReplyInput(operation);
       acceptedSteeredInboundAudio ||= inboundAudio;
-      sourceReplyDelivered = false;
+      sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered() {
-      if (!sourceReplyDelivered) {
-        sourceReplyDelivered = true;
+      if (!sourceReply.delivered) {
+        sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());
       }
     },
@@ -512,6 +522,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
       updateFollowupAdmissionSessionId(operation);
       updateSuccessorAdmissionSessionId(operation, currentSessionId);
+      notifyGatewayWorkMetricsChanged(owner.aliases);
       markProgress("reply_operation:session_updated");
     },
     updateSessionKey(nextSessionKey, agentId, mailboxClaim) {
@@ -638,8 +649,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         setResult({ kind: "failed", code, cause });
       }
     },
-    abort: (reason) => abortIfAbortable(() => reason ?? createAgentRunDirectAbortError()),
-    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError(true)),
+    abort: (reason) => abortIfAbortable(() => reason),
+    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError("user-stop")),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {
