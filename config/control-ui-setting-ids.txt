@@ -256,4 +256,3 @@ updates.deviceCheck
 updates.scheduleCron
 updates.scheduleDay
 updates.scheduleTime
-updates.updateNow

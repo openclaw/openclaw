@@ -190,15 +190,16 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  // A pending child or tool handoff still owes this turn's result, even after authored silence.
   const replyRecoverySuppressed =
-    !authoredSilenceRequiresResult &&
-    // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
-    ((replyExpectation === "optional" &&
-      !textToolCallAttempt &&
-      !isRejectedBeforeDispatch(attempt)) ||
-      emptyAssistantReplyIsSilent ||
-      continuationPending ||
-      input.prepared.replyDeliveryState !== "missing");
+    continuationPending ||
+    (!authoredSilenceRequiresResult &&
+      // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
+      ((replyExpectation === "optional" &&
+        !textToolCallAttempt &&
+        !isRejectedBeforeDispatch(attempt)) ||
+        emptyAssistantReplyIsSilent ||
+        input.prepared.replyDeliveryState !== "missing"));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed

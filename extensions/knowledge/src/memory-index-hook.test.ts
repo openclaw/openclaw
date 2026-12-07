@@ -53,7 +53,7 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
 });
 
-it("offers a permitted claim read only for a match saved after the workspace note", async () => {
+it("offers permitted claim reads without trusting a namesake workspace reader", async () => {
   const f = await memoryFixture(tempDirs);
   const file = path.join(f.root, "MEMORY.md");
   await writeFile(file, "The garden club meets on Monday.");
@@ -76,7 +76,10 @@ it("offers a permitted claim read only for a match saved after the workspace not
       toolAuthority: {
         allows: (tool: string) => (tool === "read" ? tool !== denied : true),
         routeForPluginTool: (plugin: string, tool: string) =>
-          plugin === "knowledge" && tool !== denied ? "dispatch" : undefined,
+          tool !== denied &&
+          (plugin === "knowledge" || (plugin === "another-reader" && tool === "read"))
+            ? "dispatch"
+            : undefined,
         assertActive() {},
       },
     });
@@ -98,21 +101,24 @@ it("offers a permitted claim read only for a match saved after the workspace not
     expect(citation).not.toContain("MEMORY.md");
   }
   const workspaceRead = `read ${JSON.stringify({ path: file })}`;
-  expect(single).toContain(workspaceRead);
-  expect(await hint(event, "read")).not.toContain(workspaceRead);
+  expect(single).not.toContain(workspaceRead);
+  expect(await hint(event, "read")).toBe(single);
   const prior = "The garden club meets on Monday.";
   const repeated = await f.service.remember(
     { attribution: "Owner", excerpt: prior, items: [{ kind: "fact", text: prior }] },
     f.tool,
   );
   const correction = saved.items[0]!.id;
-  const copy = repeated.items[0]!.id;
-  const competing = await hint();
-  expect(competing).toContain(JSON.stringify({ id: correction, includeEvidence: true }));
-  expect(competing).not.toContain(copy);
+  const restatement = repeated.items[0]!.id;
+  for (const prompt of [event.prompt, `Is “${text}” still true?`]) {
+    const competing = await hint({ ...event, prompt });
+    for (const id of [correction, restatement]) {
+      expect(competing).toContain(JSON.stringify({ id, includeEvidence: true }));
+    }
+  }
   const unverified = await hint(event, "read");
   expect(unverified).toContain(correction);
-  expect(unverified).toContain(copy);
+  expect(unverified).toContain(restatement);
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();
