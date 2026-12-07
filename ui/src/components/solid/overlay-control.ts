@@ -89,8 +89,8 @@ export function useOverlayControl(
         : undefined;
     const disconnect = () => {
       mounted = false;
-      overlay.dispose();
       stopOpen();
+      overlay.dispose();
       stopShow();
       stopHide();
       stopHidden?.();
