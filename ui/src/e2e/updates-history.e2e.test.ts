@@ -290,7 +290,6 @@ suite.define(() => {
         await expect
           .poll(() => current.locator(".updates-event__title").textContent())
           .toBe("2026.12.3 is available");
-        expect(await current.textContent()).toContain("Updates usually take about 2m 50s.");
         expect(
           await current
             .getByRole("button", { name: "Update and restart", exact: true })
@@ -312,8 +311,9 @@ suite.define(() => {
           "Gateway offline 26s",
           "Control UI",
         ]);
+        // The estimate is shown once, in the facts, in whole minutes.
         expect(await page.locator(".updates-facts").textContent()).toContain(
-          "Median of your last 2 updates",
+          "Typical updateAbout 3m",
         );
         await success.getByText("Show details", { exact: true }).click();
         // A release update's launcher ready check ends the restart, so Verify reads Done.
@@ -400,9 +400,9 @@ suite.define(() => {
       expect(await retry.getAttribute("class")).toContain("primary");
       expect(await retry.isEnabled()).toBe(true);
       await current.getByText("Show details", { exact: true }).click();
-      expect(await current.locator(".updates-facts-list").textContent()).toContain(
-        "Prepare · prepare:install",
-      );
+      expect((await steps(current))[0]).toBe("prepare:failed:Failed after 1m 9s");
+      // Internal step names and codes stay in the debug report.
+      expect(await current.textContent()).not.toMatch(/prepare:install|install-failed/u);
       await shot(page, "updates-failed-1280");
     });
     // A plugin failure leads with Ask OpenClaw: a retry runs into the same plugin.
@@ -576,6 +576,75 @@ suite.define(() => {
     });
   });
 
+  it.each([1280, 1024, 390])(
+    "keeps long plugin output inside the timeline at %i px",
+    async (width) => {
+      const now = Date.now();
+      const source = `/var/lib/openclaw-team-example/${"workspaces/shared/plugins/".repeat(6)}dist`;
+      const run = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e09", {
+        trigger: "api",
+        status: "succeeded",
+        createdAtMs: now - 600 * S,
+        updatedAtMs: now,
+        finishedAtMs: now,
+        target: { kind: "git", version: "2026.12.3", sha: "b".repeat(40) },
+        before: { version: "2026.12.3", sha: "a".repeat(40) },
+        after: { version: "2026.12.3" },
+        steps: [
+          ...phases(now - 600 * S, [
+            ["requested", S],
+            ["staging", 190 * S],
+            ["validating", S],
+          ]),
+          {
+            step: "plugins",
+            status: "failed",
+            detail: [
+              `Plugin "team-birdclaw" is operator-managed by plugins.load.paths. Source: ${source}.`,
+              'Plugin "linear" requires capability consent. Re-run the same "openclaw plugins update" command with --accept-capabilities, keeping its source and other options.',
+            ].join("\n"),
+            failureFacts: [
+              {
+                check: "plugins",
+                code: "plugin-maintenance-retry",
+                message: "Run `openclaw plugins update linear` to retry.",
+              },
+            ],
+          },
+        ],
+      });
+      await suite.withPage(pageOptions(width), async ({ page }) => {
+        await openUpdates(page, [run, ...seededRuns(now)], run);
+        const entry = page.locator(`[data-run-id="${run.runId}"]`);
+        await entry.getByText("Show details", { exact: true }).click();
+        await entry.getByText("Plugin messages", { exact: true }).click();
+        expect(await entry.locator(".updates-event__title").textContent()).toBe(
+          "Updated to 2026.12.3 (bbbbbbb), but some plugins need attention",
+        );
+        expect(await entry.textContent()).not.toMatch(/plugin-maintenance-retry|to retry\./u);
+        const layout = await page.evaluate(() => {
+          const right = document.querySelector(".updates-layout")!.getBoundingClientRect().right;
+          return {
+            overflow: Math.max(
+              ...[...document.querySelectorAll(".updates-layout *")].map(
+                (element) => element.getBoundingClientRect().right - right,
+              ),
+            ),
+            factTitles: Math.min(
+              ...[...document.querySelectorAll(".updates-facts .settings-row__text")].map(
+                (element) => element.getBoundingClientRect().width,
+              ),
+            ),
+          };
+        });
+        expect(layout.overflow).toBeLessThanOrEqual(0);
+        // A fact's title keeps its words on one line instead of one letter per line.
+        expect(layout.factTitles).toBeGreaterThan(40);
+        await shot(page, `updates-long-output-${width}`);
+      });
+    },
+  );
+
   it("folds checks and same-version rebuilds in real-shaped histories", async () => {
     await suite.withPage(pageOptions(1280), async ({ page }) => {
       await openUpdates(page, inPlaceRuns, inPlaceRuns[0]!);
@@ -602,9 +671,7 @@ suite.define(() => {
         "November 2026",
       ]);
       expect(await timeline.textContent()).toContain("12 checks with no new version");
-      expect(await page.locator(".updates-facts").textContent()).toContain(
-        "Median of your last 5 updates",
-      );
+      expect(await page.locator(".updates-facts").textContent()).toContain("Typical update");
       await shot(page, "updates-real-release-git-history-1280");
     });
   });

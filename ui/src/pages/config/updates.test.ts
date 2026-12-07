@@ -398,7 +398,11 @@ describe("renderUpdates", () => {
     );
     const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`)!;
     expect(entry.dataset.tone).toBe("warn");
-    expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
+    expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
+      "Updated to 2026.9.2, but some plugins need attention",
+    );
+    // The generated retry can disagree with the plugin's own instructions, so only its output shows.
+    expect(entry.textContent).not.toContain("Run openclaw update plugins.");
     expect(entry.textContent).toContain("discord: install failed");
     // One recent attempt: the full history stays one link away.
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
