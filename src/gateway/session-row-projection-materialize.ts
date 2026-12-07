@@ -94,7 +94,7 @@ export function createSessionRowModelFactsReader(params: {
         runtimeResolution,
         source: {
           entry: row.storedEntry,
-          readSourceEntry: (key) => params.readSourceEntry(row, key, metadataPrepared),
+          readSourceEntry: (sourceKey) => params.readSourceEntry(row, sourceKey, metadataPrepared),
         },
       },
       "search",
