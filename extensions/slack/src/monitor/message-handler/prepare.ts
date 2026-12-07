@@ -1140,7 +1140,10 @@ export async function prepareSlackMessage(params: {
       ? await resolveSlackDmHistoryContext({
           ctx,
           channelId: message.channel,
-          currentMessageTs: message.ts,
+          currentMessageTs: Array.from(excludedMessageIds).reduce<string | undefined>(
+            (oldest, ts) => (!oldest || Number(ts) < Number(oldest) ? ts : oldest),
+            undefined,
+          ),
           limit: dmHistoryLimit,
           envelopeOptions,
           eventScope: opts.eventScope,

@@ -1245,6 +1245,44 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ]);
   });
 
+  it("keeps prior DM context outside the current batch without changing its reply target", async () => {
+    const messages = [
+      { text: "What is the project codename?", user: "U1", ts: "300.000002" },
+      { text: "BURST-FIRST: Please answer the next message.", user: "U1", ts: "300.000001" },
+      { text: "The project codename is ORCHID-742.", user: "U1", ts: "299.000" },
+    ];
+    const { ctx, history, account } = dmHistoryFixture({ dmHistoryLimit: 1 }, messages);
+    history.mockImplementation(
+      async ({
+        latest,
+        inclusive,
+        limit,
+      }: {
+        latest: string;
+        inclusive: boolean;
+        limit: number;
+      }) => ({
+        messages: messages
+          .filter((message) =>
+            inclusive ? Number(message.ts) <= Number(latest) : Number(message.ts) < Number(latest),
+          )
+          .slice(0, limit),
+      }),
+    );
+    const text = "BURST-FIRST: Please answer the next message.\nWhat is the project codename?";
+    const prepared = await prepareInbound(ctx, { text, ts: "300.000002" }, account, {
+      source: "message",
+      sourceMessageIds: ["300.000002", "300.000001"],
+    });
+
+    assert(prepared);
+    expect(prepared.ctxPayload.InboundHistory?.map((entry) => entry.body)).toEqual([
+      "The project codename is ORCHID-742.",
+    ]);
+    expect(prepared.ctxPayload.Body?.match(/BURST-FIRST/g)).toHaveLength(1);
+    expect(prepared.ctxPayload).toMatchObject({ MessageSid: "300.000002", RawBody: text });
+  });
+
   it("uses per-DM Slack history limits and skips existing DM sessions", async () => {
     const { ctx, history, account, storePath } = dmHistoryFixture(
       { dmHistoryLimit: 4, dms: { U1: { historyLimit: 1 } } },
