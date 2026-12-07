@@ -135,7 +135,7 @@ suite.define(() => {
     }
     expect(await gw.getRequests("chat.send")).toHaveLength(0);
   });
-  it.each(["search", "inline"])(
+  it.each(["search", "inline", "replacement"])(
     "reveals the %s selection after Retry Earlier loads the older page",
     async (source) => {
       const context = await suite.newBrowserContext({
@@ -157,7 +157,20 @@ suite.define(() => {
       };
       const retryTail = {
         ...tail,
-        messages: [...later, reply],
+        messages: later
+          .map((message, index) =>
+            index === 2 && source === "replacement"
+              ? {
+                  ...message,
+                  __openclaw: {
+                    ...message["__openclaw"],
+                    replyToId: later[1]!["__openclaw"].id,
+                    replyToMessage: { ok: true, message: later[1]! },
+                  },
+                }
+              : message,
+          )
+          .concat(reply),
         totalMessages: tail.totalMessages + 1,
       };
       const match = { cursor: tail.olderCursor };
@@ -183,9 +196,12 @@ suite.define(() => {
           },
         },
       });
-      if (source === "inline") {
+      if (source !== "search") {
         await page.goto(suite.server.baseUrl + "chat/main/field-planning");
-        await page.locator(".chat-reply-attribution--inline").getByRole("button").click();
+        await page
+          .locator('[data-entry-id="budget-reply"] .chat-reply-attribution--inline')
+          .getByRole("button")
+          .click();
       } else {
         await page.goto(suite.server.baseUrl + "sessions");
         await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
@@ -206,6 +222,15 @@ suite.define(() => {
         )
         .toBe(true);
       expect(await pane.getByText("The original message is unavailable.").count()).toBe(0);
+      const expected = source === "replacement" ? later[1]! : selected;
+      if (source === "replacement") {
+        await pane
+          .locator('[data-entry-id="field-note-2"] .chat-reply-attribution--inline')
+          .getByRole("button")
+          .click();
+        await pane.locator('[data-entry-id="field-note-1"].chat-bubble--reply-target').waitFor();
+        await expect.poll(() => new URL(page.url()).searchParams.get("message")).toBeNull();
+      }
       const failedAttempts = await gw.deferNext("chat.history", match);
       expect(failedAttempts).toBeGreaterThan(0);
 
@@ -215,12 +240,12 @@ suite.define(() => {
       await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
       expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
       const revealed = pane.locator(
-        '[data-entry-id="budget-decision-17"].chat-bubble--reply-target',
+        `[data-entry-id="${expected["__openclaw"].id}"].chat-bubble--reply-target`,
       );
-      await revealed.getByText(selected.content, { exact: true }).waitFor({ timeout: 5_000 });
+      await revealed.getByText(expected.content, { exact: true }).waitFor({ timeout: 5_000 });
       await expect
         .poll(() =>
-          target.evaluate((element) => {
+          revealed.evaluate((element) => {
             const box = element.getBoundingClientRect();
             const thread = element.closest(".chat-thread")!.getBoundingClientRect();
             return box.top >= thread.top && box.bottom <= thread.bottom;
