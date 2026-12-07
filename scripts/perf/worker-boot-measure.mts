@@ -6,6 +6,7 @@
 // --fs-counts records JS filesystem calls in a separate instrumented pass (not kernel syscalls).
 // --node-preconnect compares direct dialing with node relay preparation (run with --expose-gc).
 // --launch-lead-ms 286 models the measured anchor-to-worker gap in both arms (not worker prestart).
+// --realistic delivers 52 bundled skills and core tools; pads hello to the measured 323 KB.
 // --inference continues through the first model request with a synthetic response.
 // Accept lower median/p95 admission-to-inference latency, with identical input and request counts.
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
@@ -45,6 +46,7 @@ assert(Number.isFinite(launchLeadMs) && launchLeadMs >= 0);
 if (leadIndex >= 0) {
   args.splice(leadIndex, 2);
 }
+const realistic = args.includes("--realistic");
 const inference = args.includes("--inference");
 const tls = args.includes("--tls");
 const rttIndex = args.indexOf("--rtt-ms");
@@ -65,11 +67,21 @@ if (workspaceIndex >= 0) {
 const [output, ...entries] = args
   .filter(
     (arg) =>
-      !["--profile", "--fs-counts", "--tls", "--node-preconnect", "--inference"].includes(arg),
+      ![
+        "--profile",
+        "--fs-counts",
+        "--tls",
+        "--node-preconnect",
+        "--inference",
+        "--realistic",
+      ].includes(arg),
   )
   .map((arg) => path.resolve(arg));
 assert(output && entries.length, "Pass an output directory and built worker entrypoints");
 await mkdir(output, { recursive: true });
+// Tool constructors in the parent must use synthetic state too.
+process.env.OPENCLAW_STATE_DIR = path.join(output, "harness-state");
+process.env.OPENCLAW_CONFIG_PATH = path.join(output, "harness-config.json");
 const tlsOptions = tls
   ? await (async () => {
       const keyPath = path.join(output, "tls-key.pem");
@@ -96,6 +108,33 @@ const tlsOptions = tls
       return { key: await readFile(keyPath), cert: await readFile(certPath) };
     })()
   : undefined;
+// Materialize the bundled catalog, never operator-installed skills or credentials.
+const skillResources = realistic
+  ? await (async () => {
+      const { readdir } = await import("node:fs/promises");
+      const { prepareSkillBundle } = await import("../../src/skills/library/bundle.js");
+      const { parseSkillFrontmatter } = await import("../../src/skills/loading/frontmatter.js");
+      const root = fileURLToPath(new URL("../../skills/", import.meta.url));
+      const skills = [];
+      for (const entry of (await readdir(root, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .toSorted((a, b) => a.name.localeCompare(b.name))) {
+        const name = entry.name;
+        const content = await readFile(path.join(root, name, "SKILL.md"), "utf8");
+        const metadata = parseSkillFrontmatter(content);
+        const files = [{ path: "SKILL.md", content }];
+        skills.push({
+          name,
+          description: String(metadata.description ?? name),
+          sourcePath: `/gateway/skills/${name}/SKILL.md`,
+          revision: prepareSkillBundle(files).revision,
+          files,
+        });
+      }
+      assert.equal(skills.length, 52);
+      return { version: 1 as const, skills };
+    })()
+  : undefined;
 const rows: Record<string, number | string | boolean | number[]>[] = [];
 let admissionBytes: string | undefined;
 let helloBytes: string | undefined;
@@ -103,7 +142,7 @@ let inferenceBytes: string | undefined;
 const variants = entries.flatMap((entry) =>
   (nodePreconnect ? [false, true] : [false]).map((preconnect) => ({ entry, preconnect })),
 );
-for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
+for (let sample = -1; sample < (profile || countFs ? 1 : 5); sample++) {
   for (const variant of sample % 2 === 0 ? variants.toReversed() : variants) {
     const { entry, preconnect } = variant;
     const label = String(variants.indexOf(variant));
@@ -178,7 +217,11 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
       imageSanitization: {},
     };
     const execAuthority = { host: "gateway", security: "full", ask: "off" } as const;
-    const tools = createWorkerPlacementTools({
+    const tools: Array<{
+      id: string;
+      execution: "placement" | "gateway";
+      definition: ReturnType<typeof projectAgentToolDefinition>;
+    }> = createWorkerPlacementTools({
       policy,
       cwd: workspaceDir,
       containmentRoot: workspaceDir,
@@ -192,6 +235,28 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
       execution: "placement",
       definition: projectAgentToolDefinition(tool),
     }));
+    if (realistic) {
+      const { createOpenClawTools } = await import("../../src/agents/openclaw-tools.js");
+      const gatewayTools = createOpenClawTools({
+        config: { plugins: { enabled: false } },
+        workspaceDir,
+        agentDir: path.join(root, "agent"),
+        authProfileStore: { version: 1, profiles: {} },
+      });
+      tools.push(
+        ...gatewayTools
+          .filter(
+            (tool) =>
+              !tools.some((entry) => entry.id === tool.name) &&
+              !["browser", "computer"].includes(tool.name),
+          )
+          .map((tool) => ({
+            id: tool.name,
+            execution: "gateway" as const,
+            definition: projectAgentToolDefinition(tool),
+          })),
+      );
+    }
     const descriptor = {
       version: 4,
       connectionEndpoint: {
@@ -222,8 +287,19 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
         prompt:
           "Inspect src/worker/worker.runtime.ts and explain the first-turn startup path. Use read and exec as needed; do not edit files.",
         systemPrompt:
-          "You are a coding assistant working in an OpenClaw repository. Inspect source before answering. Preserve unrelated work.",
+          "You are a coding assistant working in an OpenClaw repository. Inspect source before answering. Preserve unrelated work." +
+          (skillResources
+            ? "\n<available_skills>\n" +
+              skillResources.skills
+                .map(
+                  (skill) =>
+                    `  <skill>\n    <name>${skill.name}</name>\n    <description>${skill.description.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</description>\n    <location>${skill.sourcePath}</location>\n  </skill>`,
+                )
+                .join("\n") +
+              "\n</available_skills>\n"
+            : ""),
         workspaceDir,
+        skillResources,
         suppressPromptTranscript: false,
         initialMessages: [],
         modelRef: { provider: "fake", model: "boot-model" },
@@ -290,6 +366,15 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
                   maxSearchLimit: 50,
                 },
                 forceDirectMessageTool: false,
+                ...(skillResources
+                  ? {
+                      skills: skillResources.skills.map((skill) => ({
+                        name: skill.name,
+                        description: skill.description,
+                        location: skill.sourcePath,
+                      })),
+                    }
+                  : {}),
               },
               policy,
             },
@@ -369,13 +454,36 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
           assert.equal(frame.method, "worker.live-event");
           payload = { ackedSeq: frame.params.seq };
         }
-        socket.send(JSON.stringify({ type: "res", id: frame.id, ok: true, payload }));
+        // Preserve real schema shapes; model the larger live plugin surface's wire size separately.
+        if (realistic && frame.method === "connect") {
+          const bytes = Buffer.byteLength(
+            JSON.stringify({ type: "res", id: frame.id, ok: true, payload }),
+          );
+          let remaining = Math.max(0, 323000 - bytes);
+          for (const tool of tools) {
+            const count = Math.min(remaining, 60000 - tool.definition.description.length);
+            tool.definition.description += " ".repeat(count);
+            remaining -= count;
+          }
+          assert.equal(remaining, 0);
+        }
+        const response = JSON.stringify({ type: "res", id: frame.id, ok: true, payload });
+        if (frame.method === "connect") {
+          console.error(
+            JSON.stringify({
+              helloOkBytes: Buffer.byteLength(response),
+              tools: tools.length,
+              skills: skillResources?.skills.length ?? 0,
+            }),
+          );
+        }
+        socket.send(response);
       });
     });
     const metrics = path.join(root, "metrics.json");
     const probe = `import {writeFileSync} from 'node:fs';
 const entry=performance.timeOrigin+performance.now();
-process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify({entry,...process.resourceUsage()})));`;
+process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify({entry,epochMs:Date.now(),monotonicUs:Number(process.hrtime.bigint()/1000n),...process.resourceUsage()})));`;
     // Exclude collection of the harness's TypeScript/compiler imports from node relay work.
     if (nodePreconnect) {
       globalThis.gc?.();
@@ -442,7 +550,16 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       const usage = JSON.parse(await readFile(metrics, "utf8"));
       const parentUsage = process.cpuUsage(parentCpu);
       const parentCpuMs = (parentUsage.user + parentUsage.system) / 1000;
+      const phases = new Map<string, number>(
+        stderr.split("\n").flatMap((line) => {
+          if (!line.startsWith('{"level":"debug","type":"worker-startup"')) return [];
+          const event = JSON.parse(line);
+          return [[event.phase, event.atMs] as const];
+        }),
+      );
       const row = {
+        helloToToolsMs: phases.get("prompt-tools-ready")! - phases.get("hello-ok-received")!,
+        runtimeToToolsMs: phases.get("prompt-tools-ready")! - phases.get("turn-runtime-imported")!,
         label,
         sample,
         rttMs,
