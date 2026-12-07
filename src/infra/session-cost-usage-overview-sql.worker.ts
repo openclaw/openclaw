@@ -165,6 +165,7 @@ type UsageOverviewSqlRefusal =
   | "no-fact-columns"
   | "orphan-windows"
   | "foreign-keys"
+  | "shared-session-ids"
   | "split-quarters"
   | "busy"
   | "private-sessions"
@@ -297,15 +298,25 @@ function readUsageOverviewSqlInDatabase(
   // Rows a build with other counting rules wrote are rebuilt by the refresh, never summed.
   const currentVersion = currentRollupVersion();
   const agentPrefix = `agent:${params.agentId}:`;
-  // Aliases sharing a session id (a cron job and its run) resolve through
-  // `buildUsageSessionOwners`, as the per-session path resolves them.
-  /* kysely-allow-raw: eligibility count over the usage discovery population. */
-  if (
-    one(
+  /* kysely-allow-raw: eligibility counts over the usage discovery population. */
+  const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
+    [
+      "foreign-keys",
       sql`SELECT count(*) AS count FROM ${windows} AND w.session_key LIKE 'agent:%' AND substr(w.session_key, 1, ${agentPrefix.length}) != ${agentPrefix}`,
-    ) > 0
-  ) {
-    return "foreign-keys";
+    ],
+  ];
+  // Aliases sharing a session id (a cron job and its run) resolve through
+  // `buildUsageSessionOwners`; a restricted view resolves them among its visible rows only.
+  if (params.viewer) {
+    refusals.push([
+      "shared-session-ids",
+      sql`SELECT count(*) - count(DISTINCT current_session_id) AS count FROM session_nodes`,
+    ]);
+  }
+  for (const [refusal, query] of refusals) {
+    if (one(query) > 0) {
+      return refusal;
+    }
   }
 
   const windowIds = run<{ session_id: string }>(sql`SELECT w.session_id FROM ${windows}`).map(
