@@ -226,7 +226,12 @@ describe("memory forget", () => {
     await h.append("archived", {
       role: "assistant",
       timestamp: 2_000,
-      content: [{ type: "toolCall", id: "curated", name: "write", arguments: { path: "USER.md" } }],
+      content: ["USER.md", "users/alice/USER.md", "memory.md"].map((filePath, index) => ({
+        type: "toolCall",
+        id: `curated-${index}`,
+        name: "write",
+        arguments: { path: filePath },
+      })),
     });
     await expect(h.archive("archived")).resolves.toBe(true);
     const preview = await forget(selector, true);
@@ -236,7 +241,12 @@ describe("memory forget", () => {
         { sessionId: "archived", sessionKey: "agent:main:archived", source: "archived" },
       ],
       entryKeys: ["archived-entry"],
-      curatedWrites: [{ relativePath: "USER.md", observedAt: expect.any(Number) }],
+      curatedWrites: expect.arrayContaining(
+        ["USER.md", "users/alice/USER.md", "memory.md"].map((relativePath) => ({
+          relativePath,
+          observedAt: expect.any(Number),
+        })),
+      ),
       artifacts: { memoryEntries: 1, sessionCorpusLines: 1, originRows: 1 },
     });
     expect(tombstones()).toEqual([]);
