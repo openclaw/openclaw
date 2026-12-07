@@ -235,11 +235,13 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       let accepted = false;
+      let assertSessionWrite: (() => void) | undefined;
       // The sender is checked only until the receiver accepts; accepted mail is the receiver's.
       const assertInputCurrent = () => {
         if (!accepted) {
           selection.assertCurrent();
           params.assertSendCurrent?.();
+          assertSessionWrite?.();
         }
       };
       const guarded = Boolean(
@@ -247,43 +249,55 @@ export async function trySessionsSendActiveRunDelivery(
       );
       assertInputCurrent();
       // Mail is labelled data under the receiving turn's authority; it carries none of its own.
-      const steer = await steerSessionControllerOperation({
-        operation: activeOperation,
-        text: messageText,
-        // A status-only inter-session input cannot abort the receiving turn.
-        abortOnUnconfirmedTranscript: false,
-        options: {
-          steeringMode: "all",
-          debounceMs: 0,
-          onQueueAccepted: (value) => {
-            // Accepted guidance belongs to the receiver, not the sender's later policy.
-            accepted ||= value;
+      const queue = () =>
+        steerSessionControllerOperation({
+          operation: activeOperation,
+          text: messageText,
+          // A status-only inter-session input cannot abort the receiving turn.
+          abortOnUnconfirmedTranscript: false,
+          options: {
+            steeringMode: "all",
+            debounceMs: 0,
+            onQueueAccepted: (value) => {
+              // Accepted guidance belongs to the receiver, not the sender's later policy.
+              accepted ||= value;
+            },
+            ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
+            // Admission is the receipt; the receiving run owns commit or withdrawal.
+            waitForTranscriptCommit: false,
+            // The receiving runtime owns transcript writes to this exact incarnation.
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              assertOriginalInputCommit: assertInputCurrent,
+              input: {
+                text: messageText,
+                provenance: inputProvenance,
+                requesterOrigin,
+                ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
+                idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+              },
+              target: {
+                sessionId: activeRunSessionId,
+                expectedSessionId: activeRunSessionId,
+                sessionKey: params.sessionStoreTarget.canonicalKey,
+                sessionEntry: undefined,
+                agentId: params.sessionStoreTarget.agentId,
+                storePath: params.sessionStoreTarget.storePath,
+                config: params.cfg,
+              },
+            }),
           },
-          ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
-          // Admission is the receipt; the receiving run owns commit or withdrawal.
-          waitForTranscriptCommit: false,
-          // The receiving runtime owns transcript writes to this exact incarnation.
-          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-            assertOriginalInputCommit: assertInputCurrent,
-            input: {
-              text: messageText,
-              provenance: inputProvenance,
-              requesterOrigin,
-              ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
-              idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+        });
+      // An operator must be allowed to write to the target session before mail joins its run.
+      const steer = selection.operatorAuthority
+        ? await runWithInProcessGatewaySessionMutation(
+            { sessionKey: params.sessionKey, agentId: params.sendParams.agentId },
+            (assertMutationCurrent) => {
+              assertSessionWrite = assertMutationCurrent;
+              assertInputCurrent();
+              return queue();
             },
-            target: {
-              sessionId: activeRunSessionId,
-              expectedSessionId: activeRunSessionId,
-              sessionKey: params.sessionStoreTarget.canonicalKey,
-              sessionEntry: undefined,
-              agentId: params.sessionStoreTarget.agentId,
-              storePath: params.sessionStoreTarget.storePath,
-              config: params.cfg,
-            },
-          }),
-        },
-      });
+          )
+        : await queue();
       if (steer.status === "accepted") {
         return {
           ok: true,
