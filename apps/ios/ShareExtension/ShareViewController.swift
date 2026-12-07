@@ -221,7 +221,7 @@ final class ShareViewController: UIViewController {
             self.isSending = false
             self.composeView.apply(.failed(String(
                 format: NSLocalizedString("Send failed: %@", comment: "Share extension failure status"),
-                error.localizedDescription)))
+                shareFailureDescription(error))))
         }
     }
 
