@@ -32,6 +32,7 @@ type CatalogPublicationChange = {
   previous: CatalogPublication;
   current: CatalogPublication;
   staticCatalog: ModelCatalogSnapshot;
+  readinessChanged?: boolean;
 };
 
 /** Reports model changes only after the catalog owner commits its complete publication. */
@@ -43,8 +44,9 @@ export function notifyPreparedModelCatalogPublication(
     phase: "catalog-published",
     modelFactsChanged:
       change !== undefined &&
-      (change.previous.catalog ?? change.staticCatalog) !==
-        (change.current.catalog ?? change.staticCatalog),
+      (change.readinessChanged === true ||
+        (change.previous.catalog ?? change.staticCatalog) !==
+          (change.current.catalog ?? change.staticCatalog)),
     ...(refreshStatusChanged ? { refreshStatusChanged: true } : {}),
   });
 }
@@ -134,14 +136,18 @@ export function createCatalogAttemptReporter(
     error: unknown,
     providers?: readonly string[],
     kind: PreparedModelCatalogAcquisitionKind = "provider",
+    publishedNativeCatalog?: ModelCatalogSnapshot,
   ) => {
     if (isCurrent() && !(error instanceof PreparedModelRuntimePublicationSupersededError)) {
       const pending = pendingProviders[kind];
       const scope = providers ?? pending ?? [];
       const failedScope = scope.length ? scope : [undefined];
+      const readinessChanged =
+        publishedNativeCatalog !== undefined && publishedNativeCatalog.authoritative !== false;
       // Empty scopes are admitted work too. Only idle, already-recorded failures are duplicates.
       if (
         pending === undefined &&
+        !readinessChanged &&
         failedScope.every((provider) => attempt.failedProviders[kind].has(provider))
       ) {
         return;
@@ -151,9 +157,12 @@ export function createCatalogAttemptReporter(
       }
       pendingProviders[kind] = undefined;
       owner.catalogAttempt = attempt;
+      if (readinessChanged) {
+        publishedNativeCatalog.authoritative = false;
+      }
       notifyPreparedModelRuntimePublication({
         phase: "catalog-failed",
-        modelFactsChanged: false,
+        modelFactsChanged: readinessChanged,
       });
     }
   };
