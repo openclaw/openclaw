@@ -8,6 +8,16 @@ export function resolveOllamaBaseUrlForRun(params: {
   return params.providerBaseUrl?.trim() || params.modelBaseUrl?.trim() || OLLAMA_DEFAULT_BASE_URL;
 }
 
+/** A model's own authored URL routes that model; the provider URL only outranks inherited defaults. */
+export function readProviderBaseUrlForModel(
+  provider: Partial<ModelProviderConfig> | undefined,
+  modelId: string,
+  fallback?: string,
+): string | undefined {
+  const authored = provider?.models?.some((entry) => entry.id === modelId && entry.baseUrl?.trim());
+  return authored ? undefined : (readProviderBaseUrl(provider) ?? fallback);
+}
+
 export function resolveOllamaChatUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   const normalizedBase = trimmed.replace(/\/v1$/i, "");

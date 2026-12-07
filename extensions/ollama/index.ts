@@ -61,7 +61,7 @@ import {
   createLazyOllamaNodeInferenceTool,
   createOllamaNodeInvokePolicy,
 } from "./src/node-inference-registration.js";
-import { readProviderBaseUrl } from "./src/provider-base-url.js";
+import { readProviderBaseUrl, readProviderBaseUrlForModel } from "./src/provider-base-url.js";
 import {
   buildOllamaModelDefinition,
   buildOllamaProvider,
@@ -588,10 +588,11 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       return createLazyConfiguredOllamaStreamFn({
         model,
         localService: { providerId: configuredProviderId, acquire: acquireLocalService },
-        providerBaseUrl:
-          readProviderBaseUrl(
-            resolveConfiguredOllamaProviderConfig({ config, providerId: configuredProviderId }),
-          ) ?? (provider === OLLAMA_CLOUD_PROVIDER_ID ? OLLAMA_CLOUD_BASE_URL : undefined),
+        providerBaseUrl: readProviderBaseUrlForModel(
+          resolveConfiguredOllamaProviderConfig({ config, providerId: configuredProviderId }),
+          model.id,
+          provider === OLLAMA_CLOUD_PROVIDER_ID ? OLLAMA_CLOUD_BASE_URL : undefined,
+        ),
       });
     },
     buildReplayPolicy: ({ modelApi }) =>

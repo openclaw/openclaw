@@ -22,7 +22,10 @@ import {
   resolveOllamaOutputBudget,
 } from "./src/defaults.js";
 import { supportsOllamaCloudFullThinkingEffort } from "./src/model-reasoning.js";
-import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./src/provider-base-url.js";
+import {
+  readProviderBaseUrlForModel,
+  resolveOllamaBaseUrlForRun,
+} from "./src/provider-base-url.js";
 
 type OllamaProviderConfigDraft = Partial<ModelProviderConfig>;
 
@@ -49,8 +52,9 @@ export function normalizeResolvedModel({
 }: ProviderNormalizeResolvedModelContext) {
   const baseUrl = resolveOllamaBaseUrlForRun({
     modelBaseUrl: model.baseUrl,
-    providerBaseUrl: readProviderBaseUrl(
+    providerBaseUrl: readProviderBaseUrlForModel(
       findNormalizedProviderValue(config?.models?.providers, provider),
+      model.id,
     ),
   });
   if (model.api !== "ollama" || isHostedRoute({ provider, modelId: model.id, baseUrl })) {

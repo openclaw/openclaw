@@ -21,7 +21,7 @@ import {
   supportsOllamaCloudFullThinkingEffort,
   type OllamaThinkValue,
 } from "./model-reasoning.js";
-import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./provider-base-url.js";
+import { readProviderBaseUrlForModel, resolveOllamaBaseUrlForRun } from "./provider-base-url.js";
 import { isOllamaCloudKimiModelRef } from "./sanitizers/kimi-inline-reasoning.js";
 
 export type { OllamaThinkValue } from "./model-reasoning.js";
@@ -239,8 +239,9 @@ export function createConfiguredOllamaCompatStreamWrapper(
   if (model?.api === "ollama" && ctx.thinkingLevel !== undefined) {
     const baseUrl = resolveOllamaBaseUrlForRun({
       modelBaseUrl: model.baseUrl,
-      providerBaseUrl: readProviderBaseUrl(
+      providerBaseUrl: readProviderBaseUrlForModel(
         resolveConfiguredOllamaProviderConfig({ config: ctx.config, providerId: ctx.provider }),
+        model.id,
       ),
     });
     const think = resolveOllamaThink(model, baseUrl, ctx.thinkingLevel, ctx.provider);
