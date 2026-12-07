@@ -66,6 +66,7 @@ type SessionMessageSubscriptionEntry = {
   admission: "pending" | "active" | "uncertain";
   handles: Set<GatewaySessionMessageSubscription>;
   pending: Set<PendingSubscription>;
+  cleanupRegistrations?: Set<() => void>;
   release: Promise<void> | null;
   releasing?: GatewaySessionMessageSubscription;
 };
@@ -121,6 +122,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
   async acquire(
     key: string,
     options: GatewaySessionMessageSubscriptionOptions = {},
+    retainFailedCleanup?: (retry: () => Promise<void>) => () => void,
   ): Promise<GatewaySessionMessageSubscription> {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
@@ -244,7 +246,17 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     } finally {
       entry.pending.delete(waiter);
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
-        await this.#release(entry);
+        try {
+          await this.#release(entry);
+        } catch (error) {
+          if (retainFailedCleanup && !this.#retired) {
+            // The canceled caller receives no lease. Its facade can retry once it disposes.
+            const retry = () =>
+              entry.admission === "uncertain" ? this.#release(entry) : Promise.resolve();
+            (entry.cleanupRegistrations ??= new Set()).add(retainFailedCleanup(retry));
+          }
+          throw error;
+        }
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
@@ -315,6 +327,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         () => {
           this.#finishRelease(entry, subscription);
           if (removeEntry) {
+            this.#clearCleanupRegistrations(entry);
             this.#entries.delete(entry);
           }
         },
@@ -340,6 +353,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
   reset(): void {
     this.#retired = true;
     for (const entry of this.#entries) {
+      this.#clearCleanupRegistrations(entry);
       for (const subscription of entry.handles) {
         this.#finishRelease(entry, subscription);
       }
@@ -468,6 +482,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.key =
         typeof responseKey === "string" && responseKey.trim() ? responseKey.trim() : entry.key;
       entry.admission = "active";
+      this.#clearCleanupRegistrations(entry);
       const responseAgentId = response && "agentId" in response ? response.agentId : undefined;
       entry.ownerAgentId = normalizedAgentScope(
         (typeof responseAgentId === "string" ? responseAgentId : null) ??
@@ -527,6 +542,16 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       },
       { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
+  }
+
+  #clearCleanupRegistrations(entry: SessionMessageSubscriptionEntry): void {
+    if (!entry.cleanupRegistrations) {
+      return;
+    }
+    for (const unregister of entry.cleanupRegistrations) {
+      unregister();
+    }
+    entry.cleanupRegistrations = undefined;
   }
 
   #finishRelease(

@@ -48,7 +48,16 @@ export function preloadSessionMessageSubscriptions(): Promise<SubscriptionRuntim
 
 export function createSessionScopedOperations(host: SessionScopedOperationsHost) {
   const ownedSubscriptions = new Set<SessionMessageSubscription>();
+  const cleanupRetries = new Set<() => Promise<void>>();
   let disposed = false;
+
+  const retainFailedCleanup = (retry: () => Promise<void>) => {
+    cleanupRetries.add(retry);
+    if (disposed) {
+      void retry().catch(() => undefined);
+    }
+    return () => cleanupRetries.delete(retry);
+  };
 
   const requestCurrent = async <T>(method: string, params: unknown): Promise<T | null> => {
     const scope = host.connection.capture();
@@ -233,14 +242,18 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           .getGatewaySessionMessageSubscriptionCoordinator(client, {
             keysEquivalent: areUiSessionKeysEquivalent,
           })
-          .acquire(normalizedKey, {
-            agentId,
-            includeApprovals,
-            includeLiveToolOutput,
-            mode,
-            initialHistory,
-            signal,
-          }));
+          .acquire(
+            normalizedKey,
+            {
+              agentId,
+              includeApprovals,
+              includeLiveToolOutput,
+              mode,
+              initialHistory,
+              signal,
+            },
+            retainFailedCleanup,
+          ));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         // Retire admission before hello can reuse it; the coordinator retains pending cleanup.
@@ -258,9 +271,13 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
         subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(previousClient);
       }
       ownedSubscriptions.clear();
+      cleanupRetries.clear();
     },
     dispose: () => {
       disposed = true;
+      for (const retry of cleanupRetries) {
+        void retry().catch(() => undefined);
+      }
       for (const subscription of ownedSubscriptions) {
         void unsubscribeMessages(subscription).catch(() => undefined);
       }
