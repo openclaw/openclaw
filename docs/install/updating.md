@@ -269,11 +269,12 @@ active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
 unavailable, the CLI restarts it unless you set `--no-restart`.
 
-After a restart, the CLI waits up to 20 minutes for one of the unit's processes
-to listen on a TCP port, without systemd restarting the unit meanwhile. It reads
-the listener from the system, not the service's state, so TLS settings do not
-matter. If the new package exits, crash-loops, or never listens, the CLI puts
-the previous package back, restarts the unit on it, and fails with the cause.
+After a restart, the CLI waits up to 20 minutes for the unit's Gateway to answer
+[`/startupz`](/gateway/health#http-checks) as started on its listener, without
+systemd restarting the unit meanwhile. It finds the listener from the system,
+not the service's state, and tries HTTPS when plain HTTP is refused. If the new
+package exits, crash-loops, or never starts, the CLI puts the previous package
+back, restarts the unit on it, and fails with the cause.
 The package rollback does not undo state the new version already migrated
 during its start; if the previous version then cannot start, restore the
 backup you made before updating.

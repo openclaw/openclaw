@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
@@ -33,7 +35,7 @@ const native = vi.hoisted(() => ({
   restart: vi.fn(),
   active: vi.fn(),
   unit: vi.fn(),
-  listening: true,
+  gatewayStarted: true,
   started: vi.fn(),
   install: vi.fn(),
   lookup: vi.fn(),
@@ -120,6 +122,8 @@ vi.mock("./target.js", async (original) => ({
 let home: TempHomeEnv;
 let callerState: string;
 let serviceState: string;
+let gateway: http.Server;
+let gatewayPort: number;
 const serviceNode = "/usr/bin/node";
 const unit = {
   scope: "system",
@@ -210,13 +214,25 @@ beforeEach(async () => {
     stdout: "ActiveState=active\nMainPID=4242\nNRestarts=0\n",
     stderr: "",
   });
-  // The unit's Gateway (MainPID 4242) holds a listening socket on 18789 once it is up.
-  native.listening = true;
+  // The unit's Gateway (MainPID 4242) listens on a real loopback port and reports startup.
+  native.gatewayStarted = true;
+  gateway = http.createServer((req, res) =>
+    res.end(
+      JSON.stringify({
+        ok: true,
+        status: req.url === "/startupz" && native.gatewayStarted ? "started" : "starting",
+      }),
+    ),
+  );
+  await new Promise<void>((resolve) => {
+    gateway.listen(0, "127.0.0.1", resolve);
+  });
+  gatewayPort = (gateway.address() as AddressInfo).port;
   const { readFile, readdir, readlink } = fs;
   vi.spyOn(fs, "readFile").mockImplementation(((file: string, ...rest: unknown[]) =>
     file === "/proc/net/tcp"
       ? Promise.resolve(
-          `sl local rem st\n0: 0100007F:4965 00000000:0000 ${native.listening ? "0A" : "01"} 0:0 0:0 0 1001 0 777\n`,
+          `sl local rem st\n0: 0100007F:${gatewayPort.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0:0 0:0 0 1001 0 777\n`,
         )
       : file === "/proc/net/tcp6" || file === "/proc/4242/task/4242/children"
         ? Promise.resolve("")
@@ -237,6 +253,9 @@ beforeEach(async () => {
   process.exitCode = undefined;
 });
 afterEach(async () => {
+  await new Promise((resolve) => {
+    gateway.close(resolve);
+  });
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   process.exitCode = undefined;
@@ -269,7 +288,9 @@ it.each([
     );
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: expect.stringContaining("openclaw-gateway.service is listening on port 18789"),
+        message: expect.stringContaining(
+          `openclaw-gateway.service serves a started Gateway on port ${gatewayPort}.`,
+        ),
       }),
     );
     expect(process.exitCode).toBe(0);
@@ -316,7 +337,7 @@ it.each([
   expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
     expect.objectContaining({
       message: expect.stringContaining(
-        row.restart ? "is listening on port 18789" : "Unit not restarted",
+        row.restart ? `serves a started Gateway on port ${gatewayPort}.` : "Unit not restarted",
       ),
     }),
   );
@@ -462,15 +483,15 @@ it("restores the previous package when the new build does not stay up", async ()
       stdout: "ActiveState=activating\nMainPID=0\nNRestarts=1\n",
       stderr: "",
     });
-  native.listening = false;
+  native.gatewayStarted = false;
   native.restart.mockImplementation(async () => {
-    native.listening = native.restart.mock.calls.length > 1;
+    native.gatewayStarted = native.restart.mock.calls.length > 1;
     return { code: 0, stdout: "", stderr: "" };
   });
   const updating = updateCommand({ yes: true });
   await expect(updating).rejects.toThrow("openclaw 2026.11.29 did not start");
   await expect(updating).rejects.toThrow(
-    "openclaw-gateway.service is listening on port 18789 again",
+    `openclaw-gateway.service serves a started Gateway on port ${gatewayPort} again.`,
   );
   expect(
     JSON.parse(await fs.readFile(path.join(native.root, "package.json"), "utf8")).version,

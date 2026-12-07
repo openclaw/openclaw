@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { satisfies } from "semver";
@@ -42,20 +44,63 @@ import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
 import { resolveTarget } from "./target.js";
 
-/** A TCP port the unit's main process or one of its children listens on, read from /proc. */
-async function findListenerPort(mainPid: string): Promise<string | undefined> {
-  const listening = new Map<string, string>();
+/** Whether the listener answers the Gateway's unauthenticated startup probe as started. */
+async function answersStarted(host: string, port: number): Promise<boolean> {
+  // The service's TLS choice lives in its state; plain HTTP is refused by a TLS listener.
+  for (const request of [httpRequest, httpsRequest]) {
+    const started = await new Promise<boolean | undefined>((resolve) => {
+      const req = request(
+        { host, port, path: "/startupz", agent: false, rejectUnauthorized: false, timeout: 2_000 },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => (body += chunk));
+          res.on("end", () => {
+            try {
+              resolve(res.statusCode === 200 && JSON.parse(body).status === "started");
+            } catch {
+              resolve(false);
+            }
+          });
+        },
+      );
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(undefined));
+      req.end();
+    });
+    if (started !== undefined) {
+      return started;
+    }
+  }
+  return false;
+}
+
+/** The port on which the unit's main process or a child serves a started Gateway, read from /proc. */
+async function findStartedGatewayPort(mainPid: string): Promise<number | undefined> {
+  const listening = new Map<string, { host: string; port: number }>();
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     const rows = await fs.readFile(table, "utf8").catch(() => "");
     for (const row of rows.split("\n").slice(1)) {
       const fields = row.trim().split(/\s+/u);
-      // State 0A is LISTEN; field 9 is the socket inode.
-      if (fields[3] === "0A" && fields[9] && fields[1]) {
-        listening.set(
-          fields[9],
-          String(Number.parseInt(fields[1].slice(fields[1].indexOf(":") + 1), 16)),
-        );
+      const [address = "", port = ""] = (fields[1] ?? "").split(":");
+      const inode = fields[9];
+      // State 0A is LISTEN.
+      if (fields[3] !== "0A" || !inode) {
+        continue;
       }
+      // /proc prints each 32-bit address word little-endian.
+      const bytes = Buffer.from(address, "hex");
+      for (let word = 0; word < bytes.length; word += 4) {
+        bytes.subarray(word, word + 4).reverse();
+      }
+      const host = bytes.every((byte) => byte === 0)
+        ? bytes.length === 4
+          ? "127.0.0.1"
+          : "::1"
+        : bytes.length === 4
+          ? bytes.join(".")
+          : bytes.toString("hex").match(/.{4}/gu)!.join(":");
+      listening.set(inode, { host, port: Number.parseInt(port, 16) });
     }
   }
   const children = await fs
@@ -64,9 +109,9 @@ async function findListenerPort(mainPid: string): Promise<string | undefined> {
   for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
     for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
       const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
-      const port = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
-      if (port) {
-        return port;
+      const socket = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
+      if (socket && (await answersStarted(socket.host, socket.port))) {
+        return socket.port;
       }
     }
   }
@@ -74,13 +119,13 @@ async function findListenerPort(mainPid: string): Promise<string | undefined> {
 }
 
 /**
- * Restart the unit, then wait until one of its processes listens on TCP without systemd
- * restarting it. Readiness needs the service's TLS settings; a listener needs no state.
+ * Restart the unit, then wait until one of its processes answers /startupz as started
+ * without systemd restarting it. Root reads only /proc and the listener, never the state.
  */
-async function restartUntilListening(
+async function restartUntilStarted(
   unitName: string,
   budgetMs: number,
-): Promise<{ port: string } | { failure: string }> {
+): Promise<{ port: number } | { failure: string }> {
   const deadline = Date.now() + Math.min(budgetMs, TRIAL_BUDGET_MS);
   const systemctl = (args: string[]) =>
     execSystemctl(["--system", ...args], process.env, Math.max(1_000, deadline - Date.now())).catch(
@@ -108,13 +153,13 @@ async function restartUntilListening(
     ) {
       return { failure: `${unitName} stopped during startup (${unit.activestate ?? "unknown"}).` };
     }
-    const port = await findListenerPort(unit.mainpid ?? "");
+    const port = await findStartedGatewayPort(unit.mainpid ?? "");
     if (port) {
       return { port };
     }
     if (Date.now() >= deadline) {
       return {
-        failure: `${unitName} did not listen within ${Math.ceil(Math.min(budgetMs, TRIAL_BUDGET_MS) / 60_000)} minutes.`,
+        failure: `${unitName} did not start a Gateway within ${Math.ceil(Math.min(budgetMs, TRIAL_BUDGET_MS) / 60_000)} minutes.`,
       };
     }
     await sleep(1_000);
@@ -273,7 +318,7 @@ export async function updateSystemServicePackage(
     },
     installTarget,
   );
-  let listening: string | undefined;
+  let gatewayPort: number | undefined;
   const installed = await runGlobalPackageUpdateSteps({
     installTarget,
     installSpec: target.spec,
@@ -300,8 +345,8 @@ export async function updateSystemServicePackage(
         ? undefined
         : async (activeRoot) => {
             const startedAt = Date.now();
-            const started = await restartUntilListening(unit.unitName, deadline - Date.now());
-            listening = "port" in started ? started.port : undefined;
+            const started = await restartUntilStarted(unit.unitName, deadline - Date.now());
+            gatewayPort = "port" in started ? started.port : undefined;
             return {
               name: "service-start",
               command: `systemctl restart ${unit.unitName}`,
@@ -326,9 +371,9 @@ export async function updateSystemServicePackage(
       );
     }
     // Recovery gets its own budget: the forward deadline may already have run out.
-    const restored = await restartUntilListening(unit.unitName, TRIAL_BUDGET_MS);
+    const restored = await restartUntilStarted(unit.unitName, TRIAL_BUDGET_MS);
     throw new Error(
-      `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} is listening on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
+      `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} serves a started Gateway on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
     );
   }
   const alreadyCurrent = installed.reason === "already-current";
@@ -368,13 +413,13 @@ export async function updateSystemServicePackage(
     : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
   if (!unchanged && opts.restart !== false) {
     if (alreadyCurrent) {
-      const started = await restartUntilListening(unit.unitName, deadline - Date.now());
+      const started = await restartUntilStarted(unit.unitName, deadline - Date.now());
       if ("failure" in started) {
         throw new Error(`${unit.unitName} did not start: ${started.failure} Check: ${checks}`);
       }
-      listening = started.port;
+      gatewayPort = started.port;
     }
-    message += ` ${unit.unitName} is listening on port ${listening}.`;
+    message += ` ${unit.unitName} serves a started Gateway on port ${gatewayPort}.`;
   } else if (unchanged) {
     message += " Unit not restarted.";
   } else {
