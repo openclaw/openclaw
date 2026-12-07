@@ -22,7 +22,11 @@ afterEach(() => {
 
 // One account module per test over isolated storage, and a connected Gateway whose client
 // answers `refresh` for the given sign-in route.
-async function browser(route: "popup" | "device", refresh: (params: unknown) => unknown) {
+async function browser(
+  route: "popup" | "device",
+  refresh: (params: unknown) => unknown,
+  issuerUrl = ISSUER,
+) {
   vi.resetModules();
   const entries = new Map<string, string>([[ACCOUNT, JSON.stringify(expired)]]);
   vi.stubGlobal("localStorage", {
@@ -40,7 +44,7 @@ async function browser(route: "popup" | "device", refresh: (params: unknown) => 
   vi.stubGlobal("window", documentWindow);
   const request = vi.fn(async (method: string, params: { action?: string }) => {
     if (method === "openclawId.status") {
-      return { accountSignIn: route };
+      return { accountSignIn: route, services: { issuerUrl } };
     }
     if (params.action?.endsWith("_refresh")) {
       return refresh(params);
@@ -68,8 +72,11 @@ it.each(["popup", "device"] as const)(
       refreshToken: "rt-2",
     }));
     expect(account.openClawIdAccount()).toBeNull();
+    const custody = account.guardOpenClawIdAccount(expired);
     const stop = renewal.bindOpenClawIdAccountRenewal(gateway);
     await vi.waitFor(() => expect(account.openClawIdAccount()?.idToken).toBe(renewedToken));
+    // Work started before renewal keeps the same account.
+    expect(custody).not.toThrow();
     expect(account.openClawIdAccount()?.refreshToken).toBe("rt-2");
     expect(request).toHaveBeenCalledWith(
       route === "popup" ? "openclawId.authority" : "openclawId.account",
@@ -95,6 +102,23 @@ it("keeps the refresh token for the next connection when the issuer is unreachab
   });
   const stop = renewal.bindOpenClawIdAccountRenewal(gateway);
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(entries.get(ACCOUNT) ?? "null")).toMatchObject({ refreshToken: "rt-1" });
+  stop();
+});
+
+it("never sends the refresh token to a Gateway configured for another issuer", async () => {
+  const refresh = vi.fn();
+  const { renewal, gateway, entries, request } = await browser(
+    "popup",
+    refresh,
+    "https://other-issuer.example.test/api/auth",
+  );
+  const stop = renewal.bindOpenClawIdAccountRenewal(gateway);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith("openclawId.status", {}));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10);
+  });
+  expect(refresh).not.toHaveBeenCalled();
   expect(JSON.parse(entries.get(ACCOUNT) ?? "null")).toMatchObject({ refreshToken: "rt-1" });
   stop();
 });

@@ -687,7 +687,7 @@ function fakeRefreshIssuer() {
   const revoked: string[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    const form = new URLSearchParams(String(init?.body ?? ""));
+    const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
     if (url.endsWith("/.well-known/openid-configuration")) {
       return Response.json({
         issuer: ISSUER,

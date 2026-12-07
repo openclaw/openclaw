@@ -324,13 +324,16 @@ export function keepOpenClawIdDeviceSignIn(
   keep(signedIn);
 }
 
-/** Captures account custody for work that can outlive a tab's sign-out or replacement. */
+/**
+ * Captures account custody for work that can outlive a tab's sign-out or replacement. A renewed
+ * ID token for the same account keeps custody.
+ */
 export function guardOpenClawIdAccount(signedIn: OpenClawIdSignedIn): () => void {
   const epoch = getSafeLocalStorage()?.getItem(SIGN_OUT_KEY);
   return () => {
     if (
-      openClawIdAccount()?.idToken !== signedIn.idToken ||
-      readStored()?.idToken !== signedIn.idToken ||
+      openClawIdAccount()?.sub !== signedIn.sub ||
+      readStored()?.sub !== signedIn.sub ||
       getSafeLocalStorage()?.getItem(SIGN_OUT_KEY) !== epoch
     ) {
       throw new Error("You signed out while linking was in progress. Sign in again.");

@@ -131,8 +131,12 @@ export function bindOwnerApproval(
   const stops = [
     gateway.subscribe(reconcile),
     subscribeOpenClawIdAccount((next) => {
+      const sameAccount = Boolean(account && next && account.sub === next.sub);
       account = next;
-      restart();
+      // A renewed ID token for the same account keeps the reader.
+      if (!sameAccount) {
+        restart();
+      }
     }),
     subscribeOwnerDeviceKey(restart),
   ];

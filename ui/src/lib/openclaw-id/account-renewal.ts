@@ -10,6 +10,7 @@ import {
   settleOpenClawIdRenewal,
   subscribeOpenClawIdAccount,
 } from "./account.ts";
+import { signedInIssuer } from "./browser-sign-out.ts";
 import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "./types.ts";
 import { openClawIdErrorCode } from "./ui-error.ts";
 
@@ -54,11 +55,29 @@ function withRenewalLock(task: () => Promise<void>): Promise<void> {
   return locks ? locks.request(RENEWAL_LOCK, task) : task();
 }
 
-async function renew(client: GatewayBrowserClient, route: SignInRoute): Promise<void> {
+type RenewalTarget = { client: GatewayBrowserClient; route: SignInRoute; issuer: string };
+
+const trimSlash = (value: string) => value.replace(/\/+$/, "");
+
+// Whether the stored sign-in came from the issuer this Gateway signs in with. A refresh token
+// is never sent to another issuer, which would answer invalid_grant and end the sign-in.
+function fromIssuer(account: OpenClawIdSignedIn, issuer: string): boolean {
+  try {
+    return trimSlash(signedInIssuer(account.idToken)) === trimSlash(issuer);
+  } catch {
+    return false;
+  }
+}
+
+async function renew({ client, route, issuer }: RenewalTarget): Promise<void> {
   await withRenewalLock(async () => {
     const current = renewableOpenClawIdAccount();
     // Another tab may have renewed it while this one waited for the lock.
-    if (!current?.refreshToken || current.exp * 1000 - RENEW_BEFORE_MS > Date.now()) {
+    if (
+      !current?.refreshToken ||
+      current.exp * 1000 - RENEW_BEFORE_MS > Date.now() ||
+      !fromIssuer(current, issuer)
+    ) {
       return;
     }
     const signOutGeneration = readOpenClawIdSignOutGeneration();
@@ -87,21 +106,21 @@ async function renew(client: GatewayBrowserClient, route: SignInRoute): Promise<
  */
 export function bindOpenClawIdAccountRenewal(gateway: ApplicationGateway): () => void {
   let client: GatewayBrowserClient | null = null;
-  let route: SignInRoute | null = null;
+  let target: RenewalTarget | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const schedule = () => {
     clearTimeout(timer);
     const stored = renewableOpenClawIdAccount();
-    if (!client || !route || !stored) {
+    if (!target || target.client !== client || !stored || !fromIssuer(stored, target.issuer)) {
       return;
     }
-    const target = { client, route };
+    const scheduled = target;
     // A renewal publishes the new account, which schedules the next one. A failed renewal waits
     // for the next connection rather than retrying.
     timer = setTimeout(
       () => {
-        if (client === target.client) {
-          void renew(target.client, target.route);
+        if (target === scheduled) {
+          void renew(scheduled);
         }
       },
       Math.max(0, stored.exp * 1000 - RENEW_BEFORE_MS - Date.now()),
@@ -114,7 +133,7 @@ export function bindOpenClawIdAccountRenewal(gateway: ApplicationGateway): () =>
       return;
     }
     client = next;
-    route = null;
+    target = null;
     clearTimeout(timer);
     if (!next) {
       return;
@@ -122,8 +141,10 @@ export function bindOpenClawIdAccountRenewal(gateway: ApplicationGateway): () =>
     void next
       .request<OpenClawIdStatusResult>("openclawId.status", {})
       .then((status) => {
-        if (client === next) {
-          route = status.accountSignIn;
+        const route = status.accountSignIn;
+        const issuer = status.services.issuerUrl;
+        if (client === next && route && issuer) {
+          target = { client: next, route, issuer };
           schedule();
         }
       })
