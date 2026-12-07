@@ -67,6 +67,7 @@ import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
 import { conversationTools, RememberInput, RememberOutput } from "./remember-contract.js";
 import { SearchInput, SearchOutput, LookupInput, LookupOutput } from "./retrieval-contract.js";
+import { ScribeCheckpointInput, ScribeCheckpointOutput } from "./scribe-checkpoint-contract.js";
 import { SessionActivityInput, SessionActivityOutput } from "./session-activity.js";
 import {
   AgentProxyInput,
@@ -393,6 +394,14 @@ export const contract = defineFeatureContract({
         name: "knowledge_memory_import_progress",
         label: "Save or check Memory import progress",
       },
+    },
+    scribe_checkpoint: {
+      kind: "action",
+      description:
+        "Knowledge scribe runs only: per-source progress kept outside the vault, private to this agent. read returns the given keys, or lists a scribe's entries in key order (optional key prefix; follow next as after). record upserts up to 100 entries {key, state, expiresAt?}: state is a flat object of short strings, numbers and booleans; an entry is dropped after its expiresAt date (YYYY-MM-DD). remove deletes keys. Write an entry only after its source's ingestion is published and verified.",
+      input: ScribeCheckpointInput,
+      output: ScribeCheckpointOutput,
+      tool: { name: "knowledge_scribe_checkpoint", label: "Read or save scribe progress" },
     },
     remember: {
       kind: "action",

@@ -40,6 +40,12 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import {
+  checkpointKeys,
+  SCRIBE_CHECKPOINT_NAMESPACE,
+  scribeCheckpoint,
+  type ScribeCheckpointValue,
+} from "./scribe-checkpoints.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -69,6 +75,7 @@ const WRITE_TOOLS = new Set([
   "knowledge_remember",
   "knowledge_finish_conversation",
   "knowledge_memory_import_progress",
+  "knowledge_scribe_checkpoint",
   "knowledge_relink",
   "knowledge_edit_body",
   "knowledge_extract_section",
@@ -508,6 +515,33 @@ export function createKnowledgeService(
           }
         }
         return result;
+      },
+      scribe_checkpoint: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
+        }
+        return use(
+          context,
+          input.operation === "read" ? "read" : "progress",
+          async (runtime, access) => {
+            if (access.scope.visibility !== "private") {
+              throw new Error("Scribe progress is kept only in the agent's private store.");
+            }
+            const store = api.runtime.state.openKeyedStoreV2<ScribeCheckpointValue>(
+              { namespace: SCRIBE_CHECKPOINT_NAMESPACE, retention: "retained" },
+              { assertCurrent: access.assertCurrent },
+            );
+            return scribeCheckpoint(
+              store,
+              checkpointKeys({
+                vaultId: runtime.vaultId,
+                agentId: access.agentId,
+                scope: scopeKey(access.scope),
+              }),
+              input,
+            );
+          },
+        );
       },
       relink: (input, context) =>
         input.dryRun

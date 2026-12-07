@@ -580,6 +580,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/imessage/src/send.test.ts",
   "extensions/x/src/guest-usage.test.ts",
   "extensions/x/src/client.test.ts",
+  "extensions/knowledge/src/scribe-checkpoints.test.ts",
 ];
 
 export function isDatabaseWorkerExtensionRoot(root) {

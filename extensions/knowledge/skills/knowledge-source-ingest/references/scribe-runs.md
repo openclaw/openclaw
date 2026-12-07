@@ -7,6 +7,19 @@ react, edit, pin or change anything in Slack. Read Gmail only through
 `scripts/gmail-read.mjs`. Never run `composio` yourself, and never send, draft,
 label, archive or delete mail.
 
+Progress lives in `knowledge_scribe_checkpoint`, not in the vault: one entry
+per source item, under the scribe's ID (`slack` or `mail`). `record` an entry
+only after the outcome it states is final; `read` with a key prefix to see one
+kind or one source at a time, following `next`. Dates are `YYYY-MM-DD` in the
+owner's time zone. Entries record outcomes only: never resume notes, plans or
+instructions for a later run.
+
+**Earlier checkpoint page.** When a `read` with prefix `meta` returns nothing
+and the vault has the note page the scribe's section names, import it once:
+`record` each of its lines as the entry below that carries the same values,
+100 per call, then `meta` last. Skip lines the format below would already have
+dropped. Leave the page unchanged; it is no longer read or written.
+
 ## Learn from Slack
 
 Read Slack with the bot token by default. Use the user token or read direct messages only when the owner opts in. Name the token on every call: omitting `readAs` selects the user token whenever one is configured.
@@ -21,17 +34,20 @@ direct messages and group DMs are included.
    `Scribe status: failed — the Slack plugin has no connected account`. If
    only `channel-list` is missing, stop with
    `Scribe status: failed — Slack channel listing is off (the channels.slack.actions.channelInfo setting)`.
-2. **Checkpoint.** `knowledge_lookup` the note page
-   `Knowledge scribe checkpoint · Learn from Slack`. Its first line is
-   `Start: YYYY-MM-DD`, the start date the prompt set when the page was
-   created. Then one line per channel: channel ID, name, the date the channel
-   was last finished, and the newest message `ts` ingested; under it, one line
-   per thread whose newest reply is less than 90 days old: root `ts`, newest
-   reply `ts` ingested and the date the thread was last read. Drop a thread
-   line once its newest reply is 90 days old. Lines record outcomes only: never
-   write resume notes, plans or instructions for a later run on the page.
-   Create the page with `knowledge_save_page` (type `note`) on the first run,
-   writing the prompt's start date.
+2. **Checkpoint.** Scribe `slack`, entries:
+   - `meta`: `{start}`, the start date the prompt set on the first run.
+     Record it on the first run. The earlier page was
+     `Knowledge scribe checkpoint · Learn from Slack`.
+   - `channel/<channel id>`: `{finished, newest}`, the date the channel was
+     last finished and the newest message `ts` ingested (omit `newest` when
+     none was).
+   - `thread/<channel id>/<root ts>`: `{newest, read}`, the newest reply `ts`
+     ingested and the date the thread was last read, with `expiresAt` 90 days
+     after that newest reply. Only threads with at least one reply.
+
+   Read `channel/` once per run, and a channel's `thread/<channel id>/` when
+   you read that channel.
+
 3. **Channels.** Every `channel-list` and `read` call passes `readAs`
    explicitly; never omit it, since the default reads with the user token
    whenever one is configured. Call `channel-list` with `limit: 200` and, while
@@ -57,30 +73,30 @@ direct messages and group DMs are included.
    Each listing's top-level `teamId` is the workspace of its channel IDs; the
    source key is `slack:<teamId>/<channel id>`.
 
-4. **Order.** A channel without a checkpoint line counts as the oldest, so a
+4. **Order.** A channel without an entry counts as the oldest, so a
    newly joined channel goes first; then channels by the date they were last
    finished, oldest first. Every channel gets its turn across runs.
 5. **Read.** Pass the channel's `readAs` from step 3 on every call.
    - **History.** `read` with `after` set to 3 days before the channel's newest
-     ingested `ts` (never before `Start`), or for a new channel to midnight of
-     `Start` in the owner's time zone (ISO 8601 with its offset). The 3-day
+     ingested `ts` (never before `start`), or for a new channel to midnight of
+     `start` in the owner's time zone (ISO 8601 with its offset). The 3-day
      overlap re-reads recent messages so edits are reconciled; an edit to a
      message older than that is not. A page holds the newest messages first:
      while `hasMore` is true, `read` again with `before` set to the oldest `ts`
      received.
    - **Threads.** Slack history does not show an old root again when it gets a
      new reply, so threads are read by root. Read every thread whose root is in
-     the history read and has `reply_count` above 0; every checkpointed thread
-     whose newest reply is less than 14 days old; and up to 10 more
-     checkpointed threads, those read longest ago. `read` with `threadId` set
+     the history read and has `reply_count` above 0; every thread with an entry
+     whose newest reply is less than 14 days old; and up to 10 more threads
+     with entries, those read longest ago. `read` with `threadId` set
      to the root `ts` and `after` set to 3 days before its newest ingested
      reply (or the root `ts` for a new thread). Replies come oldest first: while
      `hasMore` is true, `read` again with `after` set to the newest reply
-     received. A reply to a thread that has no checkpoint line (quiet for 90
-     days, or older than `Start`) is not seen.
+     received. A reply to a thread that has no entry (quiet for 90 days, or
+     older than `start`) is not seen.
 
    Save every result as JSON. A channel whose reads hold nothing newer than its
-   checkpoint gets its finished date and does not count toward the run's
+   entry gets its finished date and does not count toward the run's
    channels.
 
 6. **Normalize.** Run `scripts/slack-read-normalize.mjs` over the saved
@@ -98,7 +114,7 @@ direct messages and group DMs are included.
    interval read (`--completeness partial`), and `plan` it against
    overlapping prior manifests. Learn from Slack snapshots are always
    `partial`: thread reads start at different points than the history read,
-   and replies under roots without a checkpoint line are never read, so Slack
+   and replies under roots without an entry are never read, so Slack
    reads can't prove a message is gone. A missing message is never treated as
    deleted.
 8. **Ingest.** Run step 5 of the procedure: ingest the substantive
@@ -108,9 +124,9 @@ direct messages and group DMs are included.
    and chatter carry nothing to save. Publish and verify (steps 6 and 7) before
    the channel counts as done.
 9. **Record.** Only after the channel's ingestion is published and verified,
-   write its checkpoint line with `knowledge_edit_body`: today's date, the
-   newest `ts` and the thread lines read. A channel that failed keeps its old
-   line, so the next run reads it again. A channel you start, you finish:
+   `record` its channel entry (today's date, the newest `ts`) and the thread
+   entries read. A channel that failed keeps its old entries, so the next run
+   reads it again. A channel you start, you finish:
    reading or digesting it is not a stopping point. A scheduled run's message
    sets how many channels with new messages it ingests; without one, ingest
    every channel. That number is a target, not a limit: compaction keeps what
@@ -148,34 +164,32 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
    one fails. When several Gmail accounts are linked, Composio asks for one:
    that is a `gmail-error` to report, not one to choose for the owner.
 
-2. **Checkpoint.** `knowledge_lookup` the note page
-   `Knowledge scribe checkpoint · Learn from Mail`. Its first lines are
-   `Start: YYYY-MM-DD` (the start date the prompt set when the page was
-   created), `Account: <address>` and `Listed through: <RFC 3339 time>`. Then
-   one line per thread:
-   `<thread id> · history <history id> · messages <messages digest> · newest <YYYY-MM-DD> · <outcome>`,
-   where the outcome is `ingested` or `skipped (<reason>)`. Drop a thread line
-   once its newest message is 90 days old. Lines record outcomes only: never
-   write resume notes, plans or instructions for a later run on the page.
-   Create the page with `knowledge_save_page` (type `note`) on the first run,
-   writing the prompt's start date, the checked account and no
-   `Listed through` line. If `Account` names another address than the check
-   printed, stop with
+2. **Checkpoint.** Scribe `mail`, entries:
+   - `meta`: `{start, account, listedThrough}`: the start date the prompt set,
+     the checked account and the RFC 3339 time the listing last finished.
+     Record it on the first run without `listedThrough`. The earlier page was
+     `Knowledge scribe checkpoint · Learn from Mail`.
+   - `thread/<thread id>`: `{history, messages, newest, outcome}`: the history
+     ID, the messages digest, the newest message's date and `ingested` or
+     `skipped (<reason>)`, with `expiresAt` 90 days after that newest date.
+
+   If `account` names another address than the check printed, stop with
    `Scribe status: failed — the Gmail account linked in Composio changed`.
+
 3. **List.** Note the time, then run
    `node scripts/gmail-read.mjs list --after <epoch seconds> [--sent] --output list.json`,
    with `--sent` when the settings list sent mail. Start one day before
-   `Listed through`, or at midnight of `Start` in the owner's time zone when
-   there is none; never before `Start`. The script leaves out promotions,
+   `listedThrough`, or at midnight of `start` in the owner's time zone when
+   there is none; never before `start`. The script leaves out promotions,
    social and forums mail, chats and drafts, and returns threads oldest change
-   first. A thread whose checkpoint line has the same history ID is unchanged:
-   leave it.
+   first. `read` the listed threads' entries by `keys`, 100 at a time. A
+   thread whose entry has the same history ID is unchanged: leave it.
 4. **Fetch.** Work through the other threads in that order, in batches of up
    to 20: fetch, prefilter and triage a batch (steps 4 to 6), ingest the
    threads it picked (step 7), then take the next batch. Fetch with
    `node scripts/gmail-read.mjs threads --id <thread id> ... --output-dir threads`. Then run
    `node scripts/gmail-normalize.mjs triage --account <address> --input threads/<id>.json ...`.
-   A thread whose `messages_digest` is the one on its checkpoint line holds the
+   A thread whose `messages_digest` is the one on its entry holds the
    same messages and only changed labels (it was read, starred or archived):
    update its history ID and keep its outcome. Any other digest means a message
    was added or deleted: triage it again, and ingest an `ingested` thread again
@@ -185,8 +199,8 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
    substitutes a preview or snippet after a decoding error. If no usable full
    body is available, `messages` refuses the incomplete export and `triage`
    emits an `error` row for that thread. The triage command still prints the
-   readable threads and exits non-zero. Leave that thread's checkpoint line
-   unchanged so a later run retries it, name it in the run report as
+   readable threads and exits non-zero. Leave that thread's entry unchanged so
+   a later run retries it, name it in the run report as
    `failed (undecodable)`, and carry on with the readable rows: one bad thread
    does not stop the batch ([#208280](https://github.com/openclaw/openclaw/issues/208280)).
    This is unlike a `gmail-read.mjs` failure, which stops the run.
@@ -202,7 +216,7 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
    tool, or the result is unavailable, an error or an abstention (`null`),
    decide yourself from the same state and criteria, and write the reason as
    `skipped (rubric: <kind>)`. Never send the thread anywhere else to decide.
-   Write each skipped thread's line as soon as it is decided.
+   Record each skipped thread's entry as soon as it is decided.
 7. **Ingest.** Oldest first, one thread at a time:
    1. Run `node scripts/gmail-normalize.mjs messages --account <address> --input threads/<id>.json --output messages.jsonl`.
       Its stderr names the source key `gmail:<address>/<thread id>` and the
@@ -232,17 +246,17 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
       answer is someone waiting on the owner. Quoted text, signatures and
       newsletters carry nothing to save.
    5. Publish and verify (steps 6 and 7) before the thread counts as done, then
-      write its line `ingested`.
+      record its entry `ingested`.
 
    A thread you start, you finish: reading or digesting it is not a stopping
-   point. A thread whose ingestion fails keeps its old line (or none), so the
+   point. A thread whose ingestion fails keeps its old entry (or none), so the
    next run reads it again. A scheduled run's message sets how many threads it
    ingests and the most it triages; without one, triage and ingest every
    listed thread. The ingest number is a target, not a limit: compaction keeps
    what you published, so a long run is no reason to stop early.
 
-8. **Record.** When every listed thread has a line, set `Listed through` to
-   the time noted in step 3 with `knowledge_edit_body`. A run that left
+8. **Record.** When every listed thread has an entry, record `meta` with
+   `listedThrough` set to the time noted in step 3. A run that left
    threads for later keeps the old value, so the next run lists them again.
 9. Count threads listed, left out by the prefilter, triaged, skipped, ingested
    and left for a later run, and pages and claims written. The status line

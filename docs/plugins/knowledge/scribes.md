@@ -70,18 +70,16 @@ which can be started again.
   commitments, through the [Granola plugin](#the-granola-plugin). Ongoing runs
   check for finished meetings on weekdays at 10 AM, 2 PM, and 6 PM in your time
   zone. Meetings already in Knowledge are skipped, and a meeting still being
-  recorded waits for a later run. It keeps a checkpoint page,
-  `Knowledge scribe checkpoint · Learn from Granola`, so an interrupted run
-  resumes. Defaults are your meetings (recorded by you or with you invited)
+  recorded waits for a later run. It saves each meeting's outcome as it goes
+  (see [Scribe progress](#scribe-progress)), so an interrupted run resumes. Defaults are your meetings (recorded by you or with you invited)
   from the last 7 days.
 - **Learn from Mail** reads Gmail, read-only, through the
   [Composio CLI](#composio-and-gmail), picks the threads worth remembering, and
   saves their decisions, commitments in both directions, and news, updating the
   people, companies, and projects involved. Ongoing runs check for new mail on
-  weekdays at 8 AM, 12 PM, and 4 PM in your time zone. It keeps a checkpoint
-  page, `Knowledge scribe checkpoint · Learn from Mail`, with each thread it
-  triaged and its outcome, so a thread is read again only when it gets new
-  mail. Defaults are the last 7 days, including threads you wrote in.
+  weekdays at 8 AM, 12 PM, and 4 PM in your time zone. It saves each thread it
+  triaged and its outcome as [scribe progress](#scribe-progress), so a thread
+  is read again only when it gets new mail. Defaults are the last 7 days, including threads you wrote in.
 - **Learn from Memory** brings `memory-core` notes into Knowledge once and
   saves progress as each file finishes. After a Gateway restart,
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
@@ -97,11 +95,24 @@ which can be started again.
   project news discussed there, updating the people, companies, and projects
   involved. Ongoing runs check for new messages on weekdays at 9:30 AM,
   1:30 PM, and 5:30 PM in your time zone. Messages already in Knowledge are
-  skipped. It keeps a checkpoint page,
-  `Knowledge scribe checkpoint · Learn from Slack`, with the newest message
-  ingested in each channel, so a run continues where the last one stopped.
+  skipped. It saves the newest message ingested in each channel and thread as
+  [scribe progress](#scribe-progress), so a run continues where the last one
+  stopped.
   Defaults are every channel the Slack bot is a member of, from the last 7
   days, without the user token or direct messages.
+
+### Scribe progress
+
+Learn from Slack, Mail and Granola, and Knowledge Consolidation, save their
+progress with `knowledge_scribe_checkpoint`: one small entry per channel,
+thread, meeting or reviewed page. The entries live in the plugin's own state
+for the agent's private store, not in the vault, so they never count against
+a page's body budget and don't appear in Browse. Slack and Mail thread entries
+are dropped 90 days after the thread's newest message.
+
+Earlier versions kept this progress on a vault note page,
+`Knowledge scribe checkpoint · <scribe>`. The first run after an update imports
+that page once and then leaves it unchanged; you can archive it afterwards.
 
 ### The Granola plugin
 

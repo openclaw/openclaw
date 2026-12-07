@@ -295,7 +295,7 @@ scoped to the caller's store and partition.
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
 | History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. See [Tools](/plugins/knowledge/tools) for inputs and limits.
+[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. `knowledge_scribe_checkpoint` keeps the other scribes' progress outside the vault. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 
