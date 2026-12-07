@@ -57,7 +57,7 @@ struct QuickChatModelTests {
         #expect(model.text == "hello")
     }
 
-    @Test func `unchanged draft reuses idempotency key after transport failure`() async {
+    @Test func `reopened draft reuses idempotency key after transport failure`() async {
         var keys: [String] = []
         let model = self.makeModel(sendHandler: { _, _, _, _, idempotencyKey, _ in
             keys.append(idempotencyKey)
@@ -68,6 +68,8 @@ struct QuickChatModelTests {
         model.text = "hello"
 
         #expect(await !(model.send()))
+        model.endPresentation()
+        await self.prepare(model)
         #expect(await model.send())
         #expect(keys.count == 2)
         #expect(keys[0] == keys[1])

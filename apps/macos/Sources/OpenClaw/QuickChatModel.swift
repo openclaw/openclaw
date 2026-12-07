@@ -411,7 +411,7 @@ final class QuickChatModel {
         self.isPresentationActive = true
         self.setRoutingTarget(nil)
         self.frontmostAppName = self.frontmostAppNameProvider()
-        self.textContext = nil
+        self.clearTextContext()
         self.textContextCaptureMessage = nil
         self.cancelTextContextCapture()
         self.resetDictationState()
@@ -568,7 +568,13 @@ final class QuickChatModel {
 
     func clearTextContext() {
         self.textContext = nil
-        self.retryIdentity = nil
+        // The plain-text draft survives dismissal with its send key. Captures belong to this presentation.
+        if let retryIdentity,
+           !retryIdentity.attachments.isEmpty ||
+           retryIdentity.message != Self.assembleMessage(draft: retryIdentity.draft, context: nil)
+        {
+            self.retryIdentity = nil
+        }
     }
 
     /// Holds the send state for the whole capture pipeline so typing/Return cannot race
@@ -813,8 +819,10 @@ final class QuickChatModel {
         let target = Self.routingTarget(override: self.targetSessionOverride, base: baseRoutingTarget)
         let previousTarget = self.routingTarget
         self.setRoutingTarget(target)
-        if previousTarget != target {
+        if let retryIdentity, retryIdentity.route != target {
             self.retryIdentity = nil
+        }
+        if previousTarget != target {
             self.invalidateModelChoices()
             // Explicit overrides survive target changes, but the target's underlying
             // session state must be read again before the compact control claims a value.
