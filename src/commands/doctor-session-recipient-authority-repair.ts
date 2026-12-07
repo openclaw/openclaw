@@ -5,12 +5,31 @@ import {
 } from "../config/sessions/session-recipient-authority-types.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import type { CanonicalSessionCandidate } from "./doctor-session-canonical-candidates.js";
 
 type CanonicalRepairAuthoritySource = {
   database: OpenClawAgentDatabase;
   sessionKeys: readonly string[];
   winnerSessionKey?: string;
 };
+
+/** Whether the repair hands the canonical key to a different effective owner. */
+export function canonicalRepairChangesEffectiveOwner(
+  candidates: readonly CanonicalSessionCandidate[],
+  selected: { destination: { sqlitePath: string }; winner: CanonicalSessionCandidate },
+): boolean {
+  const canonical = candidates.find(
+    (candidate) =>
+      candidate.sqlitePath === selected.destination.sqlitePath &&
+      candidate.sessionKey === selected.winner.canonicalKey,
+  );
+  if (!canonical) {
+    return false;
+  }
+  const previous = canonical.entry.owner?.actor ?? canonical.entry.createdActor;
+  const next = selected.winner.entry.owner?.actor ?? selected.winner.entry.createdActor;
+  return previous?.type !== next?.type || previous?.id !== next?.id;
+}
 
 export function reconcileSessionRecipientAuthorityForCanonicalRepair(params: {
   canonicalKey: string;

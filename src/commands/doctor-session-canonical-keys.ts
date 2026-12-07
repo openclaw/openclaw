@@ -59,6 +59,7 @@ import {
   type CanonicalSessionCandidateFact,
 } from "./doctor-session-canonical-candidates.js";
 import {
+  canonicalRepairChangesEffectiveOwner,
   deleteSessionRecipientAuthoritiesForCanonicalRepair,
   reconcileSessionRecipientAuthorityForCanonicalRepair,
 } from "./doctor-session-recipient-authority-repair.js";
@@ -297,23 +298,6 @@ function listCanonicalDestinationAliasKeys(
   return destinationStore
     .map((candidate) => candidate.sessionKey)
     .filter((sessionKey) => sessionKey !== winner.canonicalKey);
-}
-
-function canonicalRepairChangesEffectiveOwner(
-  candidates: readonly CanonicalSessionCandidate[],
-  selected: NonNullable<ReturnType<typeof selectCanonicalSessionCandidate>>,
-): boolean {
-  const canonical = candidates.find(
-    (candidate) =>
-      candidate.sqlitePath === selected.destination.sqlitePath &&
-      candidate.sessionKey === selected.winner.canonicalKey,
-  );
-  if (!canonical) {
-    return false;
-  }
-  const previous = canonical.entry.owner?.actor ?? canonical.entry.createdActor;
-  const next = selected.winner.entry.owner?.actor ?? selected.winner.entry.createdActor;
-  return previous?.type !== next?.type || previous?.id !== next?.id;
 }
 
 function applyCanonicalDestinationArtifacts(params: {
