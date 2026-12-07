@@ -271,7 +271,7 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
     props.run.steps.flatMap((step) => step.failureFacts ?? []).filter((fact) => fact.message);
   return (
     <>
-      <dl class="updates-facts-list">
+      <dl class="settings-kv updates-facts-list">
         <Show when={failedStep()}>
           {(step) => (
             <>
@@ -314,7 +314,9 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
         {(text) => (
           <details class="updates-output">
             <summary>{t("updates.history.errorOutput")}</summary>
-            <pre tabindex={0}>{text()}</pre>
+            <pre class="code-block" tabindex={0}>
+              {text()}
+            </pre>
           </details>
         )}
       </Show>
@@ -414,7 +416,11 @@ export function UpdateEvent(props: {
 }) {
   return (
     <li class="updates-event" data-tone={props.tone} data-run-id={props.runId}>
-      <span class="updates-event__mark" aria-hidden="true">
+      <span
+        class="updates-event__mark"
+        aria-hidden="true"
+        style={props.tone === "quiet" ? undefined : { "--tone": `var(--${props.tone})` }}
+      >
         <Show
           when={props.busy}
           fallback={<Show when={props.icon}>{(name) => <Icon name={name()} />}</Show>}
@@ -589,7 +595,7 @@ export function PastUpdates(props: {
         <For each={months()}>
           {(month) => (
             <>
-              <li class="updates-month" role="presentation">
+              <li class="settings-section__heading updates-month" role="presentation">
                 {month.label}
               </li>
               <For each={month.entries} keyed={(entry) => entry.run.runId}>

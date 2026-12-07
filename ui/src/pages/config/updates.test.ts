@@ -340,17 +340,43 @@ describe("renderUpdates", () => {
     expect(beta.checked).toBe(true);
   });
 
-  it("keeps the current state and policy when the update history read fails", async () => {
-    const history = createDeferred<never>();
-    renderUpdates({ historyClient: { request: () => history.promise } as never });
+  it("keeps the current state and policy when the update history read fails, then retries it", async () => {
+    const reads = [createDeferred<never>(), createDeferred<{ runs: [] }>()];
+    const request = vi.fn(() => reads[request.mock.calls.length - 1]!.promise);
+    renderUpdates({ historyClient: { request } as never });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
-    history.reject(new Error("Request failed"));
+    // Policy stays usable while the history read is pending.
+    expect(toggle("Automatic updates")).toBeDefined();
+    reads[0]!.reject(new Error("Request failed"));
     await waitForSolid(() =>
       expect(container.textContent).toContain("Couldn’t load recent updates."),
     );
     // The typical-update estimate reads the same history; its failure stays in the timeline.
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
     expect(toggle("Automatic updates")).toBeDefined();
+    button("Retry").click();
+    reads[1]!.resolve({ runs: [] });
+    await waitForSolid(() =>
+      expect(container.textContent).not.toContain("Couldn’t load recent updates."),
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
+    renderUpdates({
+      update: {
+        updateRun: createUpdateRunFixture({
+          status: "failed",
+          phase: "finished",
+          reason: "build-failed",
+          verification: { serviceRunning: true, runningVersion: "2026.7.9" },
+        }),
+      },
+    });
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
+    expect(now().textContent).toContain("Last update run failed (build-failed)");
+    expect(button("Update and restart", now())).toBeDefined();
+    expect(container.textContent).not.toContain("Retry update");
   });
 
   it("reports a configless extended-stable package install by the Gateway channel and gates auto-apply", () => {

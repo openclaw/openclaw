@@ -189,6 +189,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     props.connected ? { version: props.gatewayVersion, buildId: props.gatewayBuildId } : undefined;
   const schedule = () => props.update.updateSchedule;
   const run = () => props.update.updateRun;
+  // A saved failure the serving Gateway has moved past is context, not the current state.
+  const historical = () => {
+    const current = run();
+    return current ? projectUpdateRunHistory(current, serving()) : null;
+  };
   const settings = createMemo(() => {
     const update = asConfigRecord(props.configObject.update);
     const auto = asConfigRecord(update?.auto);
@@ -266,7 +271,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       }
       const failed =
         current &&
-        !projectUpdateRunHistory(current, serving()) &&
+        !historical() &&
         !isAcknowledgedAbandonedUpdateRun(current) &&
         isReportableUpdateRun(current);
       if (failed) {
@@ -274,9 +279,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       }
       if (current && banner?.source === "read") {
         return { kind: "read-failed", text: banner.text } as const;
-      }
-      if (current && projectUpdateRunHistory(current, serving())) {
-        return { kind: "history", text: projectUpdateRunHistory(current, serving())! } as const;
       }
       if (
         !current &&
@@ -448,7 +450,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               })}
               runId={state.run.runId}
             >
-              <div class="updates-card" role="status" aria-live="polite">
+              <div class="settings-group updates-card" role="status" aria-live="polite">
                 <UpdateSteps run={state.run} nowMs={props.nowMs} />
                 <p class="updates-card__note">
                   {state.kind === "restarting"
@@ -495,7 +497,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               runId={state.run.runId}
             >
               <p class="updates-event__body">{failure().summary}</p>
-              <div class="updates-card" role="alert">
+              <div class="settings-group updates-card" role="alert">
                 <p>{failure().next}</p>
                 <div class="updates-actions">
                   <Show when={askFirst()}>
@@ -568,7 +570,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             </UpdateEvent>
           );
         }
-        if (state.kind === "read-failed" || state.kind === "history" || state.kind === "recorded") {
+        if (state.kind === "read-failed" || state.kind === "recorded") {
           const recorded = state.kind === "recorded";
           const text = recorded ? state.banner.text : state.text;
           const retryable = () =>
@@ -577,35 +579,29 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             classifyUpdateOutcome(props.update.recordedUpdateAttempt ?? { status: "error" }) ===
               "failed";
           return (
-            <UpdateEvent
-              tone={state.kind === "history" ? "quiet" : "danger"}
-              icon="alertTriangle"
-              title={statusTitle().title}
-            >
+            <UpdateEvent tone="danger" icon="alertTriangle" title={statusTitle().title}>
               <p
                 class="updates-event__body"
                 role={state.kind === "read-failed" ? "alert" : undefined}
               >
                 {text}
               </p>
-              <Show when={state.kind !== "history"}>
-                <div class="updates-actions">
-                  <CheckButton label={t("updates.page.checkStatus")} />
-                  <Show when={props.update.diagnosableUpdateFailureId}>
-                    <DiagnoseButton />
-                  </Show>
-                  <Show when={retryable()}>
-                    <button
-                      type="button"
-                      class="btn primary"
-                      disabled={retryBlocked()}
-                      onClick={() => void startUpdate()}
-                    >
-                      {t("updates.page.retryUpdate")}
-                    </button>
-                  </Show>
-                </div>
-              </Show>
+              <div class="updates-actions">
+                <CheckButton label={t("updates.page.checkStatus")} />
+                <Show when={props.update.diagnosableUpdateFailureId}>
+                  <DiagnoseButton />
+                </Show>
+                <Show when={retryable()}>
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={retryBlocked()}
+                    onClick={() => void startUpdate()}
+                  >
+                    {t("updates.page.retryUpdate")}
+                  </button>
+                </Show>
+              </div>
             </UpdateEvent>
           );
         }
@@ -653,15 +649,23 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             }
             title={statusTitle().title}
           >
-            <Show when={props.update.updateStatusBanner}>
-              {(banner) => (
-                <p
-                  class="updates-event__body"
-                  role={banner().tone === "info" ? undefined : "status"}
-                >
-                  {banner().text}
-                </p>
-              )}
+            {/* A historical failure replaces its stale failure banner. */}
+            <Show
+              when={historical()}
+              fallback={
+                <Show when={props.update.updateStatusBanner}>
+                  {(banner) => (
+                    <p
+                      class="updates-event__body"
+                      role={banner().tone === "info" ? undefined : "status"}
+                    >
+                      {banner().text}
+                    </p>
+                  )}
+                </Show>
+              }
+            >
+              {(text) => <p class="updates-event__body">{text()}</p>}
             </Show>
             <Show when={campaign()}>
               <p class="updates-event__body updates-countdown" role="timer" aria-live="off">
@@ -688,7 +692,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 </Show>
               }
             >
-              <div class="updates-card">
+              <div class="settings-group updates-card">
                 <Show when={commits().length}>
                   <ul class="updates-commits" aria-label={t("updates.page.commits")}>
                     <For each={commits()} keyed={(commit) => commit.sha}>
