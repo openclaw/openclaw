@@ -3,6 +3,7 @@ package ai.openclaw.app
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 
 /**
@@ -23,15 +24,17 @@ class TalkControlActivity : Activity() {
       val command = parseTalkLaunchIntent(intent)
       val app = application as? NodeApp
       if (command != null && app != null) {
-        when (app.externalTalkControl.handle(command)) {
-          // The start itself waits in ExternalTalkControl until the chat screen takes it over.
-          ExternalTalkAction.Start, ExternalTalkAction.AlreadyActive -> startActivity(talkControlMainIntent(this))
-
-          ExternalTalkAction.Stop, ExternalTalkAction.RejectedDisabled, ExternalTalkAction.RejectedLocked -> Unit
+        if (app.externalTalkControl.handle(command) == ExternalTalkAction.Start) {
+          startActivity(talkControlMainIntent(this))
         }
       }
     }
+    if (Build.VERSION.SDK_INT >= 34) overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
     finish()
+    if (Build.VERSION.SDK_INT < 34) {
+      @Suppress("DEPRECATION")
+      overridePendingTransition(0, 0)
+    }
   }
 }
 

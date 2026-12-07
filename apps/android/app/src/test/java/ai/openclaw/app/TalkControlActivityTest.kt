@@ -72,6 +72,14 @@ class TalkControlActivityTest {
   }
 
   @Test
+  fun repeatedStartDoesNotNavigateEvenIfThePhoneHasSinceLocked() {
+    assertNotNull(send(actionStartTalk))
+    assertNull(send(actionStartTalk))
+    shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
+    assertNull(send(actionStartTalk))
+  }
+
+  @Test
   fun stopNeverOpensOpenClaw() {
     assertNull(send(actionStopTalk))
 

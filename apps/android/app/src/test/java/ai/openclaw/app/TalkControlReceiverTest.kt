@@ -30,25 +30,13 @@ class TalkControlReceiverTest {
   }
 
   @Test
-  fun stopBroadcastShowsTheSettingHintWhileTalkControlIsOff() {
+  fun disabledStopBroadcastIsSilentAndNeverCreatesARuntime() {
     app.prefs.setTalkExternalControlEnabled(false)
 
     TalkControlReceiver().onReceive(app, Intent(actionStopTalk))
 
-    assertEquals(
-      "Another app tried to control Talk. To allow this, turn on Settings → Voice → Allow other apps to control Talk.",
-      ShadowToast.getTextOfLatestToast(),
-    )
+    assertNull(ShadowToast.getLatestToast())
     assertNull(app.peekRuntime())
-  }
-
-  @Test
-  fun repeatedStopBroadcastsShowTheSettingHintOnlyOnce() {
-    app.prefs.setTalkExternalControlEnabled(false)
-
-    repeat(3) { TalkControlReceiver().onReceive(app, Intent(actionStopTalk)) }
-
-    assertEquals(1, ShadowToast.shownToastCount())
   }
 
   @Test
@@ -70,7 +58,7 @@ class TalkControlReceiverTest {
     TalkControlReceiver().onReceive(app, Intent(actionStopTalk))
 
     assertFalse(app.externalTalkControl.pendingStart.value)
-    assertFalse(app.externalTalkControl.takePendingStart())
+    assertNull(app.externalTalkControl.claimPendingStart())
     assertNull(app.peekRuntime())
   }
 
