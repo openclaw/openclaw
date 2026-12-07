@@ -2,6 +2,7 @@ import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
@@ -137,13 +138,18 @@ export function applyAgentToolSurfaceCatalog({
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
   const directToolNames = ["message", "progress_card"];
-  if (
-    !codeModeControlsEnabled &&
-    catalogParams.config?.tools?.toolSearch === undefined &&
-    model?.api === "ollama" &&
-    model.toolSearchMode === "tools"
-  ) {
-    directToolNames.push("web_search", "web_fetch", "memory_search", "memory_get");
+  if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
+    // A fixed session inventory can include a refused executor. Do not promote its schema.
+    if (
+      catalogParams.tools.some(
+        (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
+      )
+    ) {
+      directToolNames.push("web_search");
+    }
+    if (model?.api === "ollama" && model.toolSearchMode === "tools") {
+      directToolNames.push("web_fetch", "memory_search", "memory_get");
+    }
   }
   // Operator include/exclude selectors already decide placement; Code Mode ignores them.
   if (
