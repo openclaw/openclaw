@@ -8,6 +8,7 @@ import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { root as createRoot } from "@openclaw/fs-safe/root";
 import type { Skill } from "../loading/skill-contract.js";
+import { SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE } from "../skill-read-error.js";
 
 export type SkillReadRoot = Readonly<{
   directoryPath: string;
@@ -110,16 +111,22 @@ export function captureSkillReadRoot(directoryPath: string): SkillReadRoot {
 /** Reconstitute the admitted physical root in the process that will open the file. */
 export async function openSkillReadRoot(admission: SkillReadRoot) {
   if ("error" in admission.identity) {
-    throw new Error(admission.identity.error);
+    throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);
   }
-  const resource = await createRoot(admission.directoryPath);
-  const admitted = await resource.stat(".");
+  let resource;
+  let admitted;
+  try {
+    resource = await createRoot(admission.directoryPath);
+    admitted = await resource.stat(".");
+  } catch {
+    throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);
+  }
   if (
     resource.rootReal !== admission.identity.realPath ||
     admitted.exactIdentity?.dev.toString() !== admission.identity.dev ||
     admitted.exactIdentity.ino.toString() !== admission.identity.ino
   ) {
-    throw new FsSafeError("path-mismatch", "Skill resource directory changed after preparation");
+    throw new FsSafeError("path-mismatch", SKILL_READ_CHANGED_MESSAGE);
   }
   return resource;
 }

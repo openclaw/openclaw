@@ -17,6 +17,7 @@ import {
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
+import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -536,7 +537,7 @@ function createReadToolDefinitionInternal(
                   const selectedPath = (candidate: string) => {
                     const selected = resolveSkillRoot?.(candidate);
                     if (!selected) {
-                      throw new Error("Selected skill read lost its prepared directory");
+                      throw new Error(SKILL_READ_CHANGED_MESSAGE);
                     }
                     return selected;
                   };
