@@ -436,6 +436,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const replay =
         options.replay && [...options.replay].filter((waiter) => !waiter.signal?.aborted);
       if (replay?.length === 0) {
+        // A viewer reopening before this skipped request settles needs its own replay.
+        if (entry.approvalRequest?.waiters === options.replay) {
+          entry.approvalRequest = null;
+        }
         return { key: entry.key };
       }
       // Replay is shared. Its optional snapshot belongs to the live caller whose query we send.

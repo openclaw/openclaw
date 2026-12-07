@@ -281,6 +281,38 @@ it("drops a canceled history upgrade queued behind another viewer's request", as
   expectWire(request, "unsubscribe");
 });
 
+it("replays pending approvals for a viewer that reopens after a queued replay was skipped", async () => {
+  const replay = { approvals: [{ id: "still-pending" }] };
+  const { coordinator, request } = approvalClient(() => replay);
+  const sidebar = await coordinator.acquire("main", { mode: "narration" });
+  const sent = createDeferred();
+  const reply = createDeferred<unknown>();
+  request.mockImplementationOnce(async () => {
+    sent.resolve();
+    return await reply.promise;
+  });
+  const full = coordinator.acquire("main");
+  await sent.promise;
+  const view = new AbortController();
+  const departed = expect(
+    coordinator.acquire("main", { includeApprovals: true, signal: view.signal }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await Promise.resolve();
+  view.abort();
+  // The full viewer can reopen approvals before the skipped replay's promise settles.
+  const reopen = full.then(() => coordinator.acquire("main", { includeApprovals: true }));
+  reply.resolve({ key: "main" });
+  const viewer = await reopen;
+  await departed;
+  expect(viewer.approvalReplay).toEqual(replay);
+  expectWireCalls(request, "subscribe", [{ mode: "narration" }, {}, { includeApprovals: true }]);
+  await coordinator.release(sidebar);
+  await coordinator.release(await full);
+  expectWireCalls(request, "unsubscribe", []);
+  await coordinator.release(viewer);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
 it("restores narration when a shared replay has already sampled a departing full viewer", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const sidebar = await coordinator.acquire("main", { mode: "narration" });
