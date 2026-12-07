@@ -500,11 +500,12 @@ it("shows an actionable error status and returns the microphone to idle on start
 it("dismisses only the current dictation failure without changing the draft", async () => {
   openMicrophoneMock.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
   const draft = "Keep this draft";
-  const { container, query, textarea } = await mountTalk(
-    { transcription: { ready: true } },
-    { draft },
-    true,
-  );
+  const {
+    container,
+    query,
+    textarea,
+    props: currentProps,
+  } = await mountTalk({ transcription: { ready: true } }, { draft }, true);
   const alert = () => query('.agent-chat__composer-status [role="alert"]');
   const failDictation = async () => {
     voiceButton(container).click();
@@ -515,7 +516,19 @@ it("dismisses only the current dictation failure without changing the draft", as
   };
 
   await failDictation();
-  button(alert()!, t("chat.composer.dismissVoiceInputError")).click();
+  const dismiss = button(alert()!, t("chat.composer.dismissVoiceInputError"));
+  dismiss.focus();
+  renderComposerInto(container, {
+    ...currentProps,
+    runStatus: {
+      phase: "done",
+      runId: "run-1",
+      sessionKey: currentProps.sessionKey,
+      occurredAt: 1,
+    },
+  });
+  expect(document.activeElement).toBe(dismiss);
+  dismiss.click();
   await vi.waitFor(() => expect(alert()).toBeNull());
   expect(textarea.value).toBe(draft);
 

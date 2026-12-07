@@ -236,57 +236,55 @@ export function renderChatComposerView(
           }
         : null,
   );
-  const composerStatus = createMemo(() => {
-    if (!showComposerInput()) {
-      return undefined;
-    }
-    const status = primaryComposerStatus();
-    return status ? (
-      <div class="agent-chat__composer-status" data-tone={status.tone}>
-        <div
-          id={props.disabledReason ? disabledReasonId() : undefined}
-          class={[
-            "agent-chat__composer-status-band",
-            { "agent-chat__composer-status-band--wrap": status.dismissible },
-          ]}
-          role={status.tone === "danger" ? "alert" : "status"}
-          aria-live="polite"
-          aria-busy={props.disabledReasonBusy ? "true" : "false"}
-        >
-          <span class="agent-chat__composer-status-icon" aria-hidden="true">
-            {status.icon}
-          </span>
-          <span class="agent-chat__composer-status-text">{status.text}</span>
-          <Show when={status.dismissible}>
-            <IconButton
-              size={28}
-              class="agent-chat__composer-status-dismiss"
-              icon="x"
-              label={t("chat.composer.dismissVoiceInputError")}
-              tooltip={false}
-              onClick={() => context().interaction.setError(null)}
-            />
-          </Show>
-          <Show when={props.disabledReason ? props.disabledReasonAction : undefined}>
-            {(action) => (
-              <a
-                class="btn btn--sm"
-                href={action().href}
-                onClick={(event: MouseEvent) => {
-                  if (shouldHandleNavigationClick(event)) {
-                    event.preventDefault();
-                    action().onNavigate();
-                  }
-                }}
-              >
-                {action().label}
-              </a>
-            )}
-          </Show>
+  const composerStatus = (
+    <Show when={showComposerInput() && primaryComposerStatus()}>
+      {(status) => (
+        <div class="agent-chat__composer-status" data-tone={status().tone}>
+          <div
+            id={props.disabledReason ? disabledReasonId() : undefined}
+            class={[
+              "agent-chat__composer-status-band",
+              { "agent-chat__composer-status-band--wrap": status().dismissible },
+            ]}
+            role={status().tone === "danger" ? "alert" : "status"}
+            aria-live="polite"
+            aria-busy={props.disabledReasonBusy ? "true" : "false"}
+          >
+            <span class="agent-chat__composer-status-icon" aria-hidden="true">
+              {status().icon}
+            </span>
+            <span class="agent-chat__composer-status-text">{status().text}</span>
+            <Show when={status().dismissible}>
+              <IconButton
+                size={28}
+                class="agent-chat__composer-status-dismiss"
+                icon="x"
+                label={t("chat.composer.dismissVoiceInputError")}
+                tooltip={false}
+                onClick={() => context().interaction.setError(null)}
+              />
+            </Show>
+            <Show when={props.disabledReason ? props.disabledReasonAction : undefined}>
+              {(action) => (
+                <a
+                  class="btn btn--sm"
+                  href={action().href}
+                  onClick={(event: MouseEvent) => {
+                    if (shouldHandleNavigationClick(event)) {
+                      event.preventDefault();
+                      action().onNavigate();
+                    }
+                  }}
+                >
+                  {action().label}
+                </a>
+              )}
+            </Show>
+          </div>
         </div>
-      </div>
-    ) : undefined;
-  });
+      )}
+    </Show>
+  );
   const fallbackStatus = createMemo(() => renderFallbackIndicatorSolid(props.fallbackStatus));
   return (
     <div
@@ -311,7 +309,7 @@ export function renderChatComposerView(
             keyHints={!props.mobileComposer}
           />
           <div class="agent-chat__composer-notices">
-            {props.notices} {composerStatus()} {composerAlerts()} {fallbackStatus()}
+            {props.notices} {composerStatus} {composerAlerts()} {fallbackStatus()}
             <Show when={context().cancellationCaveat}>
               {(caveat) => (
                 <div
