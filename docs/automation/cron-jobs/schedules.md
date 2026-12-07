@@ -25,6 +25,8 @@ These schedule flags work with both `openclaw automations add` and `openclaw aut
 
 Timestamps without a timezone are treated as UTC. Add `--tz America/New_York` to interpret an offset-less `--at` datetime, or to evaluate a cron expression, in that IANA timezone. Cron expressions without `--tz` use the Gateway host timezone. `--tz` is not valid with `--every` or `--on-exit`.
 
+For one-shot reminders in chat, the `automations` tool accepts a local date and time together with an IANA zone, for example `{kind:"at", at:"2026-12-06T13:00", tz:"Pacific/Kiritimati"}`. It saves the resulting instant in UTC. An explicit offset or `Z` keeps its meaning. If the clocks skip that time, choose another; if it occurs twice, specify which occurrence you want.
+
 The Control UI's **Run at** field uses your browser's local timezone. A time skipped by a daylight-saving transition is invalid; choose a time before or after the gap. A newly entered repeated fall-back time uses its first occurrence. Editing other fields preserves the existing one-shot instant, including its original offset and timestamp precision.
 
 Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are automatically staggered by up to 5 minutes to reduce load spikes. Use `--exact` to force precise timing, or `--stagger 30s` for an explicit window (cron schedules only).
@@ -90,6 +92,8 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+If nothing started, the job shows **Skipped** as its last result without adding a
+run to history. An explicit **Run now** attempt still appears in history.
 
 ```bash
 openclaw automations add \
@@ -155,6 +159,8 @@ To stop a saved watcher, ask the agent to disable it with `update` and `job: { e
 Conversational requests can disable or delete an authorized automation by its exact ID without another confirmation. The owner checks its captured configuration revision before applying the change; a changed definition requires a fresh inspection. If the intended target is unclear, the agent should clarify it before acting. The Automations switch remains a single action. Required execution approval for creating or restarting a watcher is unchanged.
 
 Approval covers the saved command and paths for the watcher's lifetime. Gateway streams check executable, script, and working-directory identity across the approval wait. Sandbox streams recheck the configured image and sandbox policy across that wait; guest paths resolve in the image and approved mounts. Approval does not permanently freeze image tags or files at those paths. Each sandbox start resolves the operator-configured image and pins its immutable Docker image ID for that attempt.
+
+New and reauthorized Gateway-hosted streams retain the requester who authorized their native process separately from the automation's payload. Each fresh process start, including a restart after an exit or Gateway restart, admits that requester again under current access and role policy. A requester who now requires a sandbox cannot restart the saved command on the Gateway. The already-admitted process keeps its existing lifetime and stop rules; unrelated payload edits do not replace its requester. Older host streams without a saved requester stop with a recorded error; re-enable them to capture your current authority. Streams authorized through an authless local connection can restart while that access mode remains configured.
 
 #### Sandboxed streams
 
@@ -347,6 +353,10 @@ explicitly requested recurring report or digest: that job should deliver at its
 requested cadence even if the observations are unchanged.
 
 Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). `runMode: "force"` runs the check now; the default `runMode: "due"` runs it only when the job is due.
+
+Saving a condition or script payload checks the script for mistakes that would fail every run and refuses the save with the reason: a call to a tool the job cannot reach (not a built-in tool and not matched by the job's `toolsAllow`, read the same way as at run time: globs, any letter case), a `fire` value that is not `true` or `false`, or code that parses, calls or reads into `.stdout`, `.stderr`, `.output` or `.text` of an `exec()` result, which has no such fields (use `aggregated`). Only code that runs every time is checked: a call or read inside an `if` or `switch` branch, a loop, the right side of `&&`, `||` or `??`, or a `try` or `catch` block saves, and so does a read with a fallback such as `r.stdout ?? r.aggregated` or a call to a name tested with `typeof`. Code in a function body is checked as if the function runs. A job whose `toolsAllow` can grant plugin tools (`*`, a plugin tool group, or a plugin id) skips the tool-name check.
+
+When you add an enabled `every` watcher, or change the condition of one, inside its active hours, its first check runs right after the save instead of one interval later. A failure of that first check goes to the conversation that owns the job, like any other failure, while its creator can still fix it. A `cron` schedule, or an `every` schedule outside its active hours, waits for its own first time. Conditions are read-only by contract; a condition that writes anyway runs that write once at save time, and a first check that fires runs the payload.
 
 `openclaw doctor --fix` converts persisted trigger scripts that call `tools.call('exec', args)` and read the `.result.details` envelope. Doctor leaves custom or ambiguous scripts unchanged and identifies each affected job for manual conversion; standalone script payloads are not converted.
 

@@ -386,7 +386,12 @@ internal fun WearTranscript.terminalFor(runId: String): WearReplyTerminal? =
     message.replyOutcomeForRun(runId)?.let { outcome ->
       WearReplyTerminal(sessionKey, phoneNodeId, runId, outcome, message = message)
     }
-  } ?: completedRunId?.takeIf { it == runId }?.let { WearReplyTerminal(sessionKey, phoneNodeId, it, WearReplyOutcome.Final) }
+  } ?: when (runId) {
+    completedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Final)
+    abortedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Aborted)
+    failedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Error)
+    else -> null
+  }
 
 internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): WearUiState {
   val recoveredTerminal =

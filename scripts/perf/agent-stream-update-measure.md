@@ -35,7 +35,6 @@ though every layer processed every event would be misleading.
 | SSE parsing and terminal drain             | `transports/openai-responses-replay-internal.ts`, `streamWithTerminalDrain`          | Reader cleanup and terminal buffering                     |
 | Source failure attribution                 | Same file, `providerStream`                                                          | Distinguishes provider failure from consumer/hook failure |
 | Response-model tracking, when enabled      | `transports/openai-transport-shared.ts`, `track`                                     | Attests the served model                                  |
-| Compaction collection, when enabled        | `transports/openai-responses-compaction-v2.ts`, `observe`                            | Records compaction output                                 |
 | Transport observation                      | `transports/openai-responses-stream-observer-internal.ts`, `observeResponsesStream`  | Event counters and final diagnostics                      |
 | Provider response hook                     | `transports/transport-stream-shared.ts`, `withProviderResponseHook`                  | One-time hook and start admission, then delegation        |
 | Replay/recovery                            | `transports/openai-responses-replay-internal.ts`                                     | Retry eligibility and replacement source                  |
@@ -142,7 +141,6 @@ values are read exactly once.
 | `responses-observer` | Stable `.then(observe, reject)` continuation           |                    3 |                                  1 |
 | `model-diagnostics`  | Stable continuation inside the real model lifecycle    |                    3 |                                  1 |
 | `response-model`     | `for await` / `yield`                                  |                    6 |                                  4 |
-| `compaction-v2`      | `for await` / `yield`                                  |                    6 |                                  4 |
 | `provider-hook`      | One-time admission, then `yield*`                      |                    4 |                                  2 |
 | `acceptance`         | `for await` / `yield`                                  |                    6 |                                  4 |
 | `first-event`        | Awaited reads / `yield` after first-read race          |                    6 |                                  4 |

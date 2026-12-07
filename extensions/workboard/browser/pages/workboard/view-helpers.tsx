@@ -36,6 +36,7 @@ export type BoardAutomationState = { jobId: string } & (
 );
 
 export type WorkboardProps = {
+  getRecoveryStorage?: () => ControlUiHost["recoveryStorage"];
   heading?: JSX.Element;
   scopeControl?: () => JSX.Element;
   revision?: number;
@@ -57,7 +58,7 @@ export type WorkboardProps = {
   onClearAgentScope?: () => void;
   showAgentFilter?: boolean;
   onOpenSession: ControlUiHost["sessions"]["open"];
-  onBoardFilterChange?: (boardFilter: string) => void;
+  onNavigate?: (boardFilter: string, cardId?: string) => void;
   onNewBoard?: () => void;
   onRequestUpdate?: () => void;
 };

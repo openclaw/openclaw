@@ -1,3 +1,5 @@
+@import "./channels.css";
+
 /* One structural pattern for every settings surface:
  *   .settings-page > .settings-section > .settings-group > .settings-row
  *
@@ -1234,94 +1236,6 @@ textarea.settings-input {
 
 .settings-permission-recovery {
   grid-column: 2;
-}
-
-.updates-status-control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  min-width: 0;
-
-  .settings-status {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
-
-/* Narrow screens stack the Recovery row, so its actions get the full width.
-   Whole buttons wrap and grow to fill each line; the primary retry leads on
-   its own line. Wide screens keep the single right-aligned row. */
-@media (max-width: 640px) {
-  .updates-recovery-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-
-    > .btn {
-      flex: 1 1 auto;
-      min-height: 40px;
-    }
-
-    > .btn.primary {
-      flex-basis: 100%;
-      order: -1;
-    }
-  }
-}
-
-.updates-status-check-failed .settings-status {
-  color: var(--warn);
-}
-
-.updates-attempt-details {
-  width: 100%;
-}
-
-.updates-attempt-details summary {
-  cursor: var(--cursor-action);
-  font-weight: 600;
-}
-
-.updates-attempt-details pre {
-  margin: var(--space-2) 0 0;
-  padding: var(--space-3);
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.updates-commit-list {
-  width: 100%;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.updates-commit-list__row {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  color: var(--text);
-  font-size: var(--control-ui-text-xs);
-}
-
-.updates-commit-list__row + .updates-commit-list__row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-
-.updates-commit-list__row code {
-  color: var(--muted);
-  font-family: var(--mono);
-}
-
-.updates-commit-list__row span {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .settings-empty {

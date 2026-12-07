@@ -19,6 +19,8 @@ import type { ReplyQueueInputAdapter } from "./host-private-capabilities.js";
 import type {
   AgentHarness,
   AgentHarnessImplementation,
+  AgentHarnessLegacyImplementation,
+  AgentHarnessV3,
   AgentHarnessNativeCompaction,
   AgentHarnessRegistrationOptions,
   AgentHarnessResetParams,
@@ -48,7 +50,11 @@ function getAgentHarnesses() {
 }
 
 export function registerAgentHarness(
-  harness: AgentHarness,
+  harness: AgentHarnessLegacyImplementation<AgentHarness>,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessV3,
   options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
 ): void;
 export function registerAgentHarness(

@@ -33,7 +33,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
-import type { ProviderCatalogContext } from "./types.js";
+import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js";
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
 
@@ -359,6 +359,11 @@ type OpenAICompatibleLocalModelsParams = {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   rawResult?: boolean;
+  /**
+   * Receives the listing result before projection. A catalog hook needs it to tell a failed
+   * probe from a successful empty listing; both project to the same empty model array.
+   */
+  onDiscoveryResult?: (result: OpenAICompatibleModelDiscoveryResult) => void;
   /** Opt raw catalog results into recording the same serving evidence as normalized results. */
   captureServingLimits?: boolean;
 };
@@ -451,6 +456,7 @@ export async function discoverOpenAICompatibleLocalModels(
       params.contextWindow === undefined && params.discoverRuntimeContext !== false,
     propsTimeoutMs: params.propsTimeoutMs ?? 2_500,
   });
+  params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
     for (const { model } of result.rows) {
       const id = normalizeOptionalString(model.id);
@@ -541,6 +547,13 @@ export async function discoverOpenAICompatibleLocalModels(
   });
 }
 
+/**
+ * Listing outcome for one self-hosted endpoint. A probe that answered publishes as `ready`,
+ * including an empty list; one that did not must stay distinguishable so the publisher can
+ * keep the provider's last good rows.
+ */
+export type SelfHostedModelListingStatus = "ready" | "failed";
+
 export async function discoverOpenAICompatibleSelfHostedProvider<
   T extends Record<string, unknown>,
 >(params: {
@@ -551,7 +564,12 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
     baseUrl?: string;
     configuredEntry?: ReturnType<typeof resolveMergedModelProviderEntry>;
   }) => Promise<T>;
-}): Promise<{ provider: T & { apiKey: string } } | null> {
+  /**
+   * Listing outcome observed while `buildProvider` ran. Omitted leaves the provider unrated,
+   * which keeps the test-env short circuit from publishing an unprobed endpoint as failed.
+   */
+  listing?: () => SelfHostedModelListingStatus | undefined;
+}): Promise<{ provider: T & { apiKey: string }; outcomes?: ProviderCatalogOutcome[] } | null> {
   const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
   const configuredBaseUrl = normalizeOptionalString(configuredEntry?.providerConfig.baseUrl);
   if (configuredEntry) {
@@ -564,14 +582,24 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
   if (!apiKey) {
     return null;
   }
+  const built = await params.buildProvider({
+    apiKey: discoveryApiKey,
+    ...(configuredEntry ? { configuredEntry } : {}),
+    ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
+  });
+  const listing = params.listing?.();
   return {
-    provider: {
-      ...(await params.buildProvider({
-        apiKey: discoveryApiKey,
-        ...(configuredEntry ? { configuredEntry } : {}),
-        ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
-      })),
-      apiKey,
-    },
+    provider: { ...built, apiKey },
+    ...(listing
+      ? {
+          outcomes: [
+            {
+              provider: params.providerId,
+              // Self-hosted endpoints serve one credential per provider, so no profile scope.
+              status: listing === "ready" ? "ready" : "unavailable",
+            } satisfies ProviderCatalogOutcome,
+          ],
+        }
+      : {}),
   };
 }

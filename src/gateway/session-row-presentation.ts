@@ -1,6 +1,6 @@
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/session-row-fields.js";
-import { prepareRunningBackgroundProcessCount } from "../agents/bash-process-observation.js";
+import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
 import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
@@ -250,7 +250,7 @@ export function prepareProjectedSessionPresentation(
       ? undefined
       : prepareOperatorModelPresentation({ cfg, policyConfig, client });
   const publicationRows = publicationState?.rows;
-  const countBackgroundProcesses = prepareRunningBackgroundProcessCount();
+  const readBackgroundActivity = prepareBackgroundProcessActivity();
   const preparedRowContext = { ...rowContext, subagentRuns };
   const runState = (
     key: string,
@@ -468,7 +468,7 @@ export function prepareProjectedSessionPresentation(
     record: records.MaterializedRow,
     options: PresentationOptions,
   ): GatewaySessionRow | null => {
-    const backgroundProcessCount = countBackgroundProcesses(
+    const backgroundProcessActivity = readBackgroundActivity(
       record.materialized.source.backgroundProcessScope,
     );
     const run = active(record);
@@ -476,7 +476,7 @@ export function prepareProjectedSessionPresentation(
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
       entry: record.entry,
-      parsedKey: record.materialized.source.parsedKey,
+      parsedKey: record.selection.parsedKey,
       now,
       subagentRuns,
     });
@@ -591,8 +591,9 @@ export function prepareProjectedSessionPresentation(
       facts[21] = run?.runIds?.length;
       // A changed child fact retires timestamped views even when the aggregate stays equal.
       facts[22] = childActivity.revision;
-      facts[23] = backgroundProcessCount;
-      facts.length = 24;
+      facts[23] = backgroundProcessActivity.count;
+      facts[24] = backgroundProcessActivity.waiting;
+      facts.length = 25;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -677,7 +678,7 @@ export function prepareProjectedSessionPresentation(
       childActivity,
       preparedFacts,
       preparedRunState: temporal,
-      backgroundProcessCount,
+      backgroundProcessActivity,
     });
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];

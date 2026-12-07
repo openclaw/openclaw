@@ -797,8 +797,9 @@ async function applyChatEvent(payload, confirmedSilent = false) {
     return;
   }
   if (activeReply.terminalState) {
+    const resumesStream = payload.state === "delta" && assembleChatDelta(null, payload) !== null;
     if (activeReply.terminalState !== "disconnected" ||
-        !["final", "aborted", "error"].includes(payload.state)) {
+        (!resumesStream && !["final", "aborted", "error"].includes(payload.state))) {
       return;
     }
     if (!confirmedSilent && payload.state === "final" && assembleChatDelta(null, payload) === null) {
@@ -819,6 +820,12 @@ async function applyChatEvent(payload, confirmedSilent = false) {
     }
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
+    if (resumesStream) {
+      activeReply.terminalState = null;
+      elements.reply.classList.remove("is-terminal");
+      elements.replyState.textContent = "";
+      updateSendButton();
+    }
   }
 
   activeReply.textIncomplete ||= payload.missingTextBaseline === true;
@@ -894,10 +901,17 @@ function applyRecoveredReply(result, messages) {
     applyChatEvent({ ...result, state: "final" }, true);
     return;
   }
+  const last = messages[messages.length - 1];
+  const failure = last.openclawRunError;
+  const stopped = last.openclawAbort?.aborted === true;
   const content = [];
   for (const message of messages) {
+    if (failure && message === last) {
+      continue;
+    }
     const text = chatMessageText(message);
-    if (text) content.push({ type: "text", text });
+    // The saved stop is a snapshot of the stream, including its earlier commentary.
+    if (text && (!stopped || message === last)) content.push({ type: "text", text });
     if (Array.isArray(message.content)) {
       content.push(...message.content.filter((block) => block?.type === "canvas"));
     }
@@ -912,8 +926,9 @@ function applyRecoveredReply(result, messages) {
     sessionKey: result.sessionKey,
     agentId: result.agentId,
     runId: result.runId,
-    state: "final",
-    message: { role: "assistant", content },
+    state: failure ? "error" : stopped ? "aborted" : "final",
+    errorMessage: failure?.desktopSummary || failure?.summary,
+    message: failure && content.length === 0 ? undefined : { role: "assistant", content },
   });
 }
 

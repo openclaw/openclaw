@@ -704,7 +704,19 @@ export class GatewayClient {
       this.transportValidated = true;
       handlers.open();
     });
-    ws.on("message", (data) => handlers.message(rawDataToString(data)));
+    ws.on("message", (data) => {
+      if (this.opts.role === "node") {
+        this.logDebug(
+          `gateway node socket message received: ${JSON.stringify({
+            atMs: Date.now(),
+            bytes: Array.isArray(data)
+              ? data.reduce((total, part) => total + part.byteLength, 0)
+              : data.byteLength,
+          })}`,
+        );
+      }
+      handlers.message(rawDataToString(data));
+    });
     ws.on("close", (code, reason) => {
       const reasonText = reason.toString();
       if (this.ws === ws) {
@@ -724,22 +736,16 @@ export class GatewayClient {
               Array.isArray(rawLocation) ? (rawLocation[0] ?? "") : rawLocation,
             )
           : undefined;
-        const message = `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"})${body ? `: ${body}` : ""}`;
         upgradeError = new GatewayClientRequestError({
           code: "UNAVAILABLE",
-          message,
+          message: `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"}). Check the gateway or proxy logs.`,
           retryable: true,
           details: {
             reason: "websocket-upgrade-rejected",
             ...(statusCode === undefined ? {} : { httpStatus: statusCode }),
             ...(location ? { location } : {}),
             ...(typeof gatewayError?.type === "string"
-              ? {
-                  gatewayErrorType: gatewayError.type,
-                  ...(typeof gatewayError.message === "string"
-                    ? { gatewayErrorMessage: gatewayError.message }
-                    : {}),
-                }
+              ? { gatewayErrorType: gatewayError.type }
               : {}),
           },
         });

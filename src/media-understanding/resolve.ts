@@ -1,5 +1,6 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
+  clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
@@ -31,6 +32,7 @@ import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
   entry: MediaUnderstandingModelConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
 };
 
@@ -97,11 +99,17 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
+  request?: { timeoutMs?: number };
 };
 
-export function resolveImageRequestEndpoint(
+export type ResolveImageModelHeaders = (
+  entry: MediaUnderstandingModelConfig,
+) => Promise<NonNullable<MediaUnderstandingModelConfig["request"]>["headers"]>;
+
+export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
+  resolveModelHeaders?: ResolveImageModelHeaders,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -113,7 +121,7 @@ export function resolveImageRequestEndpoint(
     image?.headers,
     image?.request?.headers,
     entry?.headers,
-    entry?.request?.headers,
+    entry && resolveModelHeaders ? await resolveModelHeaders(entry) : entry?.request?.headers,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
@@ -155,12 +163,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
   const maxChars = resolveMaxChars(params);
-  const timeoutMs = resolveTimeoutMs(
-    entry.timeoutSeconds ??
-      params.config?.timeoutSeconds ??
-      cfg.tools?.media?.[capability]?.timeoutSeconds,
-    MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
-  );
+  const timeoutMs =
+    clampPositiveTimerTimeoutMs(params.request?.timeoutMs) ??
+    resolveTimeoutMs(
+      entry.timeoutSeconds ??
+        params.config?.timeoutSeconds ??
+        cfg.tools?.media?.[capability]?.timeoutSeconds,
+      MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
+    );
   const configuredPrompt = (
     entry.prompt ??
     params.config?.prompt ??
@@ -229,6 +239,7 @@ export function resolveModelEntries(params: {
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
   modelOverride?: ProviderModelRef;
+  defaultAudioModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -247,7 +258,11 @@ export function resolveModelEntries(params: {
       return;
     }
     if (caps.includes(capability)) {
-      entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
+      entries.push({
+        entry,
+        configuredModelIndex: index,
+        secretOwnerId: runtimeMediaModelSecretOwnerId(index),
+      });
     }
   });
   const preferred = config?.preferredModel;
@@ -263,13 +278,22 @@ export function resolveModelEntries(params: {
     // configured descriptor (credential owner, transport) only for the same provider/model.
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
-    const exact = entries.find(
+    const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
-        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider &&
-        entry.model?.trim() === model,
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    return [exact ?? { entry: { provider, model } }];
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (capability === "audio" && params.defaultAudioModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }

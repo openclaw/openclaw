@@ -39,8 +39,8 @@ export function importLegacyCronMemberSources(
   }
   const stream = normalizeGatewayOperatorRecoverySnapshot(job.streamOperatorSource);
   if (stream && isDeepStrictEqual(stream, job.streamOperatorSource)) {
-    const snapshot = importLegacyMemberSnapshot(job.streamOperatorSource!, input);
-    if (snapshot !== job.streamOperatorSource) {
+    const snapshot = importLegacyMemberSnapshot(stream, input);
+    if (snapshot !== stream) {
       next = { ...next, streamOperatorSource: snapshot };
     }
   }

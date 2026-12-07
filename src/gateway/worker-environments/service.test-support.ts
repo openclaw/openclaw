@@ -29,6 +29,7 @@ import {
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
@@ -159,6 +160,7 @@ export function setupWorkerEnvironmentServiceSuite(
     );
     testState.nowMs = 1_000;
     testState.providersEnabled = true;
+    vi.stubEnv("OPENCLAW_STATE_DIR", testState.root);
     await openWorkerEnvironmentStore();
     testState.config = {
       cloudWorkers: {
@@ -190,7 +192,8 @@ export function setupWorkerEnvironmentServiceSuite(
       }
       clearRuntimeConfigSnapshot();
     }
-    await closeWorkerEnvironmentDatabase();
+    await cleanupSessionStateForTest({ stateDir: testState.root });
+    closeOpenClawStateDatabaseForTest();
     await fs.rm(testState.root, { recursive: true, force: true });
   });
 
@@ -198,12 +201,6 @@ export function setupWorkerEnvironmentServiceSuite(
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
   });
-}
-
-async function closeWorkerEnvironmentDatabase() {
-  // Close native handles and admission for this case; retain only the reader worker code.
-  await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
-  closeOpenClawStateDatabaseForTest();
 }
 
 export function getDevelopmentProfile() {
@@ -216,7 +213,9 @@ export function getDevelopmentProfile() {
 export async function reopenWorkerEnvironmentStore() {
   await testState.service?.stop();
   testState.service = undefined;
-  await closeWorkerEnvironmentDatabase();
+  // Close native handles and admission for this case; retain only the reader worker code.
+  await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
+  closeOpenClawStateDatabaseForTest();
   await openWorkerEnvironmentStore();
 }
 

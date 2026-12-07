@@ -39,8 +39,6 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
-import type { UserModelAccountSelection } from "../model-account-authority.js";
-import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -71,6 +69,7 @@ import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
   normalizeCronUpdateRequest,
+  prepareCronModelSelectionGuard,
 } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -94,7 +93,6 @@ import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { cronWakeHandler } from "./cron-wake.js";
 import type { GatewayReadErrorHandler } from "./prepared-read.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 export const cronHandlers: GatewayRequestHandlers = {
@@ -267,14 +265,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? undefined
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
-    let personalSelection: UserModelAccountSelection | undefined;
+    let assertPersonalModelSelectionCurrent: (() => void) | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
         })
       | undefined;
     // The native process is authorized by whoever approves it now; the payload keeps its requester.
-    let processSource: OperatorRunRecoverySnapshot | undefined;
+    let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
@@ -465,6 +463,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.streamOperatorSource,
       );
       const captureSource =
+        requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
           ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
@@ -480,7 +479,13 @@ export const cronHandlers: GatewayRequestHandlers = {
                 patch.enabled === true ||
                 sealed?.executionRevision !== operatorSourceExecutionRevision ||
                 accountOnly)));
-      if (captureSource && !transferredCreator && !keepExecutionSource) {
+      const captureNativeStreamSource =
+        requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
+      if (
+        captureSource &&
+        !transferredCreator &&
+        (!keepExecutionSource || captureNativeStreamSource)
+      ) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -489,6 +494,8 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
             signal,
             hasCurrentClientAuthority,
+            captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
+            retainExecutionSource: keepExecutionSource ? true : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             // A legacy dashboard job need not borrow the editor’s conversation to retain
             // the verified human’s own bounded Gateway source.
@@ -502,7 +509,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           },
           cfg,
         );
-        processSource = operatorCapture.operatorSource?.snapshot;
+        processSource = operatorCapture.streamOperatorSource;
         if (takingOwnership) {
           if (
             operatorCapture.operatorSource?.kind !== "gateway" ||
@@ -519,9 +526,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           });
         }
       }
-      personalSelection = await preparePersonalModelSelection(
+      assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
-        patch.payload?.kind === "agentTurn" ? patch.payload.model : undefined,
+        patch.payload,
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
@@ -539,7 +546,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertOwnerSelectionCurrent?.();
           targetAccess?.assertCurrent();
           capture?.assertCurrent();
-          personalSelection?.assertCurrent();
+          assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
         hasCurrentClientAuthority,
@@ -568,14 +575,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     let job: Awaited<ReturnType<typeof context.cron.update>>;
     try {
-      if (
-        requiresStreamExec &&
-        !currentJob.streamSandbox &&
-        !streamExecPolicy?.sandboxContext &&
-        (currentJob.streamOperatorSource ||
-          currentJob.operatorSource?.source.snapshot.openclawIdPrincipal ||
-          processSource?.openclawIdPrincipal)
-      ) {
+      if (requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext) {
         if (!processSource) {
           throw new TypeError(
             "Reauthorize this stream from a current authenticated Gateway operator.",

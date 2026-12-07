@@ -772,12 +772,10 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 ("settings-advanced", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([.advanced]))
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("dashboard-page", expectedURL, AnyView(DashboardPageScreen(path: "settings", title: "Settings")
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("session-dashboard", sessionURL, AnyView(SessionDashboardScreen(
                     sessionKey: "agent:main:native-proof", agentId: "main")
@@ -796,7 +794,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 proofStage = "loading \(name)"
                 do {
                     try await self.assertIngressDashboardLoaded(
-                        rootView: rootView,
+                        rootView: rootView.environment(gatewayController),
                         expectedURL: pageURL,
                         bodyMarker: bodyMarker,
                         gateway: gateway,
@@ -845,7 +843,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
 
     @MainActor
     private func assertIngressDashboardLoaded(
-        rootView: AnyView,
+        rootView: some View,
         expectedURL: URL,
         bodyMarker: String,
         gateway: NativeGatewayWebSocketFixture,
@@ -1130,8 +1128,16 @@ private final class DashboardDocumentFixture: NSObject, WKNavigationDelegate {
         self.webView.navigationDelegate = self
     }
 
+    isolated deinit { self.webView.removeFromSuperview() }
+
     func load(hasEmbedMarker: Bool) async throws -> WKNavigation {
-        try await withCheckedThrowingContinuation { continuation in
+        // A cold navigation can outlast WebKit's temporary foreground priority for an offscreen view.
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        let window = try #require(windows.first)
+        self.webView.frame = window.bounds
+        window.addSubview(self.webView)
+
+        return try await withCheckedThrowingContinuation { continuation in
             self.loaded = continuation
             let marker = hasEmbedMarker ? "openclaw-native-embed" : "legacy-dashboard"
             self.webView.loadHTMLString(

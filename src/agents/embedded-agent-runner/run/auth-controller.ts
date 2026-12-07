@@ -1,3 +1,4 @@
+import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
 import {
@@ -90,7 +91,9 @@ export function createEmbeddedAuthProfileAdmission(
 /**
  * Own profile selection, runtime auth refresh and failover for one run's shared snapshots.
  */
-export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControllerParams) {
+export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | undefined>(
+  params: EmbeddedRunAuthControllerParams<TThinking>,
+) {
   const { state } = params;
   const {
     run: withAuthDeadline,

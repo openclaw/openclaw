@@ -26,7 +26,7 @@ import {
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import type { UpdateRunOutcome } from "./run.js";
+import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
@@ -94,7 +94,7 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
 }));
 const prepared = vi.hoisted(() => [] as unknown[]);
 const prepareReply = vi.hoisted(() =>
-  vi.fn<() => Promise<UpdateRunOutcome>>(async () => ({
+  vi.fn<typeof prepareUpdate>(async () => ({
     status: "current",
     version: "2026.11.6",
     pluginsChanged: false,
@@ -103,9 +103,9 @@ const prepareReply = vi.hoisted(() =>
 // mock-isolation: preparation builds a real release; this test checks only the channel it is given.
 vi.mock("./run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run.js")>()),
-  prepareUpdate: async (params: unknown) => {
+  prepareUpdate: async (params: Parameters<typeof prepareUpdate>[0]) => {
     prepared.push(params);
-    return prepareReply();
+    return prepareReply(params);
   },
 }));
 vi.mock("../infra/update-run-write.async.js", async (importOriginal) => ({
@@ -239,6 +239,62 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
     runReleaseUpdateCli({ json: true, restart: true, runningRoot: root }),
   ).rejects.toThrow("State custody could not be released");
   expect(sent).toEqual([]);
+});
+
+it("returns historical admission without starting a resident run, changing the channel, or requesting a restart", async () => {
+  install.kind = "package";
+  const sha = "a".repeat(40);
+  const devTarget = { mode: "detached" as const, ref: sha };
+  prepareReply.mockResolvedValueOnce({ status: "in-place", sha });
+  const legacy = await runReleaseUpdateCli({
+    json: true,
+    restart: true,
+    runningRoot: root,
+    channel: "dev",
+    firstDevSwitch: { devTarget },
+  });
+  expect(legacy).toEqual({ sha, timeoutMs: undefined });
+  expect(prepared).toEqual([
+    expect.objectContaining({
+      runningRoot: root,
+      channel: "dev",
+      firstDevSwitch: expect.objectContaining({ devTarget }),
+    }),
+  ]);
+  expect(createRun).not.toHaveBeenCalled();
+  expect(mutateConfig).not.toHaveBeenCalled();
+  expect(confirmDowngrade).not.toHaveBeenCalled();
+  expect(sent).toEqual([]);
+});
+
+it("prepares one first-switch run without restarting or reopening state after trial publication", async () => {
+  const readRun = vi
+    .spyOn(updateRunReader, "getUpdateRunAsync")
+    .mockRejectedValue(new Error("old reader opened state after publication"));
+  let admittedId: string | undefined;
+  prepareReply.mockImplementationOnce(async (params) => {
+    expect(createRun).not.toHaveBeenCalled();
+    expect(mutateConfig).not.toHaveBeenCalled();
+    await params.firstDevSwitch?.start?.();
+    admittedId = params.runId;
+    const record = createUpdateRunRecordFixture(params.runId, {
+      status: "running",
+      phase: "activating",
+    });
+    return { status: "pending", record };
+  });
+  await runReleaseUpdateCli({
+    json: true,
+    restart: false,
+    runningRoot: root,
+    channel: "dev",
+    firstDevSwitch: {},
+  });
+  expect(createRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: admittedId }));
+  expect(mutateConfig).toHaveBeenCalledOnce();
+  expect(sent).toEqual([]);
+  expect(readRun).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
 });
 
 it("keeps a stable-tag checkout on stable when it updates without the Gateway", async () => {
@@ -446,7 +502,7 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
       if (scenario === "expired-before-restart") {
         vi.setSystemTime(deadline);
       }
-      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+      return { status: "pending" };
     });
     if (scenario === "restart-unconfirmed") {
       restartReply.mockRejectedValueOnce(
@@ -512,6 +568,8 @@ it.each(
 )(
   "persists the correct channel after $outcome (previous=$storedChannel)",
   async ({ storedChannel, outcome }) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const configPath = path.join(home.home, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(
@@ -590,6 +648,8 @@ it.each(
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
     mutateConfig
       .mockImplementationOnce(actual.mutateConfigFileWithRetry)

@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
@@ -29,8 +28,9 @@ import {
   type AutomaticConfigRepairPlan,
 } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -54,7 +54,7 @@ import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces
 import { preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
-import { writeConfigMachineState } from "./config-machine-state-write.js";
+import { writeConfigMachineStateAsync } from "./config-machine-state-async.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
@@ -103,12 +103,13 @@ export async function upgradeStateDirectory(params: {
     return { status: "current" };
   }
   const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
-  const { snapshot, writeOptions } = await createConfigIO({
+  const configIO = createConfigIO({
     env,
     configPath: selectedSnapshot.path,
     observe: false,
     pluginValidation: "core-only",
-  }).readConfigFileSnapshotForWrite();
+  });
+  const { snapshot, writeOptions } = await configIO.readConfigFileSnapshotForWrite();
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await withDatabaseEngineSelection(initialSelection, () =>
     discoverDatabases(stateDir, snapshot.config, env),
@@ -198,25 +199,15 @@ export async function upgradeStateDirectory(params: {
   const includeBoundary = includeRepair
     ? resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: includeRepair.nextConfig })
     : null;
-  const includeTarget =
-    includeBoundary && writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath];
+  const includeTarget = includeBoundary
+    ? writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath]
+    : undefined;
   let configWritePending =
     configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
   if (snapshot.valid && (configWritePending || includeRepair)) {
     try {
       const readOnly = resolveIsConfigReadOnly(env);
-      const rootTarget =
-        process.platform === "linux" && !readOnly ? fs.realpathSync(snapshot.path) : undefined;
-      const mounted =
-        rootTarget !== undefined &&
-        fs
-          .readFileSync("/proc/self/mountinfo", "utf8")
-          .split("\n")
-          .some((line) => {
-            const target = decodeMountInfoPath(line.split(" ")[4] ?? "");
-            return target === rootTarget || target === includeTarget;
-          });
-      if (readOnly || mounted) {
+      if (readOnly || configRepairMountRefusal(snapshot.path, includeTarget)) {
         log.warn(
           `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
         );
@@ -269,38 +260,34 @@ export async function upgradeStateDirectory(params: {
       let restore: StateUpgradeRestore | undefined;
       try {
         restore = await beginStateUpgradeRestore(env);
+        const futureConfig = Boolean(
+          restore &&
+          snapshot.valid &&
+          shouldWarnOnTouchedVersion(VERSION, snapshot.sourceConfig.meta?.lastTouchedVersion),
+        );
+        const restampConfig =
+          futureConfig && !configWritePending && !includeRepair && !heartbeatMigration;
         // Discovery used the original snapshot. A repaired mandatory config needs its own scan.
         legacySources =
           mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
             ? inventory.legacySources
-            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory.targets);
-        bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources;
+            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory);
+        bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources && !futureConfig;
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
         const skipMigration =
           outdated.length === 0 &&
           !configRepair &&
           !includeRepair &&
+          !restampConfig &&
           !legacySources &&
           !hasDataWork &&
           (!convergenceNeeded ||
             !inventory.targets.some((target) => target.kind === "state" && target.version > 0));
-        if (process.platform === "linux" && (configRepair || includeRepair) && !snapshot.valid) {
-          const rootTarget = fs.realpathSync(snapshot.path);
-          if (
-            fs
-              .readFileSync("/proc/self/mountinfo", "utf8")
-              .split("\n")
-              .some((line) => {
-                const mounted = decodeMountInfoPath(line.split(" ")[4] ?? "");
-                return mounted === rootTarget || mounted === includeTarget;
-              })
-          ) {
-            return {
-              status: "refused",
-              reason:
-                "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed.",
-            };
+        if (((configRepair || includeRepair) && !snapshot.valid) || restampConfig) {
+          const reason = configRepairMountRefusal(snapshot.path, includeTarget);
+          if (reason) {
+            return { status: "refused", reason };
           }
         }
         if (restore && !skipMigration) {
@@ -329,7 +316,7 @@ export async function upgradeStateDirectory(params: {
           : [
               ...protectedTargets,
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
-              ...(configWritePending || includeRepair
+              ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
                 : []),
               ...(includeRepair && includeTarget
@@ -527,6 +514,15 @@ export async function upgradeStateDirectory(params: {
             } finally {
               await closeOpenClawStateDatabaseAsync();
             }
+            if (restampConfig) {
+              await configIO.writeConfigFile(snapshot.sourceConfig, {
+                ...writeOptions,
+                lastTouchedVersionOverride: VERSION,
+                skipOutputLogs: true,
+                skipRuntimeSnapshotRefresh: true,
+              });
+              upgraded = true;
+            }
             let migrationName = "config migration";
             const applyConfigRepairs = async () => {
               migrationName = "config migration";
@@ -566,8 +562,8 @@ export async function upgradeStateDirectory(params: {
                 }
               }
             };
-            // Existing invalid-config repair is mandatory, not optional convergence.
-            if (!snapshot.valid) {
+            // Invalid config and a trial's writer reconciliation must finish before startup.
+            if (!snapshot.valid || futureConfig) {
               await applyConfigRepairs();
             }
             admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
@@ -579,7 +575,7 @@ export async function upgradeStateDirectory(params: {
               }
             }
             try {
-              if (snapshot.valid) {
+              if (snapshot.valid && !futureConfig) {
                 await applyConfigRepairs();
               }
               for (const owner of dataMigrations) {
@@ -613,7 +609,7 @@ export async function upgradeStateDirectory(params: {
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
               try {
-                writeConfigMachineState(CONVERGED_BUILD_KEY, buildId, { env });
+                await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env });
               } catch (error) {
                 warnMigration("converged build record", error);
               } finally {

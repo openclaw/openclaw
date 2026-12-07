@@ -491,6 +491,7 @@ export async function fetchWithTimeoutGuarded(
       ? GUARDED_FETCH_MODE.TRUSTED_ENV_PROXY
       : undefined);
   return await fetchWithSsrFGuard({
+    outboundHttpFamily: "media",
     url,
     fetchImpl: fetchFn,
     beforeRequest: options?.beforeRequest,

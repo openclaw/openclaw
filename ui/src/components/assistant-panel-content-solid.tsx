@@ -71,6 +71,8 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
     );
     onSettled(() => props.onStore?.(store()));
     const variant = () => projection().read().store.activeVariant;
+    // Home and a plugin can open the same conversation. Keep its composer mounted.
+    const showConversation = createMemo(() => props.destination !== "custodian");
     const workContext = createMemo(() => {
       const current = projection().read().context;
       return (
@@ -81,7 +83,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
     return (
       <>
         {props.active &&
-          (props.destination !== "custodian" ? (
+          (showConversation() ? (
             <HomeSession
               sessionKey={props.sessionKey}
               agentId={props.agentId}
