@@ -4,9 +4,10 @@ import { logVerbose } from "../globals.js";
 import { transcodeAudioBuffer } from "../media/audio-transcode.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
-import { normalizeSpeechText } from "./speech-text.js";
+import { normalizeSpeechText, prepareTalkSpeechText } from "./speech-text.js";
 import { resolveTtsSynthesisTarget, shouldDeliverTtsAsVoice } from "./tts-delivery.js";
 import type { TtsDirectiveOverrides, TtsResult, TtsSynthesisResult } from "./tts-runtime-types.js";
+import { resolveTtsConfig } from "./tts-settings.js";
 import {
   executeTtsProviderAttempts,
   sanitizeTtsErrorForLog,
@@ -129,16 +130,25 @@ export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {
   assertSecretOwnerAvailable("capability", "talk:speech");
-  return synthesizeSpeechInternal(params, true);
+  const { maxTextLength } = resolveTtsConfig(params.cfg, {
+    agentId: params.agentId,
+    channelId: params.channel,
+    accountId: params.accountId,
+  });
+  const speech = prepareTalkSpeechText(params.text, maxTextLength);
+  if ("error" in speech) {
+    return { success: false, error: speech.error };
+  }
+  return synthesizeSpeechInternal(params, speech.text);
 }
 
 async function synthesizeSpeechInternal(
   params: SpeechSynthesisParams,
-  isTalk = false,
+  preparedTalkText?: string,
 ): Promise<TtsSynthesisResult> {
   return await withOwnedTtsRequest(
     {
-      text: params.text,
+      text: preparedTalkText ?? params.text,
       cfg: params.cfg,
       prefsPath: params.prefsPath,
       providerOverride: params.overrides?.provider,
@@ -155,8 +165,8 @@ async function synthesizeSpeechInternal(
       const target = resolveTtsSynthesisTarget(params.channel);
       return await executeTtsProviderAttempts({
         ...setup,
-        isTalk,
-        synthesisText: normalizeSpeechText(params.text),
+        isTalk: preparedTalkText !== undefined,
+        synthesisText: preparedTalkText ?? normalizeSpeechText(params.text),
         providerOverrides: params.overrides?.providerOverrides,
         timeoutMs: params.timeoutMs,
         target,

@@ -318,6 +318,9 @@ const parseDirectiveToken = createSpeechDirectiveParser({
   model: ["allowModelId", ["google_model", "googlemodel"]],
 });
 
+// Only the Google hook can supply this transport prefix; the host still checks the actual text.
+const talkAudioProfilePrefix = Symbol("googleTalkAudioProfilePrefix");
+
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
   "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
@@ -336,8 +339,12 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
   const { sanitizeConfiguredModelProviderRequest } =
     await import("openclaw/plugin-sdk/provider-http");
   const { isTransientNetworkError } = await import("openclaw/plugin-sdk/retry-runtime");
+  const profilePrefix =
+    req.providerOverrides && talkAudioProfilePrefix in req.providerOverrides
+      ? req.providerOverrides[talkAudioProfilePrefix]
+      : undefined;
   const params = {
-    text: req.text,
+    text: typeof profilePrefix === "string" ? `${profilePrefix}\n${req.text}` : req.text,
     apiKey,
     baseUrl: config.baseUrl ?? normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl),
     request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.google?.request),
@@ -632,8 +639,11 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         sections.push(["### DIRECTOR'S NOTES", "Provider notes:", personaPrompt].join("\n"));
       }
 
-      sections.push(["### TRANSCRIPT", transcript].join("\n"));
-      return { text: sections.join("\n\n") };
+      sections.push("### TRANSCRIPT");
+      const prefix = sections.join("\n\n");
+      return ctx.isTalk
+        ? { text: transcript, providerOverrides: { [talkAudioProfilePrefix]: prefix } }
+        : { text: `${prefix}\n${transcript}` };
     },
     synthesize: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);
