@@ -99,6 +99,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
   /** Presentation retains committed facets until their owner publishes or the row is demoted. */
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
+  /** An exact recovery observation for a binding with no registry row. */
+  missingWorktree?: SessionWorktreeObservation;
   /** Durable search metadata survives archive demotion, until its owner invalidates it. */
   preparedAcpMeta?: SessionAcpMeta | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
@@ -371,6 +373,7 @@ export function renewGeneration(row: Row): Row {
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts: undefined,
+    missingWorktree: undefined,
     preparedAcpMeta: undefined,
     preparedRuntimeOwnership: undefined,
     runtimeOwnershipDependencies: undefined,
@@ -717,12 +720,22 @@ export function acquireSessionRowEntry(params: {
       : Symbol("row");
   const retainedDatabaseFacts =
     row.retainedDatabaseFacts?.entry === storedEntry ? row.retainedDatabaseFacts : undefined;
+  const previousWorktree = row.entry?.worktree;
+  const worktree = entry.worktree;
   let next: Row = {
     ...row,
     storedEntry,
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts,
+    missingWorktree:
+      row.missingWorktree &&
+      worktree &&
+      previousWorktree?.id === worktree.id &&
+      previousWorktree.branch === worktree.branch &&
+      previousWorktree.repoRoot === worktree.repoRoot
+        ? row.missingWorktree
+        : undefined,
     databaseFactsRevision: row.databaseFactsRevision + (retainedDatabaseFacts ? 0 : 1),
     ...lineage,
     sharingEntry: storedEntry,
@@ -734,6 +747,7 @@ export function acquireSessionRowEntry(params: {
         : undefined,
     ...(generation !== row.generation
       ? {
+          missingWorktree: undefined,
           fallbackTitle: undefined,
           lastMessagePreview: undefined,
           lastAssistantMessage: undefined,

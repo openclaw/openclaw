@@ -395,6 +395,7 @@ export function subscribeSessionRowPublications({
             if (!row || row.storedEntry?.worktree?.id !== worktree.id) {
               continue;
             }
+            row.missingWorktree = undefined;
             const previous = row.retainedDatabaseFacts?.worktree?.record;
             if (
               previous &&
@@ -425,6 +426,7 @@ export function subscribeSessionRowPublications({
           ) {
             continue;
           }
+          row.missingWorktree = undefined;
           records.invalidateDatabaseFacts(
             row,
             row.retainedDatabaseFacts && { ...row.retainedDatabaseFacts, worktree: undefined },

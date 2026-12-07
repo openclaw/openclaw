@@ -348,6 +348,9 @@ export function createSessionRowProjectionFixture(params: {
           (!query.storePath || row.storeTarget.storePath === query.storePath),
       ),
     describe,
+    async recoverMissingWorktree() {
+      throw new Error("Worktree recovery requires a real session row projection");
+    },
     readPreview: () => undefined,
     readSource: () => undefined,
     readMembership: (query) => describe(query)?.membership,
