@@ -3,10 +3,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi, type Mock } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import type { AgentCommandGatewayIngressOpts } from "../agents/command/types.js";
 import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
 import {
   loadSessionEntry,
@@ -107,10 +106,7 @@ async function writeConfig(config: OpenClawConfig) {
 }
 
 function mockLifecycleReply(defaultSessionId: string, text: string, persistInput = false) {
-  const spy = agentCommandMock as unknown as Mock<
-    (opts: AgentCommandGatewayIngressOpts) => Promise<void>
-  >;
-  return spy.mockImplementation(async (commandParams) => {
+  return agentCommandMock.mockImplementation(async (commandParams) => {
     if (persistInput) {
       await commandParams.userTurnTranscriptRecorder?.persistApproved();
     }
@@ -157,6 +153,7 @@ function mockLifecycleReply(defaultSessionId: string, text: string, persistInput
       },
     );
 
+    const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
     emitAgentEvent({
       ...routing,
       stream: "lifecycle",
@@ -164,9 +161,10 @@ function mockLifecycleReply(defaultSessionId: string, text: string, persistInput
         phase: "end",
         startedAt,
         endedAt: Date.now(),
-        terminalReply: prepareAgentRunTerminalReply({ rawText: text }).terminalReply,
+        terminalReply,
       },
     });
+    return { payloads: [{ text, mediaUrl: null }], meta: { durationMs: 1, terminalReply } };
   });
 }
 

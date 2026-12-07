@@ -239,7 +239,8 @@ export async function runWithGatewayRequestEnvelope<T>(
           client,
           parentHttpRequestAuthority: options.parentHttpRequestAuthority,
           ...(method === "tools.invoke" &&
-          parentScope?.sessionSendCompletionOwner?.request === options.requestParams
+          parentScope?.sessionSendCompletionOwner &&
+          parentScope.sessionSendCompletionOwner.request === options.requestParams
             ? { sessionSendCompletionOwner: parentScope.sessionSendCompletionOwner }
             : {}),
           ...(interactiveStateRead
