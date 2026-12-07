@@ -1337,8 +1337,8 @@ struct ChatViewModelBusySendTests {
         #expect(await store.loadCommands().isEmpty)
     }
 
-    @Test @MainActor
-    func `image comment preserves composer and queues only selected image`() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func `image comment preserves composer and queues only selected image`(oversized: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let vm = await makeOutboxViewModel(
@@ -1347,9 +1347,13 @@ struct ChatViewModelBusySendTests {
             transcriptCache: store)
         vm.load()
         await vm.bootstrapTask?.value
+        var image = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////GQAJ+wP/2hN8NwAAAABJRU5ErkJggg=="))
+        let limit = GatewayAttachmentLimits.legacyClientFallback.maxImageBytes
+        if oversized { image.append(Data(count: limit)) }
         let attachment = OpenClawPendingAttachment(
             url: nil,
-            data: Data([2, 3]),
+            data: image,
             fileName: "second.png",
             mimeType: "image/png",
             type: "image",
@@ -1365,7 +1369,15 @@ struct ChatViewModelBusySendTests {
         let command = try #require(commands.first)
         #expect(commands.count == 1)
         #expect(command.replyToId == "album")
-        #expect(command.attachments.map(\.data) == [attachment.data])
+        #expect(command.attachments.count == 1)
+        let queued = try #require(command.attachments.first)
+        if oversized {
+            #expect(queued.data.count <= limit)
+            #expect(queued.data.starts(with: [0xFF, 0xD8]))
+            #expect(queued.mimeType == "image/jpeg" && queued.fileName == "second.jpg")
+        } else {
+            #expect(queued.data == image)
+        }
         #expect(vm.input == "Same text")
         #expect(vm.replyTarget?.sourceMessageID == "other")
     }
