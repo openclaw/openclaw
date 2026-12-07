@@ -53,9 +53,12 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
     staged = [];
     stagedBytes = 0;
   };
-  const append = (seq: number, event: unknown) => {
+  const append = (seq: number, event: unknown, projectedUsage?: ParsedTranscriptEntry | null) => {
     const fields: RecordFields = { seq };
-    const usage = isRecord(event) ? parseUsageCostTranscriptRecord(event) : null;
+    const usage =
+      projectedUsage === undefined && isRecord(event)
+        ? parseUsageCostTranscriptRecord(event)
+        : projectedUsage;
     let canonical = false;
     if (isRecord(event)) {
       projectUsageScanFields(event, fields);
