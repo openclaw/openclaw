@@ -646,6 +646,27 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let registeredAbortSignal: AbortSignal | null = null;
       let toolAborted = false;
 
+      // Neither the race nor its losing process promise may retain this turn's
+      // caller context after a background result has returned.
+      const backgrounded = withoutGatewayToolCallerIdentity(() =>
+        createDeferredCore<{ status: "backgrounded" }>(),
+      );
+      const result = withoutGatewayToolCallerIdentity(() =>
+        Promise.race([
+          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
+          backgrounded.promise,
+        ]),
+      );
+      const onYieldNow = () => {
+        if (yielded || toolAborted || run.session.finalizing || settled) {
+          return;
+        }
+        yielded = true;
+        run.disableUpdates();
+        markBackgrounded(run.session);
+        backgrounded.resolve({ status: "backgrounded" });
+      };
+
       // Invocation disposal stops foreground work. The request owner separately
       // retains cancellation of ordinary commands after this invocation yields.
       const onAbortSignal = () => {
@@ -658,6 +679,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         // retrieve output via process poll/log instead of onUpdate callbacks).
         run.disableUpdates();
         if (yielded || run.session.backgrounded) {
+          return;
+        }
+        if (signal?.reason instanceof ToolInterruptedByUser) {
+          onYieldNow();
           return;
         }
         // Cancellation must win over foreground-to-background promotion while
@@ -689,27 +714,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         registeredAbortSignal = signal;
       }
 
-      // Neither the race nor its losing process promise may retain this turn's
-      // caller context after a background result has returned.
-      const backgrounded = withoutGatewayToolCallerIdentity(() =>
-        createDeferredCore<{ status: "backgrounded" }>(),
-      );
-      const result = withoutGatewayToolCallerIdentity(() =>
-        Promise.race([
-          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
-          backgrounded.promise,
-        ]),
-      );
-      const onYieldNow = () => {
-        if (yielded || toolAborted || run.session.finalizing || settled) {
-          return;
-        }
-        yielded = true;
-        run.disableUpdates();
-        markBackgrounded(run.session);
-        backgrounded.resolve({ status: "backgrounded" });
-      };
-
       try {
         if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
@@ -722,7 +726,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           }
         }
         const completed = await result;
-        if (toolAborted && !(signal?.reason instanceof ToolInterruptedByUser)) {
+        if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
         return finish(
