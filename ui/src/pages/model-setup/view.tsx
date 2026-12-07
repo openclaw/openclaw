@@ -439,6 +439,11 @@ function FirstRunSummary(props: ModelSetupViewProps) {
   const result = () => (props.page.phase === "ready" ? props.page.result : undefined);
   // A configured model is verified on request; once it answers, first run hands off to onboarding.
   // Verification names the model that actually answered, which can differ from the scan.
+  // Keep the candidate rows across rescans, but hold a valid result for their teardown.
+  const candidatesEntry = createMemo(
+    () => (props.canAdmin && !props.gatewayTooOld ? result() : undefined),
+    { equals: (a, b) => Boolean(a) === Boolean(b) },
+  );
   const configuredModel = () =>
     props.activation.phase !== "success" && result()?.configuredModel
       ? props.verify.phase === "ok"
@@ -487,11 +492,11 @@ function FirstRunSummary(props: ModelSetupViewProps) {
             </SettingsSection>
           )}
         </Show>
-        <Show when={props.canAdmin && !props.gatewayTooOld ? result() : undefined}>
-          {(ready) => (
+        <Show when={candidatesEntry()} keyed>
+          {(initialResult) => (
             <CandidateRows
               {...props}
-              result={ready()}
+              result={result() ?? initialResult}
               actionsDisabled={props.actionsDisabled || props.activationUnresolved === true}
             />
           )}
