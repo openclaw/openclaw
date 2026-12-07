@@ -395,6 +395,13 @@ export function liveModelCatalogAuthCacheKey(
   return selectLiveModelCatalogRequestApiKey(params);
 }
 
+/** Cache identity for the effective network route a catalog acquisition uses. */
+export function liveModelCatalogTransportCacheKeyParts(
+  params: Pick<FetchLiveProviderModelRowsParams, "dispatcherPolicy" | "allowPrivateNetwork">,
+): readonly unknown[] {
+  return [params.dispatcherPolicy ?? null, params.allowPrivateNetwork === true];
+}
+
 export async function getCachedLiveProviderModelRows(
   params: CachedLiveProviderModelRowsParams,
 ): Promise<readonly unknown[]> {
@@ -407,6 +414,7 @@ export async function getCachedLiveProviderModelRows(
           "model-rows",
           params.endpoint,
           liveModelCatalogAuthCacheKey(params),
+          ...liveModelCatalogTransportCacheKeyParts(params),
         ],
         ttlMs: params.ttlMs,
         signal: params.signal,

@@ -19,6 +19,7 @@ import {
   getCachedLiveProviderModelRows,
   getCachedUpstreamProviderCatalog,
   liveModelCatalogAuthCacheKey,
+  liveModelCatalogTransportCacheKeyParts,
   type FetchLiveProviderModelIdsParams,
   type FetchLiveProviderModelRowsParams,
   type LiveModelCatalogFetchGuard,
@@ -243,6 +244,7 @@ export async function buildLiveModelProviderConfig<T extends ModelDefinitionConf
           liveModelCatalogAuthCacheKey(params),
           "strict",
           params.cacheKeyParts,
+          ...liveModelCatalogTransportCacheKeyParts(params),
         ]
       : params.cacheKeyParts;
   try {

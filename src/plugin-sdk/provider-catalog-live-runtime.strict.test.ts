@@ -315,6 +315,8 @@ describe("strict catalog acquisition", () => {
             models: {
               providers: {
                 demo: {
+                  baseUrl: seed.baseUrl,
+                  models: seed.models,
                   request: {
                     proxy: { mode: "explicit-proxy", url: "http://127.0.0.1:8888" },
                     allowPrivateNetwork: true,
@@ -450,6 +452,87 @@ describe("strict catalog acquisition", () => {
         models: seed.models,
       });
       await expect(buildLiveModelProviderConfig(params)).resolves.toMatchObject({ models: [] });
+      expect(fetchGuard).toHaveBeenCalledTimes(2);
+      expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it("separates strict discovery cache entries by effective transport route", async () => {
+      const release = vi.fn(async () => {});
+      fetchGuard.mockImplementation(async ({ url, dispatcherPolicy, policy }) => ({
+        response: Response.json({
+          data:
+            dispatcherPolicy?.mode === "explicit-proxy"
+              ? [{ id: "proxied" }]
+              : policy?.allowPrivateNetwork
+                ? [{ id: "private-only" }]
+                : [{ id: "direct-only" }],
+        }),
+        finalUrl: url,
+        release,
+      }));
+      const acquire = (transport: {
+        dispatcherPolicy?: { mode: "direct" } | { mode: "explicit-proxy"; proxyUrl: string };
+        allowPrivateNetwork?: boolean;
+      }) =>
+        buildLiveModelProviderConfig({
+          ...catalogParams,
+          discoveryMode: "strict" as const,
+          ...transport,
+        });
+      const modelIds = (provider: ModelProviderConfig) => provider.models.map((model) => model.id);
+
+      expect(modelIds(await acquire({ dispatcherPolicy: { mode: "direct" } }))).toEqual([
+        "direct-only",
+      ]);
+      expect(
+        modelIds(
+          await acquire({
+            dispatcherPolicy: { mode: "explicit-proxy", proxyUrl: "http://127.0.0.1:8888" },
+          }),
+        ),
+      ).toEqual(["proxied"]);
+      expect(modelIds(await acquire({ allowPrivateNetwork: true }))).toEqual(["private-only"]);
+      expect(fetchGuard).toHaveBeenCalledTimes(3);
+
+      expect(modelIds(await acquire({ dispatcherPolicy: { mode: "direct" } }))).toEqual([
+        "direct-only",
+      ]);
+      expect(
+        modelIds(
+          await acquire({
+            dispatcherPolicy: { mode: "explicit-proxy", proxyUrl: "http://127.0.0.1:8888" },
+          }),
+        ),
+      ).toEqual(["proxied"]);
+      expect(modelIds(await acquire({ allowPrivateNetwork: true }))).toEqual(["private-only"]);
+      expect(fetchGuard).toHaveBeenCalledTimes(3);
+      expect(fetchGuard.mock.calls[0]![0]).toMatchObject({
+        dispatcherPolicy: { mode: "direct" },
+      });
+      expect(fetchGuard.mock.calls[1]![0]).toMatchObject({
+        dispatcherPolicy: { mode: "explicit-proxy", proxyUrl: "http://127.0.0.1:8888" },
+      });
+      expect(fetchGuard.mock.calls[2]![0]).toMatchObject({
+        policy: { allowPrivateNetwork: true },
+      });
+      expect(release).toHaveBeenCalledTimes(3);
+    });
+
+    it("separates default discovery cache entries by effective transport route", async () => {
+      const release = vi.fn(async () => {});
+      fetchGuard.mockImplementation(async ({ url }) => ({
+        response: Response.json({ data: [] }),
+        finalUrl: url,
+        release,
+      }));
+      const direct = { dispatcherPolicy: { mode: "direct" as const } };
+      const proxied = {
+        dispatcherPolicy: { mode: "explicit-proxy" as const, proxyUrl: "http://127.0.0.1:8888" },
+      };
+      await getCachedLiveProviderModelRows({ ...catalogParams, ...direct });
+      await getCachedLiveProviderModelRows({ ...catalogParams, ...proxied });
+      await getCachedLiveProviderModelRows({ ...catalogParams, ...direct });
+      await getCachedLiveProviderModelRows({ ...catalogParams, ...proxied });
       expect(fetchGuard).toHaveBeenCalledTimes(2);
       expect(release).toHaveBeenCalledTimes(2);
     });
