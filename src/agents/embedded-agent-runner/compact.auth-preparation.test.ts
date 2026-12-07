@@ -230,15 +230,18 @@ it.each(["direct", "queued"] as const)(
   },
 );
 
-it("compacts through the configured fallback when the primary profile is cooling down", async () => {
+it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRoute) => {
+  const backupProvider = sameRoute ? "primary" : "backup";
+  const backupProfileId = sameRoute ? "primary:backup" : "backup:default";
   const baseParams = await prepareCompactionParams();
   const agentDir = join(baseParams.workspaceDir, "agent");
   const authStore = {
     version: 1 as const,
     profiles: {
       "primary:default": createApiKeyCredential("primary", "test-primary-key"),
-      "backup:default": createApiKeyCredential("backup", "test-backup-key"),
+      [backupProfileId]: createApiKeyCredential(backupProvider, "test-backup-key"),
     },
+    order: { primary: ["primary:default"] },
     usageStats: {
       "primary:default": {
         cooldownUntil: Date.now() + 3_600_000,
@@ -266,7 +269,12 @@ it("compacts through the configured fallback when the primary profile is cooling
       trigger: "budget",
       config: {
         agents: {
-          defaults: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
+          defaults: {
+            model: {
+              primary: "primary/model",
+              fallbacks: [sameRoute ? "primary/model@primary:backup" : "backup/model"],
+            },
+          },
         },
       },
     }),
@@ -275,6 +283,6 @@ it("compacts through the configured fallback when the primary profile is cooling
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
   expect(sessionCompactImpl).toHaveBeenCalledOnce();
   expect(getApiKeyForModelMock).toHaveBeenCalledWith(
-    expect.objectContaining({ profileId: "backup:default" }),
+    expect.objectContaining({ profileId: backupProfileId }),
   );
 });
