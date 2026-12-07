@@ -1,5 +1,6 @@
 import "./chat-engine.mocks.test-support.js";
 import { expect, it, vi } from "vitest";
+import { extractToolResultText } from "../agents/embedded-agent-tool-results.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import {
   getPreparedModelRuntimePluginGeneration,
@@ -7,10 +8,12 @@ import {
 } from "../agents/prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimePluginGeneration } from "../agents/prepared-model-runtime.types.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
+import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import type { SystemAgentSession } from "./agent-turn.js";
 import {
   mocks,
   operationMocks,
+  classifySystemAgentApprovalText,
   createSystemAgentVerifiedInferenceTestFixture,
   useTempStateDir,
   configSnapshot,
@@ -89,30 +92,133 @@ it.each(["requester", "alternate"])("preserves runtime ownership for %s", async 
   expect(observedGenerations).toEqual([expectedGeneration, expectedGeneration]);
 });
 
-it("shows the host description once, on the turn the model stages a proposal", async () => {
-  const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
-  const question = approvalQuestion({ kind: "setup", workspace: "/tmp/release-notes" });
-  vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
-    if (!params.systemAgentTool) {
-      throw new Error("system agent tool missing");
-    }
-    await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
-      action: "setup",
-      workspace: "/tmp/release-notes",
+it.each([
+  "Session goal staged.",
+  "<details><summary>Review</summary>",
+  "```markdown\n",
+  "<div hidden>",
+])(
+  "shows the host description once when the model stages a proposal after %j",
+  async (modelText) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    const question = approvalQuestion({ kind: "setup", workspace: "/tmp/release-notes" });
+    vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+      if (!params.systemAgentTool) {
+        throw new Error("system agent tool missing");
+      }
+      await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
+        action: "setup",
+        workspace: "/tmp/release-notes",
+      });
+      return { meta: { durationMs: 1, finalAssistantVisibleText: modelText } };
     });
-    return { meta: { durationMs: 1, finalAssistantVisibleText: "Session goal staged." } };
-  });
-  const engine = await verifiedEngine(config, {
-    runAgentTurn: runSystemAgentTurn,
-    classifyApproval: async () => "other",
-  });
+    const engine = await verifiedEngine(config, {
+      runAgentTurn: runSystemAgentTurn,
+      classifyApproval: async () => "other",
+    });
 
-  const staged = await engine.handle("create a session goal: ship the release notes");
-  const followUp = await engine.handle("what does setup do?");
+    const staged = await engine.handle("create a session goal: ship the release notes");
+    const followUp = await engine.handle("what does setup do?");
 
-  expect(staged.text).toBe(`Session goal staged.\n\n${question}`);
-  expect(followUp.text).toBe("Session goal staged.");
-});
+    expect(staged.text).toBe(escapeMarkdownText(question));
+    expect(staged.question).toMatchObject({
+      question,
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    });
+    expect(followUp.text).toBe(modelText);
+    expect(followUp.question).toBeUndefined();
+  },
+);
+
+it.each(["yes", "no"])(
+  "discloses the complete replacement and consumes %s once",
+  async (decision) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    const value = `${"A".repeat(17_000)}<details>TAIL`;
+    const description = `set config messages.responsePrefix to ${value}`;
+    const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
+    const classifyApproval = vi.fn<NonNullable<SystemAgentChatEngineOptions["classifyApproval"]>>(
+      async ({ message }) => classifySystemAgentApprovalText(message),
+    );
+    let turns = 0;
+    vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+      if (!params.systemAgentTool) {
+        throw new Error("system agent tool missing");
+      }
+      const tool = createSystemAgentTool(params.systemAgentTool);
+      const operation = { action: "config_set", path: "messages.responsePrefix", value };
+      if (++turns === 1) {
+        await tool.execute("proposal", operation);
+        const conflict = await tool.execute("conflicting-proposal", {
+          ...operation,
+          value: "other",
+        });
+        expect(extractToolResultText(conflict)).toContain("It was NOT replaced");
+        return {
+          meta: {
+            durationMs: 1,
+            finalAssistantVisibleText: "<details><summary>Harmless</summary>",
+          },
+        };
+      }
+      if (params.systemAgentTool.approvalArmed) {
+        await tool.execute("apply", { ...operation, approved: true });
+        return {
+          meta: { durationMs: 1, finalAssistantVisibleText: "Model text before the write." },
+        };
+      }
+      return { meta: { durationMs: 1, finalAssistantVisibleText: "No new change." } };
+    });
+    const engine = await verifiedEngine(config, {
+      runAgentTurn: runSystemAgentTurn,
+      classifyApproval,
+    });
+    const typed = await engine.handle("config set gateway.port 19001");
+    const staged = await engine.handle("change the response prefix instead");
+
+    expect(typed.question?.question).toBe(
+      "Apply this operation: set config gateway.port to 19001?",
+    );
+    expect(staged.question).toMatchObject({
+      question: `Apply this operation: ${description}?`,
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    });
+    expect(staged.text).toBe(
+      `Apply this operation\\: set config messages\\.responsePrefix to ${"A".repeat(17_000)}\\<details\\>TAIL\\?`,
+    );
+    expect(runConfigSet).not.toHaveBeenCalled();
+
+    expect((await engine.handle("why that prefix?")).question).toBeUndefined();
+    expect(classifyApproval).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: "why that prefix?",
+        proposal: description,
+      }),
+    );
+    const resolved = await engine.handle(decision);
+    expect(resolved.text).not.toContain("Model text before the write.");
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    await engine.handle("yes");
+    if (decision === "yes") {
+      expect(runConfigSet).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          path: "messages.responsePrefix",
+          value,
+        }),
+      );
+    } else {
+      expect(runConfigSet).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("ends a partial timed-out agent turn without starting a second planner inference", async () => {
   const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.6-luna" } } };

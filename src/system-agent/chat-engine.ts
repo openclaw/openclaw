@@ -23,7 +23,7 @@ import {
 import {
   applyTurnDirective,
   agentHandoffReturnHint,
-  approvalQuestion,
+  createSystemAgentApprovalReply,
   createCaptureRuntime,
   formatSystemAgentTurnInput,
   finishSystemAgentPersistentOperation,
@@ -462,9 +462,15 @@ export class SystemAgentChatEngine {
     const classify =
       this.options.classifyApproval ??
       (await import("./approval-intent.js")).classifySystemAgentApprovalIntent;
+    const proposal = this.getPendingOperatorProposal();
     return await classify({
       message: text,
-      ...(this.pending ? { proposal: describeSystemAgentPersistentOperation(this.pending) } : {}),
+      ...(proposal
+        ? {
+            proposal:
+              proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation),
+          }
+        : {}),
       verifiedInference: this.inferenceRuntime.binding,
     });
   }
@@ -656,15 +662,13 @@ export class SystemAgentChatEngine {
       if (recordedOperation.kind === "template-install") {
         this.pendingDescription = proposal.message;
       }
-      return {
-        text: [
-          capture.read(),
-          this.options.operatorApprovalOnly ? undefined : approvalQuestion(recordedOperation),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        action: "none",
-      };
+      return this.options.operatorApprovalOnly
+        ? { text: capture.read(), action: "none" }
+        : createSystemAgentApprovalReply(
+            recordedOperation,
+            capture.read(),
+            this.pendingDescription,
+          );
     }
     if (isPersistentSystemAgentOperation(recordedOperation)) {
       return await this.applyApprovedPersistentOperation(recordedOperation, undefined, exactConfig);

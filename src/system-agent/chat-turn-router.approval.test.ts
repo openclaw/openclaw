@@ -743,7 +743,9 @@ describe("SystemAgentChatEngine approval", () => {
       const proposed = await engine.handle(`config set ${path} ${value}`);
 
       expect(runAgentTurn).not.toHaveBeenCalled();
-      expect(proposed.text).toContain("<redacted>");
+      expect(proposed.text).toContain("\\<redacted\\>");
+      expect(proposed.question?.question).toContain("<redacted>");
+      expect(JSON.stringify(proposed.question)).not.toContain("very-secret");
       expect(proposed.text).not.toContain("very-secret");
       expect(engine.getPendingOperatorProposal()?.operation).toEqual({
         kind: "config-set",

@@ -1,5 +1,6 @@
 import type { SystemAgentChatParams } from "../../packages/gateway-protocol/src/index.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import type { SystemAgentTurnDirective } from "./agent-turn.js";
 import type { SystemAgentAssistantPlan } from "./assistant.js";
 import type { SystemAgentChatReply } from "./chat-wizard-host.js";
@@ -28,6 +29,31 @@ type SystemAgentDialogueOptions = {
 
 export function approvalQuestion(operation: SystemAgentOperation): string {
   return `Apply this operation: ${describeSystemAgentPersistentOperation(operation)}?`;
+}
+
+/** Both card and text clients receive the complete host-owned approval. */
+export function createSystemAgentApprovalReply(
+  operation: SystemAgentOperation,
+  notice?: string,
+  description?: string,
+): SystemAgentChatReply {
+  const question = description
+    ? `Apply this operation: ${description}?`
+    : approvalQuestion(operation);
+  return {
+    text: [notice ?? "", question].filter(Boolean).map(escapeMarkdownText).join("\n\n"),
+    action: "none",
+    question: {
+      id: "operation-approval",
+      header: "Apply change",
+      question,
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    },
+  };
 }
 
 export async function resolveSystemAgentOperation(
@@ -140,10 +166,9 @@ export async function applyTurnDirective(params: {
   if (!directive) {
     // The user answers a newly staged proposal against the host description, not the model's.
     const staged = loopReply.stagedProposal;
-    return {
-      text: staged ? `${loopReply.text}\n\n${approvalQuestion(staged)}` : loopReply.text,
-      action: "none",
-    };
+    return staged
+      ? createSystemAgentApprovalReply(staged)
+      : { text: loopReply.text, action: "none" };
   }
   if (directive.kind === "approved-operation") {
     return await applyApproved(directive.operation);
