@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
+import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
@@ -692,3 +693,22 @@ function readColumn(db: DatabaseSync, table: string, name: string) {
     )
     .get(table, name);
 }
+
+it("inspects an agent database left with a hot rollback journal without changing it", async () => {
+  const fixture = databaseFixture(tempDirs.make("openclaw-agent-hot-journal-"));
+  fixture.state();
+  fixture.agent("main");
+  closeDatabases();
+  const agentPath = fixture.agentPath("main");
+  createHotSqliteRollbackJournal({
+    path: agentPath,
+    mutationSql: "CREATE TABLE crashed_writer_probe (id INTEGER PRIMARY KEY)",
+  });
+  const source = fs.readFileSync(agentPath);
+  const journal = fs.readFileSync(`${agentPath}-journal`);
+
+  await expect(fixture.inspect()).resolves.toMatchObject(compatible);
+
+  expect(fs.readFileSync(agentPath)).toEqual(source);
+  expect(fs.readFileSync(`${agentPath}-journal`)).toEqual(journal);
+});

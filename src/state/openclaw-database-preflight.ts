@@ -9,6 +9,8 @@ import {
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
+import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   AgentDatabaseAdmissionError,
@@ -466,6 +468,8 @@ export async function preflightOpenClawDatabaseSchemas(
         }
         return undefined;
       }
+      let agentSnapshot: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
+      let readSucceeded = false;
       try {
         // Preserve SQLite's filesystem traversal through symlink/.. locators.
         const realAgentPath = realpathSync.native(agentPath);
@@ -500,8 +504,25 @@ export async function preflightOpenClawDatabaseSchemas(
         };
         schemaInspection ??= await inspectSchema(schemaInput, options.signal);
         if (!schemaInspection) {
+          // A hot rollback journal needs writable recovery, which a read-only open cannot do,
+          // so recover in a private image. The parent keeps cleanup ownership of that image.
+          agentSnapshot = await prepareSqliteReadOnlyLocation(realAgentPath, {
+            preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
+            allowLiveOwner: options.preserveSourceArtifacts !== false,
+            signal: options.signal,
+            requireCleanup: true,
+          });
+          options.signal?.throwIfAborted();
+          schemaInspection = await inspectSchema(
+            schemaInput,
+            options.signal,
+            agentSnapshot.location,
+          );
+        }
+        if (!schemaInspection) {
           throw new Error(`Agent database inspection returned no result: ${agentPath}`);
         }
+        readSucceeded = !schemaInspection.failure && !schemaInspection.reason;
         const { version: agentVersion, writerAppVersion, agentSchemaMeta } = schemaInspection;
         // Runtime readers use the published floor; explicit target/maintenance checks stay strict.
         const agentAdmissionVersion =
@@ -605,6 +626,37 @@ export async function preflightOpenClawDatabaseSchemas(
         };
         indeterminateCauses.set(failure, error);
         inspection.indeterminate.push(failure);
+      } finally {
+        if (agentSnapshot) {
+          let failure: { error: unknown } | undefined;
+          try {
+            if (!(await agentSnapshot.cleanupAsync())) {
+              failure = {
+                error: new Error(
+                  `SQLite read-only worker snapshot cleanup failed: ${agentSnapshot.location}`,
+                ),
+              };
+            }
+          } catch (error) {
+            if (
+              !readSucceeded ||
+              !deferSqliteSnapshotCleanupAfterRead(error, agentSnapshot.cleanupRoot)
+            ) {
+              failure = { error };
+            }
+          }
+          if (failure && !recordInspectionFailure(row, inspection, failure.error)) {
+            if (row.holdForDeletionRecovery) {
+              recordRecoveryFailure(agentPath, formatErrorMessage(failure.error));
+            } else {
+              inspection.indeterminate.push({
+                kind: "agent",
+                path: agentPath,
+                reason: formatErrorMessage(failure.error),
+              });
+            }
+          }
+        }
       }
       return undefined;
     },
