@@ -25,8 +25,9 @@ function mount(
   props: Record<string, string> = {},
   fixture?: {
     actions: Record<string, unknown>;
-    page: { sessions: unknown[]; hasMore: boolean };
-    roster: unknown[];
+    page?: { sessions: unknown[]; hasMore: boolean };
+    roster?: unknown[];
+    selectedAgent?: string;
   },
 ) {
   const calls: string[] = [];
@@ -42,7 +43,7 @@ function mount(
       if (method !== "plugins.sessionAction") {
         return method === "cron.list"
           ? { jobs: [] }
-          : method === "sessions.list" && !params?.search && fixture
+          : method === "sessions.list" && !params?.search && fixture?.page
             ? fixture.page
             : { sessions: [] };
       }
@@ -66,7 +67,7 @@ function mount(
         return roster();
       },
     },
-    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main" },
+    agents: { rows: [{ id: "main", name: "Main" }], selectedId: fixture?.selectedAgent ?? "main" },
     navigation: { openPage: vi.fn() },
     ui: { registerPage, registerNavigation: () => () => {}, registerPanel: () => () => {} },
   } as unknown as UI.ControlUiHost;
@@ -208,6 +209,35 @@ it("checks status beside store facts and shows both tab counts at once", async (
   release("scribes");
   await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
   expect($(".knowledge-tab-count-pending")).toBeNull();
+});
+
+it.each([
+  ["main", undefined],
+  ["jen", { agent: "jen", operation: "status", input: {} }],
+])("opens on the agent selected in the Control UI: %s", async (selectedAgent, proxied) => {
+  const { calls, request } = mount(
+    [],
+    [],
+    {},
+    {
+      actions: {
+        stores_snapshot: {
+          defaultAgent: "main",
+          agents: [
+            { id: "main", name: "Main", supported: true },
+            { id: "jen", name: "Jen", supported: true },
+          ],
+          stores: [],
+        },
+        agent_query: { ...(answers.status as object), agent: "jen" },
+      },
+      selectedAgent,
+    },
+  );
+  await vi.waitFor(() => expect(calls).toContain(proxied ? "agent_query" : "recent"));
+  expect(
+    request.mock.calls.find(([, params]) => params?.actionId === "agent_query")?.[1]?.payload,
+  ).toEqual(proxied);
 });
 
 it.each([
