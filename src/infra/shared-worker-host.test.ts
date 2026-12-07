@@ -782,3 +782,81 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+
+it.runIf(process.platform === "linux").each(["timer", "service"] as const)(
+  "preserves the original 10s shutdown deadline after a delayed stop receipt (%s)",
+  async (mode) => {
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const retiring = carrier("sqlite-store:agent");
+    const sibling = carrier("sqlite-store:shared-state");
+    await Promise.all([retiring.started, sibling.started]);
+
+    const host = (
+      retiring.endpoint as unknown as {
+        host: {
+          receive: (reply: { type: string; id: number }) => void;
+        };
+      }
+    ).host;
+    let delayedStoppingReply: { type: string; id: number } | undefined;
+    let markStoppedWithheld!: () => void;
+    const stoppedWithheld = new Promise<void>((resolve) => {
+      markStoppedWithheld = resolve;
+    });
+    const originalReceive = host.receive.bind(host);
+    const receiveSpy = vi.spyOn(host, "receive").mockImplementation((reply) => {
+      if (reply.type === "stopping" && reply.id === retiring.endpoint.id) {
+        delayedStoppingReply = reply;
+        return;
+      }
+      if (reply.type === "stopped" && reply.id === retiring.endpoint.id) {
+        markStoppedWithheld();
+        return;
+      }
+      originalReceive(reply);
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      retiring.endpoint.retiring("shutdown");
+      const stopOp = retiring.endpoint.stop();
+      const initialDeadlineAt = retiring.endpoint.stopDeadlineAt;
+      expect(initialDeadlineAt).toBeDefined();
+
+      await stoppedWithheld;
+      expect(delayedStoppingReply).toEqual({ type: "stopping", id: retiring.endpoint.id });
+
+      // Consume the stopping receipt at 9s: terminal shutdown must keep its original 10s deadline.
+      vi.advanceTimersByTime(9_000);
+      originalReceive(delayedStoppingReply!);
+      expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
+
+      if (mode === "timer") {
+        vi.advanceTimersByTime(999);
+        expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
+        vi.advanceTimersByTime(1);
+      } else {
+        const deadlineClock = vi.spyOn(performance, "now").mockReturnValue(initialDeadlineAt! - 1);
+        try {
+          stopOp.service();
+          expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
+          deadlineClock.mockReturnValue(initialDeadlineAt!);
+          stopOp.service();
+        } finally {
+          deadlineClock.mockRestore();
+        }
+      }
+      expect(retiring.endpoint.stopDeadlineAt).toBeUndefined();
+      expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:other")).toBe(false);
+    } finally {
+      receiveSpy.mockRestore();
+      vi.useRealTimers();
+    }
+
+    const [, siblingOutcome] = await Promise.all([retiring.exited, sibling.exited]);
+    expect(siblingOutcome.code).not.toBe(0);
+    expect(siblingOutcome.error?.message).toMatch(
+      /^Shared worker host failed: sqlite-store endpoint did not stop/,
+    );
+  },
+);

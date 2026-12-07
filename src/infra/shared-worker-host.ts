@@ -489,8 +489,9 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (this.executionStopped || this.stopDelivered) {
       return;
     }
+    const canRenewCleanupDeadline = this.canDeferLogicalStop();
     this.stopDelivered = true;
-    if (this.stopDeadlineAt !== undefined) {
+    if (canRenewCleanupDeadline && this.stopDeadlineAt !== undefined) {
       this.armStopDeadline();
     }
   }
