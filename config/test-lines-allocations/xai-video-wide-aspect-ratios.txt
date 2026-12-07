@@ -1,2 +1,2 @@
-7
-# xAI video 21:9 and 5:2: advertised capability and submitted aspect_ratio for each wide ratio.
+43
+# xAI video: prove wide ratios reach text/reference requests, first-frame overrides are reported as ignored and omitted, and 1.5 discovery matches its image-only mode.

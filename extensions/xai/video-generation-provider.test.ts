@@ -51,10 +51,11 @@ function complete() {
 function asset(name: string, role?: VideoGenerationSourceAsset["role"]) {
   return { url: `https://example.com/${name}`, ...(role ? { role } : {}) };
 }
+const classic = "grok-imagine-video";
 function generate(overrides: Partial<VideoGenerationRequest> = {}) {
   return build().generateVideo({
     provider: "xai",
-    model: "grok-imagine-video",
+    model: classic,
     prompt: "a lobster",
     cfg: {},
     ...overrides,
@@ -106,12 +107,18 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
       maxInputImages: 1,
       maxDurationSeconds: 15,
       resolutions: ["480P", "720P", "1080P"],
+      supportsAspectRatio: false,
+      aspectRatios: [],
     },
     videoToVideo: { enabled: false },
   };
   expect(provider).toMatchObject({
-    defaultModel: "grok-imagine-video",
-    models: ["grok-imagine-video", model15],
+    defaultModel: classic,
+    models: [classic, model15],
+    capabilities: {
+      generate: { aspectRatios: expect.arrayContaining(["21:9", "5:2"]) },
+      imageToVideo: { aspectRatios: expect.arrayContaining(["21:9", "5:2"]) },
+    },
   });
   expect(provider.catalogByModel?.[model15]).toMatchObject({
     modes: ["imageToVideo"],
@@ -125,6 +132,7 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
     const result = await generate({
       model,
       durationSeconds: 20,
+      aspectRatio: index ? "21:9" : undefined,
       resolution: index ? "1080P" : undefined,
       inputImages: [asset("first.png", index ? "first_frame" : undefined)],
     });
@@ -218,7 +226,10 @@ it.each([
 it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, string[], string]>([
   [
     "generate",
-    { inputImages: [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }] },
+    {
+      aspectRatio: "5:2",
+      inputImages: [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }],
+    },
     { image: { url: expect.stringMatching(/^data:image\/png;base64,/u) }, resolution: "480p" },
     ["reference_images", "aspect_ratio"],
     "generations",
@@ -239,6 +250,13 @@ it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, strin
     },
     ["image"],
     "generations",
+  ],
+  [
+    "edit",
+    { aspectRatio: "21:9", inputVideos: [asset("input.mp4")] },
+    { video: asset("input.mp4") },
+    ["aspect_ratio", "resolution"],
+    "edits",
   ],
   [
     "extend",
@@ -264,9 +282,27 @@ it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, strin
   }
 });
 
-it.each(["21:9", "5:2"])("advertises and sends xAI's %s aspect ratio", async (aspectRatio) => {
+it.each<[string, VideoGenerationSourceAsset[], string, boolean]>([
+  [classic, [], "21:9", true],
+  [classic, [], "5:2", true],
+  [classic, [asset("ref.png", "reference_image")], "5:2", true],
+  [classic, [asset("first.png")], "21:9", false],
+  [classic, [asset("first.png", "first_frame")], "9:16", false],
+  [model15, [asset("first.png")], "5:2", false],
+])("%s, images %j, ratio %s: applied=%s", async (model, inputImages, aspectRatio, applied) => {
+  const { generateVideo } = await import("openclaw/plugin-sdk/video-generation-runtime");
+  const provider = build();
   complete();
-  await generate({ aspectRatio });
-  expect(request().body).toMatchObject({ aspect_ratio: aspectRatio });
-  expect(build().capabilities.generate?.aspectRatios).toContain(aspectRatio);
+  const result = await generateVideo(
+    { cfg: {}, modelOverride: `xai/${model}`, prompt: "a lobster", inputImages, aspectRatio },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(result.ignoredOverrides).toEqual(
+    applied ? [] : [{ key: "aspectRatio", value: aspectRatio }],
+  );
+  if (applied) {
+    expect(request().body.aspect_ratio).toBe(aspectRatio);
+  } else {
+    expect(request().body).not.toHaveProperty("aspect_ratio");
+  }
 });

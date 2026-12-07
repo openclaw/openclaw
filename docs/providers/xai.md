@@ -315,9 +315,11 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     - Classic modes: text-to-video, image-to-video, reference-image generation,
       remote video edit, and remote video extension
     - Video 1.5 mode: image-to-video only, with exactly one first-frame image
-    - Aspect ratios: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9`,
-      `5:2`; classic and Video 1.5 image-to-video inherit the source image ratio when
-      omitted
+    - Classic text-to-video and reference-image generation accept `1:1`, `16:9`,
+      `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, and `5:2` (default `16:9`).
+    - When animating a first-frame image, classic and Video 1.5 always use the
+      source image's aspect ratio. `video_generate` reports a requested
+      `aspectRatio` as ignored.
     - Resolutions: classic `480P`/`720P`; Video 1.5 also supports `1080P`; all
       generation modes default to `480P`
     - Duration: 1-15 seconds for generation/image-to-video, 1-10 seconds when

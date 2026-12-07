@@ -87,8 +87,8 @@ export const DEFAULT_XAI_VIDEO_BASE_URL = "https://api.x.ai/v1";
 export const DEFAULT_XAI_VIDEO_MODEL = "grok-imagine-video";
 const XAI_VIDEO_15_MODEL = "grok-imagine-video-1.5";
 export const XAI_VIDEO_DEFAULT_TIMEOUT_MS = 600_000;
-// Every Grok Imagine video model accepts these ratios:
-// https://docs.x.ai/developers/model-capabilities/video/overview
+// Classic text and reference-image generation accept these ratios:
+// https://docs.grok.com/developers/model-capabilities/video/generation#aspect-ratio
 export const XAI_VIDEO_ASPECT_RATIOS = new Set([
   "1:1",
   "16:9",
@@ -101,22 +101,30 @@ export const XAI_VIDEO_ASPECT_RATIOS = new Set([
   "5:2",
 ]);
 
-function createXaiVideoGenerationMode(resolutions: string[]) {
-  return {
-    maxDurationSeconds: 15,
-    aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
-    resolutions,
-    supportsAspectRatio: true,
-    supportsResolution: true,
-  };
+const XAI_VIDEO_GENERATION_MODE = {
+  maxVideos: 1,
+  maxDurationSeconds: 15,
+  supportsResolution: true,
+};
+const XAI_CLASSIC_VIDEO_GENERATION_MODE = {
+  ...XAI_VIDEO_GENERATION_MODE,
+  resolutions: ["480P", "720P"],
+  supportsAspectRatio: true,
+  aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
+};
+// Clear the classic image-mode union when the submitted image is the first frame.
+const XAI_FIRST_FRAME_MODE = { enabled: true, supportsAspectRatio: false, aspectRatios: [] };
+
+export function isXaiReferenceImageRole(role: string | undefined): boolean {
+  return normalizeOptionalString(role)?.toLowerCase() === "reference_image";
 }
 
 const XAI_VIDEO_15_CAPABILITIES = {
   imageToVideo: {
-    enabled: true,
-    maxVideos: 1,
+    ...XAI_VIDEO_GENERATION_MODE,
+    ...XAI_FIRST_FRAME_MODE,
     maxInputImages: 1,
-    ...createXaiVideoGenerationMode(["480P", "720P", "1080P"]),
+    resolutions: ["480P", "720P", "1080P"],
   },
   videoToVideo: {
     enabled: false,
@@ -152,15 +160,11 @@ export function createXaiVideoGenerationProviderMetadata(
     isConfiguredAsync: (ctx) =>
       context.isProviderApiKeyConfiguredAsync({ provider: "xai", ...ctx }),
     capabilities: {
-      generate: {
-        maxVideos: 1,
-        ...createXaiVideoGenerationMode(["480P", "720P"]),
-      },
+      generate: XAI_CLASSIC_VIDEO_GENERATION_MODE,
       imageToVideo: {
+        ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
         enabled: true,
-        maxVideos: 1,
         maxInputImages: 7,
-        ...createXaiVideoGenerationMode(["480P", "720P"]),
       },
       videoToVideo: {
         enabled: true,
@@ -171,8 +175,14 @@ export function createXaiVideoGenerationProviderMetadata(
         supportsResolution: false,
       },
     },
-    resolveModelCapabilities: ({ model }) =>
-      isXaiVideo15Model(model) ? XAI_VIDEO_15_CAPABILITIES : undefined,
+    resolveModelCapabilities: ({ model, inputImageRoles }) => {
+      if (isXaiVideo15Model(model)) {
+        return XAI_VIDEO_15_CAPABILITIES;
+      }
+      return inputImageRoles?.length === 1 && !isXaiReferenceImageRole(inputImageRoles[0])
+        ? { imageToVideo: XAI_FIRST_FRAME_MODE }
+        : undefined;
+    },
   } satisfies Omit<VideoGenerationProvider, "generateVideo">;
 }
 
