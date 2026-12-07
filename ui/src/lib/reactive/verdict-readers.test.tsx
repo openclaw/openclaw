@@ -9,7 +9,10 @@ it("settles a reader that asks latest and isPending of one flight while awaiting
   let runs = 0;
   let resolveOther!: () => void;
   const other = createMemo(
-    () => new Promise<number>((resolve) => (resolveOther = () => resolve(1))),
+    () =>
+      new Promise<number>((resolve) => {
+        resolveOther = () => resolve(1);
+      }),
   );
   const read = createMemo(() => Promise.resolve<Error | undefined>(undefined));
   const dispose = render(
@@ -27,7 +30,9 @@ it("settles a reader that asks latest and isPending of one flight while awaiting
   );
 
   resolveOther();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10);
+  });
   dispose();
 
   expect(runs).toBeLessThan(10);
