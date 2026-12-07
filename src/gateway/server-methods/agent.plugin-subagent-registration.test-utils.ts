@@ -25,9 +25,10 @@ export function registerPluginSubagentRequesterLineageCase() {
       } as const;
       const sessionEntry = { sessionId: "plugin-completion-session", updatedAt: 1 };
 
+      const runId = " plugin-subagent-current-requester ";
       await registerPluginSubagentRunFromGateway({
         assertCurrent: () => sessionEntry,
-        runId: "plugin-subagent-current-requester",
+        runId,
         childSessionKey,
         childAgentId: "work",
         agentDir: state.agentDir("work"),
@@ -50,6 +51,7 @@ export function registerPluginSubagentRequesterLineageCase() {
         requesterOrigin: requester.origin,
         label: "plugin:memory-core",
       });
+      expect(run.execution.pluginLaunch).toMatchObject({ pluginId: "memory-core", runId });
       expectRecordFields(run.completion, { required: true });
     });
   });
@@ -93,9 +95,10 @@ export function registerPluginSubagentFollowupAdoptionCase() {
           pluginId: "memory-core",
         });
 
+        const followupId = " plugin-subagent-default-followup ";
         await registerPluginSubagentRunFromGateway({
           assertCurrent: () => sessionEntry,
-          runId: "plugin-subagent-default-followup",
+          runId: followupId,
           childSessionKey,
           childAgentId: "work",
           task: "the remote job finished",
@@ -112,7 +115,12 @@ export function registerPluginSubagentFollowupAdoptionCase() {
         expect(requesterRuns.map((entry) => entry.runId)).toEqual([
           "plugin-subagent-default-followup",
         ]);
-        expectRecordFields(requireValue(requesterRuns[0], "expected adopted run"), {
+        const adopted = requireValue(requesterRuns[0], "expected adopted run");
+        expect(adopted.execution.pluginLaunch).toMatchObject({
+          pluginId: "memory-core",
+          runId: followupId,
+        });
+        expectRecordFields(adopted, {
           childSessionKey,
           task: "the remote job finished",
           pauseReason: undefined,

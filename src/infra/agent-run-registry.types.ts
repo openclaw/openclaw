@@ -37,6 +37,8 @@ export type AgentRunContext = {
   lifecycleGeneration?: string;
   /** Producer-owned start captured from this run's accepted lifecycle event. */
   lifecycleStartedAt?: number;
+  /** Process-local subagent execution whose RPC replay can consume this run's timing. */
+  subagentRunOwner?: object;
   /** Shared with captured routing so terminal publication survives execution cleanup. */
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */

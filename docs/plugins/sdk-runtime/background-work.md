@@ -521,6 +521,8 @@ closes. This does not sandbox trusted in-process plugin code.
 
     `waitForRun(...)` returns the standard Gateway wait result. `status` is `"ok"`, `"error"`, `"timeout"`, or `"pending"`; pending is a normal nonterminal observation, not an exception. Optional `error`, `startedAt`, `endedAt`, `stopReason`, `livenessState`, `yielded`, `pendingError`, `timeoutPhase`, `providerStarted`, and `terminalReply` metadata is preserved so callers can distinguish observation timeouts from terminal outcomes. `timeoutMs` bounds the wait call; it does not cancel the run.
 
+    If a Gateway restart interrupts the wait, retry with the exact `runId` returned by `run`. The retry can return the recorded status and end time while the Gateway retains the child and the caller can read its original plugin-owned session. If the Gateway resumes that child under a new execution ID, keep using the ID returned by `run`. Runs saved before the Gateway recorded the plugin and its exact run ID together use the existing recovery rule for a single unambiguous saved success.
+
     <Warning>
     Outside an authorized Gateway request, model overrides require operator opt-in via `plugins.entries.<id>.subagent.allowModelOverride: true` in config. Plugins without that opt-in can use the configured model, but override requests are rejected.
     </Warning>

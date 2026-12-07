@@ -16,7 +16,7 @@ import {
   mergeAgentRunTerminalReplySnapshot,
   normalizeAgentRunTerminalReplySnapshot,
 } from "../../agents/agent-run-terminal-reply.js";
-import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
+import { onAgentRuntimeEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -96,6 +96,7 @@ export function captureAgentJobSession(
   routing:
     | Pick<AgentEventPayload, "sessionKey" | "sessionId" | "agentId" | "lifecycleGeneration">
     | undefined,
+  subagentRunOwner?: object,
 ): AgentJobSession | undefined {
   if (!routing?.sessionKey || !routing.sessionId || !routing.lifecycleGeneration) {
     return undefined;
@@ -105,6 +106,7 @@ export function captureAgentJobSession(
     sessionId: routing.sessionId,
     agentId: routing.agentId,
     lifecycleGeneration: routing.lifecycleGeneration,
+    ...(subagentRunOwner ? { subagentRunOwner } : {}),
   };
 }
 
@@ -168,7 +170,7 @@ function shouldPreserveTerminalSnapshot(
   return mergeAgentRunTerminalOutcome(existingOutcome, incomingOutcome) === existingOutcome;
 }
 
-function sameAgentJobSession(
+export function sameAgentJobSession(
   left: Readonly<AgentJobSession> | undefined,
   right: Readonly<AgentJobSession> | undefined,
 ): boolean {
@@ -176,7 +178,8 @@ function sameAgentJobSession(
     left?.sessionKey === right?.sessionKey &&
     left?.sessionId === right?.sessionId &&
     left?.agentId === right?.agentId &&
-    left?.lifecycleGeneration === right?.lifecycleGeneration
+    left?.lifecycleGeneration === right?.lifecycleGeneration &&
+    left?.subagentRunOwner === right?.subagentRunOwner
   );
 }
 
@@ -330,7 +333,11 @@ function createSnapshotFromLifecycleEvent(params: {
 }): AgentRunObservation {
   const { runId, phase, data } = params;
   const startedAt =
-    typeof data?.startedAt === "number" ? data.startedAt : agentRunStarts.get(runId);
+    typeof data?.startedAt === "number"
+      ? data.startedAt
+      : params.session?.subagentRunOwner
+        ? undefined
+        : agentRunStarts.get(runId);
   const endedAt = typeof data?.endedAt === "number" ? data.endedAt : undefined;
   const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase,
@@ -378,7 +385,7 @@ function ensureAgentRunListener() {
     return;
   }
   agentRunListenerStarted = true;
-  onAgentEvent((evt) => {
+  onAgentRuntimeEvent((evt) => {
     if (!evt || evt.stream !== "lifecycle") {
       return;
     }
@@ -395,7 +402,7 @@ function ensureAgentRunListener() {
       runId: evt.runId,
       phase,
       data: evt.data,
-      session: captureAgentJobSession(evt),
+      session: captureAgentJobSession(evt, evt.subagentRunOwner),
     });
     agentRunStarts.delete(evt.runId);
     const executionSettled = hasExecutionSettlement(evt.data);
@@ -515,29 +522,35 @@ function mergeAgentRunSnapshotsByFreshness(
 function getCanonicalAgentRunSnapshot(
   snapshotsBySource: Map<AgentJobSource, AgentRunSnapshot>,
   source?: "agent" | "chat",
+  acceptsLiveSession?: (session: AgentJobSession | undefined) => boolean,
 ): AgentRunSnapshot | undefined {
+  const select = (kind: AgentJobSource) => {
+    const snapshot = snapshotsBySource.get(kind);
+    return snapshot && (!acceptsLiveSession || acceptsLiveSession(snapshot.session))
+      ? snapshot
+      : undefined;
+  };
   const dedupe = source
-    ? snapshotsBySource.get(source)
-    : mergeAgentRunSnapshotsByFreshness(
-        snapshotsBySource.get("agent"),
-        snapshotsBySource.get("chat"),
-        "recordedAt",
-      );
+    ? select(source)
+    : mergeAgentRunSnapshotsByFreshness(select("agent"), select("chat"), "recordedAt");
   // RPC completion includes replay publication, after execution and delivery settle.
   // Lifecycle events and another RPC source cannot close that publication barrier.
   if (source && !dedupe) {
     return undefined;
   }
-  return mergeAgentRunSnapshotsByFreshness(snapshotsBySource.get("lifecycle"), dedupe, "version");
+  return mergeAgentRunSnapshotsByFreshness(select("lifecycle"), dedupe, "version");
 }
 
 function getAgentRunSnapshot(params: {
   runId: string;
   source?: "agent" | "chat";
+  acceptsLiveSession?: (session: AgentJobSession | undefined) => boolean;
 }): AgentRunSnapshot | undefined {
   pruneAgentRunCache();
   const job = agentJobs.get(params.runId);
-  return job ? getCanonicalAgentRunSnapshot(job.snapshotsBySource, params.source) : undefined;
+  return job
+    ? getCanonicalAgentRunSnapshot(job.snapshotsBySource, params.source, params.acceptsLiveSession)
+    : undefined;
 }
 
 function addAgentRunWaiter(runId: string, waiter: AgentJobWaiter): () => void {
@@ -581,8 +594,10 @@ export async function waitForAgentJob(params: {
   runId: string;
   timeoutMs: number;
   source?: "agent" | "chat";
+  acceptsLiveSession?: (session: AgentJobSession | undefined) => boolean;
   canRestoreCompletion?: () => boolean;
   readRestoredCompletion?: () => Promise<AgentJobObservation | undefined> | undefined;
+  subscribeRestoredCompletion?: (wake: () => void) => () => void;
   /** A caller-owned nonterminal observation can finish this wait without ending the run. */
   stopWaiting?: () => boolean;
 }): Promise<AgentJobObservation | null> {
@@ -597,8 +612,8 @@ export async function waitForAgentJob(params: {
   }
   const mayRestore = () =>
     params.canRestoreCompletion?.() &&
-    !pendingAgentRunTerminals.has(params.runId) &&
-    !agentRunStarts.has(params.runId);
+    (params.acceptsLiveSession !== undefined ||
+      (!pendingAgentRunTerminals.has(params.runId) && !agentRunStarts.has(params.runId)));
   const readRecovery = () => (mayRestore() ? params.readRestoredCompletion?.() : undefined);
   const currentRecovery = (restored: AgentJobObservation | undefined) => {
     const published = getAgentRunSnapshot(params);
@@ -626,6 +641,7 @@ export async function waitForAgentJob(params: {
   return await new Promise((resolve) => {
     let settled = false;
     let removeWaiter = () => {};
+    let unsubscribeRecovery: (() => void) | undefined;
     const finish = (snapshot: AgentJobObservation | null) => {
       if (settled) {
         return;
@@ -634,6 +650,7 @@ export async function waitForAgentJob(params: {
       clearTimeout(timeoutHandle);
       signal?.removeEventListener("abort", onClose);
       removeWaiter();
+      unsubscribeRecovery?.();
       resolve(snapshot);
     };
     // Closing this Gateway retires only its observation, never the run or another waiter.
@@ -658,6 +675,10 @@ export async function waitForAgentJob(params: {
       if (!params.source) {
         const pending = pendingAgentRunTerminals.get(params.runId);
         const snapshot = pending?.snapshot;
+        if (snapshot && params.acceptsLiveSession && !params.acceptsLiveSession(snapshot.session)) {
+          finish(null);
+          return;
+        }
         if (pending?.phase === "error") {
           finish(
             !pending.timer ||
@@ -680,7 +701,10 @@ export async function waitForAgentJob(params: {
     } else {
       onWake();
       // The same deadline and close listener cover both recovery and live observations.
-      if (!settled) {
+      const checkRecovery = () => {
+        if (settled) {
+          return;
+        }
         void readRecovery()?.then(
           (restored) => {
             if (!settled) {
@@ -694,6 +718,12 @@ export async function waitForAgentJob(params: {
             // An unavailable historical read leaves the live waiter in charge.
           },
         );
+      };
+      if (!settled) {
+        if (params.subscribeRestoredCompletion) {
+          unsubscribeRecovery = params.subscribeRestoredCompletion(checkRecovery);
+        }
+        checkRecovery();
       }
     }
   });

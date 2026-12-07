@@ -3,7 +3,11 @@ import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-ou
 import { createAgentCommandLifecycle } from "../../agents/command/lifecycle.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
-import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  emitAgentEvent,
+  getAgentEventLifecycleGeneration,
+  reserveAgentTerminalEvent,
+} from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { getAgentJobSession, setGatewayDedupeEntry, waitForAgentJob } from "./agent-job.js";
@@ -170,6 +174,35 @@ describe("waitForAgentJob settled execution", () => {
       await job.expect({ endedAt: expected.endedAt }, source);
       await vi.advanceTimersByTimeAsync(2);
       await expect(job.wait(source)).resolves.toBeNull();
+    },
+  );
+
+  it.each(["original", "different"] as const)(
+    "binds replay timing to the %s plugin execution after cleanup",
+    async (execution) => {
+      const job = createJob("plugin-execution-timing");
+      const session = { ...createSession(), subagentRunOwner: {} };
+      registerAgentRunContext(job.runId, session);
+      const terminal = reserveAgentTerminalEvent({ runId: job.runId });
+      clearAgentRunContext(job.runId);
+      terminal.publish({ ...settledTiming, phase: "end" });
+      const sameExecution = execution === "original";
+      job.publish(
+        "agent",
+        { status: "ok" },
+        {
+          ts: 300,
+          session: sameExecution ? session : { ...session, subagentRunOwner: {} },
+        },
+      );
+      await job.expect(
+        {
+          status: "ok",
+          startedAt: sameExecution ? 100 : undefined,
+          endedAt: sameExecution ? 200 : 300,
+        },
+        "agent",
+      );
     },
   );
 

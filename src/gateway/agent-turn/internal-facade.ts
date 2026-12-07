@@ -504,6 +504,12 @@ export function createInternalAgentTurnFacade(
                 entry?.assertOpen();
                 options.assertContextCurrent?.();
                 entry?.release();
+                const pluginId = options.client?.internal?.pluginRuntimeOwnerId;
+                if (pluginId) {
+                  const { waitForPluginSubagent } = await import("./plugin-subagent-wait.js");
+                  return (await waitForPluginSubagent(context, options.client, params, pluginId))
+                    .result;
+                }
                 const observation = await prepareExactAgentTurnWait(context, params).wait();
                 return observation.result;
               },

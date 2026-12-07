@@ -190,7 +190,11 @@ const childSessionCandidatesByKey = new SubagentRunIndex((entry) => entry.childS
 const runsByChildSessionOwner = new SubagentRunIndex(childSessionOwnerKey);
 const runsByRequesterSessionKey = new SubagentRunIndex((entry) => entry.requesterSessionKey);
 const runsByCollectorGroupKey = new SubagentRunIndex(collectorGroupKey);
+const runsByPluginLaunch = new SubagentRunIndex(({ execution: { pluginLaunch } }) =>
+  pluginLaunch ? JSON.stringify([pluginLaunch.pluginId, pluginLaunch.runId]) : undefined,
+);
 const runIndexes = [
+  runsByPluginLaunch,
   collectorsByChildSessionOwner,
   childSessionCandidatesByKey,
   runsByChildSessionOwner,
@@ -737,6 +741,14 @@ export function getCurrentSubagentRunOwner(
     }
   }
   return undefined;
+}
+
+/** A restarted child keeps its plugin launch address when its physical run ID changes. */
+export function getSubagentRunsForPluginLaunch(
+  pluginId: string,
+  runId: string,
+): readonly SubagentRunRecord[] {
+  return runsByPluginLaunch.get(JSON.stringify([pluginId, runId])) ?? emptyRunBucket;
 }
 
 export function getSubagentChildSessionCandidates(

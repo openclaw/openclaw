@@ -71,6 +71,8 @@ type SubagentProgressOrigin = {
 };
 
 type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
+  /** Host-recorded plugin launch; the wire run ID may differ from the normalized registry key. */
+  pluginLaunch?: { pluginId: string; runId: string; generation: number };
   /** Gateway lifecycle that owns child-session effects for this run. */
   lifecycleGeneration?: string;
   /** Sticky terminal policy: this run must never mutate its child session again. */
@@ -288,4 +290,8 @@ export type RegisterSubagentRunOptions = {
   admissionSessionEffects?: SubagentSessionEffects;
 };
 
-export type SubagentAdmissionRejection = (error: string) => Promise<void>;
+export type SubagentAdmissionRejection = {
+  (error: string): Promise<void>;
+  /** The process-local execution retained by this admission. */
+  readonly runOwner: object;
+};

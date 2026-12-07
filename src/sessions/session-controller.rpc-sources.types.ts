@@ -25,6 +25,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   /** The stopped reply's fallback save; resolves to its warning when the partial was not saved. */
   abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
+  /** Registry execution captured at plugin child registration. Process-local only. */
+  subagentRunOwner?: object;
   /** Exact operational instance created by this controller registration. */
   operationalRunInstance?: OperationalRunInstanceRef;
   /** Chat that assigned this peer run, for question presentation only. */

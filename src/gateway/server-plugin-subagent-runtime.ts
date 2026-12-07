@@ -158,6 +158,12 @@ export function canTrustedOfficialPluginRequestScopes(params: {
   return record?.origin === "bundled" || record?.trustedOfficialInstall === true;
 }
 
+function backgroundPluginActor(scope: ReturnType<typeof getPluginRuntimeGatewayRequestScope>) {
+  return !scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
+    ? { operatorRoleActor: { kind: "system" as const } }
+    : {};
+}
+
 const PLUGIN_SUBAGENT_SESSION_MESSAGES_MAX_LIMIT = 1_000;
 
 export function createGatewaySubagentRuntime(
@@ -204,9 +210,7 @@ export function createGatewaySubagentRuntime(
       },
       {
         resolveGatewayContext,
-        ...(!scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
-          ? { operatorRoleActor: { kind: "system" as const } }
-          : {}),
+        ...backgroundPluginActor(scope),
       },
     );
     return { messages: Array.isArray(payload?.messages) ? payload.messages : [] };
@@ -660,13 +664,18 @@ export function createGatewaySubagentRuntime(
       return { runId, sessionKey, ...(runtime ? { runtime } : {}) };
     },
     async waitForRun(params) {
+      const scope = getPluginRuntimeGatewayRequestScope();
       const payload = await dispatchGatewayMethodInProcess<AgentWaitResult>(
         "agent.wait",
         {
           runId: params.runId,
           ...(params.timeoutMs != null && { timeoutMs: params.timeoutMs }),
         },
-        { resolveGatewayContext },
+        {
+          resolveGatewayContext,
+          pluginRuntimeOwnerId: scope?.pluginId,
+          ...backgroundPluginActor(scope),
+        },
       );
       const { status: waitStatus, error, ...metadata } = payload;
       const status =
@@ -701,9 +710,7 @@ export function createGatewaySubagentRuntime(
         {
           ...pluginOwnedCleanupOptions,
           resolveGatewayContext,
-          ...(!scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
-            ? { operatorRoleActor: { kind: "system" as const } }
-            : {}),
+          ...backgroundPluginActor(scope),
         },
       );
     },

@@ -152,7 +152,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         }
       : undefined;
     let failure: { error: string; endedAt: number } | undefined;
-    return async (error) => {
+    const reject = async (error: string) => {
       if (!isCurrent() || this.options.runs.get(runId)?.execution.endedAt !== undefined) {
         return;
       }
@@ -173,6 +173,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         recoveryCurrent: { isHostCurrent: isCurrent, prepare: async () => isCurrent() },
       });
     };
+    return Object.assign(reject, { runOwner: getSubagentRunRuntimeKey(entry) });
   }
 
   protected planSupersededKillReconciliations(
@@ -218,6 +219,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     childSessionKey: string;
     childAgentId?: string;
     runId: string;
+    pluginId?: string;
     task: string;
     sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     /** Exact paused owner captured by explicit task-resume admission. */
@@ -261,6 +263,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       onPublished: params.onPublished,
       previousRunId: paused.runId,
       nextRunId: runId,
+      pluginLaunch: params.pluginId
+        ? { pluginId: params.pluginId, runId: params.runId }
+        : undefined,
       expected: paused,
       sessionEntry: params.sessionEntry,
       // A paused row is terminal by construction; adoption is exactly the case the
@@ -411,6 +416,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
     previousRunId: string;
     nextRunId: string;
+    /** A fresh plugin follow-up takes this generation; a restart carries its original launch. */
+    pluginLaunch?: { pluginId: string; runId: string; generation?: number };
     expected?: SubagentRunRecord;
     successor?: SubagentRunRecord;
     runTimeoutSeconds?: number;
@@ -630,6 +637,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                 startedAt: now,
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,
+                pluginLaunch: replaceParams.pluginLaunch && {
+                  ...replaceParams.pluginLaunch,
+                  generation: replaceParams.pluginLaunch.generation ?? generation,
+                },
               }),
               ...(childAuthority.status === "legacy-unverified"
                 ? { suppressSessionEffects: true }

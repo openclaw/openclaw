@@ -72,5 +72,15 @@ export function resolveAgentEventRouting(
     return undefined;
   }
   const routing = context ?? captured?.routing;
-  return { context, routing, capturedOwner, ownedLifecycleGeneration, currentLifecycleGeneration };
+  // A bare run ID can locate routing, but only a producer binding identifies its plugin execution.
+  const subagentRunOwner = (claimId !== undefined || expectedContext ? context : captured?.routing)
+    ?.subagentRunOwner;
+  return {
+    context,
+    routing,
+    capturedOwner,
+    subagentRunOwner,
+    ownedLifecycleGeneration,
+    currentLifecycleGeneration,
+  };
 }

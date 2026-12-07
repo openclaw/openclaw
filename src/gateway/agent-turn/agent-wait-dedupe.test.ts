@@ -626,6 +626,49 @@ it.each([
   await expectReply(wait(0, kind), expect.objectContaining({ runId, status }));
 });
 
+it.each(["queued", "cached"] as const)(
+  "keeps an owned result when a %s observation belongs to a different session",
+  async (kind) => {
+    const runId = `selected-launch-${kind}`;
+    const { context, identity } = queueFixture(runId);
+    const lifecycleGeneration = getAgentEventLifecycleGeneration();
+    const session = {
+      sessionKey: "agent:main:selected",
+      sessionId: "selected",
+      agentId: "main",
+      lifecycleGeneration,
+    };
+    const queued =
+      kind === "queued" ? createRpcSourceForTest({}, { ...identity, phase: "waiting" }) : undefined;
+    if (queued) {
+      bindGatewayContextResolver(queued.input, context.resolveGatewayContext);
+      rpcSourceTesting.set(runId, queued);
+    } else {
+      writeObservation(
+        context.dedupe,
+        runId,
+        { status: "ok", endedAt: 1 },
+        { session: { ...identity, lifecycleGeneration } },
+      );
+    }
+    try {
+      const selected = await prepareExactAgentTurnWait(context, { runId, timeoutMs: 0 }).wait(
+        async () => true,
+        {
+          acceptsLiveSession: (candidate) => candidate?.sessionId === session.sessionId,
+          readRestoredCompletion: async () => ({ session, status: "error", endedAt: 2 }),
+        },
+      );
+      expect(selected).toMatchObject({ session, result: { runId, status: "error", endedAt: 2 } });
+    } finally {
+      if (queued) {
+        testRpcSourceController(queued).abort();
+        rpcSourceTesting.delete(runId);
+      }
+    }
+  },
+);
+
 it("binds queued observation to the queue entry selected after waiting", async () => {
   const runId = "queued-observation-session";
   const lifecycleGeneration = getAgentEventLifecycleGeneration();

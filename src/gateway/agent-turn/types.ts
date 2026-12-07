@@ -74,6 +74,7 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
 };
 
 export type AgentJobSession = {
+  readonly subagentRunOwner?: object;
   sessionKey: string;
   sessionId: string;
   agentId?: string;

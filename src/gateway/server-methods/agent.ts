@@ -13,26 +13,20 @@ import {
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
 import { createLazyCoreHandlers } from "./lazy-core-handlers.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayClient, GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
-  params,
-  respond,
-  context,
-  client,
-}) => {
-  if (!assertValidParams(params, validateAgentWaitParams, "agent.wait", respond)) {
-    return;
-  }
-  const gatewayClient = client ?? null;
-  const prepared = prepareExactAgentTurnWait(context, params);
+export function createAgentWaitSessionAccess(
+  context: GatewayRequestContext,
+  gatewayClient: GatewayClient | null,
+) {
   let profiles: ReturnType<typeof prepareSessionSharingProfiles> | undefined;
   // The caller can read the run's session as it was when the run ended: the same session row
   // (not a replacement at the same key) and the session read check that history uses.
   const readsRunSession = async (
     run: Readonly<AgentJobSession> | undefined,
     publish?: () => void,
+    owner?: { pluginId: string; lifecycleRevision?: string },
   ) => {
     if (!run?.sessionKey) {
       return false;
@@ -52,6 +46,12 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
           !target ||
           run.lifecycleGeneration !== getAgentRunLifecycleGeneration() ||
           (run.sessionId !== undefined && target.entry.sessionId !== run.sessionId) ||
+          // A live launch also has an exact execution owner in an ordinary session.
+          (owner &&
+            (target.entry.pluginOwnerId !== undefined || !run.subagentRunOwner) &&
+            target.entry.pluginOwnerId !== owner.pluginId) ||
+          (owner?.lifecycleRevision &&
+            target.entry.lifecycleRevision !== owner.lifecycleRevision) ||
           !currentSharing.canReadTarget(target)
         ) {
           return false;
@@ -82,6 +82,21 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
     }
     return readsRunSession(run, options.publish);
   };
+  return { readsRunSession, canReadRun };
+}
+
+export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
+  params,
+  respond,
+  context,
+  client,
+}) => {
+  if (!assertValidParams(params, validateAgentWaitParams, "agent.wait", respond)) {
+    return;
+  }
+  const gatewayClient = client ?? null;
+  const prepared = prepareExactAgentTurnWait(context, params);
+  const { readsRunSession, canReadRun } = createAgentWaitSessionAccess(context, gatewayClient);
   const observation = await prepared.wait((session) => canReadRun(session, { restored: true }));
   const full = observation.result;
   // A completed run's `payloads` are session content. Callers admitted above by run id keep the

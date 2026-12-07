@@ -112,6 +112,7 @@ export function dispatchAgentRunFromGateway(params: {
             lifecycleGeneration: getRpcSourceLifecycleGeneration(registeredRunEntry),
           }
         : params.ingressOpts,
+      registeredRunEntry?.adapter.subagentRunOwner,
     );
   let runOwnerSettled = false;
   const projectInputOutcome = (payload: unknown) =>

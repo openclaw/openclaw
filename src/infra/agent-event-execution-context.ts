@@ -14,6 +14,7 @@ type Routing = Pick<
   | "projectSessionMessages"
   | "mainSessionRestartRecovery"
   | "lifecycleStartedAt"
+  | "subagentRunOwner"
   | "lifecycleGeneration"
   | "verboseLevel"
   | "registeredAt"
@@ -60,6 +61,7 @@ export function recordAgentEventRouting(
   routing.projectSessionMessages = context.projectSessionMessages;
   routing.mainSessionRestartRecovery = context.mainSessionRestartRecovery;
   routing.lifecycleStartedAt = context.lifecycleStartedAt;
+  routing.subagentRunOwner = context.subagentRunOwner;
   routing.lifecycleGeneration = context.lifecycleGeneration;
   routing.verboseLevel = context.verboseLevel;
   routing.registeredAt = context.registeredAt;

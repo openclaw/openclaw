@@ -637,6 +637,7 @@ export async function adoptRestartRetainedSubagentRun(params: {
     previousRunId: retained.runId,
     nextRunId: params.runId,
     expected: retained,
+    pluginLaunch: retained.execution.pluginLaunch,
     allowEndedSource: isYieldedSubagentRun(retained),
     refreshCompletionAuthority: true,
     // The resumed run continues the same task; a yielded requester still waits on its result.

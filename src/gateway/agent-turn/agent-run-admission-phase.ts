@@ -427,6 +427,12 @@ export async function prepareAgentRunDispatch(
       lifecycleStorePath,
       retainPluginSubagentAdmission: (reject) => {
         rejectPluginSubagentAdmission = reject;
+        if (activeRunAbort.entry) {
+          activeRunAbort.entry.adapter.subagentRunOwner = reject.runOwner;
+        }
+        if (admittedRunContext) {
+          admittedRunContext.subagentRunOwner = reject.runOwner;
+        }
       },
       onParentResumeAdopted: (entry) => {
         unstartedParentResume = entry;

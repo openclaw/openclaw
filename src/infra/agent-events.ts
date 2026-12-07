@@ -475,6 +475,10 @@ function enrichAgentEvent(
   Object.defineProperty(enriched, "assistantSource", metadata);
   metadata.value = assistantProjection;
   Object.defineProperty(enriched, "assistantProjection", metadata);
+  if (event.stream === "lifecycle") {
+    metadata.value = resolved.subagentRunOwner;
+    Object.defineProperty(enriched, "subagentRunOwner", metadata);
+  }
   if (lifecycleGeneration) {
     // Persistence needs restart ownership, but agent events are also spread into
     // public payloads. Keep the internal generation readable without serializing it.

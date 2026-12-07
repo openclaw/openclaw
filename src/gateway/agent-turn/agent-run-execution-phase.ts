@@ -105,6 +105,7 @@ async function executeAgentRun(
             agentId: params.activeSessionAgentId,
             lifecycleGeneration: params.lifecycleGeneration,
           },
+      prepared.activeRunAbort.entry?.adapter.subagentRunOwner,
     );
   let unpersistedOffloadedRefs = prepared.unpersistedOffloadedRefs;
   const releaseGatewayRootContinuation = retainGatewayRootWorkAdmissionContinuation() ?? undefined;
