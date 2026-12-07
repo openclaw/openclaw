@@ -636,6 +636,39 @@ it("refuses policy tightening until a consumed remote launch acknowledges initia
   }
 });
 
+it("reports expiry when the grant owner receives a committed use at its expiry time", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  const clock = vi.spyOn(Date, "now");
+  const observe = workerAdmission.observeSqliteWorkerCommittedFacts;
+  const publication = vi
+    .spyOn(workerAdmission, "observeSqliteWorkerCommittedFacts")
+    .mockImplementation((admission, observer) =>
+      observe(admission, (receipt) => {
+        observer(receipt);
+        // The store committed while valid; let the owner receive its real reply at expiry.
+        clock.mockReturnValue(expiresAtMs);
+      }),
+    );
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    publication.mockRestore();
+    clock.mockRestore();
+  }
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+  expect(await readGrantUseCounts()).toEqual([1]);
+});
+
 it("never launches or reconsumes after an unknown committed-use publication", async () => {
   await prepareCronRun();
   const result = await runCron();

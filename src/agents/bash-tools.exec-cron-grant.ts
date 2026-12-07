@@ -100,13 +100,17 @@ export async function prepareCronStandingGrantConsumption(
       policy.release();
     }
   };
-  const assertCurrent = () => {
+  const grantExpired = () => consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now();
+  const assertLaunchActive = () => {
     if (terminal || !ready) {
       throw new Error("Cron standing-grant launch is no longer active");
     }
     assertOccurrence();
     launchSignal?.throwIfAborted();
-    if (consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now()) {
+  };
+  const assertCurrent = () => {
+    assertLaunchActive();
+    if (grantExpired()) {
       throw new Error("Cron standing grant expired before launch");
     }
   };
@@ -132,7 +136,7 @@ export async function prepareCronStandingGrantConsumption(
         const assertAttempt = () => {
           assertOccurrence();
           signal?.throwIfAborted();
-          if (consumed?.expiresAtMs != null && consumed.expiresAtMs <= Date.now()) {
+          if (grantExpired()) {
             throw new Error("Cron standing grant expired before launch");
           }
         };
@@ -147,7 +151,11 @@ export async function prepareCronStandingGrantConsumption(
         }
         consumed = result.grant;
         ready = true;
-        assertCurrent();
+        assertLaunchActive();
+        if (grantExpired()) {
+          releaseSpawn();
+          return { outcome: "expired" };
+        }
         return result;
       } catch (error) {
         releaseSpawn();
