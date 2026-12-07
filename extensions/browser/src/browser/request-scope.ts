@@ -10,6 +10,10 @@ type BrowserRequestScope = {
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
   sessionKey?: string;
+  trackImplicitOpenedTab?: (
+    tab: Record<string, unknown>,
+    closeTab: (targetId: string) => Promise<void>,
+  ) => Promise<void>;
   observed?: { read: boolean; startedOrOpened: boolean };
 };
 const requestScope = new AsyncLocalStorage<{ scope: BrowserRequestScope; active: boolean }>();
