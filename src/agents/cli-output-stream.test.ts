@@ -378,6 +378,18 @@ it.each<
     "reconstruct",
   ],
   [
+    "tool-split tagged reasoning newline",
+    [
+      ...message("Before."),
+      toolStart(),
+      ...message("<reasoning>Thought.</reasoning>\nFinal answer."),
+      result("Final answer."),
+    ],
+    "Before.\n\nFinal answer.",
+    "Final answer.",
+    "reconstruct",
+  ],
+  [
     "toolless closer after tool-using message",
     [...message("Before."), toolStart(), "After.", messageStop, messageStart, ...reply("DONE")],
     "Before.\n\nAfter.\n\nDONE",
