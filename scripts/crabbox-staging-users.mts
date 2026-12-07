@@ -22,7 +22,7 @@ function relevantDiagnostics(output: Buffer, roots: string[]): boolean {
       .replace(
         /^lsof: WARNING: can't stat\(\) \S+ file system (\/[^\r\n]+)\n {6}Output information may be incomplete\.\n/gmu,
         (warning, mount: string) => {
-          if (resolve(mount) !== mount || /[\x00-\x1f\x7f\\]/u.test(mount)) {
+          if (resolve(mount) !== mount || /[\p{Cc}\\]/u.test(mount)) {
             return warning;
           }
           return roots.some(
