@@ -354,7 +354,7 @@ export abstract class CodexTurnProjection {
     };
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length
+      : rawTranscriptTexts.length || projectedUsage
         ? this.assistantProjection.createAssistantMessage(
             rawTranscriptTexts.join("\n\n"),
             assistantMessageOptions,
