@@ -11,7 +11,7 @@ import {
 import { normalizeOpenAIStrictCompatSchema } from "openclaw/plugin-sdk/provider-tools";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CodexDynamicToolsLoading } from "./config.js";
+import type { CodexRuntimeToolLoading } from "./dynamic-tool-profile.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   isJsonObject,
@@ -58,7 +58,7 @@ const ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES = new Set([
 ]);
 export function createCodexDynamicToolSpecs(params: {
   entries: readonly ProjectedCodexDynamicTool<CodexToolDescriptor>[];
-  loading: CodexDynamicToolsLoading;
+  loading: CodexRuntimeToolLoading;
   directToolNames?: Iterable<string>;
   /** Direct loading still namespaces direct-only tools; SIWC requires plain function specs. */
   functionToolsOnly?: boolean;
@@ -73,7 +73,7 @@ export function createCodexDynamicToolSpecs(params: {
   // Codex reuses its incremental websocket request only when the complete
   // searchable surface is unchanged. Direct mode retains its compatibility order.
   const entries =
-    params.loading === "direct"
+    params.loading !== "searchable"
       ? params.entries
       : params.entries.toSorted((left, right) => left.name.localeCompare(right.name));
   for (const entry of entries) {
@@ -89,11 +89,14 @@ export function createCodexDynamicToolSpecs(params: {
       specs.push(functionSpec);
       continue;
     }
-    if (entry.tool.catalogMode === "direct-only" && !params.functionToolsOnly) {
+    if (
+      (params.loading === "direct-only" || entry.tool.catalogMode === "direct-only") &&
+      !params.functionToolsOnly
+    ) {
       directOnlyNamespaceTools.push(functionSpec);
       continue;
     }
-    if (params.loading === "direct" || directToolNames.has(entry.name)) {
+    if (params.loading !== "searchable" || directToolNames.has(entry.name)) {
       specs.push(functionSpec);
       continue;
     }

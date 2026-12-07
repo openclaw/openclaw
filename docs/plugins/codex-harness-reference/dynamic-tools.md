@@ -67,7 +67,13 @@ retain their existing creation-policy checks.
 Most remaining OpenClaw integration tools, such as messaging, media, cron,
 browser, nodes, gateway, and `web_search`, are available
 through Codex tool search under that namespace. This keeps the initial model
-context smaller. A small set of tools stay directly callable regardless of
+context smaller. With default settings, GPT-5.4 Mini calls Gateway tools through
+the existing `openclaw_direct` namespace, without Code Mode execution examples or
+a JavaScript dispatch step. Native coding tools and setup approvals stay available.
+Explicit Code Mode Only keeps its JavaScript path; Nano keeps eager direct loading.
+These small-model paths send permitted schemas up front and use more initial context.
+
+A small set of tools stay directly callable regardless of
 `codexDynamicToolsLoading`, because Codex tool search can be unavailable or
 resolve a connector-only universe: `agents_list`, `sessions_spawn`, and
 `sessions_yield`. OpenClaw does not turn off Codex native multi-agent on

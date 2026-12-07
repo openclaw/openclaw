@@ -4,6 +4,8 @@ import type {
   CodexPluginConfig,
 } from "./config-contracts.js";
 
+export type CodexRuntimeToolLoading = CodexDynamicToolsLoading | "direct-only";
+
 /** Replacement policy for tools owned by Codex app-server. */
 const CODEX_NATIVE_TOOLS = new Map<string, "workspace" | "shell" | "always">([
   ["read", "workspace"],
@@ -73,11 +75,6 @@ export function resolveCodexDynamicToolsLoading(
     : (config.codexDynamicToolsLoading ?? "searchable");
 }
 
-/** Returns true for models whose tool-search path is unsupported or inefficient. */
-function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
-  return modelId?.trim().toLowerCase().split("/").at(-1) === "gpt-5.4-nano";
-}
-
 /** Resolves dynamic-tool loading for the app-server connection that will execute the turn. */
 export function resolveCodexDynamicToolsLoadingForRuntime(
   config: Pick<CodexPluginConfig, "codexDynamicToolsLoading">,
@@ -85,14 +82,25 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
   options: {
     connectionClass?: CodexAppServerConnectionClass;
     nativeToolSurfaceEnabled?: boolean;
+    codeModeOnly?: boolean;
   } = {},
-): CodexDynamicToolsLoading {
+): CodexRuntimeToolLoading {
+  const loading = resolveCodexDynamicToolsLoading(config);
+  const model = modelId?.trim().toLowerCase().split("/").at(-1);
+  // Avoid the shell/JavaScript dispatch ambiguity on Mini.
+  if (
+    loading === "searchable" &&
+    model === "gpt-5.4-mini" &&
+    options.nativeToolSurfaceEnabled !== false &&
+    !options.codeModeOnly
+  ) {
+    return "direct-only";
+  }
   // Without native JavaScript discovery, model metadata may also omit tool_search.
   // Publish callable schemas rather than leaving allowed tools unreachable.
-  const loading = resolveCodexDynamicToolsLoading(config);
   return loading === "searchable" &&
     (options.nativeToolSurfaceEnabled === false ||
-      shouldDisableCodexToolSearchForModel(modelId) ||
+      model === "gpt-5.4-nano" ||
       options.connectionClass === "remote")
     ? "direct"
     : loading;
