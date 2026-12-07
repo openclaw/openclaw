@@ -1,9 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import {
-  getAgentToolExecutionContext,
-  type AgentToolPendingInput,
-} from "../../../packages/agent-core/src/tool-execution-context.js";
+import { ToolInterruptedByUser } from "../../../packages/agent-core/src/tool-interruption.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createAbortError } from "../../infra/abort-signal.js";
@@ -139,7 +137,6 @@ function waitForSelectedRuns(params: {
   readRuns: (snapshot: ReadonlyMap<string, SubagentRunRecord>) => SubagentRunRecord[];
   timeoutMs: number;
   signal?: AbortSignal;
-  pendingInput?: AgentToolPendingInput;
 }) {
   // A publisher's temporary scope must not own preparation started by its wake.
   const inWaitContext = AsyncLocalStorage.snapshot();
@@ -181,7 +178,6 @@ function waitForSelectedRuns(params: {
     let abortError: Error | undefined;
     const cleanup = () => {
       unsubscribe();
-      unsubscribeInput?.();
       clearTimeout(timer);
       params.signal?.removeEventListener("abort", onAbort);
     };
@@ -229,7 +225,7 @@ function waitForSelectedRuns(params: {
             return;
           }
           const state = result.value;
-          const inputPending = params.pendingInput?.hasPending() === true;
+          const inputPending = params.signal?.reason instanceof ToolInterruptedByUser;
           if (!timedOut && !state.reason && !inputPending) {
             return;
           }
@@ -241,7 +237,10 @@ function waitForSelectedRuns(params: {
         }
       });
     const onAbort = () => {
-      abortError = createAbortError("subagents wait aborted; tasks continue running.");
+      // A new message ends the wait with reason "input"; any other abort fails it.
+      if (!(params.signal?.reason instanceof ToolInterruptedByUser)) {
+        abortError = createAbortError("subagents wait aborted; tasks continue running.");
+      }
       // Accepted preparation keeps custody until both the read and cleanup settle.
       finish();
     };
@@ -258,7 +257,6 @@ function waitForSelectedRuns(params: {
       });
     };
     const unsubscribe = subscribeSubagentRunChanges("persistence", wake);
-    const unsubscribeInput = params.pendingInput?.subscribe(wake);
     params.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -327,6 +325,7 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
     name: "subagents",
     parameters: SubagentsToolSchema,
     repeatable: { actions: ["list", "wait"] },
+    interruptible: (args) => isRecord(args) && args.action === "wait",
     description:
       "List native subagents, wait for selected runIds, or cancel a runId and its descendants. A wait timeout never cancels execution or consumes completion delivery. Never loop-poll list; check status only on demand, debug, or intervention. Follow each spawn's accepted completion mode.",
     execute: async (_toolCallId, args, signal) => {
@@ -408,7 +407,6 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
               timeoutMs:
                 Math.min(60, readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 30) * 1000,
               signal,
-              pendingInput: getAgentToolExecutionContext()?.pendingInput,
             })),
           });
         }

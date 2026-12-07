@@ -148,14 +148,15 @@ describe("subagents native run contract", () => {
         expect(owner.cancel).not.toHaveBeenCalled();
         expect(owner.listeners.size).toBe(0);
         expect(capturedInput).toBeDefined();
-        expect(retainedNotifications).toBe(1);
+        // The input interrupted this call, so its scoped observer already stopped forwarding.
+        expect(retainedNotifications).toBe(0);
         agent.steer(user("SYNTHETIC_LATER_RUN_INPUT"));
         capturedInput?.subscribe(() => {
           retainedNotifications += 1;
         });
         agent.steer(user("SYNTHETIC_ANOTHER_LATER_INPUT"));
         expect(capturedInput?.hasPending()).toBe(false);
-        expect(retainedNotifications).toBe(1);
+        expect(retainedNotifications).toBe(0);
       } finally {
         agent.abort();
         await pending;
