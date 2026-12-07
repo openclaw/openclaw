@@ -21,7 +21,7 @@ import { realpathOrResolve } from "./path-existence.js";
 import { parseSemver } from "./runtime-guard.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
-  applyNonInteractivePackageManagerEnv,
+  globalPackageManagerProbeOptions,
   type GlobalInstallManager,
 } from "./update-global-env.js";
 import {
@@ -109,7 +109,7 @@ async function resolveNpmOwner(params: {
   timeoutMs: number;
 }): Promise<NonNullable<ResolvedGlobalInstallTarget["npmOwner"]>> {
   const result = await params
-    .runCommand([params.command, "--version"], { timeoutMs: params.timeoutMs })
+    .runCommand([params.command, "--version"], globalPackageManagerProbeOptions(params.timeoutMs))
     .catch((error: unknown) => ({
       stdout: "",
       stderr: coerceErrorMessage(error),
@@ -844,15 +844,10 @@ async function resolveGlobalRoot(
   if (resolved.manager === "bun") {
     return inferBunGlobalRootFromPackageRoot(pkgRoot) ?? resolveBunGlobalInstallOwner().globalRoot;
   }
-  // Discovery runs while the updater owns the terminal pane: a Corepack shim must not prompt,
-  // and the probe must never wait for input that the pane cannot answer.
-  const probeEnv: NodeJS.ProcessEnv = { ...process.env };
-  applyNonInteractivePackageManagerEnv(probeEnv);
-  const res = await runCommand([resolved.command, "root", "-g"], {
-    timeoutMs,
-    env: probeEnv,
-    input: "",
-  }).catch(() => null);
+  const res = await runCommand(
+    [resolved.command, "root", "-g"],
+    globalPackageManagerProbeOptions(timeoutMs),
+  ).catch(() => null);
   if (!res || res.code !== 0) {
     return null;
   }

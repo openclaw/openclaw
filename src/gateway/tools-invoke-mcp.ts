@@ -188,13 +188,13 @@ async function acquireInvocationMcpTools(
 
 type ResolveInvocationTools<T extends { tools: AnyAgentTool[] }> = (
   disablePluginTools: boolean,
-  overrides?: { gatewayRequestedTools?: string[]; bundledTools?: readonly AnyAgentTool[] },
+  overrides?: { bundledTools?: readonly AnyAgentTool[] },
 ) => Promise<T>;
 
 /**
  * Resolves the caller's Gateway tools for `toolName` (core-only first for core names), then,
  * when none holds the name, the owning configured MCP server's tools through the same policy.
- * MCP names colliding with the caller's unnarrowed Gateway inventory get the suffixes
+ * MCP names colliding with the caller's Gateway inventory get the suffixes
  * tools.effective advertises, so a discovered `server__tool-2` stays invocable.
  */
 export async function resolveToolsWithInvocationMcp<T extends { tools: AnyAgentTool[] }>(params: {
@@ -214,11 +214,7 @@ export async function resolveToolsWithInvocationMcp<T extends { tools: AnyAgentT
   const mcpTools = await acquireInvocationMcpTools({
     ...params.mcp,
     toolName: params.toolName,
-    // Discovery reserves the inventory before any request-specific plugin narrowing.
-    listReservedToolNames: async () =>
-      (await params.resolveTools(false, { gatewayRequestedTools: [] })).tools.map(
-        ({ name }) => name,
-      ),
+    listReservedToolNames: async () => resolved.tools.map(({ name }) => name),
   });
   if (!mcpTools) {
     return { resolved };

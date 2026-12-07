@@ -19,9 +19,9 @@ export type ProviderReplayPolicy = {
   duplicateToolCallIdStyle?: "openai";
   preserveNativeAnthropicToolUseIds?: boolean;
   preserveSignatures?: boolean;
-  /** Keep per-turn runtime context in place to preserve signed thinking prefixes. */
+  /** @deprecated Ignored. Runtime context always stays in history. */
   appendOnlyRuntimeContext?: boolean;
-  /** Append system-authority updates instead of rewriting the stable prompt prefix. */
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
@@ -51,7 +51,7 @@ export type ProviderReplayPolicyContext = {
   modelId?: string;
   modelApi?: string | null;
   model?: ProviderRuntimeModel;
-  /** Host-resolved model, endpoint, and authentication eligibility. */
+  /** @deprecated No longer supplied. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
 };
 

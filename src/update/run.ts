@@ -17,6 +17,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import type { DevUpdateTarget, HistoricalDevTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
@@ -24,7 +25,7 @@ import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js"
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -282,24 +283,26 @@ export async function prepareUpdate(params: {
       const globalPackage =
         install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
       const firstSwitch = params.firstDevSwitch;
-      if (
-        firstSwitch &&
-        (!globalPackage ||
+      if (firstSwitch) {
+        // After rollback the failed target is not the installation serving the slot.
+        const servingPackage = residentPackage
+          ? trial &&
+            serving.selection &&
+            runningRoot === (await fs.realpath(params.runningRoot)) &&
+            (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
+              "package"
+          : globalPackage;
+        if (
+          !servingPackage ||
           params.channel !== "dev" ||
           params.tag !== undefined ||
-          params.sha !== undefined ||
-          (residentPackage &&
-            !(
-              trial?.phase === "rolled-back" &&
-              serving.selection &&
-              runningRoot === (await fs.realpath(params.runningRoot)) &&
-              (await getUpdateRunAsync(trial.runId, { env }))?.target.kind === "git"
-            )))
-      ) {
-        return await fail(
-          "installation-mismatch",
-          "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
-        );
+          params.sha !== undefined
+        ) {
+          return await fail(
+            "installation-mismatch",
+            "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
+          );
+        }
       }
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))

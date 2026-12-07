@@ -290,7 +290,7 @@ it.each([false, true])(
   },
 );
 
-it("loads and opens a child named by a saved parent outside the sidebar list", async () => {
+it.each(["chip", "roster"] as const)("opens an off-page pin's child in %s", async (mode) => {
   const parent = "agent:main:described-parent";
   const child = "agent:main:described-child";
   const { sidebar, sessions } = await mountRoster(
@@ -315,11 +315,13 @@ it("loads and opens a child named by a saved parent outside the sidebar list", a
         agentId: "main",
         kind: "direct",
         label: "Saved project notes",
+        category: mode === "roster" ? "Research" : undefined,
         spawnedBy: parent,
       },
     ],
   );
-  patchSettings({ sidebarAgentsMode: "chip" });
+  patchSettings({ sidebarAgentsMode: mode });
+  sidebar.sessionsGrouping = "category";
   sidebar.sidebarEntries = [`session:${parent}`];
   await settleRoster(sidebar);
 

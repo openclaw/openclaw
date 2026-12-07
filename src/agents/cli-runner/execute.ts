@@ -10,7 +10,6 @@ import {
 } from "../../infra/installation-target-context.js";
 import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
-import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -87,6 +86,7 @@ type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
   forkImages?: ImageContent[];
+  freshForkImageContext?: string;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
@@ -153,8 +153,9 @@ export async function executePreparedCliRun(
         params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
       : !params.cliSessionBinding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
-  const resumeContext = preparedResume || preparedFresh ? context.resumeContext : undefined;
-  const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
+  const handoff =
+    preparedResume || preparedFresh ? context.resumeContext : options?.freshForkImageContext;
+  const turnContext = [context.contextEngineSystemPromptAddition, handoff]
     .filter(Boolean)
     .join("\n\n");
   const basePrompt = usePluginOwnedExecution
@@ -163,7 +164,7 @@ export async function executePreparedCliRun(
   const privatePrependContext = [
     usePluginOwnedExecution ? context.contextEngineSystemPromptAddition : undefined,
     context.promptContext?.prependContext,
-    usePluginOwnedExecution ? resumeContext : undefined,
+    usePluginOwnedExecution ? handoff : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -202,8 +203,8 @@ export async function executePreparedCliRun(
   }
   // Task text (including quoted history) cannot stand in for a handoff removed by a hook.
   const sentForkHandoff =
-    resumeContext &&
-    (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(resumeContext);
+    handoff &&
+    (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(handoff);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||
@@ -245,7 +246,7 @@ export async function executePreparedCliRun(
         prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
-        localRoots: getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
+        agentId: params.agentId,
         config: params.config,
         images: params.images,
         imageOrder: params.imageOrder,

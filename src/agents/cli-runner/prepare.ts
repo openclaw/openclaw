@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { getRuntimeConfig } from "../../config/config.js";
@@ -96,6 +97,7 @@ import {
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
 import {
@@ -119,7 +121,7 @@ import {
 } from "./bundle-mcp-claude.js";
 import { prepareCliBundleMcpConfig, resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
-import { sequenceCliCleanups, throwCliPreparationFailure } from "./cleanup.js";
+import { runCliCleanup, sequenceCliCleanups, throwCliPreparationFailure } from "./cleanup.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js";
 import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
@@ -776,7 +778,7 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability?.native ?? [], // empty or operator-managed
-        openClaw: hookFilteredProjectedTools.map((tool) => tool.name),
+        openClaw: hookFilteredProjectedTools.flatMap(toolPolicyNames),
       },
     };
   }
@@ -879,6 +881,17 @@ async function prepareCliRunContextWithinReadFence(
     nativeAuthorityAllowed: !skipsTurnPrefix && !nodeClaudePlacement,
     projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
   });
+  // The grant and continuation carry operation IDs. The CLI itself enables the
+  // model-facing MCP names, which need not match those IDs for a grouped tool.
+  if (params.cliToolAvailability && projectedTools.some((tool) => boundToolOperations(tool))) {
+    params = {
+      ...params,
+      cliToolAvailability: {
+        ...params.cliToolAvailability,
+        openClaw: projectedTools.map((tool) => tool.name),
+      },
+    };
+  }
   const extraSystemPromptHash = resolveCliBootstrapPromptHash({
     baseHash: resolveCliToolAvailabilityHash(
       baseExtraSystemPromptHash,
@@ -888,129 +901,136 @@ async function prepareCliRunContextWithinReadFence(
     bootstrapTruncationNotice,
     contextFiles,
   });
-  let cleanupPreparedResources: (() => Promise<void>) | undefined;
-  let preparedExecution: PrivateCliBackendPreparedExecution | undefined;
-  try {
-    const mcpClient =
-      mcpLoopbackRuntime && mcpGrant
-        ? await mintCliMcpClientGrant({ ...params, config: runConfig }, sessionAgentId, {
-            ...mcpGrant,
-            sessionEventSourcePolicy,
-            runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
-            bindQuestionAnswerAuthority: (assertActive) =>
-              bindQuestionAnswerAuthorityForSession(mcpGrant.context.sessionKey, assertActive),
-            ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
-            ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
-            ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
-            turnAudience: mcpProjection.grantAudience,
-          })
-        : undefined;
-    const mcpClientGrant = mcpClient?.grant;
-    // The turn's audience releases with caller resources after this cleanup revokes the grant.
-    // Configured MCP tools close only after their grant can no longer reach them.
-    const cleanupMcpClientGrant = sequenceCliCleanups(
-      mcpClient?.cleanup,
-      loopbackBundleMcp?.takeCleanup(),
+  // A retired live child takes its bearer with it. Mint from this turn's original
+  // projection and request scope, with a separate capture and on-disk overlay per child.
+  const prepareProcessGrant = async (
+    runtime: NonNullable<typeof mcpLoopbackRuntime>,
+    projection: NonNullable<typeof mcpGrant>,
+  ) => {
+    const mcpClient = await mintCliMcpClientGrant(
+      { ...params, config: runConfig },
+      sessionAgentId,
+      {
+        ...projection,
+        sessionEventSourcePolicy,
+        runtimeOwnerToken: runtime.ownerToken,
+        bindQuestionAnswerAuthority: (assertActive) =>
+          bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),
+        ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
+        ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
+        ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
+        turnAudience: mcpProjection.grantAudience,
+      },
     );
-    cleanupPreparedResources = cleanupMcpClientGrant;
+    const mcpClientGrant = mcpClient.grant;
     const bindMcpClientGrantAdmission = (
       admittedRunContext: NonNullable<RunCliAgentParams["admittedRunContext"]>,
     ) => {
       if (
-        mcpClientGrant &&
-        mcpLoopbackRuntime &&
         !bindMcpLoopbackClientGrantAdmission({
           token: mcpClientGrant.token,
-          runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
+          runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
       }
     };
-    const mcpClientGrantCapture =
-      mcpClientGrant && mcpLoopbackRuntime
-        ? (() => {
-            let activeToken = mcpClientGrant.token;
-            let activeCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
-            return {
-              transportToken: mcpClientGrant.token,
-              adoptProcessToken: (processToken: string) => {
-                if (activeToken === processToken) {
-                  return;
-                }
-                if (
-                  !transferMcpLoopbackClientGrant({
-                    sourceToken: mcpClientGrant.token,
-                    targetToken: processToken,
-                    runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
-                  })
-                ) {
-                  throw new Error(
-                    "CLI MCP client grant could not transfer onto the live process bearer",
-                  );
-                }
-                activeToken = processToken;
-              },
-              revokeProcessToken: () => {
-                revokeMcpLoopbackClientGrant(activeToken);
-              },
-              activate: (captureKey: string, assertCurrent: () => void) => {
-                const activated = activateMcpLoopbackClientGrantCapture({
-                  token: activeToken,
-                  runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
-                  captureKey,
-                  userTurnEntryId:
-                    params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
-                  assertCurrent,
-                });
-                if (!activated) {
-                  throw new Error(
-                    "CLI MCP client grant is no longer valid for this Gateway runtime",
-                  );
-                }
-                activeCapture = activated;
-              },
-              deactivate: (captureKey: string) => {
-                deactivateMcpLoopbackClientGrantCapture({
-                  token: activeToken,
-                  runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
-                  captureKey,
-                });
-              },
-              ...(projectNativeToolAuthority
-                ? {
-                    captureNativeTools: (tools: unknown) => {
-                      params.assertCurrent?.();
-                      params.abortSignal?.throwIfAborted();
-                      if (!activeCapture || !activeCapture.captureNativeToolAuthority(null)) {
-                        throw new Error("Native tool authority capture is no longer active.");
-                      }
-                      if (
-                        !Array.isArray(tools) ||
-                        !tools.every((name): name is string => typeof name === "string")
-                      ) {
-                        throw new Error(
-                          "Native runtime reported an invalid tool list; start a fresh session.",
-                        );
-                      }
-                      const selected = params.cliToolAvailability?.native;
-                      const capabilities = projectNativeToolAuthority(
-                        selected ? tools.filter((name) => selected.includes(name)) : tools,
-                      );
-                      assertNativeCronCreatorCapabilities(capabilities);
-                      const allowed = resolveCliNativeWebSearchEnabled(params, backendResolved)
-                        ? capabilities
-                        : capabilities.filter((name) => name !== "web_search");
-                      if (!activeCapture.captureNativeToolAuthority(allowed)) {
-                        throw new Error("Native tool authority capture is no longer active.");
-                      }
-                    },
-                  }
-                : {}),
-            };
-          })()
-        : undefined;
+    let activeToken = mcpClientGrant.token;
+    let activeCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
+    const mcpClientGrantCapture = {
+      transportToken: mcpClientGrant.token,
+      adoptProcessToken: (processToken: string) => {
+        if (activeToken === processToken) {
+          return;
+        }
+        if (
+          !transferMcpLoopbackClientGrant({
+            sourceToken: mcpClientGrant.token,
+            targetToken: processToken,
+            runtimeOwnerToken: runtime.ownerToken,
+          })
+        ) {
+          throw new Error("CLI MCP client grant could not transfer onto the live process bearer");
+        }
+        activeToken = processToken;
+      },
+      revokeProcessToken: () => {
+        revokeMcpLoopbackClientGrant(activeToken);
+      },
+      activate: (captureKey: string, assertCurrent: () => void) => {
+        const activated = activateMcpLoopbackClientGrantCapture({
+          token: activeToken,
+          runtimeOwnerToken: runtime.ownerToken,
+          captureKey,
+          userTurnEntryId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          assertCurrent,
+        });
+        if (!activated) {
+          throw new Error("CLI MCP client grant is no longer valid for this Gateway runtime");
+        }
+        activeCapture = activated;
+      },
+      deactivate: (captureKey: string) => {
+        deactivateMcpLoopbackClientGrantCapture({
+          token: activeToken,
+          runtimeOwnerToken: runtime.ownerToken,
+          captureKey,
+        });
+      },
+      ...(projectNativeToolAuthority
+        ? {
+            captureNativeTools: (tools: unknown) => {
+              params.assertCurrent?.();
+              params.abortSignal?.throwIfAborted();
+              if (!activeCapture || !activeCapture.captureNativeToolAuthority(null)) {
+                throw new Error("Native tool authority capture is no longer active.");
+              }
+              if (
+                !Array.isArray(tools) ||
+                !tools.every((name): name is string => typeof name === "string")
+              ) {
+                throw new Error(
+                  "Native runtime reported an invalid tool list; start a fresh session.",
+                );
+              }
+              const selected = params.cliToolAvailability?.native;
+              const capabilities = projectNativeToolAuthority(
+                selected ? tools.filter((name) => selected.includes(name)) : tools,
+              );
+              assertNativeCronCreatorCapabilities(capabilities);
+              const allowed = resolveCliNativeWebSearchEnabled(params, backendResolved)
+                ? capabilities
+                : capabilities.filter((name) => name !== "web_search");
+              if (!activeCapture.captureNativeToolAuthority(allowed)) {
+                throw new Error("Native tool authority capture is no longer active.");
+              }
+            },
+          }
+        : {}),
+    };
+    return { mcpClientGrantCapture, bindMcpClientGrantAdmission, cleanup: mcpClient.cleanup };
+  };
+  const mintProcessGrant =
+    mcpLoopbackRuntime && mcpGrant
+      ? () => prepareProcessGrant(mcpLoopbackRuntime, mcpGrant)
+      : undefined;
+  let transportCleanup: (() => Promise<void>) | undefined;
+  const releaseTransport = async () => {
+    const cleanup = transportCleanup;
+    transportCleanup = undefined;
+    await cleanup?.();
+  };
+  const cleanupPreparedBackend = sequenceCliCleanups(
+    releaseTransport,
+    loopbackBundleMcp?.takeCleanup(),
+  );
+  let cleanupPreparedResources = cleanupPreparedBackend;
+  let preparedExecution: PrivateCliBackendPreparedExecution | undefined;
+  try {
+    const grant = await mintProcessGrant?.();
+    const mcpClientGrantCapture = grant?.mcpClientGrantCapture;
+    transportCleanup = grant?.cleanup;
     const rawLoopbackServerConfig = mcpLoopbackRuntime
       ? createMcpLoopbackServerConfig(mcpLoopbackRuntime.port, {
           deferTools: Boolean(params.cliToolAvailability?.discovery?.length),
@@ -1041,13 +1061,12 @@ async function prepareCliRunContextWithinReadFence(
           ? { exclusiveConfig: loopbackServerConfig }
           : {}),
       additionalConfig: exclusiveMcp ? undefined : loopbackServerConfig,
-      env:
-        mcpLoopbackRuntime && mcpClientGrant
-          ? {
-              OPENCLAW_MCP_TOKEN: mcpClientGrant.token,
-              OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
-            }
-          : undefined,
+      env: mcpClientGrantCapture
+        ? {
+            OPENCLAW_MCP_TOKEN: mcpClientGrantCapture.transportToken,
+            OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
+          }
+        : undefined,
       warn: (message) => cliBackendLog.warn(message),
       nativeMcpPolicy:
         !systemAgentMcpConfig && !exclusiveMcp
@@ -1060,11 +1079,7 @@ async function prepareCliRunContextWithinReadFence(
             }
           : undefined,
     });
-    const cleanupPreparedBackend = sequenceCliCleanups(
-      preparedBackend.cleanup && (() => preparedBackend.cleanup?.()),
-      cleanupMcpClientGrant,
-    );
-    cleanupPreparedResources = cleanupPreparedBackend;
+    transportCleanup = sequenceCliCleanups(preparedBackend.cleanup, grant?.cleanup);
     const prepareExecutionContext = {
       config: params.config,
       workspaceDir,
@@ -1156,6 +1171,45 @@ async function prepareCliRunContextWithinReadFence(
           ...(skipLocalCredentialEpoch ? { skipLocalCredential: true } : {}),
         })
       : undefined;
+    const prepareNativeSkills = async () => {
+      // Exact Claude execution strips native plugins; keep those skills in the host prompt.
+      const plugin =
+        skipsTurnPrefix || nodeClaudePlacement || params.cliToolAvailability !== undefined
+          ? { args: [], cleanup: async () => {} }
+          : await prepareClaudeCliSkillsPlugin({
+              backendId: backendResolved.id,
+              skillsSnapshot: params.skillsSnapshot,
+            });
+      let claimed = false;
+      return {
+        plugin,
+        get claimed() {
+          return claimed;
+        },
+        claim: plugin.args.length
+          ? () => {
+              if (claimed) {
+                return undefined;
+              }
+              claimed = true;
+              return plugin.cleanup;
+            }
+          : undefined,
+      };
+    };
+    let nativeSkills = await prepareNativeSkills();
+    const claudeSkillsPlugin = nativeSkills.plugin;
+    const preparedCleanup = sequenceCliCleanups(
+      preparedBackendCleanup || claudeSkillsPlugin.args.length > 0
+        ? async () => {
+            if (!nativeSkills.claimed) {
+              await nativeSkills.plugin.cleanup();
+            }
+          }
+        : undefined,
+      preparedBackendCleanup,
+    );
+    cleanupPreparedResources = preparedCleanup;
     const preparedBackendEnv =
       preparedExecution?.env && Object.keys(preparedExecution.env).length > 0
         ? { ...preparedBackend.env, ...preparedExecution.env }
@@ -1167,37 +1221,6 @@ async function prepareCliRunContextWithinReadFence(
             await preparedExecution?.beforeExecution?.();
           }
         : undefined;
-    const claudeSkillsPlugin =
-      // Exact Claude execution strips native plugins; keep selected skills in
-      // the host prompt instead of suppressing them for an unusable plugin.
-      skipsTurnPrefix || nodeClaudePlacement || params.cliToolAvailability !== undefined
-        ? { args: [], cleanup: async () => {} }
-        : await prepareClaudeCliSkillsPlugin({
-            backendId: backendResolved.id,
-            skillsSnapshot: params.skillsSnapshot,
-          });
-    let claudeSkillsPluginClaimed = false;
-    const claimLiveSessionResources =
-      claudeSkillsPlugin.args.length > 0
-        ? () => {
-            if (claudeSkillsPluginClaimed) {
-              return undefined;
-            }
-            claudeSkillsPluginClaimed = true;
-            return claudeSkillsPlugin.cleanup;
-          }
-        : undefined;
-    const preparedCleanup = sequenceCliCleanups(
-      preparedBackendCleanup || claudeSkillsPlugin.args.length > 0
-        ? async () => {
-            if (!claudeSkillsPluginClaimed) {
-              await claudeSkillsPlugin.cleanup();
-            }
-          }
-        : undefined,
-      preparedBackendCleanup,
-    );
-    cleanupPreparedResources = preparedCleanup;
     const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
     const preparedBackendFinal = {
       ...preparedBackend,
@@ -1216,7 +1239,7 @@ async function prepareCliRunContextWithinReadFence(
       ...(preparedBackendBeforeExecution
         ? { beforeExecution: preparedBackendBeforeExecution }
         : {}),
-      ...(claimLiveSessionResources ? { claimLiveSessionResources } : {}),
+      ...(nativeSkills.claim ? { claimLiveSessionResources: nativeSkills.claim } : {}),
       ...(preparedExecution?.secretInput ? { secretInput: preparedExecution.secretInput } : {}),
       ...(mcpClientGrantCapture ? { mcpClientGrantCapture } : {}),
       ...(preparedCleanup ? { cleanup: preparedCleanup } : {}),
@@ -1585,6 +1608,47 @@ async function prepareCliRunContextWithinReadFence(
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
+      ...((mintProcessGrant && preparedBackend.renderRecoveryOverlay) || nativeSkills.claim
+        ? {
+            prepareRecoveryProcess: AsyncLocalStorage.bind(async () => {
+              preparedParams.assertCurrent?.();
+              preparedParams.abortSignal?.throwIfAborted();
+              let processBackend = preparedBackendFinal;
+              if (mintProcessGrant && preparedBackend.renderRecoveryOverlay) {
+                await runCliCleanup(
+                  preparedParams,
+                  "cli-recovery-transport",
+                  releaseTransport,
+                  "required",
+                );
+                const replacement = await mintProcessGrant();
+                transportCleanup = replacement.cleanup;
+                replacement.bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+                const capture = replacement.mcpClientGrantCapture;
+                const overlay = await preparedBackend.renderRecoveryOverlay(capture.transportToken);
+                transportCleanup = sequenceCliCleanups(overlay.cleanup, replacement.cleanup);
+                processBackend = {
+                  ...preparedBackendFinal,
+                  backend: overlay.backend,
+                  env: { ...preparedBackendFinal.env, OPENCLAW_MCP_TOKEN: capture.transportToken },
+                  prepareCaptureAttempt: overlay.prepareCaptureAttempt,
+                  mcpClientGrantCapture: capture,
+                };
+              }
+              if (nativeSkills.claimed) {
+                nativeSkills = await prepareNativeSkills();
+              }
+              return {
+                preparedBackend: {
+                  ...processBackend,
+                  closeLiveSession: undefined,
+                  claimLiveSessionResources: nativeSkills.claim,
+                },
+                claudeSkillsPlugin: nativeSkills.plugin,
+              };
+            }),
+          }
+        : {}),
       ...(loopbackServerConfig &&
       !systemAgentMcpConfig &&
       backendResolved.bundleMcpMode === "claude-config-file"
@@ -1600,10 +1664,13 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
-      cliMcpSchemaHash,
+      cliMcpCatalog: cliMcpSchemaHash
+        ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
+        : undefined,
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      freshForkImageContext: sessionPromptContext?.freshForkImageContext,
       forkReplay: sessionPromptContext?.forkReplay,
       forkImages: sessionPromptContext?.forkImages,
       forkImageSources: sessionPromptContext?.forkImageSources,
@@ -1632,7 +1699,7 @@ async function prepareCliRunContextWithinReadFence(
         },
         workspaceResolution.agentId,
       );
-      bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+      grant?.bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
       if (!isControlOperation) {
         recordAdmittedModelRoutingDecision({
           admittedRunContext: preparedParams.admittedRunContext,

@@ -39,7 +39,7 @@ type ReplayToolPairingFrame<Message> = {
   failed: boolean;
 };
 
-export type ToolUseResultPairingAdapterOptions<Message> = {
+type ToolUseResultPairingAdapterOptions<Message> = {
   pairing?: ReplayToolPairingFrame<Message>[];
   erroredAssistantResultPolicy?: ErroredAssistantResultPolicy;
   missingToolResultText?: string;
@@ -116,7 +116,7 @@ export function collectFollowingToolResults(
 }
 
 /** One filtering owner for payload arrays and row-local metadata inventories. */
-export function sanitizeToolCallInputsWithAdapter<Message, Block>(
+function sanitizeToolCallInputsWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
   options?: ToolCallInputRepairOptions,
@@ -232,9 +232,7 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
     if (messageChanged && nextContent.length === 0) {
       continue;
     }
-    const nextMessage = messageChanged
-      ? adapter.withContent(message, nextContent, "inputs")
-      : message;
+    const nextMessage = messageChanged ? adapter.withContent(message, nextContent) : message;
     if (priorToolCallIds) {
       const pairing = adapter.pairing(nextMessage);
       if (pairing?.role === "assistant") {
@@ -255,7 +253,7 @@ export function sanitizeToolCallInputs(
   return sanitizeToolCallInputsWithAdapter(messages, agentMessageToolReplayAdapter, options);
 }
 
-export function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
+function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
   options?: ToolUseResultPairingAdapterOptions<Message>,

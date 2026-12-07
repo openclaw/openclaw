@@ -6,6 +6,8 @@ import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-li
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { retryAsync } from "../../../infra/retry.js";
 import { isStateDatabaseAdmissionClosedError } from "../../../infra/sqlite-error-diagnostics.js";
+import { hasSessionControllerQueuedWork } from "../../../sessions/session-controller.context.js";
+import { isSessionControllerWorkActive } from "../../../sessions/session-controller.lifecycle-observation.js";
 import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
 import { readSubagentRunFinalAnswerEvidence } from "../announce/subagent-announce-output.js";
@@ -47,8 +49,10 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   entry: SubagentRunRecord;
   readScope?: Pick<SweepReadScope, "completionCurrent">;
   complete: CompleteRun;
+  processStartedAt?: number;
 }): Promise<boolean> {
   const { runId, entry, readScope, complete } = params;
+  const processStartedAt = params.processStartedAt ?? performance.timeOrigin;
   let requesterEnded = false;
   if (isYieldedSubagentRun(entry) && entry.waitForMessage) {
     // An unclaimed wait belongs to the session across turns. Only a real
@@ -76,15 +80,51 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       return false;
     }
   }
+  const fromPreviousProcess =
+    retired ||
+    (entry.createdAt < processStartedAt &&
+      !(
+        entry.execution.lifecycleGeneration !== undefined &&
+        isAgentEventLifecycleGenerationCurrent(entry.execution.lifecycleGeneration)
+      ));
   let continuation = isYieldedSubagentRun(entry)
     ? resolveYieldedRunContinuation(entry, requesterEnded)
     : undefined;
   if (
     continuation?.state === "continuable" &&
-    retired &&
+    fromPreviousProcess &&
     !entry.collect &&
     !resolveSubagentYieldWaitSource(entry)
   ) {
+    // Fresh requester custody owns the notice; the retired process cannot send it.
+    if (retired && entry.expectsCompletionMessage === true) {
+      return false;
+    }
+    if (await hasRestartResumeCustody(entry)) {
+      return false;
+    }
+    const childAgentId = resolveSubagentChildAgentId(entry);
+    const childSessionId = entry.childSessionIdentity?.sessionId;
+    if (childAgentId && childSessionId) {
+      const storePath = resolvePhysicalSessionStorePath(
+        { agentId: childAgentId, sessionKey: entry.childSessionKey },
+        getRuntimeConfig(),
+      );
+      if (
+        isSessionControllerWorkActive(
+          storePath,
+          [entry.childSessionKey, childSessionId],
+          childAgentId,
+        ) ||
+        hasSessionControllerQueuedWork(
+          storePath,
+          [entry.childSessionKey, childSessionId],
+          childAgentId,
+        )
+      ) {
+        return false;
+      }
+    }
     continuation = {
       state: "unreachable",
       error: "Descendant completion can no longer continue this yielded requester.",
@@ -122,9 +162,9 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     },
     "sweeper-unreachable-yield",
   );
-  // A restored task has no old delivery authority. Close only its exact parked
+  // A restored task has no live continuation owner. Close only its exact parked
   // lifecycle through the system projection; never revive its execution or tools.
-  if (retired) {
+  if (fromPreviousProcess) {
     const authority = resolveSubagentChildAuthority(entry);
     const settled = subagentRuns.get(runId);
     if (

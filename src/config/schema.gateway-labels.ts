@@ -14,6 +14,7 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.portals.permanent.*.title": "Permanent Portal Title",
   "gateway.portals.permanent.*.description": "Permanent Portal Description",
   "gateway.portals.permanent.*.path": "Permanent Portal Initial Path",
+  "gateway.portals.permanent.*.icon": "Permanent Portal Icon",
   "gateway.openclawId": "OpenClaw ID Remote Access",
   "gateway.openclawId.enabled": "OpenClaw ID Remote Access Enabled",
   "gateway.openclawId.issuerUrl": "OpenClaw ID Issuer URL",
