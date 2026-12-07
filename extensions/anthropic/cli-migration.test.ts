@@ -183,7 +183,8 @@ describe("anthropic cli migration", () => {
       {},
     );
 
-    const fallbacks = result.configPatch?.agents?.defaults?.model?.fallbacks;
+    const model = result.configPatch?.agents?.defaults?.model;
+    const fallbacks = typeof model === "object" ? model?.fallbacks : undefined;
     expect(fallbacks).toEqual([{ model: "anthropic/claude-opus-4-7", thinking: "low" }, unchanged]);
     // An unchanged entry must pass through by identity: a fresh copy would make the
     // caller's `changed` comparison (rebuilt entry !== original entry) always true.
