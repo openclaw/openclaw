@@ -102,14 +102,51 @@ type RunWorkerEmbeddedTurnParams = Omit<
   admitTurn?: (event: Omit<WorkerTurnAdmissionParams, "runEpoch">) => Promise<boolean>;
 };
 
-export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams): Promise<void> {
+/** Descriptor-owned inputs can be prepared while Gateway hello is in flight. */
+export async function prepareWorkerEmbeddedTurn(
+  params: Pick<
+    RunWorkerEmbeddedTurnParams,
+    "skillResources" | "signal" | "sessionId" | "cwd" | "systemPrompt"
+  >,
+) {
   const resources = params.skillResources
-    ? await materializeSkillResources(
-        params.skillResources,
-        () => params.signal?.throwIfAborted(),
-        { sessionId: params.sessionId, workspaceDir: params.cwd },
-      )
-    : undefined;
+    ? materializeSkillResources(params.skillResources, () => params.signal?.throwIfAborted(), {
+        sessionId: params.sessionId,
+        workspaceDir: params.cwd,
+      })
+    : Promise.resolve(undefined);
+  try {
+    const [materialized, host, shell, repoRoot] = await Promise.all([
+      resources,
+      getMachineDisplayName(),
+      resolveRuntimeShell(),
+      resolveSystemPromptRepoRoot({ workspaceDir: params.cwd, cwd: params.cwd }),
+    ]);
+    return {
+      resources: materialized,
+      systemPrompt: completeSystemPromptRuntime(params.systemPrompt ?? "", {
+        host,
+        os: resolveRuntimeOsLabel(),
+        arch: os.arch(),
+        node: process.version,
+        shell,
+        repoRoot,
+      }),
+    };
+  } catch (error) {
+    await resources.then(
+      (value) => value?.cleanup(),
+      () => {},
+    );
+    throw error;
+  }
+}
+
+export async function runWorkerEmbeddedTurn(
+  params: RunWorkerEmbeddedTurnParams,
+  preparation?: Awaited<ReturnType<typeof prepareWorkerEmbeddedTurn>>,
+): Promise<void> {
+  const { resources, systemPrompt } = preparation ?? (await prepareWorkerEmbeddedTurn(params));
   try {
     const browserAuthorized = params.allowedToolNames.includes("browser");
     if (browserAuthorized !== (params.browser !== undefined)) {
@@ -380,18 +417,6 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
             prepared: { abortSignal: toolSignal, preserveToolNames: [] },
           })
           .promptToolPolicy.apply();
-        await resourceLoader.reload();
-        const systemPrompt = completeSystemPromptRuntime(params.systemPrompt ?? "", {
-          host: await getMachineDisplayName(),
-          os: resolveRuntimeOsLabel(),
-          arch: os.arch(),
-          node: process.version,
-          shell: await resolveRuntimeShell(),
-          repoRoot: await resolveSystemPromptRepoRoot({
-            workspaceDir: params.cwd,
-            cwd: params.cwd,
-          }),
-        });
         return await createAgentSession({
           systemPrompt: resources?.rewriteReferences(systemPrompt) ?? systemPrompt,
           cwd: params.cwd,

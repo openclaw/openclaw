@@ -45,7 +45,7 @@ Then compare `turn-runtime-imported`, `prompt-tools-ready`, and `turn-admit-sent
 The node forwards up to 32 startup records per turn to its `node/worker` debug logs, including successful turns.
 Enable debug logging on the node to retain them. These records contain no prompts, credentials, endpoints, or message content.
 
-Runtime imports start while hello is pending. The `turn-runtime-imported` record marks when admitted startup consumes the loaded runtime, so the gap after `hello-ok-received` shows only the remaining import wait.
+Runtime imports start while hello is pending. After hello finishes sending, the device also materializes delivered skills and resolves host prompt facts. Tool construction still waits for admission. The `turn-runtime-imported` record marks when admitted startup consumes the loaded runtime, so the gap after `hello-ok-received` shows only the remaining import wait.
 
 Enable Gateway debug logging to compare `worker hello ingress` and `worker hello-ok sent` records with the same `connId`. The sent record includes admission time (`admissionMs`), total handler time (`elapsedMs`), and response size (`bytes`). These durations end when the response is queued for sending and exclude its network transmission time.
 
