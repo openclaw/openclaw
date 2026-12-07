@@ -785,4 +785,122 @@ describe("buildInboundUserContext", () => {
     expect(text).not.toContain("private-token-1");
     expect(text).not.toContain("private-token-2");
   });
+
+  it("includes uncovered reply chain metadata alongside Telegram current-message block", () => {
+    const text = buildInboundUserContext(
+      {
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        ChatType: "direct",
+        MessageSid: "34980",
+        ReplyToId: "34200",
+        ReplyToSender: "Diqibot",
+        ReplyToBody: "Weekly CPU report looks normal.",
+        ReplyToQuoteText: "CPU report",
+        ReplyChain: [
+          {
+            messageId: "34200",
+            sender: "Diqibot",
+            senderId: "999",
+            timestamp: 1_736_380_100_000,
+            body: "Weekly CPU report looks normal.",
+            mediaType: "image/png",
+            mediaPath: "media://inbound/chart.png",
+          },
+        ],
+      } as TemplateContext,
+      { timezone: "utc" },
+    ).text;
+
+    const replyChain = parseReplyChainPayload(text);
+    expect(replyChain).toHaveLength(1);
+    expect(replyChain[0]).toMatchObject({
+      message_id: "34200",
+      sender: "Diqibot",
+      body: "Weekly CPU report looks normal.",
+      media_type: "image/png",
+      media_path: "media://inbound/chart.png",
+    });
+    expect(replyChain[0]?.["timestamp"]).toBeTruthy();
+    expect(text).toContain('Current message:\n[Replying to: "CPU report"]\n#34980:');
+  });
+
+  it("deduplicates reply chain entries already covered by chat window while keeping uncovered ancestors", () => {
+    const text = buildInboundUserContext(
+      createChatWindowContext({
+        chatType: "direct",
+        label: "Conversation context",
+        context: {
+          Provider: "telegram",
+          Surface: "telegram",
+          OriginatingChannel: "telegram",
+          MessageSid: "34980",
+          ReplyToId: "34975",
+          ReplyToBody: "Follow-up after reset",
+          ReplyChain: [
+            {
+              messageId: "34975",
+              sender: "Alice",
+              body: "Follow-up after reset",
+            },
+            {
+              messageId: "34200",
+              sender: "Diqibot",
+              body: "Pre-reset ancestor context",
+            },
+          ],
+        },
+        payload: {
+          order: "chronological",
+          relation: "selected_for_current_message",
+          messages: [
+            {
+              message_id: "34975",
+              sender: "Alice",
+              timestamp_ms: 1_736_380_700_000,
+              body: "Follow-up after reset",
+              is_reply_target: true,
+            },
+          ],
+        },
+      }),
+    ).text;
+
+    const replyChain = parseReplyChainPayload(text);
+    expect(replyChain).toHaveLength(1);
+    expect(replyChain[0]).toMatchObject({
+      message_id: "34200",
+      sender: "Diqibot",
+      body: "Pre-reset ancestor context",
+    });
+    expect(text).toContain('Current message:\n[Replying to: "Follow-up after reset"]\n#34980:');
+  });
+
+  it("includes reply target fallback alongside Telegram current-message block for external replies", () => {
+    const text = buildInboundUserContext({
+      Provider: "telegram",
+      Surface: "telegram",
+      OriginatingChannel: "telegram",
+      ChatType: "direct",
+      MessageSid: "34981",
+      ReplyToId: "9001",
+      ReplyToSender: "Ops Channel",
+      ReplyToIsQuote: true,
+      ReplyToBody: "Disk usage at 92% on node-2",
+      ReplyToQuoteText: "Disk usage at 92%",
+    } as TemplateContext).text;
+
+    const replyTarget = parseUntrustedJsonBlock(text, "Reply target of current user message:") as Record<
+      string,
+      unknown
+    >;
+    expect(replyTarget).toMatchObject({
+      message_id: "9001",
+      sender_label: "Ops Channel",
+      is_quote: true,
+      body: "Disk usage at 92% on node-2",
+    });
+    expect(text).toContain('Current message:\n[Replying to: "Disk usage at 92%"]\n#34981:');
+  });
 });

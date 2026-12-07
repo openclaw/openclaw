@@ -487,9 +487,15 @@ export function buildInboundUserContext(
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
-  if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
-    appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
-  } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
+  const uncoveredReplyChainPayload = replyChainPayload.filter(
+    (entry) => !entry.message_id || !chatWindowMessageIds.has(entry.message_id),
+  );
+  if (uncoveredReplyChainPayload.length > 0 && !chatWindowCoversReplyContext) {
+    appendJsonContext(
+      "Reply chain of current user message (nearest first):",
+      uncoveredReplyChainPayload,
+    );
+  } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext) {
     appendJsonContext("Reply target of current user message:", {
       message_id: replyToId,
       sender_label: replyToSender,
