@@ -164,7 +164,7 @@ async function loadPackageIcon(params: {
     rootPath: params.rootPath,
     boundaryLabel: "plugin package directory",
     maxBytes,
-    rejectHardlinks: true,
+    rejectHardlinks: false,
   });
   if (!opened.ok) {
     return null;

@@ -1,7 +1,7 @@
 // Gateway plugin icon HTTP tests cover authenticated identity lookup, bounded
 // package loading, SVG normalization, caching, and failure fallback behavior.
 import { execFileSync } from "node:child_process";
-import fs, { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { linkSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -634,6 +634,32 @@ describe("Control UI plugin and catalog icon routes", () => {
       },
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "serves a package icon when the installed file is hard-linked",
+    async () => {
+      const fixtureRoot = tempDirs.make("openclaw-plugin-icon-hardlink-");
+      const iconPath = path.join(fixtureRoot, "icon.png");
+      const linkedIconPath = path.join(fixtureRoot, "assets", "icon.png");
+      mkdirSync(path.dirname(linkedIconPath), { recursive: true });
+      writeFileSync(iconPath, PNG_BYTES);
+      linkSync(iconPath, linkedIconPath);
+      mocks.resolveIconSource.mockResolvedValueOnce([
+        {
+          kind: "file",
+          path: linkedIconPath,
+          rootPath: fixtureRoot,
+        },
+      ]);
+
+      const response = await request("/__openclaw__/plugin-icon/hardlinked-package");
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(NORMALIZED_PNG_BYTES);
+      expect(mocks.readRemoteMediaBuffer).not.toHaveBeenCalled();
+    },
+  );
 
   it("closes the descriptor when rejecting an empty package icon", async () => {
     writeFileSync(localIconPath, "");
