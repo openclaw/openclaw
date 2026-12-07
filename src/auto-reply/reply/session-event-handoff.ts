@@ -12,7 +12,6 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
-import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -457,6 +456,8 @@ export function enqueueSessionEventForHost(
       !options.occurrences &&
       target.sessionId
     ) {
+      const { findTranscriptEvent } =
+        await import("../../config/sessions/session-transcript-match.js");
       const prior = await findTranscriptEvent(
         { agentId, sessionKey, storePath, sessionId: target.sessionId, env },
         { kind: "idempotency", key: occurrenceId },
