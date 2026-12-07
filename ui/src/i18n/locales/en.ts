@@ -747,6 +747,11 @@ const startupEnglish = {
     attentionRequired: "Session needs attention",
     openSession: "Open session",
     provider: "Provider",
+    // Chat run facts (subagent detail/list chips) read these while the Sessions page's
+    // own sessionsView catalog is not loaded; the Sessions page still authors "Effort"
+    // for its thinking override, which its catalog installs over this shared leaf.
+    model: "Model",
+    thinking: "Thinking",
     lastActive: "Last active {time}",
     activeRun: "Active run",
     backgroundWorkRunning: "Background work running",

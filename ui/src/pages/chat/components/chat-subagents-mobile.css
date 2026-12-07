@@ -254,6 +254,14 @@
   background: transparent;
 }
 
+/* Run-fact chips take their own wrapped row beneath the header controls, so the
+   title and Stop keep the first row at narrow widths. */
+.chat-subagents-mobile__header > .chat-subagents__facts {
+  order: 1;
+  flex-basis: 100%;
+  padding-bottom: 4px;
+}
+
 .chat-subagents-mobile__error {
   order: 1;
   flex-basis: 100%;
