@@ -74,7 +74,9 @@ beforeAll(async () => {
   vi.doUnmock("../runtime-plan/build.js");
   vi.doUnmock("../../plugins/provider-runtime.js");
   vi.doUnmock("../../plugins/provider-hook-runtime.js");
+  // mock-isolation: a no-op models-config keeps the recovery proof from reading or writing a real models.json.
   vi.doMock("../models-config.js", () => ({ ensureOpenClawModelsJson: vi.fn() }));
+  // mock-isolation: a synthetic in-memory auth storage and model registry keep the proof off operator credentials.
   vi.doMock("./model.js", async () => {
     const { AuthStorage, ModelRegistry } = await import("../sessions/index.js");
     return {
