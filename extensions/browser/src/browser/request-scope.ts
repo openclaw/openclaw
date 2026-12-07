@@ -11,6 +11,8 @@ type BrowserRequestScope = {
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
+  /** Canonical agent-qualified session key for session-scoped implicit tab selection. */
+  sessionKey?: string;
   /** What local routes observed for one tool call; only those routes record into it. */
   observed?: { read: boolean; startedOrOpened: boolean };
 };

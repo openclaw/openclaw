@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { loadBrowserConfigForRuntimeRefresh } from "./config-refresh-source.js";
 import { resolveBrowserConfig, resolveProfile } from "./config.js";
 import { beginProfileTransition, getProfileLifecycle } from "./server-context.lifecycle.js";
+import { clearStickyTargets } from "./server-context.sticky.js";
 import type { BrowserServerState } from "./server-context.types.js";
 
 export function refreshResolvedBrowserConfigFromDisk(params: {
@@ -101,13 +102,13 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
           closeRelay: before.driver === "extension",
           exposeReason: true,
         }).catch(() => {});
-        runtime.lastTargetId = null;
+        clearStickyTargets(runtime);
       }
       runtime.profile = nextProfile;
       continue;
     }
     // Failed cleanup stays visible; an explicit stop or restart repairs it.
-    runtime.lastTargetId = null;
+    clearStickyTargets(runtime);
     void beginProfileTransition({
       state: current,
       runtime,

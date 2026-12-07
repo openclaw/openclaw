@@ -33,8 +33,10 @@ export type ProfileRuntimeState = {
     cooldownUntil?: number;
     lastError: string;
   };
-  /** Sticky tab selection when callers omit targetId (keeps snapshot+act consistent). */
+  /** Sticky tab selection when non-session callers omit targetId (keeps snapshot+act consistent). */
   lastTargetId?: string | null;
+  /** Sticky tab selection keyed by canonical session key for session-bound calls. */
+  lastTargetIdBySession?: Map<string, string>;
   /** Stable, user-facing tab aliases scoped to this profile runtime. */
   tabAliases?: {
     nextTabNumber: number;
@@ -55,6 +57,7 @@ export type BrowserServerState = {
 export type BrowserOperationOptions = OperatorBrowserPagesOption & {
   signal?: AbortSignal;
   timeoutMs?: number;
+  sessionKey?: string;
 };
 
 export type EnsureTabAvailableOptions = BrowserOperationOptions & {
