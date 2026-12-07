@@ -148,26 +148,33 @@ export function measureNodeWorkerLaunchBytes(nodeId: string, input: NodeWorkerLa
   )
     ? { ...input, idleRetention: true as const }
     : input;
-  // Re-arms replace a UUID with a SHA-256 hex turn ID. Measure both without changing
-  // the original plan; the registry bounds timeouts and always generates UUID request IDs.
+  const frameBytes = Buffer.byteLength(
+    serializeNodeEvent(
+      "node.invoke.request",
+      buildNodeInvokeRequest({
+        id: randomUUID(),
+        nodeId,
+        command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+        params: measured,
+        timeoutMs: MAX_TIMER_TIMEOUT_MS,
+        idempotencyKey: measured.launchId,
+      }),
+    ),
+  );
+  const processBytes = measureWorkerProcessTurnBytes(measured.descriptor, measured.idleRetention);
+  // Re-arms change only these IDs. Account for their exact escaping instead of
+  // serializing the entire prompt, history and skill resources a second time.
+  const idBytes = (id: string) => {
+    const json = JSON.stringify(id);
+    return { json: Buffer.byteLength(json), escaped: Buffer.byteLength(JSON.stringify(json)) };
+  };
+  const launch = idBytes(measured.launchId);
+  const turn = idBytes(measured.descriptor.assignment.turnId);
+  const rearm = idBytes(rearmNodeWorkerLaunchInput(measured, 1).launchId);
   return Math.max(
-    ...[measured, rearmNodeWorkerLaunchInput(measured, 1)].flatMap((attempt) => [
-      Buffer.byteLength(
-        serializeNodeEvent(
-          "node.invoke.request",
-          buildNodeInvokeRequest({
-            id: randomUUID(),
-            nodeId,
-            command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
-            params: attempt,
-            timeoutMs: MAX_TIMER_TIMEOUT_MS,
-            idempotencyKey: attempt.launchId,
-          }),
-        ),
-        "utf8",
-      ),
-      measureWorkerProcessTurnBytes(attempt.descriptor, attempt.idleRetention),
-    ]),
+    frameBytes +
+      Math.max(0, 2 * rearm.escaped - launch.escaped - turn.escaped + rearm.json - launch.json),
+    processBytes + Math.max(0, 2 * (rearm.json - turn.json)),
   );
 }
 

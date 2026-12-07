@@ -7,6 +7,7 @@
 // --node-preconnect compares direct dialing with node relay preparation (run with --expose-gc).
 // --launch-lead-ms 286 models the measured anchor-to-worker gap in both arms (not worker prestart).
 // --inference continues through the first model request with a synthetic response.
+// --launch-plan <JSON> uses a synthetic plan captured by worker-launch-frame-measure.mjs.
 // Accept lower median/p95 admission-to-inference latency, with identical input and request counts.
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
 // Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
@@ -37,6 +38,12 @@ import { openNodeWorkerGatewayProxy } from "../../src/node-host/node-worker-gate
 import { createWorkerPlacementTools } from "../../src/worker/worker-placement-tools.js";
 
 const args = process.argv.slice(2);
+const planIndex = args.indexOf("--launch-plan");
+const launchPlan =
+  planIndex < 0 ? undefined : JSON.parse(await readFile(args[planIndex + 1]!, "utf8"));
+if (planIndex >= 0) {
+  args.splice(planIndex, 2);
+}
 const nodePreconnect = args.includes("--node-preconnect");
 assert(!nodePreconnect || globalThis.gc, "Run node relay measurements with --expose-gc");
 const leadIndex = args.indexOf("--launch-lead-ms");
@@ -109,6 +116,8 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     const label = String(variants.indexOf(variant));
     const root = path.join(output, `${label}-${sample}`);
     const workspaceDir = workspace ?? root;
+    const normalizePaths = (text: string) =>
+      text.replaceAll(workspaceDir, "<workspace>").replaceAll(root, "<worker-home>");
     await mkdir(root, { recursive: true });
     const httpsServer = tlsOptions ? https.createServer(tlsOptions) : undefined;
     const gateway = httpsServer
@@ -214,18 +223,21 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
         },
       },
       assignment: {
+        ...launchPlan?.assignment,
         agentId: "boot-agent",
         runId: "boot-run",
         turnId: "boot-turn",
         operationalRunInstance: { instanceId: "boot-instance", runId: "boot-run" },
         agentRuntimeIdentityToken: "synthetic-runtime-token",
         prompt:
+          launchPlan?.assignment.prompt ??
           "Inspect src/worker/worker.runtime.ts and explain the first-turn startup path. Use read and exec as needed; do not edit files.",
         systemPrompt:
+          launchPlan?.assignment.systemPrompt ??
           "You are a coding assistant working in an OpenClaw repository. Inspect source before answering. Preserve unrelated work.",
         workspaceDir,
         suppressPromptTranscript: false,
-        initialMessages: [],
+        initialMessages: launchPlan?.assignment.initialMessages ?? [],
         modelRef: { provider: "fake", model: "boot-model" },
         inferenceOptions: {},
         transcript: { baseLeafId: null, nextSeq: 1 },
@@ -296,7 +308,7 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
           };
         } else if (frame.method === "worker.turn.admit") {
           admitAt = performance.timeOrigin + performance.now();
-          const normalized = JSON.stringify(frame.params).replaceAll(workspaceDir, "<workspace>");
+          const normalized = normalizePaths(JSON.stringify(frame.params));
           admissionBytes ??= normalized;
           assert.equal(
             normalized,
@@ -318,9 +330,9 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
           assert.equal(inferenceAt, 0, "Exactly one provider request per turn");
           assert(inputCommits > 0, "Input commit must precede inference on the socket");
           inferenceAt = performance.timeOrigin + performance.now();
-          const normalized = JSON.stringify(frame.params.context, (key, value) =>
-            key === "timestamp" ? 0 : value,
-          ).replaceAll(workspaceDir, "<workspace>");
+          const normalized = normalizePaths(
+            JSON.stringify(frame.params.context, (key, value) => (key === "timestamp" ? 0 : value)),
+          );
           inferenceBytes ??= normalized;
           assert.equal(normalized, inferenceBytes, "Inference must preserve the prepared input");
           socket.send(
@@ -440,6 +452,15 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       }
       await writeFile(path.join(root, "stderr.log"), stderr);
       const usage = JSON.parse(await readFile(metrics, "utf8"));
+      const phases = new Map<string, number>(
+        stderr
+          .split("\n")
+          .filter((line) => line.startsWith('{"level":"debug","type":"worker-startup"'))
+          .map((line) => {
+            const { phase, atMs } = JSON.parse(line);
+            return [phase, atMs];
+          }),
+      );
       const parentUsage = process.cpuUsage(parentCpu);
       const parentCpuMs = (parentUsage.user + parentUsage.system) / 1000;
       const row = {
@@ -453,6 +474,8 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
         preAdmissionRequests: preAdmissionRequests.length,
         load: loadavg(),
         entryToHelloMs: helloAt - usage.entry,
+        entryToConnectMs: phases.get("connect-start")! - usage.entry,
+        connectToOpenMs: phases.get("socket-open")! - phases.get("connect-start")!,
         helloToAdmitMs: admitAt - helloAt,
         entryToAdmitMs: admitAt - usage.entry,
         launchToAdmitMs: admitAt - launchAt,

@@ -117,6 +117,64 @@ beforeEach(async () => {
   f = await fixture();
 });
 
+it.each([false, true])(
+  "joins bounded resource reads in catalog order (read failure: %s)",
+  async (failRead) => {
+    const skills = Array.from({ length: 6 }, (_, index) => {
+      const name = `guide-${index}`;
+      const baseDir = path.join(f.gateway, "skills", name);
+      return {
+        ...f.snapshot.resolvedSkills![0]!,
+        name,
+        baseDir,
+        filePath: path.join(baseDir, "SKILL.md"),
+      };
+    });
+    const snapshot = {
+      ...f.snapshot,
+      skills: skills.map(({ name }) => ({ name })),
+      resolvedSkills: skills,
+      discoverySkills: skills,
+    };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = 0;
+    let maximum = 0;
+    f.skillResources.readSkillFiles.mockImplementation(async (skill) => {
+      maximum = Math.max(maximum, ++active);
+      entered.resolve();
+      try {
+        await release.promise;
+        if (failRead && skill.name === "guide-0") {
+          throw new Error("host resource read failed");
+        }
+        return [{ path: "SKILL.md", content: `# ${skill.name}\n` }];
+      } finally {
+        active--;
+      }
+    });
+    const delivery = f.deliver([], snapshot);
+    // Attach a rejection owner before releasing the fixture's failed read.
+    const result = failRead
+      ? expect(delivery).rejects.toThrow("host resource read failed")
+      : delivery;
+    try {
+      await entered.promise;
+      expect(f.skillResources.readSkillFiles).toHaveBeenCalledTimes(4);
+    } finally {
+      release.resolve();
+      await result;
+    }
+    expect(active).toBe(0);
+    expect(maximum).toBe(4);
+    if (!failRead) {
+      expect((await delivery)!.skills.map(({ name }) => name)).toEqual(
+        skills.map(({ name }) => name),
+      );
+    }
+  },
+);
+
 it("keeps Gateway and workspace rewrites separate when their source paths collide", async () => {
   const workspaceSkill = Object.freeze(
     recordSkillFileHost({ ...f.snapshot.resolvedSkills![0]! }, "workspace"),
