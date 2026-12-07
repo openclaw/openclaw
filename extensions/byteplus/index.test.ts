@@ -64,6 +64,23 @@ describe("byteplus plugin", () => {
     });
   });
 
+  it("prices DeepSeek V4 at ModelArk standard rates, not DeepSeek's direct API rates", () => {
+    const costOf = (id: string) => BYTEPLUS_MODEL_CATALOG.find((entry) => entry.id === id)?.cost;
+
+    expect(costOf("deepseek-v4-flash-260425")).toEqual({
+      input: 0.44,
+      output: 1.32,
+      cacheRead: 0.014,
+      cacheWrite: 0,
+    });
+    expect(costOf("deepseek-v4-pro-260425")).toEqual({
+      input: 1.32,
+      output: 3.96,
+      cacheRead: 0.044,
+      cacheWrite: 0,
+    });
+  });
+
   it("keeps Kimi catalog metadata aligned with provider capabilities", () => {
     const planKimi = BYTEPLUS_CODING_MODEL_CATALOG.find((entry) => entry.id === "kimi-k2.5");
 

@@ -92,9 +92,9 @@
             "contextWindow": 1024000,
             "maxTokens": 384000,
             "cost": {
-              "input": 1.74,
-              "output": 3.48,
-              "cacheRead": 0.145,
+              "input": 1.32,
+              "output": 3.96,
+              "cacheRead": 0.044,
               "cacheWrite": 0
             }
           },
@@ -106,9 +106,9 @@
             "contextWindow": 1024000,
             "maxTokens": 384000,
             "cost": {
-              "input": 0.14,
-              "output": 0.28,
-              "cacheRead": 0.028,
+              "input": 0.44,
+              "output": 1.32,
+              "cacheRead": 0.014,
               "cacheWrite": 0
             }
           },
