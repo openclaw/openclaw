@@ -38,6 +38,12 @@ separate implementations:
   enabled through global, agent, or model activation settings. Its `exec`
   tool takes a JSON `{ code }` payload with an optional `title`, executed by
   the selected Node or QuickJS executor.
+  On the ChatGPT (`openai-chatgpt-responses`) route, OpenClaw sends that same
+  `exec` to the model as a freeform-grammar tool with Codex's input shape (raw
+  source, optional `// @exec: {"title": ..., "awaitResults": ...}` pragma line),
+  because JSON string arguments can run into blank whitespace there. The
+  transport decodes the input back into `{ code, title?, awaitResults? }`, so
+  hooks, policies, transcripts and other providers see the JSON form.
 
 Both are JavaScript execution surfaces, not shell-command surfaces. Treat them
 as independent, differently-implemented features that happen to expose

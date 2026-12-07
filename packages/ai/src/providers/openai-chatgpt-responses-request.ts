@@ -3,6 +3,7 @@ import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { awaitProviderLifecycleCallback } from "../transports/transport-stream-shared.js";
 import type { Context, Model } from "../types.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
+import { toFreeformExecRequestBody } from "./openai-chatgpt-freeform-exec.js";
 import type { RequestBody } from "./openai-chatgpt-responses-websocket-state.js";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.js";
 import { supportsOpenAITemperature } from "./openai-reasoning-effort.js";
@@ -126,5 +127,5 @@ export async function buildHookedRequestBody(params: {
     // SAFETY: The host payload hook replaces this adapter's request body, preserving its wire shape.
     body = nextBody as RequestBody;
   }
-  return body;
+  return toFreeformExecRequestBody(body);
 }

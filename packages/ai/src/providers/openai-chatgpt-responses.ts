@@ -64,6 +64,11 @@ import {
   getFirstStreamEventTimeoutMs,
   withFirstStreamEventTimeout,
 } from "../utils/stream-first-event-timeout.js";
+import {
+  fromFreeformExecEvents,
+  toFreeformExecInput,
+  usesFreeformExec,
+} from "./openai-chatgpt-freeform-exec.js";
 import { buildBaseCodexHeaders } from "./openai-chatgpt-request-headers.js";
 import { CodexApiError, mapCodexEvents } from "./openai-chatgpt-responses-events.js";
 import {
@@ -246,7 +251,7 @@ export const streamOpenAICodexResponses: StreamFunction<
       const requestOptions =
         activeSignal === options?.signal ? options : { ...options, signal: activeSignal };
       const processStream: ProcessCodexStream = (events, streamOptions, activitySignal) =>
-        processResponsesStream(events, output, stream, model, {
+        processResponsesStream(fromFreeformExecEvents(events), output, stream, model, {
           serviceTier: streamOptions?.serviceTier,
           firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
           abortFirstEventStream: firstEventAbort?.abort,
@@ -1133,7 +1138,7 @@ async function processWebSocketStream(
     if (options?.signal?.aborted) {
       keepConnection = false;
     } else if (useCachedContext && entry && output.responseId) {
-      const responseItems = convertResponsesMessages(
+      const convertedResponseItems = convertResponsesMessages(
         model,
         { messages: [output] },
         CODEX_TOOL_CALL_PROVIDERS,
@@ -1143,6 +1148,10 @@ async function processWebSocketStream(
           sessionId: options?.sessionId,
         },
       ).filter((item) => item.type !== "function_call_output");
+      // Continuation must match the next request, which sends exec calls in freeform shape.
+      const responseItems = usesFreeformExec(body)
+        ? toFreeformExecInput(convertedResponseItems)
+        : convertedResponseItems;
       entry.continuation = {
         lastRequestBody: body,
         lastResponseId: output.responseId,
