@@ -32,6 +32,7 @@ const { values } = parseArgs({
     base: { type: "string" },
     output: { type: "string" },
     runs: { type: "string", default: "5" },
+    "bytes-per-second": { type: "string", default: "1400000" },
     "baseline-older": { type: "string" },
     "baseline-newer": { type: "string" },
     "sqlite-open": { type: "boolean", default: false },
@@ -42,6 +43,8 @@ for (const key of ["older", "newer", "base", "output"]) {
 }
 const runs = Number(values.runs);
 assert(Number.isSafeInteger(runs) && runs >= 1);
+const bytesPerSecond = Number(values["bytes-per-second"]);
+assert(Number.isFinite(bytesPerSecond) && bytesPerSecond > 0);
 const repo = process.cwd();
 const output = path.resolve(values.output);
 await fs.mkdir(output);
@@ -123,16 +126,18 @@ const sources = {
 const require = createRequire(path.join(repo, sourceFile));
 const aliases = require("json5").parse(await fs.readFile(path.join(repo, "tsconfig.json"), "utf8"))
   .compilerOptions.paths;
-const relocated = (source) =>
+const relocated = (source, file = sourceFile, overrides = {}) =>
   source.replace(/from "([^"]+)"/gu, (match, specifier) => {
     if (specifier.startsWith("node:")) {
       return match;
     }
-    const absolute = specifier.startsWith(".")
-      ? path.resolve(repo, path.dirname(sourceFile), specifier)
-      : aliases[specifier]?.[0]
-        ? path.resolve(repo, aliases[specifier][0])
-        : require.resolve(specifier);
+    const absolute =
+      overrides[specifier] ??
+      (specifier.startsWith(".")
+        ? path.resolve(repo, path.dirname(file), specifier)
+        : aliases[specifier]?.[0]
+          ? path.resolve(repo, aliases[specifier][0])
+          : require.resolve(specifier));
     return "from " + JSON.stringify(pathToFileURL(absolute).href);
   });
 const importRepo = (relative) => import(pathToFileURL(path.join(repo, relative)));
@@ -152,7 +157,27 @@ const { readWorkerBundleDirectoryManifest, DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS:
   await importRepo("src/shared/worker-bundle-archive.ts");
 const { hashWorkerBundleManifest } = await importRepo("src/shared/worker-bundle-hash.ts");
 const service = createNodeWorkerBundleTransferService();
-const callback = createArtifactTransferHttpCallback(service);
+// Keep the baseline Gateway's compression path, as well as its node installer, frozen.
+const beforeHttp = {};
+for (const name of ["artifact-transfer-delta", "artifact-transfer-http"]) {
+  const file = "src/gateway/worker-environments/" + name + ".ts";
+  const destination = path.join(output, name + ".mts");
+  await fs.writeFile(
+    destination,
+    relocated(
+      childProcess.execFileSync("git", ["show", values.base + ":" + file], { encoding: "utf8" }),
+      file,
+      beforeHttp,
+    ),
+  );
+  beforeHttp["./" + name + ".js"] = destination;
+}
+const baselineHttp = await import(pathToFileURL(beforeHttp["./artifact-transfer-http.js"]));
+const callbacks = {
+  before: baselineHttp.createArtifactTransferHttpCallback(service),
+  after: createArtifactTransferHttpCallback(service),
+};
+let activeVariant = "before";
 let bytes = 0;
 let nextByteAt = 0;
 let requests = [];
@@ -162,7 +187,7 @@ const upstream = http.createServer((req, res) => {
     req,
     res,
     clientIp: "127.0.0.1",
-    callback,
+    callback: callbacks[activeVariant],
     classifyPath: classifyNodeWorkerBundleTransferPath,
     routePrefix: route + "/bundles/",
   }).catch((error) => res.destroy(error));
@@ -191,7 +216,7 @@ const proxy = http.createServer((req, res) => {
       const throttle = new Transform({
         transform(chunk, _encoding, done) {
           const now = performance.now();
-          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / 1_400_000) * 1000;
+          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / bytesPerSecond) * 1000;
           setTimeout(
             () => {
               bytes += chunk.length;
@@ -229,6 +254,7 @@ const samples = [];
 try {
   for (let pair = 0; pair <= runs; pair++) {
     for (const variant of ["before", "after"]) {
+      activeVariant = variant;
       const [older, newer] = artifacts[variant];
       const home = path.join(output, "home-" + pair + "-" + variant);
       const runtimes = path.join(home, ".openclaw-worker/node-runtimes");

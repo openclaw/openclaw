@@ -236,6 +236,11 @@ describe("node worker bundle installer", () => {
               source,
               selection,
               new AbortController().signal,
+              kind === "files" &&
+                retained !== "payload tamper" &&
+                req.headers["x-openclaw-artifact-compression"] === "zstd"
+                ? "zstd"
+                : "gzip",
             );
             let body = await buffer(
               representation.handle.createReadStream({ start: 0, autoClose: false }),
