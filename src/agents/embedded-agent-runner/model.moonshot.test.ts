@@ -1,24 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import moonshotPlugin from "../../../extensions/moonshot/index.js";
-import {
-  MOONSHOT_BASE_URL,
-  MOONSHOT_CN_BASE_URL,
-  MOONSHOT_DEFAULT_MODEL_ID,
-  MOONSHOT_DEFAULT_MODEL_REF,
-} from "../../../extensions/moonshot/provider-catalog.js";
-import { resolveModelRoutes } from "../../../extensions/moonshot/provider-policy-api.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  createRuntimeEnv,
-  registerSingleProviderPlugin,
-} from "../../plugin-sdk/plugin-test-runtime.js";
 import { buildManifestModelProviderConfig } from "../../plugin-sdk/provider-catalog-shared.js";
 import { acquireBundledCapabilityRuntimeRegistry } from "../../plugins/bundled-capability-runtime.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { projectModelCatalogEntryForRoute } from "../model-catalog-route.js";
+import type { ModelCatalogEntry } from "../model-catalog.types.js";
+import { projectProviderModelRouteConfig } from "../provider-model-route.js";
 import { AuthStorage, ModelRegistry } from "../sessions/index.js";
 import { resolveModelAsync } from "./model.js";
 
@@ -35,12 +27,14 @@ const catalog = expectDefined(
   "Moonshot catalog",
 );
 const staticProvider = buildManifestModelProviderConfig({ providerId: "moonshot", catalog });
+const globalEndpoint = staticProvider.baseUrl;
+const cnEndpoint = "https://api.moonshot.cn/v1";
+const defaultModelId = expectDefined(catalog.defaultModel, "Moonshot default model");
 const basePluginConfig: OpenClawConfig = {
   plugins: { allow: ["moonshot"], entries: { moonshot: { enabled: true } } },
 };
 
 let captured: Awaited<ReturnType<typeof acquireBundledCapabilityRuntimeRegistry>>;
-let registeredProvider: Awaited<ReturnType<typeof registerSingleProviderPlugin>>;
 
 beforeAll(async () => {
   captured = await acquireBundledCapabilityRuntimeRegistry({
@@ -52,29 +46,9 @@ beforeAll(async () => {
       OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(new URL("../../../extensions", import.meta.url)),
     },
   });
-  registeredProvider = await registerSingleProviderPlugin(moonshotPlugin);
 });
 
 afterAll(() => captured?.release());
-
-async function runMoonshotOnboard(methodId: "api-key" | "api-key-cn", config: OpenClawConfig) {
-  const runNonInteractive = expectDefined(
-    registeredProvider.auth.find((method) => method.id === methodId)?.runNonInteractive,
-    `moonshot ${methodId} non-interactive auth`,
-  );
-  const toApiKeyCredential = vi.fn(() => null);
-  const result = await runNonInteractive({
-    authChoice: methodId === "api-key-cn" ? "moonshot-api-key-cn" : "moonshot-api-key",
-    config,
-    baseConfig: config,
-    opts: {},
-    runtime: createRuntimeEnv(),
-    resolveApiKey: async () => ({ key: "stored-test-key", source: "profile" }),
-    toApiKeyCredential,
-  });
-  expect(toApiKeyCredential).not.toHaveBeenCalled();
-  return expectDefined(result, `moonshot ${methodId} onboard config`);
-}
 
 async function resolveMoonshotModel(modelId: string, cfg: OpenClawConfig) {
   return await withPluginRuntimeGenerationScope(
@@ -98,31 +72,6 @@ async function resolveMoonshotModel(modelId: string, cfg: OpenClawConfig) {
 }
 
 describe("Moonshot regional route resolution", () => {
-  it("resolves bundled Kimi models after fresh merge-mode CN onboarding without writing catalog rows", async () => {
-    const onboarded = await runMoonshotOnboard("api-key-cn", {
-      ...basePluginConfig,
-      models: { mode: "merge" },
-    });
-    expect(onboarded.models?.mode).toBe("merge");
-    expect(onboarded.models?.providers?.moonshot).toEqual({
-      baseUrl: MOONSHOT_CN_BASE_URL,
-      api: "openai-completions",
-      models: [],
-    });
-
-    for (const modelId of [MOONSHOT_DEFAULT_MODEL_ID, "kimi-k3.1-pro"]) {
-      const resolved = await resolveMoonshotModel(modelId, onboarded);
-      expect(resolved.error).toBeUndefined();
-      expect(resolved.model).toMatchObject({
-        id: modelId,
-        provider: "moonshot",
-        api: "openai-completions",
-        baseUrl: MOONSHOT_CN_BASE_URL,
-      });
-      expect(resolved.model?.input).toEqual(expect.arrayContaining(["text", "image", "video"]));
-    }
-  });
-
   it("resolves v2026.12.3-shaped merge-mode CN config for both reported Kimi models", async () => {
     const cfg: OpenClawConfig = {
       ...basePluginConfig,
@@ -130,7 +79,7 @@ describe("Moonshot regional route resolution", () => {
         mode: "merge",
         providers: {
           moonshot: {
-            baseUrl: MOONSHOT_CN_BASE_URL,
+            baseUrl: cnEndpoint,
             api: "openai-completions",
             models: [],
           },
@@ -138,33 +87,30 @@ describe("Moonshot regional route resolution", () => {
       },
       agents: {
         defaults: {
-          model: { primary: MOONSHOT_DEFAULT_MODEL_REF },
+          model: { primary: `moonshot/${defaultModelId}` },
         },
       },
     };
 
-    for (const modelId of ["kimi-k3", "kimi-k3.1-pro"]) {
+    for (const modelId of [defaultModelId, "kimi-k3.1-pro"]) {
       const resolved = await resolveMoonshotModel(modelId, cfg);
       expect(resolved.error).toBeUndefined();
       expect(resolved.model).toMatchObject({
         id: modelId,
         provider: "moonshot",
         api: "openai-completions",
-        baseUrl: MOONSHOT_CN_BASE_URL,
+        baseUrl: cnEndpoint,
       });
+      expect(resolved.model?.input).toEqual(expect.arrayContaining(["text", "image", "video"]));
     }
   });
 
   it.each([
-    {
-      label: "global .ai endpoint",
-      baseUrl: MOONSHOT_BASE_URL,
-      expectedBaseUrl: MOONSHOT_BASE_URL,
-    },
+    { label: "global .ai endpoint", baseUrl: globalEndpoint, expectedBaseUrl: globalEndpoint },
     {
       label: "CN endpoint with trailing slash",
-      baseUrl: `${MOONSHOT_CN_BASE_URL}/`,
-      expectedBaseUrl: MOONSHOT_CN_BASE_URL,
+      baseUrl: `${cnEndpoint}/`,
+      expectedBaseUrl: cnEndpoint,
     },
     {
       label: "custom proxy endpoint",
@@ -187,10 +133,10 @@ describe("Moonshot regional route resolution", () => {
           },
         },
       };
-      const resolved = await resolveMoonshotModel("kimi-k3", cfg);
+      const resolved = await resolveMoonshotModel(defaultModelId, cfg);
       expect(resolved.error).toBeUndefined();
       expect(resolved.model).toMatchObject({
-        id: "kimi-k3",
+        id: defaultModelId,
         provider: "moonshot",
         api: "openai-completions",
         baseUrl: expectedBaseUrl,
@@ -198,49 +144,111 @@ describe("Moonshot regional route resolution", () => {
     },
   );
 
-  it("still rejects unsupported APIs on the native CN endpoint when models[] is empty", async () => {
+  it("keeps incompatible CN APIs rejected even through auth-route projection", async () => {
     const cfg: OpenClawConfig = {
       ...basePluginConfig,
       models: {
         mode: "merge",
         providers: {
           moonshot: {
-            baseUrl: MOONSHOT_CN_BASE_URL,
+            baseUrl: cnEndpoint,
             api: "openai-responses",
             models: [],
           },
         },
       },
     };
-    const resolved = await resolveMoonshotModel("kimi-k3", cfg);
+    const projectedConfig = await withPluginRuntimeGenerationScope(
+      { metadataSnapshot, pluginRegistry: captured.registry },
+      async () => {
+        const routeResolution = resolveProviderModelRoutes({
+          provider: "moonshot",
+          modelId: defaultModelId,
+          config: cfg,
+        });
+        expect(routeResolution).toBeNull();
+        return routeResolution?.kind === "routes"
+          ? projectProviderModelRouteConfig({
+              provider: "moonshot",
+              config: cfg,
+              route: routeResolution.routes[0],
+            })
+          : cfg;
+      },
+    );
+    expect(projectedConfig.models?.providers?.moonshot?.api).toBe("openai-responses");
+    const resolved = await resolveMoonshotModel(defaultModelId, projectedConfig);
     expect(resolved.model).toBeUndefined();
-    expect(resolved.error).toContain("Unknown model: moonshot/kimi-k3");
+    expect(resolved.error).toContain(`Unknown model: moonshot/${defaultModelId}`);
   });
 
-  it("returns null from resolveModelRoutes for custom proxies, userinfo URLs, and non-chat capabilities", () => {
-    expect(
-      resolveModelRoutes({
-        provider: "moonshot",
-        modelId: "kimi-k3",
-        configuredProvider: { baseUrl: "https://proxy.example.test/v1", api: "openai-completions" },
-      }),
-    ).toBeNull();
-    expect(
-      resolveModelRoutes({
-        provider: "moonshot",
-        modelId: "kimi-k3",
-        configuredProvider: {
-          baseUrl: "https://user@api.moonshot.cn/v1",
-          api: "openai-completions",
+  it("preserves bundled Kimi capabilities when projecting a catalog entry onto the CN route", async () => {
+    const bundledK3 = expectDefined(
+      staticProvider.models.find((row) => row.id === defaultModelId),
+      "bundled kimi-k3 row",
+    );
+    const bundledEntry: ModelCatalogEntry = {
+      provider: "moonshot",
+      id: bundledK3.id,
+      name: bundledK3.name,
+      api: "openai-completions",
+      baseUrl: globalEndpoint,
+      input: bundledK3.input,
+      contextWindow: bundledK3.contextWindow,
+      reasoning: bundledK3.reasoning,
+      thinkingLevelMap: bundledK3.thinkingLevelMap,
+      compat: bundledK3.compat,
+    };
+    const cnCfg: OpenClawConfig = {
+      ...basePluginConfig,
+      models: {
+        mode: "merge",
+        providers: {
+          moonshot: {
+            baseUrl: cnEndpoint,
+            api: "openai-completions",
+            models: [],
+          },
         },
-      }),
-    ).toBeNull();
-    expect(
-      resolveModelRoutes({
-        provider: "moonshot",
-        modelId: "kimi-k3",
-        capability: "image-generation",
-      }),
-    ).toBeNull();
+      },
+    };
+
+    await withPluginRuntimeGenerationScope(
+      { metadataSnapshot, pluginRegistry: captured.registry },
+      async () => {
+        const routeResolution = resolveProviderModelRoutes({
+          provider: "moonshot",
+          modelId: bundledK3.id,
+          config: cnCfg,
+        });
+        expect(routeResolution?.kind).toBe("routes");
+        if (routeResolution?.kind !== "routes") {
+          throw new Error("Expected Moonshot CN route resolution");
+        }
+        const selectedRoute = routeResolution.routes[0];
+        expect(selectedRoute).toMatchObject({
+          api: "openai-completions",
+          baseUrl: cnEndpoint,
+          authRequirement: "api-key",
+        });
+
+        const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+          entry: bundledEntry,
+          projection: { kind: "selected", route: selectedRoute },
+          catalog: [bundledEntry],
+        });
+        expect(entry).toMatchObject({
+          id: bundledK3.id,
+          provider: "moonshot",
+          api: "openai-completions",
+          baseUrl: cnEndpoint,
+          input: bundledK3.input,
+          contextWindow: bundledK3.contextWindow,
+          reasoning: bundledK3.reasoning,
+          thinkingLevelMap: bundledK3.thinkingLevelMap,
+        });
+        expect(runtimeEntry.compat).toEqual(bundledK3.compat);
+      },
+    );
   });
 });

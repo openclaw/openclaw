@@ -28,6 +28,7 @@ import {
   MOONSHOT_DEFAULT_MODEL_ID,
   MOONSHOT_DEFAULT_MODEL_REF,
 } from "./provider-catalog.js";
+import { resolveModelRoutes } from "./provider-policy-api.js";
 
 let provider: Awaited<ReturnType<typeof registerSingleProviderPlugin>>;
 beforeAll(async () => {
@@ -75,6 +76,70 @@ describe("moonshot provider plugin", () => {
       [MOONSHOT_DEFAULT_MODEL_REF]: { alias: "Kimi" },
     });
     expect(await applyConfig(methodId, config)).toEqual(config);
+  });
+
+  it("declares native regional routes while declining incompatible APIs, proxies, and non-chat capabilities", () => {
+    expect(
+      resolveModelRoutes({
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        configuredProvider: { baseUrl: MOONSHOT_CN_BASE_URL, api: "openai-completions" },
+      }),
+    ).toEqual({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-completions",
+          baseUrl: MOONSHOT_CN_BASE_URL,
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+        },
+        {
+          api: "openai-completions",
+          baseUrl: MOONSHOT_BASE_URL,
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+        },
+      ],
+    });
+    expect(
+      resolveModelRoutes({
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        configuredProvider: { baseUrl: MOONSHOT_CN_BASE_URL, api: "openai-responses" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveModelRoutes({
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        observedRoutes: [{ baseUrl: MOONSHOT_CN_BASE_URL, api: "openai-responses" }],
+      }),
+    ).toBeNull();
+    expect(
+      resolveModelRoutes({
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        configuredProvider: { baseUrl: "https://proxy.example.test/v1", api: "openai-completions" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveModelRoutes({
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        configuredProvider: {
+          baseUrl: "https://user@api.moonshot.cn/v1",
+          api: "openai-completions",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveModelRoutes({
+        provider: "moonshot",
+        modelId: "kimi-k3",
+        capability: "image-generation",
+      }),
+    ).toBeNull();
   });
 
   it("declares shipped Moonshot provider aliases in runtime and manifest metadata", () => {

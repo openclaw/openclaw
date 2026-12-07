@@ -63,6 +63,20 @@ export function resolveModelRoutes(
   if (context.provider !== "moonshot" || context.capability) {
     return null;
   }
+  const configuredApi = context.configuredModel?.api ?? context.configuredProvider?.api;
+  if (configuredApi && configuredApi !== "openai-completions") {
+    return null;
+  }
+  if (
+    !configuredApi &&
+    context.observedRoutes &&
+    context.observedRoutes.length > 0 &&
+    context.observedRoutes.every(
+      (candidate) => candidate.api && candidate.api !== "openai-completions",
+    )
+  ) {
+    return null;
+  }
   const configuredModelBaseUrl =
     typeof context.configuredModel?.baseUrl === "string"
       ? context.configuredModel.baseUrl.trim()
@@ -83,7 +97,9 @@ export function resolveModelRoutes(
     if (!nativeBaseUrl) {
       return null;
     }
-    return { kind: "routes", routes: [route(nativeBaseUrl)] };
+    const alternateBaseUrl =
+      nativeBaseUrl === MOONSHOT_CN_BASE_URL ? MOONSHOT_BASE_URL : MOONSHOT_CN_BASE_URL;
+    return { kind: "routes", routes: [route(nativeBaseUrl), route(alternateBaseUrl)] };
   }
   return {
     kind: "routes",
