@@ -103,7 +103,7 @@ it.skipIf(process.env.OPENCLAW_BENCH_SESSION_UTILITY_ROUTE !== "1")(
       const profiler = new Session();
       profiler.connect();
       let notifyRecap: () => void;
-      using source = vi
+      using _source = vi
         .spyOn(recapSource, "readActivitySummarySource")
         .mockImplementation(async (params) => {
           params.assertCurrent();

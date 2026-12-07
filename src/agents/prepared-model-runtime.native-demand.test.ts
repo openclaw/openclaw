@@ -6,6 +6,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
@@ -154,7 +155,7 @@ it("admits a recap when native discovery makes the retained utility catalog auth
       agentId,
       storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
     };
-    const entry = { sessionId: "catalog-recap", updatedAt: 1 };
+    const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
     expect(service.beginCompletion(target, entry)).toBeUndefined();
 
     expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
