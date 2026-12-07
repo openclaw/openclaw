@@ -42,6 +42,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
+import type { ThinkLevel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -190,16 +191,19 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
 export function resolveRunThinkingLevelForFallbackCandidate(
   params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
     run: FollowupRun["run"];
+    /** Reason configured for this attempt's chain entry; overrides the run's level. */
+    thinkingOverride?: ThinkLevel;
   },
 ) {
-  const { run, ...candidate } = params;
+  const { run, thinkingOverride, ...candidate } = params;
   return resolveCandidateThinkingLevel({
     ...candidate,
     // Reset and inherited choices already resolved defaults when this turn was admitted.
     level:
-      run.thinkLevelOverride === "default"
+      thinkingOverride ??
+      (run.thinkLevelOverride === "default"
         ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel),
+        : (run.thinkLevelOverride ?? run.thinkLevel)),
   });
 }
 

@@ -202,13 +202,11 @@ export async function runEmbeddedFallbackCandidate(
           turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence,
         assistantErrorTranscript: params.assistantErrorTranscript,
         authProfileFailurePolicy: params.authProfileFailurePolicy,
-        ...(params.cyberAccessProgram
-          ? {
-              cyberAccessProgram: params.cyberAccessProgram,
-              ...(params.authProfileId
-                ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
-                : {}),
-            }
+        ...(params.cyberAccessProgram ? { cyberAccessProgram: params.cyberAccessProgram } : {}),
+        // An explicit `@profile` fallback candidate pins its own account on every attempt;
+        // an unset candidate keeps the run's (or the probe's) performed selection.
+        ...(params.authProfileId
+          ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
           : {}),
         onAutoCompactionSucceeded: (count) => {
           attemptCompactionCount = Math.max(attemptCompactionCount, count);

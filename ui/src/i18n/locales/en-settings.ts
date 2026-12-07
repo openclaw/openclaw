@@ -148,6 +148,7 @@ const enSettings = {
       chainRemove: "Remove entry",
       chainErrorDuplicate: "Duplicate model and auth profile",
       chainErrorUnknownProfile: "Unknown auth profile",
+      chainErrorProfileProviderMismatch: "Auth profile belongs to another provider",
       chainErrorProfileWithoutModel: "Choose a model for this auth profile",
       chainErrorThinkingWithoutModel: "Choose a model for this thinking level",
     },

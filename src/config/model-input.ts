@@ -140,6 +140,25 @@ export function resolveSelectedModelFallbacksOverride(
   return Array.isArray(raw.fallbacks) ? resolveAgentModelFallbackValues(raw) : undefined;
 }
 
+/**
+ * Lossless sibling of {@link resolveSelectedModelFallbacksOverride}: keeps each entry's
+ * reasoning level so a run can apply the level configured for the entry that runs.
+ */
+export function resolveSelectedModelFallbackEntriesOverride(
+  raw: AgentModelConfig | undefined,
+): AgentModelChainEntry[] | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  if (typeof raw === "string") {
+    return resolvePrimaryStringValue(raw) ? [] : undefined;
+  }
+  if (!Object.hasOwn(raw, "fallbacks")) {
+    return Object.hasOwn(raw, "primary") && resolvePrimaryStringValue(raw) ? [] : undefined;
+  }
+  return Array.isArray(raw.fallbacks) ? resolveAgentModelFallbackEntries(raw) : undefined;
+}
+
 /** Returns a positive finite tool timeout rounded down to whole milliseconds. */
 export function resolveAgentModelTimeoutMsValue(model?: AgentModelInput): number | undefined {
   if (!model || typeof model !== "object") {

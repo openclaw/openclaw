@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE } from "../../packages/agent-core/src/errors.js";
+import type { AgentThinkingLevel } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isCronTerminalAbortReasonText } from "../cron/service/execution-errors.js";
 import { renewAgentRunDeadline } from "../infra/agent-run-deadline.js";
@@ -82,6 +83,8 @@ export type ModelFallbackRunOptions = {
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
   /** Auth profile this attempt must run with, from an explicit `@profile` candidate. */
   authProfileId?: string;
+  /** Reasoning level configured for this candidate's chain entry, applied to this attempt. */
+  thinking?: AgentThinkingLevel;
 };
 
 export function resolveFallbackAuthScope(params: {

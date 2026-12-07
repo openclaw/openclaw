@@ -1,4 +1,5 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { AgentThinkingLevel } from "../config/types.agent-defaults.js";
 import type { AgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
 import type { FailoverReason } from "./failover/signal.js";
 
@@ -30,6 +31,8 @@ export type ModelFallbackCandidate = ModelCandidate & {
   routeResolution: ModelFallbackRouteResolution;
   /** Account explicitly named by this configured fallback, not the requested route. */
   configuredFallbackProfileId?: string;
+  /** Reasoning level configured for this chain entry; applied to this entry's attempt. */
+  thinking?: AgentThinkingLevel;
 };
 
 export type FallbackAttempt = ModelCandidate & {

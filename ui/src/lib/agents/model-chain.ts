@@ -15,6 +15,7 @@ export type ModelChainEntry = {
 export type ModelChainIssue =
   | "duplicate"
   | "unknownProfile"
+  | "profileProviderMismatch"
   | "profileWithoutModel"
   | "thinkingWithoutModel";
 
@@ -24,6 +25,32 @@ export function emptyModelChainEntry(): ModelChainEntry {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The provider a stored ref names, lowercased; empty when the ref has no provider part. */
+function modelProviderOf(model: string): string {
+  const trimmed = model.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const slash = trimmed.indexOf("/");
+  return (slash > 0 ? trimmed.slice(0, slash) : "").trim().toLowerCase();
+}
+
+/** The provider an auth-profile key belongs to (`<provider>:<name>`). */
+function profileProviderOf(profile: string): string {
+  const colon = profile.trim().indexOf(":");
+  return (colon > 0 ? profile.trim().slice(0, colon) : profile.trim()).toLowerCase();
+}
+
+/** Reads the known auth-profile keys from an authoring config object. */
+export function readKnownAuthProfiles(config: unknown): Set<string> {
+  if (!isRecord(config)) {
+    return new Set();
+  }
+  const auth = config.auth;
+  const profiles = isRecord(auth) ? auth.profiles : null;
+  return new Set(profiles ? Object.keys(profiles) : []);
 }
 
 function normalizeEntryModel(model: string): string {
@@ -103,12 +130,17 @@ export function readModelChainFallbacks(setting: unknown): ModelChainEntry[] {
 }
 
 /**
- * Builds the stored model setting from the edited chain. A chain with only a primary ref
- * stays a bare string so existing configs keep their shape; an empty chain clears the key.
+ * Builds the stored model setting from the edited chain, preserving the authored shape.
+ *
+ * `original` is the current stored `model` setting, when the caller has it. It keeps an
+ * unrelated edit lossless: a bare-string primary stays a bare string, a `{ primary }`
+ * object stays an object, and an authored (even empty) `fallbacks` list stays authored so
+ * clearing the last fallback never re-inherits the global chain or drops the primary.
  */
 export function buildModelChainSetting(
   primary: ModelChainEntry,
   fallbacks: readonly ModelChainEntry[],
+  original?: unknown,
 ): unknown {
   const primaryRef = buildEntryRef(primary);
   const primaryThinking = primary.thinking.trim();
@@ -119,16 +151,22 @@ export function buildModelChainSetting(
       const thinking = entry.thinking.trim();
       return thinking ? { model: ref, thinking } : ref;
     });
-  if (!primaryRef && !primaryThinking && fallbackEntries.length === 0) {
-    return undefined;
+  const hadFallbacksKey = isRecord(original) && Object.hasOwn(original, "fallbacks");
+  const hasPrimary = Boolean(primaryRef || primaryThinking);
+  if (!hasPrimary && fallbackEntries.length === 0) {
+    // Keep the authored fallback list so inherited/global fallbacks stay suppressed.
+    return hadFallbacksKey ? { fallbacks: [] } : undefined;
   }
-  if (primaryRef && !primaryThinking && fallbackEntries.length === 0) {
-    return primaryRef;
+  if (primaryRef && !primaryThinking && fallbackEntries.length === 0 && !hadFallbacksKey) {
+    // A brand-new or bare-string chain keeps the bare-string primary shape.
+    return original === undefined || typeof original === "string"
+      ? primaryRef
+      : { primary: primaryRef };
   }
   return {
     ...(primaryRef ? { primary: primaryRef } : {}),
     ...(primaryThinking ? { primaryThinking } : {}),
-    ...(fallbackEntries.length ? { fallbacks: fallbackEntries } : {}),
+    ...(fallbackEntries.length || hadFallbacksKey ? { fallbacks: fallbackEntries } : {}),
   };
 }
 
@@ -156,6 +194,10 @@ export function validateModelChain(
     }
     if (entry.profile.trim() && !knownProfiles.has(entry.profile.trim())) {
       return "unknownProfile";
+    }
+    const provider = modelProviderOf(entry.model);
+    if (entry.profile.trim() && provider && profileProviderOf(entry.profile) !== provider) {
+      return "profileProviderMismatch";
     }
     const key = modelChainEntryKey(entry);
     if (seen.has(key)) {

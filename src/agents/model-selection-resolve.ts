@@ -3,9 +3,16 @@
  *
  * This module resolves configured fallbacks and explicit model selections.
  */
-import { resolveAgentModelFallbackValues } from "../config/model-input.js";
+import {
+  resolveAgentModelFallbackEntries,
+  resolveAgentModelFallbackValues,
+} from "../config/model-input.js";
+import type { AgentModelChainEntry } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentModelFallbacksOverride } from "./agent-scope.js";
+import {
+  resolveAgentModelFallbackEntriesOverride,
+  resolveAgentModelFallbacksOverride,
+} from "./agent-scope.js";
 import { type ModelRef, normalizeProviderId } from "./model-ref-shared.js";
 import {
   buildModelAliasIndex,
@@ -62,6 +69,20 @@ export function resolveConfiguredModelFallbacks(params: {
     }
   }
   return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
+}
+
+/** Resolve agent-owned fallback entries without losing each entry's reasoning level. */
+export function resolveConfiguredModelFallbackEntries(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+}): AgentModelChainEntry[] {
+  if (params.agentId) {
+    const override = resolveAgentModelFallbackEntriesOverride(params.cfg, params.agentId);
+    if (override !== undefined) {
+      return override;
+    }
+  }
+  return resolveAgentModelFallbackEntries(params.cfg.agents?.defaults?.model);
 }
 
 /** Resolves a raw model string into an allowed model ref or an explanatory error. */

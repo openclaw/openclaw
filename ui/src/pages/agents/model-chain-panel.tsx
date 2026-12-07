@@ -17,7 +17,7 @@ import {
   validateModelChain,
   type ModelChainEntry,
 } from "../../lib/agents/model-chain.ts";
-import { buildModelOptions, createPrimaryModelExclusion } from "../../lib/agents/model-options.ts";
+import { buildModelOptions } from "../../lib/agents/model-options.ts";
 import { thinkingLevelLabel } from "../../lib/chat/thinking-level-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
@@ -86,9 +86,6 @@ export function ModelChainRows(props: ModelChainRowsProps) {
     validateModelChain([chainPrimary(), ...chainFallbacks()], new Set(authProfileKeys())),
   );
   const fallbackIssues = createMemo(() => chainIssues().slice(1));
-  const isPrimaryModel = createMemo(() =>
-    createPrimaryModelExclusion(props.configForm, props.effectivePrimary, props.agentId),
-  );
   const usedChainKeys = createMemo(() => {
     const keys = new Set<string>();
     for (const entry of [chainPrimary(), ...chainFallbacks()]) {
@@ -120,16 +117,16 @@ export function ModelChainRows(props: ModelChainRowsProps) {
       })),
     ];
   };
-  // A row hides the effective primary and every ref already used by another entry.
+  // A row hides every ref already used by another entry, but never the primary model:
+  // the same model on a second account is a wanted chain entry.
   const fallbackModelOptions = (index: number) => {
     const current = chainFallbacks()[index];
     const currentKey = current ? modelChainEntryKey(current) : null;
     const used = usedChainKeys();
-    const excluded = isPrimaryModel();
     return buildModelOptions(props.configForm, null, props.modelCatalog, props.agentId).filter(
       (option) => {
         const key = modelChainEntryKey(modelChainEntryFromRef(option.value));
-        return key === currentKey || (!used.has(key) && !excluded(option.value));
+        return key === currentKey || !used.has(key);
       },
     );
   };
@@ -146,6 +143,18 @@ export function ModelChainRows(props: ModelChainRowsProps) {
       ),
     );
   const onFallbackMove = (index: number, delta: -1 | 1) => {
+    // Moving the top fallback up promotes it across the primary boundary.
+    if (delta === -1 && index === 0) {
+      const next = [...chainFallbacks()];
+      const [promoted] = next.splice(0, 1);
+      if (!promoted) {
+        return;
+      }
+      const currentPrimary = authoredPrimary();
+      const demoted = currentPrimary.model.trim() ? [currentPrimary, ...next] : next;
+      applyChain(promoted, demoted);
+      return;
+    }
     const next = [...chainFallbacks()];
     const target = index + delta;
     const [moved] = target >= 0 && target < next.length ? next.splice(index, 1) : [];

@@ -13,6 +13,7 @@ type Option = { value: string; label: string; provider?: string; disabled?: bool
 const ISSUE_KEYS: Record<ModelChainIssue, string> = {
   duplicate: "agents.overview.chainErrorDuplicate",
   unknownProfile: "agents.overview.chainErrorUnknownProfile",
+  profileProviderMismatch: "agents.overview.chainErrorProfileProviderMismatch",
   profileWithoutModel: "agents.overview.chainErrorProfileWithoutModel",
   thinkingWithoutModel: "agents.overview.chainErrorThinkingWithoutModel",
 };
@@ -47,7 +48,7 @@ export function ModelChainFallbacks(props: {
   const [pending, setPending] = createSignal<ModelChainEntry | null>(null);
   const blocked = () => props.disabled || props.issues.some((issue) => issue !== null);
   const canMove = (index: number, delta: -1 | 1) =>
-    !blocked() && index + delta >= 0 && index + delta < props.entries.length;
+    !blocked() && (delta === -1 ? index >= 0 : index + delta < props.entries.length);
   const startAdd = () => {
     if (!blocked() && !pending()) {
       setPending(emptyModelChainEntry());

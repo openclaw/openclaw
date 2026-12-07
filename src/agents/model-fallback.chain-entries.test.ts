@@ -89,4 +89,102 @@ describe("object-form model chain entries in the fallback runner", () => {
       ["openai", "gpt-5.4"],
     ]);
   });
+
+  it("runs the same model on two named accounts in order", async () => {
+    const run = vi.fn(
+      async (provider: string, model: string, options?: ModelFallbackRunOptions) => {
+        if (options?.authProfileId === "anthropic:personal") {
+          throw new FailoverError("personal account failed", { reason: "auth", provider, model });
+        }
+        return `${provider}/${model}@${options?.authProfileId ?? "default"}`;
+      },
+    );
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      agents: {
+        entries: {
+          main: {
+            model: {
+              primary: "anthropic/claude-opus-5-5@anthropic:personal",
+              fallbacks: ["anthropic/claude-opus-5-5@anthropic:work"],
+            },
+          },
+        },
+      },
+    };
+
+    const result = await runWithModelFallback({
+      cfg,
+      agentId: "main",
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      skipAuthProfileRuntime: true,
+      manifestPlugins: [],
+      run,
+    });
+
+    expect(result.result).toBe("anthropic/claude-opus-5-5@anthropic:work");
+    expect(run.mock.calls.map(([, , options]) => options?.authProfileId ?? null)).toEqual([
+      "anthropic:personal",
+      "anthropic:work",
+    ]);
+  });
+
+  it("applies each fallback entry's reasoning level to its attempt", async () => {
+    const run = vi.fn(
+      async (provider: string, model: string, options?: ModelFallbackRunOptions) => {
+        if (provider === "anthropic" || provider === "openai") {
+          throw new FailoverError(`${provider} failed`, { reason: "auth", provider, model });
+        }
+        return `${provider}:${options?.thinking ?? "none"}`;
+      },
+    );
+
+    const result = await runWithModelFallback({
+      cfg: cfgWith([
+        { model: "openai/gpt-5.4", thinking: "low" },
+        { model: "deepseek/deepseek-chat", thinking: "high" },
+      ]),
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      skipAuthProfileRuntime: true,
+      manifestPlugins: [],
+      run,
+    });
+
+    expect(result.result).toBe("deepseek:high");
+    expect(run.mock.calls.map(([, , options]) => options?.thinking ?? null)).toEqual([
+      null,
+      "low",
+      "high",
+    ]);
+  });
+
+  it("applies the primary entry's reasoning level to the primary attempt", async () => {
+    const run = vi.fn(
+      async (_provider: string, _model: string, options?: ModelFallbackRunOptions) =>
+        `level:${options?.thinking ?? "none"}`,
+    );
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      agents: {
+        entries: {
+          main: { model: { primary: "anthropic/claude-opus-5-5", primaryThinking: "xhigh" } },
+        },
+      },
+    };
+
+    const result = await runWithModelFallback({
+      cfg,
+      agentId: "main",
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      skipAuthProfileRuntime: true,
+      manifestPlugins: [],
+      run,
+    });
+
+    expect(result.result).toBe("level:xhigh");
+    expect(run.mock.calls[0]?.[2]?.thinking).toBe("xhigh");
+  });
 });

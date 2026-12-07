@@ -77,6 +77,47 @@ describe("model chain read/build", () => {
   });
 });
 
+describe("model chain round-trip preserves the authored shape", () => {
+  const roundTrip = (setting: unknown) =>
+    buildModelChainSetting(
+      readModelChainPrimary(setting),
+      readModelChainFallbacks(setting),
+      setting,
+    );
+
+  it("keeps a bare-string primary", () => {
+    expect(roundTrip("anthropic/claude-opus-5-5")).toBe("anthropic/claude-opus-5-5");
+  });
+
+  it("keeps an object primary with an empty fallback list", () => {
+    const setting = { primary: "anthropic/claude-opus-5-5", fallbacks: [] };
+    expect(roundTrip(setting)).toEqual(setting);
+  });
+
+  it("keeps an object primary with fallbacks", () => {
+    const setting = {
+      primary: "anthropic/claude-opus-5-5",
+      fallbacks: ["openai/gpt-5.4", "deepseek/deepseek-chat"],
+    };
+    expect(roundTrip(setting)).toEqual(setting);
+  });
+
+  it("keeps the authored primary when the last fallback is cleared", () => {
+    const setting = { primary: "anthropic/claude-opus-5-5", fallbacks: ["openai/gpt-5.4"] };
+    expect(buildModelChainSetting(readModelChainPrimary(setting), [], setting)).toEqual({
+      primary: "anthropic/claude-opus-5-5",
+      fallbacks: [],
+    });
+  });
+
+  it("keeps an authored empty fallback list instead of re-inheriting the global chain", () => {
+    const setting = { fallbacks: ["openai/gpt-5.4"] };
+    expect(buildModelChainSetting(readModelChainPrimary(setting), [], setting)).toEqual({
+      fallbacks: [],
+    });
+  });
+});
+
 describe("validateModelChain", () => {
   const profiles = new Set(["anthropic:work", "anthropic:personal"]);
 
@@ -117,6 +158,12 @@ describe("validateModelChain", () => {
   it("flags an unknown auth profile", () => {
     expect(validateModelChain([entry("openai/gpt-5.4", "ghost:profile")], profiles)).toEqual([
       "unknownProfile",
+    ]);
+  });
+
+  it("flags a known auth profile that belongs to another provider", () => {
+    expect(validateModelChain([entry("openai/gpt-5.4", "anthropic:work")], profiles)).toEqual([
+      "profileProviderMismatch",
     ]);
   });
 

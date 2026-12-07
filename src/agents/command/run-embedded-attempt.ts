@@ -401,6 +401,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             });
           const candidateConfiguredThinkLevel =
             immutableThinkLevel ??
+            runOptions.thinking ??
             resolveConfiguredThinkingDefault({
               cfg,
               agentId: sessionAgentId,

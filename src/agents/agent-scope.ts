@@ -2,7 +2,11 @@ import {
   normalizeOptionalString,
   resolvePrimaryStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveSelectedModelFallbacksOverride } from "../config/model-input.js";
+import {
+  resolveSelectedModelFallbackEntriesOverride,
+  resolveSelectedModelFallbacksOverride,
+  type AgentModelChainEntry,
+} from "../config/model-input.js";
 import {
   resolveCollapsedSessionAuthPinSource,
   resolveSessionAuthProfileOverrideSource,
@@ -330,6 +334,16 @@ export function resolveAgentModelFallbacksOverride(
   agentId: string,
 ): string[] | undefined {
   return resolveSelectedModelFallbacksOverride(
+    resolveAgentModelConfigForRuntime(resolveAgentConfig(cfg, agentId)),
+  );
+}
+
+/** Lossless sibling of {@link resolveAgentModelFallbacksOverride} that keeps per-entry reasoning. */
+export function resolveAgentModelFallbackEntriesOverride(
+  cfg: OpenClawConfig,
+  agentId: string,
+): AgentModelChainEntry[] | undefined {
+  return resolveSelectedModelFallbackEntriesOverride(
     resolveAgentModelConfigForRuntime(resolveAgentConfig(cfg, agentId)),
   );
 }
