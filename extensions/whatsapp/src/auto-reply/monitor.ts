@@ -156,6 +156,7 @@ export async function monitorWebChannel(
     watchdogCheckMs,
     reconnectPolicy,
     socketTiming,
+    presencePingPresence: account.selfChatMode ? "unavailable" : "available",
     abortSignal,
     sleep,
     isNonRetryableStatus: isNonRetryableWebCloseStatus,
@@ -274,7 +275,10 @@ export async function monitorWebChannel(
           onWatchdogTimeout: (snapshot) => {
             const now = Date.now();
             const transportSilentMs = now - snapshot.lastTransportActivityAt;
-            const appBaselineAt = snapshot.lastInboundAt ?? snapshot.startedAt;
+            const appBaselineAt = Math.max(
+              snapshot.lastInboundAt ?? snapshot.startedAt,
+              snapshot.lastAppActivityAt ?? 0,
+            );
             const minutesSinceTransportActivity = Math.floor(transportSilentMs / 60000);
             const minutesSinceAppActivity = Math.floor((now - appBaselineAt) / 60000);
             const watchdogReason =
