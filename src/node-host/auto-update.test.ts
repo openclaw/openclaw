@@ -359,7 +359,7 @@ describe("node runtime release retention", () => {
 
     const running = path.join(releaseDir, `2026.9.17-${hash}`, "lib", "node_modules", "openclaw");
     expect((await pruneNodeRuntimeReleases(stateDir, running)).toSorted(byName)).toEqual(
-      [names[0], names[2], names[3], names[4]].toSorted(byName),
+      names.filter((_, index) => [0, 2, 3, 4].includes(index)).toSorted(byName),
     );
     expect((await fs.readdir(releaseDir)).toSorted(byName)).toEqual(
       [
