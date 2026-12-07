@@ -264,12 +264,12 @@ export function readUsageOverviewBatch(
     }
     return totals;
   };
-  const decode = (offset: number, row: number): UsageOverviewSessionSummary | null => {
-    if (offset < 0) {
+  const decode = (rowOffset: number, row: number): UsageOverviewSessionSummary | null => {
+    if (rowOffset < 0) {
       return null;
     }
-    const values = batch.values[Math.floor(offset / VALUES_PER_CHUNK)]!;
-    const base = offset % VALUES_PER_CHUNK;
+    const values = batch.values[Math.floor(rowOffset / VALUES_PER_CHUNK)]!;
+    const base = rowOffset % VALUES_PER_CHUNK;
     const totals = withMissing(readTotals(values, base + TOTALS), row, "");
     const latencyCount = values[base + LATENCY]!;
     const dayLatency = (offset: number) => ({
