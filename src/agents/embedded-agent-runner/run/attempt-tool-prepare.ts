@@ -592,6 +592,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
+          fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: attempt.config,
           agentId: params.setup.sessionAgentId,

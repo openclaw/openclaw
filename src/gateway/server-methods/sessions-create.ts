@@ -55,7 +55,7 @@ import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
 } from "./chat-send-background.js";
-import { isAttendedSessionCreator } from "./gateway-personal-caller.js";
+import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged, emitSessionTitleChanged } from "./session-change-event.js";
@@ -552,6 +552,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
       applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      recordFullAccessConsent:
+        p.permissionMode === "full" &&
+        client !== null &&
+        clientScopes.includes(ADMIN_SCOPE) &&
+        !isSyntheticGatewayCaller(client),
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,

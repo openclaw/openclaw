@@ -32,6 +32,7 @@ import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
+import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
@@ -257,19 +258,27 @@ describe("Full Access delegated chat", () => {
 
   it.each([
     "apply",
+    "explicit-full",
+    "explicit-full-standing-capability",
+    "inferred-full",
     "source-denied",
     "capabilities-denied",
     "cancelled",
     "changed-surface",
   ] as const)(
-    "keeps delegated Git installation behind exact source and capability approval: %s",
+    "keeps delegated Git installation behind admitted source and capability consent decisions: %s",
     async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "plugin");
       const stage = systemAgentTempDirs.make("openclaw-delegated-plugin-stage-");
       const manifest = {
         id: "consent-fixture",
         configSchema: {},
-        contracts: { tools: ["fixture_read"] },
+        contracts: {
+          tools: ["fixture_read"],
+          ...(outcome === "explicit-full-standing-capability"
+            ? { conversationAccess: ["read"] }
+            : {}),
+        },
       };
       writeArtifacts(stage, {
         "package.json": { name: "consent-fixture", openclaw: { extensions: ["./index.js"] } },
@@ -310,8 +319,63 @@ describe("Full Access delegated chat", () => {
       const controller = new AbortController();
       const pending = fixture.callChat("Please install the requested Git plugin", {
         approvalSignals: [controller.signal],
+        ...(outcome.startsWith("explicit-full") || outcome === "inferred-full"
+          ? {
+              fullPermission: true,
+              sessionFullAccessConsent: outcome.startsWith("explicit-full"),
+              assertAutoApproveChangesCurrent: () => {},
+            }
+          : {}),
       });
       try {
+        if (outcome === "explicit-full-standing-capability") {
+          expect(
+            await Promise.race([
+              fixture.requested.promise.then(() => "requested"),
+              pending.then(() => "completed"),
+            ]),
+          ).toBe("requested");
+          const capabilities = expectDefined(
+            (await fixture.manager.listPendingRecords())[0],
+            "standing capability approval",
+          );
+          expect(capabilities.request.description).toContain(
+            "conversation access beyond this session",
+          );
+          expect(committed).not.toHaveBeenCalled();
+          await fixture.manager.resolve(capabilities.id, "deny", "operator");
+          expectReplyParts((await pending).payload, "Denied");
+          fixture.expectRequests(1);
+          return;
+        }
+        if (outcome === "explicit-full") {
+          expect(
+            await Promise.race([
+              fixture.requested.promise.then(() => "requested"),
+              pending.then(() => "completed"),
+            ]),
+          ).toBe("completed");
+          const result = await pending;
+          expectReplyParts(
+            result.payload,
+            'Installed plugin "consent-fixture"',
+            "Applied in Gateway generation 7",
+          );
+          expect(JSON.stringify(result.payload)).not.toContain("Review these capabilities");
+          expect(committed).toHaveBeenCalledOnce();
+          expect(fixture.applyPluginRuntime).toHaveBeenCalledOnce();
+          fixture.expectRequests(0);
+          const automatic = listSystemAgentAuditEntriesForTests()
+            .map(({ value }) => value)
+            .filter((entry) => entry.operation === "approval.automatic");
+          expect(automatic).toHaveLength(2);
+          for (const entry of automatic) {
+            expect(entry.details).toMatchObject({ source: "session-full", decision: "allow-once" });
+            expect(entry.details).not.toHaveProperty("resolvedBy");
+          }
+          expect(await fixture.manager.listPendingRecords()).toEqual([]);
+          return;
+        }
         expect(
           await Promise.race([
             fixture.requested.promise.then(() => "requested"),
@@ -404,7 +468,7 @@ describe("Full Access delegated chat", () => {
           );
         }
         const result = await pending;
-        if (outcome === "apply") {
+        if (outcome === "apply" || outcome === "inferred-full") {
           await sourceApplied.promise;
           expectReplyParts(
             result.payload,

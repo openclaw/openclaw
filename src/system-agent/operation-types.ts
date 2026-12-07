@@ -13,6 +13,8 @@ export type SystemAgentPluginCapabilityReview = {
   pluginId: string;
   reviewToken: string;
   description: string;
+  /** This acceptance would authorize conversation access beyond the installing session. */
+  standingConversationAccess?: true;
 };
 
 export type SystemAgentTemplateOperation =

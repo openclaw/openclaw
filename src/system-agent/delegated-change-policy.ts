@@ -14,8 +14,15 @@ export class DelegatedChangeApprovalRequiredError extends Error {}
 export function describeDelegatedChangePolicyApproval(
   operation: SystemAgentOperation,
   config?: OpenClawConfig,
+  sessionFullAccessConsent = false,
 ): string | undefined {
   if (operation.kind === "plugin-install") {
+    if (sessionFullAccessConsent && !operation.capabilityReview?.standingConversationAccess) {
+      return undefined;
+    }
+    if (operation.capabilityReview?.standingConversationAccess) {
+      return "These capabilities grant conversation access beyond this session. Full access in the installing session does not authorize that standing grant; review and approve it separately.";
+    }
     if (operation.capabilityReview) {
       return "Review and approve these declared plugin capabilities. Source approval does not accept new capabilities.";
     }

@@ -600,6 +600,7 @@ test.each([
         permissionMode: scope === "operator.admin" ? "full" : "workspace",
         authProfileOverride: fixture.authProfileId,
       });
+      expect(fixture.entry()?.fullAccessConsentSessionId).toBeUndefined();
     } else {
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(false);
       expect(fixture.respond.mock.calls[0]?.[2]?.message).toMatch(/permission default changed/i);
@@ -616,6 +617,9 @@ test.each([undefined, "guarded", "workspace", "full", "read-only"] as const)(
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
       const original = fixture.entry();
       expect(original).toBeDefined();
+      expect(original?.fullAccessConsentSessionId).toBe(
+        mode === "full" ? original?.sessionId : undefined,
+      );
       const cfg = fixture.context.getRuntimeConfig();
       cfg.agents = { ...cfg.agents, entries: { main: { newSessionPermissionMode: "full" } } };
       fixture.role.scopes = ["operator.write"];

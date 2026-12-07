@@ -73,8 +73,16 @@ When a session uses **Agent default**, the Control UI permission picker shows th
 
 When a regular agent delegates a persistent change through its `openclaw` tool,
 the host applies the requesting run's effective permission policy to the exact
-proposed operation. Inferred and explicit Full Access have the same default:
-permitted changes apply automatically. Inference requires effective unrestricted
+proposed operation. Explicit Full access supplies advance consent for the
+session's permitted changes, including non-ClawHub plugin sources and declared
+capabilities. These decisions are recorded as automatic, not as human clicks.
+Consent is recorded only for an authenticated explicit selection and is bound to
+that session incarnation. Configured new-session defaults and remembered native
+runtime consent do not supply it. Existing Full access sessions without this
+record retain their prior behavior: choose Ask me and then Full access to record
+a fresh selection. Clearing the mode or replacing the session ends that consent.
+Inferred Full Access can apply ordinary permitted changes automatically, but it
+does not supply explicit source or capability consent. Inference requires effective unrestricted
 execution on the Gateway host through a host-controlled execution path, with no
 unaccounted-for restricting policy. Settings for unavailable tools, a remote node,
 an exported tool catalog, or a requested native Full Access/bypass mode do not
@@ -96,20 +104,27 @@ override, approving it saves that standing policy for future permitted changes.
 Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
 globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to
 control this standing authorization. The per-agent value overrides the global
-default; omitted values inherit. `false` requires human approval even in Full
-Access. `true` grants delegated administration within the existing boundaries.
-When unset at both scopes, the Full Access default above applies.
+default; omitted values inherit. `false` requires human approval unless the
+operator has selected Full access for this session. `true` grants delegated
+administration within the existing boundaries, but does not imply explicit
+source or capability consent. When unset at both scopes, the defaults above apply.
+A session selection does not change either standing setting.
 
 An explicit Full Access selection or `autoApproveChanges: true` grants delegated
 administration independently of direct tool access. It can permit changes that
 enable host code execution, such as configuring services or installing plugins,
 even when direct execution or file-editing tools are denied. To keep those changes
-under human review, set `autoApproveChanges: false`.
+under human review by default, set `autoApproveChanges: false` and use Ask me
+rather than selecting Full access for the session.
 
 Enabling or broadening this grant, removing an explicit `false`, or expanding it
 to other agents requires direct operator administration or human approval for
 the exact change. A model cannot automatically approve its own permission
 increase. Delegation and child runs retain their restrictive inherited ceilings.
+Plugin capability acceptance that grants conversation access beyond the installing
+session also requires a separate approval. Template trust-warning exceptions keep
+their exact-review requirement. Session consent does not establish standing
+authority for future sessions or persistent watchers.
 
 When approval is required, runs from messaging channels ask the
 requesting chat for approval: native approval cards where the channel supports

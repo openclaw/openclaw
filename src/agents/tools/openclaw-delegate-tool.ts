@@ -58,6 +58,7 @@ function stableDelegationSessionId(sessionKey: string | undefined, agentId: stri
 type DelegateToolOptions = Pick<
   OpenClawToolsOptions,
   | "sandboxed"
+  | "sessionId"
   | "runSessionKey"
   | "agentSessionKey"
   | "agentChannel"
@@ -126,6 +127,15 @@ export function createOpenClawDelegateToolsForRun(
   const sessionKey = options.runSessionKey ?? options.agentSessionKey;
   const defaultSessionId = stableDelegationSessionId(sessionKey, options.sessionAgentId);
   const execPolicy = preparedExecDefaults ?? resolveExecDefaultsLegacy(execDefaultsParams(options));
+  // A mode can come from defaults or remembered runtime consent. Only an
+  // explicit selection receipt for this incarnation supplies advance consent.
+  const sessionFullAccessConsent =
+    options.sessionId !== undefined &&
+    options.sessionPermissionPolicy?.mode === "full" &&
+    options.sessionPermissionPolicy.fullAccessConsentSessionId === options.sessionId &&
+    execPolicy.security === "full" &&
+    execPolicy.ask === "off";
+
   const readConfig =
     options.readDelegationConfig ??
     (options.config ? createRuntimeConfigReader(options.config) : () => selectLiveRuntimeConfig());
@@ -174,6 +184,11 @@ export function createOpenClawDelegateToolsForRun(
         `Automatic OpenClaw changes are unavailable. ${restriction} Setting tools.openclaw.autoApproveChanges to true cannot override containment or inherited limits. Request exact approval for an otherwise permitted change. After an operator changes the source restrictions, start a new run. See https://docs.openclaw.ai/gateway/permission-modes#delegated-setup-and-repair.`,
       );
     }
+    // Explicit admin-authorized Full Access is an independent delegation grant.
+    // Per-turn tightening still retires that grant; exec settings alone are not one.
+    if (sessionFullAccessConsent) {
+      return;
+    }
     const setting =
       agent?.tools?.openclaw?.autoApproveChanges ?? config?.tools?.openclaw?.autoApproveChanges;
     if (setting === false) {
@@ -184,8 +199,8 @@ export function createOpenClawDelegateToolsForRun(
     if (setting === true) {
       return;
     }
-    // Explicit admin-authorized Full Access is an independent delegation grant.
-    // Per-turn tightening still retires that grant; exec settings alone are not one.
+    // Keep the existing ordinary delegation grant for stored Full access modes;
+    // defaults and legacy rows do not acquire the new explicit-consent bypass.
     if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
       return;
     }
@@ -254,6 +269,7 @@ export function createOpenClawDelegateToolsForRun(
             agentId: options.sessionAgentId,
             sessionKey,
             fullPermission,
+            sessionFullAccessConsent,
             assertAutoApproveChangesCurrent,
             approvalSignals: signal ? [signal] : [],
           }

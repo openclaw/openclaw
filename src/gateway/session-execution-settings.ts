@@ -6,6 +6,7 @@ import type { SessionEntry } from "../config/sessions.js";
 export function applySessionExecutionSettings(
   next: SessionEntry,
   patch: SessionsPatchParams,
+  recordFullAccessConsent = false,
 ): string | undefined {
   if (patch.execNode === null) {
     delete next.execNode;
@@ -36,6 +37,11 @@ export function applySessionExecutionSettings(
     delete next.permissionMode;
   } else if (patch.permissionMode !== undefined) {
     next.permissionMode = patch.permissionMode;
+  }
+  if (patch.permissionMode === "full" && recordFullAccessConsent) {
+    next.fullAccessConsentSessionId = next.sessionId;
+  } else if (patch.permissionMode !== undefined && patch.permissionMode !== "full") {
+    delete next.fullAccessConsentSessionId;
   }
   if (
     patch.nativeRuntimeConsent === null ||

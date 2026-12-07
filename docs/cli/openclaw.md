@@ -138,7 +138,7 @@ Inferred and explicit Full Access apply permitted proposals automatically by
 default. Inference accounts for effective tool access and policy; settings for a
 disabled `exec` tool cannot grant authority. Configure
 [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
-globally or per agent: `false` requires human approval even in Full Access;
+globally or per agent: `false` requires human approval unless the operator selects Full access for this session;
 `true` grants standing delegated administration. That grant, or an explicit Full
 Access selection, can authorize changes that enable host code execution even when
 direct execution or editing tools are denied. Broadening the grant requires
@@ -219,10 +219,13 @@ only once nothing uses it. For environment storage, use
 Plugin installation accepts ClawHub, npm, bundled/official, and remote `git:`
 sources. A regular agent can complete the request from Telegram or another
 messaging channel without enabling `/plugins` or opening a terminal. Non-ClawHub
-sources require explicit source acknowledgement in the requesting chat. If the
-plugin needs capability consent, OpenClaw presents the declared capabilities
-as a separate exact approval before installing and applying the runtime. Source
-approval does not accept capabilities. Approving capabilities grants conversation
+sources require explicit source acknowledgement. Selecting Full access supplies
+advance consent for the session's source and capability decisions; the host records
+automatic decisions and completes the installation without approval cards.
+Otherwise OpenClaw presents source and declared capabilities as separate exact
+approvals before installing and applying the runtime. Source approval alone does
+not accept capabilities. Capability acceptance that grants conversation access
+beyond this session always requires a separate approval. Approving capabilities grants conversation
 access only when the plugin declares `contracts.conversationAccess`; otherwise it
 remains a separate `plugins.entries.<id>.hooks.allowConversationAccess` config
 change. Local files and marketplace sources are not accepted by
