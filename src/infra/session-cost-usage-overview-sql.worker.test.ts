@@ -82,37 +82,22 @@ it("decodes only the window's sessions, and only the fields the overview reads",
   });
 });
 
-it("sums stores with cron run aliases and ownerless windows in SQL", async () => {
+it("sums a store whose cron job and run keys share a session id in SQL", async () => {
   await withOpenClawTestState({ label: "usage-overview-aliases" }, async (state) => {
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     const now = Date.now();
-    const target = (sessionKey: string, sessionId: string) => ({
+    const target = (sessionKey: string) => ({
       agentId: "main",
       sessionKey,
-      sessionId,
+      sessionId: "run-1",
       storePath,
     });
-    // A cron job and its run key share one session id, as cron continuation writes them.
-    const job = target("agent:main:cron:job-1", "run-1");
-    const run = target("agent:main:cron:job-1:run:run-1", "run-1");
-    for (const scope of [job, run]) {
+    // Cron continuation keeps the job key and its run key on one session id.
+    const run = target("agent:main:cron:job-1:run:run-1");
+    for (const scope of [target("agent:main:cron:job-1"), run]) {
       await upsertSessionEntryCore(scope, { sessionId: "run-1", updatedAt: now - 60_000 });
     }
     await writeUsage(run, state.workspaceDir, 100, now - 60_000);
-    // The main session rotated: its earlier window has no current or recorded owner.
-    const main = target("agent:main:main", "old-main");
-    await upsertSessionEntryCore(main, { sessionId: "old-main", updatedAt: now - 120_000 });
-    await writeUsage(main, state.workspaceDir, 50, now - 120_000);
-    await upsertSessionEntryCore(target("agent:main:main", "new-main"), {
-      sessionId: "new-main",
-      updatedAt: now - 30_000,
-    });
-    // Stores written before family history recorded the rotation keep no link to it.
-    openOpenClawAgentDatabase({ agentId: "main" })
-      .db.prepare(
-        "UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.usageFamilySessionIds') WHERE session_key = ?",
-      )
-      .run("agent:main:main");
     for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
       await loadSessionCostSummary({
         agentId: "main",
@@ -140,17 +125,9 @@ it("sums stores with cron run aliases and ownerless windows in SQL", async () =>
       isCacheStore: () => true,
     });
     expect(result).not.toHaveProperty("refusal");
-    if (!("report" in result)) {
-      throw new Error("expected a summed overview");
-    }
-    // Kept rows add to totals and groups only; the session table shows the cron run.
-    const tokens = result.report.creators.reduce(
-      (sum, row) => sum + (row.totals?.total_tokens ?? 0),
-      0,
-    );
-    expect(tokens).toBe(150);
-    expect(new Set(result.report.page.map((row) => row.sessionKey))).toEqual(
-      new Set(["agent:main:cron:job-1:run:run-1"]),
-    );
+    expect("report" in result && result.report.tableTotals.tokens).toBe(100);
+    expect("report" in result && result.report.page.map((row) => row.sessionKey)).toEqual([
+      "agent:main:cron:job-1:run:run-1",
+    ]);
   });
 });

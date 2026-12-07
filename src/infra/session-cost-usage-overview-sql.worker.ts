@@ -163,6 +163,7 @@ type UsageOverviewSqlReport = {
 /** Why a store keeps the per-session overview path. */
 type UsageOverviewSqlRefusal =
   | "no-fact-columns"
+  | "orphan-windows"
   | "foreign-keys"
   | "split-quarters"
   | "busy"
@@ -296,8 +297,8 @@ function readUsageOverviewSqlInDatabase(
   // Rows a build with other counting rules wrote are rebuilt by the refresh, never summed.
   const currentVersion = currentRollupVersion();
   const agentPrefix = `agent:${params.agentId}:`;
-  // Aliases sharing a session id resolve through `buildUsageSessionOwners`, as the per-session
-  // path resolves them; an ambiguous one leaves its window unowned.
+  // Aliases sharing a session id (a cron job and its run) resolve through
+  // `buildUsageSessionOwners`, as the per-session path resolves them.
   /* kysely-allow-raw: eligibility count over the usage discovery population. */
   if (
     one(
@@ -341,12 +342,13 @@ function readUsageOverviewSqlInDatabase(
     }
     return id;
   };
-  const ownerless: string[] = [];
   for (const session_id of windowIds) {
     const owner = owners.get(usageSessionIdentity(params.agentId, session_id));
     if (!owner) {
-      ownerless.push(session_id);
-    } else if (!visible || visible.has(owner.key)) {
+      // Unowned history is its own instance row with recorded attribution.
+      return "orphan-windows";
+    }
+    if (!visible || visible.has(owner.key)) {
       memberRows.set(session_id, rowOf(owner.key));
     }
   }
@@ -443,13 +445,6 @@ function readUsageOverviewSqlInDatabase(
     rowAttributes.push(`${rowId}:0::${creatorFor(keptCreator(facts))}`);
     return rowId;
   };
-  // A window without a current owner counts like a deleted session, as an ownerless file does.
-  for (const session_id of ownerless) {
-    const rowId = keptRow({ created_actor_type: null, created_actor_id: null, private: 1 });
-    if (rowId !== null) {
-      memberRows.set(session_id, rowId);
-    }
-  }
   const keptMembers: string[] = [];
   for (const [index, source] of keptSources.entries()) {
     const rowId = keptSourceRows[index] === undefined ? keptRow(source) : keptSourceRows[index];
