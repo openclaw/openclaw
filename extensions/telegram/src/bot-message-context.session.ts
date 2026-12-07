@@ -162,6 +162,7 @@ export async function buildTelegramInboundContextPayload(
     allMedia,
     replyMedia,
     replyChain,
+    resolveBufferedReplyMedia,
     promptContext,
     isGroup,
     isForum,
@@ -257,15 +258,16 @@ export async function buildTelegramInboundContextPayload(
   const rawReplyChain: TelegramReplyChainEntry[] = [];
   const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
     if (!entry || rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
-      return;
+      return undefined;
     }
     if (entry.messageId !== undefined) {
       if (seenReplyMessageIds.has(entry.messageId)) {
-        return;
+        return undefined;
       }
       seenReplyMessageIds.add(entry.messageId);
     }
     rawReplyChain.push(entry);
+    return entry;
   };
   // The synthetic message already owns the first entry's cached ancestry.
   // Recover only its erased tail; newest direct targets outrank older ancestry.
@@ -279,7 +281,11 @@ export async function buildTelegramInboundContextPayload(
       continue;
     }
     const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
-    appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry && visible && resolveBufferedReplyMedia) {
+      const media = await resolveBufferedReplyMedia(bufferedMessage);
+      Object.assign(entry, replyTargetToChainEntry(visible, media));
+    }
   }
   for (const entry of inheritedReplyChain) {
     if (rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
@@ -471,11 +477,18 @@ export async function buildTelegramInboundContextPayload(
           ...resolveReplyChainMediaType(entry),
         }
       : undefined;
+  const seenReplyMediaPaths = new Set<string>();
   const replyMediaFacts =
     visibleReplyChain.length > 0
       ? visibleReplyChain.flatMap((entry) => {
           const media = toReplyChainMediaFact(entry);
-          return media ? [media] : [];
+          if (!media || (media.path && seenReplyMediaPaths.has(media.path))) {
+            return [];
+          }
+          if (media.path) {
+            seenReplyMediaPaths.add(media.path);
+          }
+          return [media];
         })
       : visibleReplyTarget
         ? replyMedia.length > 0
