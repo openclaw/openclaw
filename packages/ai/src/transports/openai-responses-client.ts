@@ -4,7 +4,7 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
-import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
@@ -19,6 +19,7 @@ import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
 import {
   claimOpenAIResponsesHttpContinuation,
+  readOpenAIResponsesHttpContinuation,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 import {
@@ -262,22 +263,30 @@ function createResponsesTransportExecutor(config: {
             resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
         if (
           httpContinuationEligible &&
-          providerState &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
           !params.previous_response_id
         ) {
-          const restoreRequest = () =>
-            restoreResponsesReasoningState(context, model, responsesOptions, params);
-          continuationClaim = claimOpenAIResponsesHttpContinuation({
-            scope: providerState,
-            apiKey,
-            baseUrl: model.baseUrl,
-            headers: httpHeaders,
-            request: params as ResponsesContinuationRequest,
-            restoreRequest,
-          });
-          // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
-          params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
+          const identity = { apiKey, baseUrl: model.baseUrl, headers: httpHeaders };
+          const source = responsesOptions?.[PROVIDER_STATE_SOURCE];
+          if (providerState) {
+            const restoreRequest = () =>
+              restoreResponsesReasoningState(context, model, responsesOptions, params);
+            continuationClaim = claimOpenAIResponsesHttpContinuation({
+              ...identity,
+              scope: providerState,
+              request: params as ResponsesContinuationRequest,
+              restoreRequest,
+            });
+            // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
+            params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
+          } else if (source) {
+            // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
+            params = (readOpenAIResponsesHttpContinuation({
+              ...identity,
+              sessionId: source,
+              request: params as ResponsesContinuationRequest,
+            }) ?? params) as typeof params;
+          }
         }
         const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
         const requestStartedAt = Date.now();
