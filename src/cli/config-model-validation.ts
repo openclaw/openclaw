@@ -347,8 +347,9 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     Promise.all([
       import("../agents/embedded-agent-runner/model.js"),
       import("../agents/prepared-model-runtime.js"),
-      import("../agents/harness/policy.js"),
+      import("../agents/harness/availability.js"),
       import("../agents/harness/support.js"),
+      import("../plugins/runtime/gateway-request-scope.js"),
     ]);
   let modelModules: ReturnType<typeof loadModelModules> | undefined;
 
@@ -365,8 +366,8 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       ref.agentId ?? tryResolveLegacyCompatibilityAgentId(config) ?? resolveDefaultAgentId(config);
     const agentDir = resolveAgentDir(config, targetAgentId);
     const workspaceDir = resolveAgentWorkspaceDir(config, targetAgentId);
-    const [modelRuntime, preparedRuntime, harnessPolicy, harnessSupport] = await (modelModules ??=
-      loadModelModules());
+    const [modelRuntime, preparedRuntime, harnessAvailability, harnessSupport, registryScope] =
+      await (modelModules ??= loadModelModules());
     await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
     // Exact pins need provider hooks in their generation; a catalog-only snapshot cannot load them.
@@ -393,14 +394,22 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return `Unknown model: ${ref.value}`;
     }
     const { provider, model } = resolvedRef;
-    // Harness-listed rows carry no host transport, so host resolution cannot materialize them.
-    // Accept one only when the runtime that would run this ref listed it, as the turn path does.
+    // A catalog row describes what a harness offers, not whether it accepts this route.
+    // Consult the scoped runtime before accepting a native-only row in authored config.
     const policyScope = { provider, modelId: model, config, agentId: targetAgentId };
-    const { runtime } = harnessPolicy.resolveAgentHarnessPolicy(policyScope);
-    const runtimeId =
-      runtime === "auto"
-        ? lease.run(() => harnessSupport.resolveAutoAgentHarnessId(policyScope))
-        : runtime;
+    const registry = lease.pluginGeneration.pluginRegistry;
+    const runtimeId = registry
+      ? lease.run(() =>
+          registryScope.withPluginRuntimeRegistryScope(registry, () => {
+            const { policy, support } =
+              harnessAvailability.resolveAgentHarnessAvailabilityDecision(policyScope);
+            if (policy.runtime === "auto") {
+              return harnessSupport.resolveAutoAgentHarnessId(policyScope);
+            }
+            return support?.supported ? policy.runtime : undefined;
+          }),
+        )
+      : undefined;
     if (
       resolveNativeOwnedRuntimeModel({
         catalog: lease.snapshot.modelCatalog,

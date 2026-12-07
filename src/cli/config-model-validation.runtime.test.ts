@@ -356,20 +356,28 @@ describe("config model validation with provider runtime", () => {
   });
 
   it.each([
-    { modelId: "native-only", runtime: "pin-native", errors: [] },
+    { modelId: "native-only", runtime: "pin-native", declinesRoute: false, errors: [] },
+    {
+      modelId: "native-only",
+      runtime: "pin-native",
+      declinesRoute: true,
+      errors: ["Unknown model: pin-alpha/native-only"],
+    },
     {
       modelId: "native-unlisted",
       runtime: "pin-native",
+      declinesRoute: false,
       errors: ["Unknown model: pin-alpha/native-unlisted"],
     },
     {
       modelId: "native-only",
       runtime: "openclaw",
+      declinesRoute: false,
       errors: ["Unknown model: pin-alpha/native-only"],
     },
   ])(
-    "accepts $modelId on $runtime only when that runtime lists it",
-    async ({ modelId, runtime, errors }) => {
+    "validates $modelId on $runtime (declines route: $declinesRoute)",
+    async ({ modelId, runtime, declinesRoute, errors }) => {
       await withProviderFixtures(async ({ config, state }) => {
         const id = "pin-native";
         const plugin = writePlugin({
@@ -382,7 +390,11 @@ describe("config model validation with provider runtime", () => {
       id: ${JSON.stringify(id)},
       label: ${JSON.stringify(id)},
       authBootstrap: "harness",
-      supports: () => ({ supported: true }),
+      supports: () => (${JSON.stringify(
+        declinesRoute
+          ? { supported: false, reason: "fixture route", fallbackRuntime: "openclaw" }
+          : { supported: true },
+      )}),
       runAttempt: async () => ({ ok: false, error: "unused" }),
       loadModelCatalog: async () => [
         { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
