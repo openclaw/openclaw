@@ -34,6 +34,7 @@ async function bindWorkerGitHubCheckout(
   cwd: string,
   binding: WorkerGitHubLaunchBinding,
   baseEnv: NodeJS.ProcessEnv,
+  onStarted: () => void,
   signal?: AbortSignal,
 ) {
   logWorkerStartupPhase("github-checkout-start");
@@ -76,7 +77,9 @@ async function bindWorkerGitHubCheckout(
       return;
     }
     logWorkerStartupPhase("github-fetch-start");
-    const fetched = await git(["fetch", "--quiet", "origin", binding.branch], 60_000);
+    const fetching = git(["fetch", "--quiet", "origin", binding.branch], 60_000);
+    onStarted();
+    const fetched = await fetching;
     logWorkerStartupPhase("github-fetch-end");
     if (fetched.code !== 0) {
       if (fetched.stderr.includes("couldn't find remote ref")) {
@@ -160,6 +163,7 @@ async function bindWorkerGitHubCheckout(
     // Checkout metadata helps direct publication; a failure must not discard the coding turn.
     log.warn(`GitHub checkout binding failed: ${String(error).slice(0, 2_048)}`);
   } finally {
+    onStarted();
     logWorkerStartupPhase("github-checkout-end");
   }
 }
@@ -172,6 +176,7 @@ export async function prepareWorkerGitHubEnvironment(params: {
   signal?: AbortSignal;
 }): Promise<
   | (PreparedGitHubToolEnvironment & {
+      checkoutReady: Promise<void>;
       refresh: (
         snapshot: NonNullable<WorkerHeartbeatResult["github"]>,
         assertCurrent: () => void,
@@ -222,7 +227,8 @@ export async function prepareWorkerGitHubEnvironment(params: {
       return undefined;
     }
   }
-  await bindWorkerGitHubCheckout(
+  const started = Promise.withResolvers<void>();
+  const checkoutReady = bindWorkerGitHubCheckout(
     cwd,
     binding,
     {
@@ -230,9 +236,14 @@ export async function prepareWorkerGitHubEnvironment(params: {
       ...localIdentityEnv,
       ...CLEARED_GITHUB_CREDENTIALS,
     },
+    started.resolve,
     signal,
   );
+  // Return once the network request is launched (or checkout setup stopped).
+  // Turn imports may overlap recovery, but tools must await checkoutReady.
+  await started.promise;
   return {
+    checkoutReady,
     refresh: async (snapshot, assertCurrent) => {
       const assertActive = () => {
         assertCurrent();
