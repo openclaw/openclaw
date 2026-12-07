@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { enableConsoleCapture, routeLogsToStderr } from "../logging/console.js";
 import { signalProcessTree } from "../process/kill-tree.js";
@@ -13,7 +14,12 @@ import {
   type NodeWorkerConnectionFailureMessage,
 } from "./node-supervisor-protocol.js";
 import { hasExactOwnKeys } from "./protocol-record.js";
-import { runWorkerCommand, type WorkerCommandLifetime } from "./worker-command.runtime.js";
+import type { WorkerCommandLifetime } from "./worker-command.runtime.js";
+import {
+  openWorkerConnectionSocket,
+  type WorkerConnectionSocket,
+} from "./worker-connection-socket.js";
+import { readInitialWorkerRequest, readWorkerLaunchDescriptor } from "./worker-input.js";
 
 const WORKER_START_MESSAGE_TYPE = "openclaw-worker-start-v1";
 
@@ -164,21 +170,72 @@ function createWorkerIpcLifetime(): WorkerCommandLifetime {
 /** Runs the worker-only process entry without loading the general CLI command tree. */
 export async function runWorkerProcess(
   options: {
+    connectEarly?: boolean;
     internalWorkerIpc?: boolean;
     managed?: boolean;
     browserRuntime?: WorkerBrowserRuntime;
   } = {},
 ): Promise<void> {
-  const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
-  await initializeSqliteRuntimeCapabilities();
-  // Stdout belongs to the worker result; diagnostics stay on stderr through process shutdown.
+  // Stdout belongs to the worker result, including during early connection setup.
   routeLogsToStderr();
   enableConsoleCapture();
-  await runWorkerCommand({
-    input: process.stdin,
-    output: process.stdout,
-    ...(options.managed ? { managed: true } : {}),
-    ...(options.internalWorkerIpc ? { lifetime: createWorkerIpcLifetime() } : {}),
-    ...(options.browserRuntime ? { browserRuntime: options.browserRuntime } : {}),
-  });
+  const lifetime = options.internalWorkerIpc ? createWorkerIpcLifetime() : undefined;
+  // The start gate can fail while the command module is still loading.
+  void lifetime?.started.catch(() => {});
+  let initialInput: import("./worker-command.runtime.js").RunWorkerCommandOptions["initialInput"];
+  let initialSocket: WorkerConnectionSocket | undefined;
+  const interruptStartup = () => {
+    process.stdin.destroy();
+    lifetime?.terminateOwnedTree();
+  };
+  try {
+    if (options.connectEarly) {
+      if (lifetime && !(await lifetime.started)) {
+        return;
+      }
+      lifetime?.signal.addEventListener("abort", interruptStartup, { once: true });
+      if (lifetime?.signal.aborted) {
+        interruptStartup();
+      }
+      if (options.managed) {
+        const request = await readInitialWorkerRequest(process.stdin);
+        if (!request) {
+          return;
+        }
+        initialInput = { request };
+      } else {
+        initialInput = { descriptor: await readWorkerLaunchDescriptor(process.stdin) };
+      }
+      const descriptor =
+        "descriptor" in initialInput
+          ? initialInput.descriptor
+          : initialInput.request.type === "turn"
+            ? initialInput.request.descriptor
+            : undefined;
+      if (descriptor) {
+        initialSocket = openWorkerConnectionSocket(descriptor.connectionEndpoint);
+        // Let the opening request reach the socket before module evaluation occupies the loop.
+        await setImmediate();
+      }
+    }
+    // Only transport setup overlaps this import; turn preparation still waits for hello.
+    const { runWorkerCommand } = await import("./worker-command.runtime.js");
+    const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
+    await initializeSqliteRuntimeCapabilities();
+    const running = runWorkerCommand({
+      input: process.stdin,
+      output: process.stdout,
+      initialInput,
+      initialSocket,
+      ...(options.managed ? { managed: true } : {}),
+      ...(lifetime ? { lifetime } : {}),
+      ...(options.browserRuntime ? { browserRuntime: options.browserRuntime } : {}),
+    });
+    lifetime?.signal.removeEventListener("abort", interruptStartup);
+    await running;
+  } finally {
+    lifetime?.signal.removeEventListener("abort", interruptStartup);
+    initialSocket?.dispose();
+    lifetime?.dispose();
+  }
 }

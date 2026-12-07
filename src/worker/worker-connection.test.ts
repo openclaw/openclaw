@@ -37,6 +37,7 @@ import {
 import { WorkerConnectionEndpointError } from "./worker-connection-endpoint.js";
 import { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
 import { registerWorkerGatewayToolTransportTests } from "./worker-connection-gateway-tools.suite.js";
+import { openWorkerConnectionSocket } from "./worker-connection-socket.js";
 import { createWorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
 
 const FRAME_CONNECT_PARAMS: WorkerConnectParams = {
@@ -171,6 +172,35 @@ function interruptReadyPeer(
   peer.terminate();
   return changed.promise;
 }
+
+it("admits an already-open transport without dialing again or sending an early hello", async () => {
+  const { server, endpoint } = await listen();
+  let dials = 0;
+  const admitted = acceptHello(server);
+  let client!: WebSocket;
+  const initialSocket = openWorkerConnectionSocket(endpoint, (url, options) => {
+    dials++;
+    client = new WebSocket(url, options);
+    return client;
+  });
+  try {
+    await once(client, "open");
+    const connection = makeConnection({
+      endpoint,
+      initialSocket,
+      createSocket: () => {
+        dials++;
+        throw new Error("unexpected second dial");
+      },
+    });
+    await connection.start();
+    await admitted;
+    expect(connection.state.kind).toBe("ready");
+    expect(dials).toBe(1);
+  } finally {
+    initialSocket.dispose();
+  }
+});
 
 it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
   const { server, endpoint } = await listen();

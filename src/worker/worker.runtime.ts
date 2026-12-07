@@ -25,6 +25,7 @@ import {
 import type { NativeRuntime, NativeRuntimeResolved } from "./native-runtime.js";
 import type { NodeExecutionContext } from "./node-execution-context.js";
 import { WorkerAdmissionDeadlineExceededError } from "./worker-connection-contract.js";
+import type { WorkerConnectionSocket } from "./worker-connection-socket.js";
 import { createWorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
 import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 import type { WorkerLocalMcpCall } from "./worker-local-mcp.js";
@@ -33,6 +34,7 @@ import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const WORKER_REMOTE_CANCEL_GRACE_MS = 1_000;
 const WORKER_TURN_ADMISSION_TIMEOUT_MS = 10 * 60_000;
@@ -137,6 +139,7 @@ export async function runWorkerDescriptor(
   descriptor: WorkerLaunchDescriptor,
   options: {
     signal?: AbortSignal;
+    initialSocket?: WorkerConnectionSocket;
     onConnectionFailure?: (cause: string | undefined) => void;
     browserRuntime?: WorkerBrowserRuntime;
     localMcp?: WorkerLocalMcpCall;
@@ -194,6 +197,7 @@ export async function runWorkerDescriptor(
   >;
   const connection = createWorkerConnection({
     endpoint: descriptor.connectionEndpoint,
+    initialSocket: options.initialSocket,
     connectParams: buildWorkerConnectParams(descriptor),
     heartbeatParams: () => (githubGeneration === undefined ? {} : { githubGeneration }),
     onHeartbeat: async (result, assertCurrent) => {
@@ -308,6 +312,7 @@ export async function runWorkerDescriptor(
       hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await loadWorkerTurnRuntime();
+    logWorkerStartupPhase("turn-runtime-imported");
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
     const stream =
       descriptor.assignment.inference === "runtime-local"
@@ -411,6 +416,7 @@ export async function runWorkerDescriptor(
                   : undefined,
               admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                 ? async (event) => {
+                    logWorkerStartupPhase("turn-admit-sent");
                     const response = await connection.rpc.request(
                       "turn-admission",
                       { ...event, runEpoch: descriptor.admission.ownerEpoch },

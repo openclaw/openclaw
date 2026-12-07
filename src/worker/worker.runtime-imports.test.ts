@@ -10,8 +10,44 @@ import { workerImportRuntimeEntrypoints } from "./worker-import-runtime.test-sup
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const runtimeUrl = resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.runtime);
+const processUrl = resolveRuntimeWorkerUrl({
+  currentModuleUrl: import.meta.url,
+  sourceWorkerName: "worker-process",
+  distWorkerPath: "legacy-finalizer/src/worker/worker-process.js",
+});
 
 describe("worker runtime imports during admission", () => {
+  it.each(["standalone", "managed"])(
+    "opens %s transport before loading the process shell",
+    async (mode) => {
+      const root = tempDirs.make("worker-early-connect-");
+      const result = await runNodeScript(
+        (workerArgv) => [
+          "--unhandled-rejections=strict",
+          ...workerArgv(runtimeUrl).slice(0, -1),
+          fileURLToPath(
+            new URL("./worker-process-early-connect.test-support.mjs", import.meta.url),
+          ),
+          processUrl.href,
+          resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.launchDescriptor).href,
+          resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.admission).href,
+          mode,
+        ],
+        {
+          PATH: process.env.PATH,
+          HOME: root,
+          TMPDIR: root,
+          OPENCLAW_STATE_DIR: path.join(root, "state"),
+          OPENCLAW_CONFIG_PATH: path.join(root, "config.json"),
+        },
+        20_000,
+        { cwd: repoRoot, maxBuffer: 1024 * 1024 },
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ mode, passed: true });
+    },
+  );
   it.each([
     ["rejected", "rejects hello without preparing the turn runtime"],
     ["cancelled", "cancels hello without preparing the turn runtime"],

@@ -10,7 +10,6 @@ import type {
   WorkerHelloOk,
   WorkerProtocolCloseReason,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
 import {
   validateWorkerAdmissionResponseFrame as validateAdmissionResponse,
@@ -21,11 +20,10 @@ import {
   WorkerConnectionInterruptedError,
   type WorkerConnectionOptions,
 } from "./worker-connection-contract.js";
-import {
-  resolveWorkerConnectionTarget,
-  WorkerConnectionEndpointError,
-} from "./worker-connection-endpoint.js";
+import { WorkerConnectionEndpointError } from "./worker-connection-endpoint.js";
 import { closeInvalidWorkerFrame } from "./worker-connection-frames.js";
+import { openWorkerConnectionSocket } from "./worker-connection-socket.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 type WorkerConnectionAttemptOptions = {
   attemptTimeoutMs: number;
@@ -73,14 +71,10 @@ export function connectWorkerConnectionAttempt(
   options: WorkerConnectionAttemptOptions,
 ): Promise<WorkerHelloOk> {
   const connectionOptions = options.connectionOptions;
-  const target = resolveWorkerConnectionTarget(connectionOptions.endpoint);
-  const socketOptions = {
-    ...target.options,
-    maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
-  };
-  const socket = connectionOptions.createSocket
-    ? connectionOptions.createSocket(target.url, socketOptions)
-    : new WebSocket(target.url, socketOptions);
+  const initial =
+    connectionOptions.initialSocket?.take() ??
+    openWorkerConnectionSocket(connectionOptions.endpoint, connectionOptions.createSocket).take()!;
+  const { socket } = initial;
   options.onSocket(socket);
   const admissionId = randomUUID();
   let admission: "pending" | "accepted" | "rejected" = "pending";
@@ -126,7 +120,8 @@ export function connectWorkerConnectionAttempt(
         );
       }
     });
-    socket.on("open", () => {
+    const onOpen = () => {
+      socket.off("open", onOpen);
       if (!isActive()) {
         socket.close();
         return;
@@ -151,7 +146,9 @@ export function connectWorkerConnectionAttempt(
           socket.terminate();
         }
       });
-    });
+      logWorkerStartupPhase("hello-sent");
+    };
+    socket.on("open", onOpen);
     socket.on("message", (data: RawData) => {
       // Closing sockets can still deliver buffered frames after local stop or invalid input.
       if (!isActive()) {
@@ -185,6 +182,7 @@ export function connectWorkerConnectionAttempt(
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
         }
+        logWorkerStartupPhase("hello-ok-received");
         admission = "accepted";
         if (attemptTimeout) {
           clearTimeout(attemptTimeout);
@@ -214,5 +212,17 @@ export function connectWorkerConnectionAttempt(
       }
       options.onReadyClose(closeReason);
     });
+    // Transport may have opened or failed while the process shell was importing.
+    if (socket.readyState === WebSocket.OPEN) {
+      onOpen();
+    } else if (socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+      rejectAttempt(
+        initial.error instanceof GatewayWebSocketTlsPinError
+          ? new WorkerConnectionEndpointError(initial.error.message)
+          : new WorkerConnectionInterruptedError(
+              initial.error?.message ?? "connect failed before admission",
+            ),
+      );
+    }
   });
 }

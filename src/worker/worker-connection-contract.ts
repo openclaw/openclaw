@@ -16,6 +16,7 @@ import type { BackoffPolicy } from "../infra/backoff.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { workerProtocolObject } from "./protocol-record.js";
 import type { WorkerConnectionEndpoint } from "./worker-connection-endpoint.js";
+import type { WorkerConnectionSocket } from "./worker-connection-socket.js";
 
 export type WorkerFencedReason = "credential-replaced" | "owner-epoch-mismatch";
 
@@ -42,6 +43,7 @@ export type WorkerConnectionExit = Extract<
 
 export type WorkerConnectionOptions = {
   endpoint: WorkerConnectionEndpoint;
+  initialSocket?: WorkerConnectionSocket;
   connectParams: WorkerConnectParams;
   reconnectBackoff?: BackoffPolicy;
   admissionTimeoutMs?: number;
