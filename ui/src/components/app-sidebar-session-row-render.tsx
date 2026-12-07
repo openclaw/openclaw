@@ -524,9 +524,6 @@ export function renderSessionTree(params: {
         listItem={false}
         icon={icon()}
       />
-      <For each={session().childLoadErrors}>
-        {(failure) => renderChildSessionLoadError(host, failure.parentKey, failure)}
-      </For>
       {expanded() ? (
         <div class="sidebar-session-tree__children">
           {visibleChildren().length > 0 ? (
@@ -559,6 +556,9 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
+      <For each={session().childLoadErrors}>
+        {(failure) => renderChildSessionLoadError(host, failure.parentKey, failure)}
+      </For>
     </div>
   );
 }

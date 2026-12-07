@@ -510,7 +510,16 @@ it("retries a failed off-window pinned child lookup using Gateway involvement me
   await vi.waitFor(() =>
     expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).not.toBeNull(),
   );
-  expect(childRow(child.key)?.textContent).toContain("Participated child");
+  const retainedChild = expectDefined(childRow(child.key), "Retained matching child");
+  expect(retainedChild.textContent).toContain("Participated child");
+  const failure = expectDefined(
+    sidebar.querySelector(`${pins} [data-child-session-error]`),
+    "Refresh failure beneath retained children",
+  );
+  expect(failure.textContent).toContain("Could not refresh child chats");
+  expect(
+    retainedChild.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).not.toBe(0);
   expect(childRow(sibling.key)).toBeNull();
   filtered = Promise.withResolvers<SessionsListResult>();
   sidebar
