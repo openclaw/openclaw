@@ -107,6 +107,28 @@ describe("runSessionRegistryMaintenance", () => {
     expect(loadSessionEntry(run)).toBeDefined();
   });
 
+  it("respects the 7-day registry backstop for cronRunContinuation with shorter retention", async () => {
+    await configure({ cron: { sessionRetention: "1h" } });
+    const run = {
+      storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+      sessionKey: "agent:main:cron:done-job:run:continuation-run",
+    };
+    await replaceSessionEntry(run, {
+      sessionId: "continuation-run",
+      updatedAt: Date.now() - 2 * 60 * 60_000,
+      cronRunContinuation: {
+        lifecycleRevision: "fixture",
+        phase: "ready",
+        basePersisted: true,
+      },
+    });
+
+    const summary = await maintain();
+
+    expect(summary.pruned).toBe(0);
+    expect(loadSessionEntry(run)).toBeDefined();
+  });
+
   it.each([
     "agent-database-inspection-pending",
     "agent-database-inspection-failed",
