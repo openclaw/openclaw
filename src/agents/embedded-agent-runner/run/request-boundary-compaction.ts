@@ -28,17 +28,30 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  * An engine that owns compaction compacts its own history. When its latest tool-loop
  * assembly asked for that, the boundary stops at a settled tool batch before sending the
  * request; run recovery then calls the engine's `compact()` and continues the turn.
+ * Every other request is the engine's assembled view: one over the host's prompt budget
+ * (the window less the compaction reserve, the budget tool-loop assembly is given) is
+ * refused here as a context overflow, so overflow recovery compacts it through the engine
+ * instead of sending it.
  */
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
   runId: string;
+  contextTokenBudget: number;
+  reserveTokens: number;
   isToolBoundarySafe: () => boolean;
   compactionRequested: () => boolean;
   onRequested: () => void;
 }) {
   // The request context is the engine's assembled view, which may fold tool results away;
   // settlement is read from the host-owned execution history.
-  return async (_streamFn: unknown, _model: Model, _context: Context): Promise<void> => {
+  return async (
+    _streamFn: unknown,
+    model: Model,
+    context: Context,
+    _options?: unknown,
+    requestAnchor?: MeasuredRequestContext,
+    fixedTokenPressure?: FixedRequestTokenPressure,
+  ): Promise<void> => {
     if (
       params.compactionRequested() &&
       !isEngineCompactionDeclined(params.runId) &&
@@ -49,6 +62,21 @@ export function createEngineRequestedCompactionBoundary(params: {
     ) {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
+    }
+    const outgoing = resolveProjectedRequestPressure({
+      context,
+      model,
+      previousRequest: requestAnchor,
+      fixedTokenPressure,
+      contextTokenBudget: params.contextTokenBudget,
+      reserveTokens: params.reserveTokens,
+    });
+    if (outgoing.shouldCompact) {
+      throw new Error(
+        `Context overflow: prompt is too long: ${outgoing.estimatedPromptTokens} tokens > ` +
+          `${outgoing.promptBudgetBeforeReserve} maximum ` +
+          `(context engine view refused before sending)`,
+      );
     }
   };
 }

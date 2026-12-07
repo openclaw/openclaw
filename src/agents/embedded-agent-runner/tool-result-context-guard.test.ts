@@ -16,6 +16,7 @@ import {
   makeAgentAssistantMessage,
 } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
+import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { createImageTool } from "../tools/image-tool.js";
 import { log } from "./logger.js";
 import { normalizeMessagesForLlmBoundary } from "./run/attempt-llm-boundary.js";
@@ -284,6 +285,78 @@ describe("installContextEngineLoopHook", () => {
       expect(precheck([...lastAssembled, filler(), ...pending]).route).not.toBe("fits");
     },
   );
+
+  it("scales the history budget by the provider's measurement of the view it sent", async () => {
+    const engine = makeEngine();
+    const budget = {
+      contextWindowTokens: 64_000,
+      reserveTokens: 8_000,
+      promptTokens: 0,
+      source: "transcript_estimate" as const,
+      compactionDeclined: false,
+    };
+    const { run } = hook(engine, { getAssemblyBudget: () => budget });
+    const first = [makeUser("first"), makeToolResult("one", "result ".repeat(2_000))];
+    await run(first);
+    expect(engine.assemble.mock.calls[0]?.[0].tokenBudget).toBeGreaterThan(55_000);
+    // The provider counted the view just sent at twice the host's estimate of it.
+    const estimated = first.reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const response = makeAgentAssistantMessage({
+      content: [],
+      usage: {
+        ...createZeroUsageFixture(),
+        contextUsage: {
+          state: "available",
+          promptTokens: estimated * 2,
+          totalTokens: estimated * 2,
+        },
+      },
+    });
+    await run([...first, response, makeToolResult("two", "more")]);
+    const measured = engine.assemble.mock.calls[1]?.[0].tokenBudget ?? 0;
+    expect(measured).toBeGreaterThan(27_000);
+    expect(measured).toBeLessThan(28_500);
+  });
+
+  it("lets a projecting engine fold active-turn tool output and nothing else", async () => {
+    const engine = makeEngine();
+    const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
+    const call = makeAssistant("calling", { stopReason: "toolUse" });
+    const output = makeToolResult("call_1", "raw output ".repeat(500));
+    const history = makeUser("earlier turn");
+    const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    const { run } = hook(
+      { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
+      {
+        deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
+        getPrePromptMessageCount: () => 1,
+        getCurrentUserIdempotencyKey: () => "run:user",
+      },
+    );
+    engine.assemble.mockImplementationOnce(async ({ messages }) => ({
+      messages: messages.map((message) => (message === output ? folded : message)),
+      estimatedTokens: 0,
+    }));
+    expect(await run([history, user, call, output])).toEqual([history, user, call, folded]);
+    expect(engine.assemble).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messages: [history, user, call, output] }),
+    );
+    // Rewriting the admitted prompt is refused; the request goes out unassembled.
+    engine.assemble.mockImplementationOnce(async ({ messages }) => ({
+      messages: messages.map((message) => (message === user ? makeUser("rewritten") : message)),
+      estimatedTokens: 0,
+    }));
+    const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
+    expect(await run(next)).toBe(next);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("changed the active turn beyond tool result content"),
+    );
+    warn.mockRestore();
+  });
 
   it.each(["before", "upstream", "afterTurn", "ingestBatch", "ingest", "assemble"] as const)(
     "stops the next provider request when cancelled at %s",

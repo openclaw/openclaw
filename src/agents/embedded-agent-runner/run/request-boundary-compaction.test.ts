@@ -8,6 +8,12 @@ import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
+  extractObservedOverflowContextWindow,
+  extractObservedOverflowTokenCount,
+  isCompactionFailureError,
+} from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import {
   createAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -713,6 +719,8 @@ describe("engine-requested compaction at the request boundary", () => {
         const boundary = createEngineRequestedCompactionBoundary({
           session,
           runId: "engine-run",
+          contextTokenBudget: 8_000,
+          reserveTokens: 2_000,
           isToolBoundarySafe: () => safe || declined,
           compactionRequested: () => true,
           onRequested,
@@ -746,6 +754,59 @@ describe("engine-requested compaction at the request boundary", () => {
       ),
     ).toHaveLength(1);
     expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+  });
+});
+
+describe("context engine view admission", () => {
+  it.each([
+    ["sends a view within the prompt budget", 4_000, 1],
+    ["refuses a view over the prompt budget", 6_500, 0],
+  ] as const)("%s", async (_name, viewTokens, sent) => {
+    const manager = SessionManager.inMemory();
+    const f = await fixture({
+      history: manager,
+      compactBeforeRequest: (session) => {
+        const boundary = createEngineRequestedCompactionBoundary({
+          session,
+          runId: "engine-view-run",
+          contextTokenBudget: 8_000,
+          reserveTokens: 2_000,
+          isToolBoundarySafe: () => true,
+          compactionRequested: () => false,
+          onRequested: () => {},
+        });
+        // The engine's assembled view, not the transcript, is what the provider receives.
+        return (streamFn, activeModel, context, ...rest) =>
+          boundary(
+            streamFn,
+            activeModel,
+            {
+              ...context,
+              messages: [
+                { role: "user", content: "x".repeat(viewTokens * 4), timestamp: 1 },
+                ...context.messages,
+              ],
+            },
+            ...rest,
+          );
+      },
+    });
+    replies = ["done"];
+    await f.submit();
+    expect(requests).toHaveLength(sent);
+    // Overflow recovery reads the refusal from the failed model step.
+    const failed = f.session.messages.findLast((message) => message.role === "assistant");
+    const error = failed?.stopReason === "error" ? failed.errorMessage : undefined;
+    expect(error).toEqual(
+      sent ? undefined : expect.stringMatching(/prompt is too long: \d+ tokens > 6000 maximum/),
+    );
+    if (error) {
+      // Recovery reads the refused size as an overflow and never records it as a serving window.
+      expect(isLikelyContextOverflowError(error)).toBe(true);
+      expect(isCompactionFailureError(error)).toBe(false);
+      expect(extractObservedOverflowTokenCount(error)).toBeGreaterThan(6_000);
+      expect(extractObservedOverflowContextWindow(error)).toBeUndefined();
+    }
   });
 });
 
