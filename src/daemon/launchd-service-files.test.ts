@@ -9,6 +9,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
+import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
@@ -105,6 +108,18 @@ function mockPlutil() {
     return decodeLaunchAgentPlistFixture(options.input, args[1]);
   });
 }
+
+it("routes a node-only LaunchAgent install to its package installer", async () => {
+  mockProcessPlatform("darwin");
+  const { env, plistPath } = fixture("gateway", {}, true);
+  const nodeEnv = { ...env, ...resolveNodeServiceIdentityEnvironment(env) };
+  await writePlist(serviceFiles.resolveLaunchAgentPlistPath(nodeEnv), {
+    label: nodeEnv.OPENCLAW_LAUNCHD_LABEL,
+  });
+  await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(true);
+  await writePlist(plistPath, { label: env.OPENCLAW_LAUNCHD_LABEL });
+  await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
+});
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);

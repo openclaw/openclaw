@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CDPSession, ElementHandle, Frame, Page } from "playwright-core";
 import { readCdpDocumentIdentities, type CdpDocumentIdentities } from "./cdp-page-session.js";
 
@@ -16,6 +16,7 @@ export async function withPageScopedCdpClient<T>(opts: {
   frame?: Frame;
   fn: (send: CDPSession["send"]) => Promise<T>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<T> {
   let session: CDPSession | undefined;
   let released = false;
@@ -48,13 +49,20 @@ export async function withPageScopedCdpClient<T>(opts: {
       if (released) {
         throw new Error("Page CDP operation has already expired.");
       }
+      opts.signal?.throwIfAborted();
       return await opts.fn(session.send.bind(session));
     } finally {
-      await releaseSession();
+      // Chromium may defer detach until a modal closes. The completed read must
+      // remain available so the caller can inspect or handle that same dialog.
+      void releaseSession();
     }
   })();
   try {
-    return await withTimeout(operation, opts.timeoutMs ?? 0, "Page CDP operation");
+    return await withTimeout(
+      opts.signal ? racePromiseWithAbortSignal(operation, opts.signal) : operation,
+      opts.timeoutMs ?? 0,
+      "Page CDP operation",
+    );
   } finally {
     // Release a timed-out command now; a late attach releases itself before
     // running any work. A stuck detach must not extend the operation's deadline.
@@ -103,11 +111,13 @@ export async function withCdpSnapshotRoot<T>(opts: {
 export async function readDocumentIdentitiesForPage(
   page: Page,
   timeoutMs?: number,
+  signal?: AbortSignal,
 ): Promise<CdpDocumentIdentities> {
   return await withPageScopedCdpClient({
     page,
     fn: readCdpDocumentIdentities,
     timeoutMs: resolveTimerTimeoutMs(timeoutMs, 5_000),
+    signal,
   });
 }
 

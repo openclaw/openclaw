@@ -49,6 +49,8 @@ class WearReplyNotifierTest {
       shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
       val requests = Channel<WearMessage.Request>(Channel.UNLIMITED)
       var attempts = 0
+      val text = "Meet me at the station at six. ".repeat(220).trim()
+      var firstKey: String? = null
       lateinit var client: WearProxyClient
       client =
         WearProxyClient(
@@ -78,18 +80,31 @@ class WearReplyNotifierTest {
         val manager = app.getSystemService(NotificationManager::class.java)
         val original = manager.activeNotifications.single()
         notifier.show(inbound.copy(sequence = 2, payload = JsonObject(payload.jsonObject + ("gatewayRoute" to JsonPrimitive("b".repeat(64))))))
-        repeat(2) {
+        repeat(2) { attempt ->
           val action =
             manager.activeNotifications
               .first { it.tag == original.tag }
               .notification.actions
-              .single()
+              .single { if (attempt == 0) !it.remoteInputs.isNullOrEmpty() else it.remoteInputs.isNullOrEmpty() }
           val reply = Intent()
-          RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), reply, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "For A") })
+          if (attempt == 0) {
+            RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), reply, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
+          }
           action.actionIntent.send(app, 0, reply)
           shadowOf(Looper.getMainLooper()).idle()
           val request = withTimeout(5_000) { requests.receive() }
           assertEquals("a".repeat(64), request.params["gatewayRoute"]?.jsonPrimitive?.content)
+          assertEquals(
+            text,
+            request.params
+              .getValue("message")
+              .jsonPrimitive.content,
+          )
+          val key =
+            request.params
+              .getValue("idempotencyKey")
+              .jsonPrimitive.content
+          if (attempt == 0) firstKey = key else assertEquals(firstKey, key)
           app.processScope.coroutineContext[Job]!!
             .children
             .toList()
@@ -123,7 +138,7 @@ class WearReplyNotifierTest {
     val original = manager.activeNotifications.single()
     assertOpensApp(original.notification)
 
-    notifier.showReplyFailure("session", original.tag, "phone")
+    notifier.showReplyFailure("session", original.tag, "phone", gatewayRoute = null, reply = "My reply")
 
     val replacement = manager.activeNotifications.single()
     assertEquals(original.tag, replacement.tag)
@@ -132,7 +147,7 @@ class WearReplyNotifierTest {
     assertEquals(context.getString(R.string.notification_reply_failed_title), notification.extras.getString(Notification.EXTRA_TITLE))
     assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
     assertTrue(notification.flags and Notification.FLAG_LOCAL_ONLY != 0)
-    val reply = notification.actions.single()
+    val reply = notification.actions.single { !it.remoteInputs.isNullOrEmpty() }
     assertEquals(context.getString(R.string.notification_reply), reply.title.toString())
     assertEquals(REPLY_RESULT_KEY, reply.remoteInputs.single().resultKey)
     assertTrue(reply.allowGeneratedReplies)

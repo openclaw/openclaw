@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import type { AcpRuntimeEvent } from "acpx/runtime";
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
@@ -137,11 +139,11 @@ function makeRuntime(): CompleteAcpRuntime {
   } as unknown as CompleteAcpRuntime;
 }
 
-async function runAttempt(input: AgentHarnessAttemptParamsV2) {
+async function runAttempt(input: AgentHarnessAttemptParamsV2, runtime = makeRuntime()) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
-      runtime: makeRuntime(),
+      runtime,
       agent: "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
@@ -275,6 +277,86 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: true });
   });
+});
+
+it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+  const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
+  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
+  const currentImage = { ...savedImage, data: "current-image" };
+  const input = makeInput({
+    images: [currentImage],
+    model: { api: "acp", id: "test-model" },
+  });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareBoundedSeed: async () => [historical],
+    prepareContextMedia: async ({ maxChars }) => {
+      assert(Number.isFinite(maxChars) && maxChars > 0);
+      return { text: "Saved screenshot", images: [savedImage] };
+    },
+  };
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  const runtime = makeRuntime();
+  await runAttempt(input, runtime);
+  const first = streamMock.consume.mock.calls[0]?.[0];
+  assert(first, "The first prompt must reach the ACP boundary");
+  expect(first.turn.attachments).toEqual([
+    { data: "saved-image", mediaType: "image/png" },
+    { data: "current-image", mediaType: "image/png" },
+  ]);
+  expect(first.turn.text).toContain("Earlier screenshot");
+
+  vi.mocked(runtime.getStatus).mockResolvedValue({
+    models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+    lastRequestId: "previous-user:acp:completed",
+  });
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
+    buildSessionContext: () => ({ messages: [historical] }),
+  });
+  await runAttempt(
+    { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
+    runtime,
+  );
+  const continuation = streamMock.consume.mock.calls[1]?.[0];
+  assert(continuation, "The continuation must reach the ACP boundary");
+  expect(continuation.turn.attachments).toBeUndefined();
+});
+
+it("bounds restored attachments together without a host-bounded seed", async () => {
+  const history: AgentMessage[] = [
+    { role: "user", content: "Older document", timestamp: 1 },
+    { role: "user", content: "Newer document", timestamp: 2 },
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () =>
+      history.map((message, index) => ({
+        type: "message",
+        id: `saved-${index}`,
+        parentId: index ? "saved-0" : null,
+        message,
+      })),
+    buildSessionContext: () => ({ messages: history }),
+  });
+  const input = makeInput({ contextTokenBudget: 4_000, prompt: "Question ".repeat(100) });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareContextMedia: async ({ message, maxChars }) => ({
+      text: `FILE_CONTENT_${message.timestamp} `.repeat(300).slice(0, maxChars),
+      images: [{ type: "image", mimeType: "image/png", data: `image-${message.timestamp}` }],
+    }),
+  };
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  await runAttempt(input);
+  const first = streamMock.consume.mock.calls[0]?.[0];
+  assert(first, "The bounded prompt must reach the ACP boundary");
+  expect(
+    Buffer.byteLength(first.turn.text) + first.turn.attachments.length * IMAGE_BLOCK_TOKENS * 4,
+  ).toBeLessThanOrEqual(4_000 * 4);
+  expect(first.turn.text).toContain("FILE_CONTENT_2");
+  expect(first.turn.text).not.toContain("FILE_CONTENT_1");
+  expect(first.turn.text).toContain("Earlier attachment contents omitted");
+  expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
 });
 
 describe("runAcpHarnessAttempt assistant segments", () => {
