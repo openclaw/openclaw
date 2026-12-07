@@ -145,7 +145,13 @@
             "display": {
               "anyOf": [{ "$ref": "#/definitions/AgentMessageDisplay" }, { "type": "null" }]
             },
-            "moderated": { "type": "boolean" }
+            "moderated": { "type": "boolean" },
+            "promptWellbeingResults": {
+              "anyOf": [
+                { "items": { "$ref": "#/definitions/PromptWellbeingResult" }, "type": "array" },
+                { "items": { "$ref": "#/definitions/PromptWellbeingResult" }, "type": "null" }
+              ]
+            }
           },
           "required": ["moderated"],
           "type": "object"
@@ -665,6 +671,7 @@
           "enum": ["inProgress", "completed", "failed"],
           "type": "string"
         },
+        "DynamicToolResultFormat": { "enum": ["structuredContent"], "type": "string" },
         "FileUpdateChange": {
           "properties": {
             "diff": { "type": "string" },
@@ -1193,6 +1200,20 @@
             "unknown"
           ],
           "type": "string"
+        },
+        "PromptWellbeingResult": {
+          "description": "Wellbeing results for a single scored input item.",
+          "properties": {
+            "inputItemId": { "type": "string" },
+            "labels": { "items": { "type": "string" }, "type": "array" },
+            "scores": {
+              "type": "object",
+              "patternProperties": { ".*": { "format": "double", "type": "number" } },
+              "additionalProperties": false
+            }
+          },
+          "required": ["inputItemId", "labels", "scores"],
+          "type": "object"
         },
         "ReasoningEffort": {
           "description": "A non-empty reasoning effort value advertised by the model.",
@@ -2238,6 +2259,11 @@
                   ]
                 },
                 "id": { "type": "string" },
+                "imageMetadata": {
+                  "additionalProperties": true,
+                  "description": "Per-image metadata selected by the backend for the receiving surface.",
+                  "type": "object"
+                },
                 "inputImages": {
                   "description": "Observed local inputs for a completed generation, absent on older items.",
                   "items": { "$ref": "#/definitions/ImageGenerationInputImage" },
@@ -2746,6 +2772,15 @@
         "arguments": true,
         "callId": { "type": "string" },
         "namespace": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "supportedResultFormat": {
+          "anyOf": [
+            {
+              "$ref": "./v2/CodexAppServerProtocolDefinitions.json#/definitions/DynamicToolResultFormat"
+            },
+            { "type": "null" }
+          ],
+          "description": "Optional response format supported by the runtime serving this call."
+        },
         "threadId": { "type": "string" },
         "tool": { "type": "string" },
         "turnId": { "type": "string" }

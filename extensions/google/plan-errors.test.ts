@@ -62,4 +62,30 @@ describe("Google AI Ultra plan errors", () => {
     expect(google.formatUserFacingError?.(plan)).toContain("no eligible Google AI Ultra plan");
     expect(google.classifyFailoverReason?.(plan)).toBe("billing");
   });
+
+  // Chat shows the first line as the notice title only when it fits 240 characters.
+  it("leads each plan message with a short plan sentence for the chat notice title", () => {
+    const refusal = formatGooglePlanError({
+      status: 403,
+      errorMessage: "Upgrade at https://one.google.com/ai to use AI Ultra in third-party apps.",
+    });
+    expect(refusal?.split("\n")).toEqual([
+      "This Google account has no eligible Google AI Ultra plan.",
+      expect.stringMatching(
+        /^Upgrade to Google AI Ultra: https:\/\/one\.google\.com\/settings\S+$/,
+      ),
+      "Or use a Gemini API key.",
+    ]);
+
+    const longestLimit = formatGooglePlanError({
+      status: 429,
+      errorMessage:
+        "You've reached today's AI Ultra limit for gemini-flash-lite-latest in third-party apps. Your daily limit refreshes in 1 day, 23 hours, 59 minutes and 59 seconds.",
+    });
+    const title = longestLimit?.split("\n")[0] ?? "";
+    expect(title).toMatch(
+      /^You've reached today's Google AI Ultra plan limit for gemini-3\.5-flash-lite\./,
+    );
+    expect(title.length).toBeLessThanOrEqual(240);
+  });
 });

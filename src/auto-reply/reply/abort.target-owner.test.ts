@@ -77,7 +77,7 @@ const sessionKey = "agent:main:slack:group:g12345678";
 beforeAll(() => dirs.setup());
 afterAll(() => dirs.cleanup());
 afterEach(() => {
-  clearSessionQueues([sessionKey]);
+  clearSessionQueues([sessionKey], "reset");
   resetSessionControllerStateForTest();
   clearRuntimeConfigSnapshot();
 });
@@ -125,6 +125,7 @@ async function setupStop(createEntry = true) {
     directives: parseInlineSessionDirectives(""),
     elevated: { enabled: false, allowed: false, failures: [] },
     sessionKey: ctx.SessionKey ?? "",
+    runtimePolicySessionKey: ctx.SessionKey ?? "",
     sessionStore: createEntry ? { [sessionKey]: entry } : {},
     storePath,
     workspaceDir: root,
@@ -820,7 +821,7 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         expect(loadSessionEntry(otherScope)?.abortedLastRun).not.toBe(true);
       } finally {
         operation.complete();
-        clearSessionQueues([globalKey]);
+        clearSessionQueues([globalKey], "reset");
       }
     },
   );

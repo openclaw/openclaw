@@ -434,6 +434,7 @@ export async function runChatSendPreAdmission(
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.

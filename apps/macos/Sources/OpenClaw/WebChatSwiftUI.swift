@@ -184,23 +184,30 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        let target = self.sessionTarget(for: sessionKey)
-        return try await self.connection.chatHistory(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID)
+        try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
     }
 
     func requestHistory(
         sessionKey: String,
         cursor: String) async throws -> OpenClawChatHistoryPayload
     {
-        guard let route = await self.connection.captureRoute() else { throw CancellationError() }
+        try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: [])
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        let route = cursor == nil ? nil : await self.connection.captureRoute()
+        if cursor != nil, route == nil { throw CancellationError() }
         let target = self.sessionTarget(for: sessionKey)
         return try await self.connection.chatHistory(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             cursor: cursor,
-            maxBytes: 256 * 1024,
+            maxBytes: cursor == nil ? nil : 256 * 1024,
+            inputRunIDs: inputRunIDs,
             ifCurrentRoute: route)
     }
 
@@ -264,7 +271,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
 
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
         let target = self.sessionTarget(for: sessionKey)
-        let request = try Self.fullMessageRequest(
+        let request = OpenClawChatGatewayRequests.fullMessage(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             messageID: messageID)
@@ -274,23 +281,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: JSONEncoder().encode(encodedMessage))
-    }
-
-    static func fullMessageRequest(
-        sessionKey: String,
-        agentID: String?,
-        messageID: String) throws -> OpenClawChatGatewayRequest
-    {
-        let params = ChatMessageGetParams(
-            sessionkey: sessionKey,
-            agentid: agentID,
-            messageid: messageID,
-            maxchars: 500_000)
-        let encoded = try JSONEncoder().encode(params)
-        return try OpenClawChatGatewayRequest(
-            method: "chat.message.get",
-            params: JSONDecoder().decode([String: AnyCodable].self, from: encoded),
-            timeoutMs: 15000)
     }
 
     func resolveInlineWidgetResource(
@@ -575,6 +565,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                 thinking: thinking,
                 idempotencyKey: idempotencyKey,
                 attachments: attachments,
+                replyToId: sendTarget.replyToId,
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: true)
         }
@@ -628,15 +619,17 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                         thinking: thinking,
                         idempotencyKey: id,
                         attachments: attachments,
+                        replyToId: target.replyToId,
                         ifCurrentRoute: route,
                         distinguishPreDispatchRouteChange: true)
                 }
             },
-            requestTargetedHistory: { sessionKey, agentID in
+            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
                 try await self.requireCurrentOutboxGateway()
                 return try await self.connection.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
+                    inputRunIDs: runIDs,
                     ifCurrentRoute: route)
             },
             sessionRoutingContract: routingContract,

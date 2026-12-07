@@ -1,6 +1,7 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import {
+  type ChatAbortDiagnosticReason,
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
@@ -18,6 +19,8 @@ import {
   releaseAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -50,6 +53,7 @@ import {
   retireRpcSource,
   requestRpcSourceCancellation,
   setRpcSourceProjectSessionActive,
+  setRpcSourceTerminalProjection,
   type RpcSourceAdapter,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
@@ -58,10 +62,7 @@ import {
   isSessionControllerInputWaitingForLocalModel,
   stopSession,
 } from "../sessions/session-controller.stop.js";
-import {
-  resolveChatAbortDiagnosticReason,
-  type ChatAbortDiagnosticReason,
-} from "./chat-abort-diagnostics.js";
+import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
   notifyChatAbortControllerRemoved,
@@ -80,6 +81,8 @@ import {
 } from "./session-subscription-keys.js";
 
 export { resolveAgentRunExpiresAtMs, resolveChatRunExpiresAtMs } from "./chat-run-deadline.js";
+
+const log = createSubsystemLogger("gateway/chat-abort");
 
 type RegisteredChatAbortController = {
   controller: AbortController;
@@ -114,14 +117,14 @@ export function resolveChatAbortStopReason(signal: AbortSignal): string {
 
 export function createChatAbortSignalReason(
   stopReason: string | undefined,
-  userInitiated?: boolean,
+  cause: ChatAbortDiagnosticReason,
 ): Error {
   if (stopReason === "restart") {
     return createAgentRunRestartAbortError();
   }
   if (stopReason !== "timeout") {
     // Keep transport presentation separate from the typed lifecycle cause.
-    return Object.assign(createAgentRunDirectAbortError(userInitiated), {
+    return Object.assign(createAgentRunDirectAbortError(cause), {
       gatewayStopReason: stopReason,
     });
   }
@@ -237,13 +240,28 @@ export function registerChatAbortController(params: {
   adapter.cancel = () => {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
+    // Incognito sessions write no session key to logs (same check as stuck-session recovery).
+    if (
+      !isIncognitoDiagnosticSession({
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey ?? undefined,
+      })
+    ) {
+      log.info(
+        `chat run cancelled cause=${adapter.abortDiagnosticReason} sessionKey=${params.sessionKey} runId=${params.runId}`,
+      );
+    }
     params.onCancel?.(adapter.abortStopReason);
   };
-  // This forwarding handle owns no independent cancellation state.
+  // This forwarding handle owns no independent cancellation state. A bare abort() through the
+  // AbortController interface carries no cause.
   const controller: AbortController = {
     signal: input.abortSignal,
     abort: (reason?: unknown) => {
-      requestRpcSourceCancellation(entry, reason ?? createAgentRunDirectAbortError());
+      requestRpcSourceCancellation(
+        entry,
+        reason ?? createAgentRunDirectAbortError("external_signal"),
+      );
     },
   };
   const cleanup = () => {
@@ -373,7 +391,7 @@ export function abortChatRunById(
   params: {
     runId: string;
     stopReason?: string;
-    diagnosticReason?: ChatAbortDiagnosticReason;
+    diagnosticReason: ChatAbortDiagnosticReason;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
     /** The source the caller selected by chat membership; its own key addresses the abort. */
@@ -412,10 +430,10 @@ export function abortChatRunById(
   const runProjection = ops.chatRunState.getOrCreate(runId);
   const previousMarker = runProjection.abortMarker;
   const previousProjectSessionActive = getRpcSourceProjectSessionActive(active);
+  const previousTerminalPending = active.adapter.projectSessionTerminalPending;
   const previous = {
     abortStopReason: active.adapter.abortStopReason,
     abortDiagnosticReason: active.adapter.abortDiagnosticReason,
-    projectSessionTerminalPending: active.adapter.projectSessionTerminalPending,
     projectSessionTerminalObservedAt: active.adapter.projectSessionTerminalObservedAt,
   };
   const abortMarker = createChatAbortMarker();
@@ -445,13 +463,14 @@ export function abortChatRunById(
   // Reserve terminal ownership before abort listeners run; synchronous caller
   // cleanup must not erase the entry before Gateway observes the event below.
   if (!params.preserveTerminal) {
-    active.adapter.projectSessionTerminalPending = true;
+    setRpcSourceTerminalProjection(active, true);
     active.adapter.projectSessionTerminalObservedAt = undefined;
   }
   const restorePrevious = () => {
     terminal?.release();
     revokeAbortPreparation?.();
     Object.assign(active.adapter, previous);
+    setRpcSourceTerminalProjection(active, previousTerminalPending);
     setRpcSourceProjectSessionActive(active, previousProjectSessionActive);
     runProjection.abortMarker = previousMarker;
   };
@@ -463,7 +482,7 @@ export function abortChatRunById(
       ? params.cancel()
       : requestRpcSourceCancellation(
           active,
-          createChatAbortSignalReason(stopReason),
+          createChatAbortSignalReason(stopReason, params.diagnosticReason),
           params.assertCurrent,
         );
   } catch (error) {
@@ -493,7 +512,7 @@ export function abortChatRunById(
   if (replacement && replacement !== active) {
     terminal?.release();
     if (!params.preserveTerminal) {
-      active.adapter.projectSessionTerminalPending = false;
+      setRpcSourceTerminalProjection(active, false);
     }
     if (cancellationFailure) {
       throw cancellationFailure.error;
@@ -571,7 +590,7 @@ export function abortChatRunById(
     active.adapter.projectSessionTerminalObservedAt === undefined &&
     !active.adapter.projectSessionTerminalPersistence
   ) {
-    active.adapter.projectSessionTerminalPending = false;
+    setRpcSourceTerminalProjection(active, false);
     retireRpcSource(runId, active);
   } else if (params.preserveTerminal) {
     retireRpcSource(runId, active);
@@ -647,7 +666,7 @@ export function abortChatRunsForProvider(
   stopSession({
     capture,
     source: "operator-revocation",
-    reason: createChatAbortSignalReason("auth-revoked"),
+    reason: createChatAbortSignalReason("auth-revoked", "authority-revoked"),
     cancelInput: (input, cancel) => {
       const target = byInput.get(input);
       if (!target) {
@@ -659,6 +678,7 @@ export function abortChatRunsForProvider(
         presentation: target.presentation,
         cancel,
         stopReason: "auth-revoked",
+        diagnosticReason: "authority-revoked",
         onAbortCommitted: () => runIds.push(target.runId),
       }).aborted;
     },

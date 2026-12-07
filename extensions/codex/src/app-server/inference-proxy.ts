@@ -12,11 +12,11 @@ import {
   resolvePinnedHostnameWithPolicy,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
-  type RawData,
   rejectWebSocketUpgrade,
   WebSocket,
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
+import { splitCacheRoute } from "./inference-cache-route.js";
 import { createCodexInferenceContext } from "./inference-context.js";
 import {
   authorizationFailure,
@@ -179,15 +179,12 @@ export async function createCodexInferenceProxy(
   });
   const resolveTarget = (request: IncomingMessage) => {
     assertCurrent();
-    if (
-      request.headers.origin ||
-      !request.url?.startsWith(pathPrefix + "/") ||
-      isBlockedHostnameOrIp(upstream.hostname)
-    ) {
+    // Raw prefix comparison authenticates the private route; URL normalization never broadens it.
+    const route = request.url ? splitCacheRoute(request.url, pathPrefix) : undefined;
+    if (request.headers.origin || !route || isBlockedHostnameOrIp(upstream.hostname)) {
       throw new Error(FAILURE);
     }
-    // Raw prefix comparison authenticates the private route; URL normalization never broadens it.
-    const suffix = request.url.slice(pathPrefix.length);
+    const { suffix, cacheRoute } = route;
     const rawPath = suffix.split("?", 1)[0] ?? suffix;
     if (
       rawPath.startsWith("//") ||
@@ -209,6 +206,7 @@ export async function createCodexInferenceProxy(
       target,
       path: incoming.pathname,
       query: incoming.searchParams,
+      cacheRoute,
     };
   };
   const { prepare, prepareHttp } = createCodexInferenceDispatch({
@@ -236,7 +234,7 @@ export async function createCodexInferenceProxy(
     // A fresh request owns its admission, not the listener's closed startup lease.
     void runInDetachedAsyncContext(async () => {
       try {
-        const { target, path, query } = resolveTarget(req);
+        const { target, path, query, cacheRoute } = resolveTarget(req);
         // Discovery uses native account headers, but has no model execution or turn body.
         // Keep it separate from inference admission and host-held OAuth funding.
         const catalog = !params.oauth && isCodexCatalogRequest(req, path, query);
@@ -271,7 +269,7 @@ export async function createCodexInferenceProxy(
         let body = upload.body;
         for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
           const headers: Record<string, string> = {
-            ...relayHeaders(req.headers),
+            ...relayHeaders(req.headers, cacheRoute),
             "content-length": String(upload.length),
           };
           stage = "authorization";
@@ -422,7 +420,7 @@ export async function createCodexInferenceProxy(
       const close = () => finish();
       const failHandshake = () => finish(performance.now() >= deadlineAtMonotonicMs ? 504 : 502);
       try {
-        const { target, path } = resolveTarget(req);
+        const { target, path, cacheRoute } = resolveTarget(req);
         if (params.oauth) {
           throw new Error(FAILURE);
         }
@@ -486,7 +484,7 @@ export async function createCodexInferenceProxy(
             ).lookup;
         assertHandshakeCurrent();
         target.protocol = "wss:";
-        const headers = relayHeaders(req.headers);
+        const headers = relayHeaders(req.headers, cacheRoute);
         for (const key of Object.keys(headers)) {
           if (key.startsWith("sec-websocket-")) {
             delete headers[key];
@@ -662,24 +660,25 @@ export async function createCodexInferenceProxy(
                 })();
               });
               accepted.once("close", () => releaseFrame());
-              remote!.on("message", (data: RawData, binary: boolean) => {
-                if (
-                  accepted.readyState !== WebSocket.OPEN ||
-                  accepted.bufferedAmount + codexWebSocketDataToBuffer(data).length > MAX_BODY_BYTES
-                ) {
+              remote!.on("message", (data, binary) => {
+                const bytes =
+                  accepted.readyState === WebSocket.OPEN
+                    ? codexWebSocketDataToBuffer(data)
+                    : undefined;
+                if (!bytes || accepted.bufferedAmount + bytes.length > MAX_BODY_BYTES) {
                   close();
                   return;
                 }
                 // Upload completion does not prove response quiescence. Only a
                 // delivered terminal event makes this retained transport reclaimable.
-                const terminal = !binary && isTerminalResponse(codexWebSocketDataToBuffer(data));
-                const releaseCompletedFrame = terminal ? settleFrame : undefined;
+                const releaseCompletedFrame =
+                  !binary && isTerminalResponse(bytes) ? settleFrame : undefined;
                 accepted.send(data, { binary }, (error) => {
                   if (error) {
                     close();
-                  } else if (terminal && connections.has(close)) {
+                  } else if (releaseCompletedFrame && connections.has(close)) {
                     // Release completed work after delivery; its context still owns this socket.
-                    releaseCompletedFrame?.();
+                    releaseCompletedFrame();
                     idle();
                   }
                 });

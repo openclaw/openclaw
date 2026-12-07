@@ -148,6 +148,9 @@ local.sessionDeleteConfirm
 local.sessionKey
 local.sidebarLiveActivity
 local.tabIcon
+local.talkChimeEnd
+local.talkChimeReply
+local.talkChimeStart
 local.terminalFontFamily
 local.textScale
 local.theme
@@ -209,6 +212,7 @@ providers.*
 role.agents
 role.sandbox
 role.scopes.*
+role.sessions.invitations
 role.sessions.invitedPermission
 role.sessions.invitedTools
 role.sessions.maxInvitedAccess
@@ -252,4 +256,3 @@ updates.deviceCheck
 updates.scheduleCron
 updates.scheduleDay
 updates.scheduleTime
-updates.updateNow

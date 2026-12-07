@@ -15,11 +15,14 @@ export function buildCommonCommandRunParams(
   options: { disableTools: boolean; bootstrapPromptWarningSignaturesSeen: string[] },
 ) {
   const expectation = resolveCommandReplyExpectation(params);
+  const runtimePolicySessionKey = params.opts.runtimePolicySessionKey ?? params.sessionKey;
   // Read session fields at invocation time, after admitted CLI binding recovery.
   return {
     preparedRunAdmission: params.preparedRunAdmission,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
+    runtimePolicySessionKey,
+    sandboxSessionKey: runtimePolicySessionKey,
     sessionTarget: params.sessionTarget,
     chatType: params.sessionEntry?.chatType,
     contextWindow: params.sessionEntry?.contextWindow,
@@ -88,5 +91,15 @@ export function buildCommonCommandRunParams(
     bootstrapContextRunKind: params.opts.bootstrapContextRunKind,
     bootstrapPromptWarningSignaturesSeen: options.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: options.bootstrapPromptWarningSignaturesSeen.at(-1),
-  } satisfies Partial<RunEmbeddedAgentInternalParams>;
+  } satisfies Partial<RunEmbeddedAgentInternalParams> & { runtimePolicySessionKey?: string };
+}
+
+/** As channel CLI turns do (agent-runner-cli-dispatch.ts): after admission, if still current. */
+export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
+  return async () => {
+    await params.opts.onExecutionStarted?.();
+    (params.deferredLifecycle?.signal ?? params.opts.abortSignal)?.throwIfAborted();
+    assertCurrent();
+    params.emitLifecycleStart?.();
+  };
 }

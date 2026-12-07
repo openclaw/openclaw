@@ -23,7 +23,7 @@ const createGoal = () =>
   });
 const enqueue = (run: FollowupRun, policy = settings) => enqueueFollowupRun(key, run, policy);
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 

@@ -87,9 +87,7 @@ it.each([
       state: resolveProjectChip({
         folder: workspace,
         workspace,
-        projectId: "",
         selectedRemoteProject: null,
-        projects: [],
         recents: [],
         projectQuery: "",
       }),

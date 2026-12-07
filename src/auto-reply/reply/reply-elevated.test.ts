@@ -65,7 +65,7 @@ it.each<PermissionCase>([
   });
 });
 
-// #51245: the live gate for a Telegram native slash command, with no channel
+// The live gate for a Telegram native slash command, with no channel
 // plugin registered, must honor tools.elevated.allowFrom.telegram.
 const telegramSlash: MsgContext = {
   Provider: "telegram",

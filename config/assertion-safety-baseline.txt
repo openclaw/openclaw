@@ -93,7 +93,6 @@ extensions/clickclack/src/setup-surface.ts	8
 extensions/codex/harness.ts	1
 extensions/codex/index.ts	5
 extensions/codex/src/app-server/attempt-notifications.ts	1
-extensions/codex/src/app-server/attempt-startup.ts	1
 extensions/codex/src/app-server/auth-bridge.ts	1
 extensions/codex/src/app-server/client-runtime.ts	1
 extensions/codex/src/app-server/client.ts	2
@@ -141,7 +140,7 @@ extensions/copilot/src/attempt-config.ts	8
 extensions/copilot/src/attempt-execution.ts	2
 extensions/copilot/src/attempt-finalize.ts	2
 extensions/copilot/src/attempt-prepare.ts	4
-extensions/copilot/src/attempt-transcript-journal.ts	19
+extensions/copilot/src/attempt-transcript-journal.ts	17
 extensions/copilot/src/byok-proxy.ts	1
 extensions/copilot/src/event-bridge-transcript.ts	4
 extensions/copilot/src/event-bridge.ts	1
@@ -341,7 +340,6 @@ extensions/line/src/accounts.ts	3
 extensions/line/src/actions.ts	3
 extensions/line/src/auto-reply-delivery.ts	1
 extensions/line/src/flex-templates/basic-cards.ts	2
-extensions/line/src/gateway.ts	1
 extensions/line/src/monitor.ts	1
 extensions/line/src/outbound.ts	3
 extensions/line/src/setup-core.ts	1
@@ -480,7 +478,6 @@ extensions/minimax/music-generation-provider.ts	2
 extensions/minimax/oauth.ts	1
 extensions/minimax/onboard.ts	1
 extensions/minimax/src/minimax-web-search-provider.runtime.ts	4
-extensions/minimax/video-generation-provider.ts	3
 extensions/moonshot/index.ts	2
 extensions/moonshot/native-video.ts	2
 extensions/msteams/doctor-contract-api.ts	1
@@ -537,7 +534,6 @@ extensions/openai/index.ts	2
 extensions/openai/provider-policy-api.ts	2
 extensions/opencode/provider-catalog.ts	2
 extensions/opencode/session-catalog-plugin.ts	1
-extensions/opencode/stream.ts	3
 extensions/openrouter/music-generation-provider.ts	2
 extensions/openrouter/provider-routing.ts	2
 extensions/openrouter/stream.ts	2
@@ -908,7 +904,6 @@ packages/ai/src/providers/simple-options.ts	1
 packages/ai/src/providers/tool-result-text.ts	2
 packages/ai/src/providers/tool-schema-json-projection.ts	2
 packages/ai/src/stream.ts	1
-packages/ai/src/transports/anthropic-compaction-replay.ts	2
 packages/ai/src/transports/anthropic-payload-policy.ts	4
 packages/ai/src/transports/anthropic-transport-stream.ts	3
 packages/ai/src/transports/openai-compatible-conversation-turn.ts	2
@@ -917,14 +912,13 @@ packages/ai/src/transports/openai-completions-params.ts	3
 packages/ai/src/transports/openai-completions-replay.ts	1
 packages/ai/src/transports/openai-completions-stream.ts	8
 packages/ai/src/transports/openai-completions-transport.ts	5
-packages/ai/src/transports/openai-responses-client.ts	8
-packages/ai/src/transports/openai-responses-compact-request.ts	2
+packages/ai/src/transports/openai-responses-client.ts	7
 packages/ai/src/transports/openai-responses-contracts.ts	1
 packages/ai/src/transports/openai-responses-debug.ts	8
 packages/ai/src/transports/openai-responses-params-internal.ts	1
 packages/ai/src/transports/openai-responses-payload-policy.ts	2
 packages/ai/src/transports/openai-responses-prompt-observer-internal.ts	2
-packages/ai/src/transports/openai-responses-replay-internal.ts	10
+packages/ai/src/transports/openai-responses-replay-internal.ts	5
 packages/ai/src/transports/openai-responses-replay-messages-internal.ts	6
 packages/ai/src/transports/openai-responses-stream-observer-internal.ts	1
 packages/ai/src/transports/openai-responses-stream-slots-internal.ts	2
@@ -995,16 +989,15 @@ src/acp/runtime/registry.ts	2
 src/acp/server.ts	2
 src/acp/session-mapper.ts	1
 src/acp/tool-status.ts	1
-src/acp/translator.agent-events.ts	11
+src/acp/translator.agent-events.ts	9
 src/acp/translator.prompt-stream.ts	5
 src/acp/translator.replay.ts	1
 src/acp/translator.session-state.ts	1
 src/agents/agent-bundle-lsp-runtime.ts	3
 src/agents/agent-bundle-mcp-combined.ts	1
-src/agents/agent-bundle-mcp-materialize.ts	3
+src/agents/agent-bundle-mcp-materialize.ts	2
 src/agents/agent-bundle-mcp-runtime-shared.ts	2
 src/agents/agent-command.ts	1
-src/agents/agent-hooks/compaction-safeguard.ts	3
 src/agents/agent-project-settings-snapshot.ts	3
 src/agents/agent-run-terminal-delivery.ts	1
 src/agents/agent-run-terminal-receipt.ts	1
@@ -1055,7 +1048,6 @@ src/agents/cli-runner/session-history.ts	1
 src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-script-syntax.ts	1
 src/agents/code-mode.ts	2
-src/agents/codex-mcp-config.ts	1
 src/agents/command/attempt-execution.helpers.ts	1
 src/agents/compaction-real-conversation.ts	4
 src/agents/compaction-usage.ts	1
@@ -1068,9 +1060,6 @@ src/agents/embedded-agent-helpers/openai.ts	8
 src/agents/embedded-agent-live-edit-diff.ts	1
 src/agents/embedded-agent-messaging-extraction.ts	1
 src/agents/embedded-agent-messaging.ts	1
-src/agents/embedded-agent-runner/cache-ttl.ts	2
-src/agents/embedded-agent-runner/cli-backend-dispatch-transcript.ts	1
-src/agents/embedded-agent-runner/cli-backend-dispatch.ts	1
 src/agents/embedded-agent-runner/compact.hooks.harness.ts	7
 src/agents/embedded-agent-runner/delivery-evidence.ts	1
 src/agents/embedded-agent-runner/extensions.ts	1
@@ -1089,7 +1078,7 @@ src/agents/embedded-agent-runner/run/attempt-client-tools.ts	1
 src/agents/embedded-agent-runner/run/attempt-context-summary.ts	2
 src/agents/embedded-agent-runner/run/attempt-execution-phase.ts	1
 src/agents/embedded-agent-runner/run/attempt-history.ts	8
-src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts	5
+src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts	3
 src/agents/embedded-agent-runner/run/attempt-normalization.ts	1
 src/agents/embedded-agent-runner/run/attempt-prompt-build.ts	1
 src/agents/embedded-agent-runner/run/attempt-prompt-helpers.ts	4
@@ -1098,7 +1087,7 @@ src/agents/embedded-agent-runner/run/attempt-session-prepare.ts	1
 src/agents/embedded-agent-runner/run/attempt-sessions-yield.ts	1
 src/agents/embedded-agent-runner/run/attempt-setup.ts	1
 src/agents/embedded-agent-runner/run/attempt-stop-reason-recovery.ts	1
-src/agents/embedded-agent-runner/run/attempt-stream.ts	3
+src/agents/embedded-agent-runner/run/attempt-stream.ts	2
 src/agents/embedded-agent-runner/run/attempt-tool-call-replay-sanitization.ts	1
 src/agents/embedded-agent-runner/run/attempt-tool-call-stream-normalization.ts	2
 src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.ts	2
@@ -1118,7 +1107,6 @@ src/agents/embedded-agent-runner/run/terminal-preparation.ts	1
 src/agents/embedded-agent-runner/run/terminal-resolution.ts	1
 src/agents/embedded-agent-runner/run/tool-activity-heartbeat.ts	1
 src/agents/embedded-agent-runner/stream-resolution.ts	2
-src/agents/embedded-agent-runner/thinking-replay-repair.ts	1
 src/agents/embedded-agent-runner/thinking.ts	3
 src/agents/embedded-agent-runner/tool-call-argument-decoding.ts	3
 src/agents/embedded-agent-runner/tool-result-char-estimator.ts	7
@@ -1137,7 +1125,7 @@ src/agents/embedded-agent-utils.ts	2
 src/agents/exec-auto-reviewer.ts	1
 src/agents/exec-defaults.ts	2
 src/agents/execution-auth-binding.ts	1
-src/agents/failover-error.ts	3
+src/agents/failover-error.ts	2
 src/agents/fallback-skip-cache.ts	1
 src/agents/fast-mode.ts	1
 src/agents/harness/builtin-openclaw.ts	2
@@ -1147,7 +1135,7 @@ src/agents/harness/gateway-question.ts	4
 src/agents/harness/hook-helpers.ts	1
 src/agents/harness/native-hook-relay-client.ts	2
 src/agents/harness/native-hook-relay-codec.ts	2
-src/agents/harness/selection.ts	2
+src/agents/harness/selection.ts	1
 src/agents/harness/support.ts	1
 src/agents/identity.ts	5
 src/agents/internal-runtime-context.ts	1
@@ -1369,7 +1357,7 @@ src/channels/plugins/contracts/outbound-payload-testkit.ts	4
 src/channels/plugins/contracts/trace/delivery-trace.ts	1
 src/channels/plugins/dm-access.ts	3
 src/channels/plugins/helpers.ts	3
-src/channels/plugins/legacy-config.ts	2
+src/channels/plugins/legacy-config.ts	1
 src/channels/plugins/message-action-discovery.ts	1
 src/channels/plugins/message-action-dispatch.ts	2
 src/channels/plugins/package-state-probes.ts	2
@@ -1516,7 +1504,6 @@ src/commands/gateway-health-auth-diagnostic.ts	1
 src/commands/gateway-presence.ts	1
 src/commands/gateway-status/helpers.ts	11
 src/commands/message-format.ts	12
-src/commands/onboard-agent.ts	1
 src/commands/onboard-config.ts	2
 src/commands/onboard-helpers.ts	2
 src/commands/onboard-non-interactive/local.ts	1
@@ -1585,7 +1572,7 @@ src/config/sessions/session-accessor.sqlite-transcript-write.ts	2
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts	1
 src/config/sessions/session-accessor.transcript-range.worker.ts	3
 src/config/sessions/session-accessor.transcript-turn.ts	1
-src/config/sessions/session-reset-boundary-event.ts	2
+src/config/sessions/session-reset-boundary-event.ts	1
 src/config/sessions/session-snapshot-merge.ts	8
 src/config/sessions/session-sqlite-target.ts	2
 src/config/sessions/session-store-config.ts	1
@@ -1824,7 +1811,7 @@ src/infra/git-commit.ts	1
 src/infra/install-package-dir.ts	2
 src/infra/json-utf8-bytes.ts	4
 src/infra/kysely-sync.ts	7
-src/infra/net/fetch-guard.ts	2
+src/infra/net/fetch-guard.ts	1
 src/infra/net/form-data.ts	2
 src/infra/net/proxy-fetch.ts	2
 src/infra/net/proxy/proxy-validation.ts	1
@@ -2227,7 +2214,7 @@ src/tui/tui-autocomplete.ts	1
 src/tui/tui-command-handlers.ts	5
 src/tui/tui-event-handlers.ts	1
 src/tui/tui-formatters.ts	2
-src/tui/tui-session-actions.ts	3
+src/tui/tui-session-actions.ts	2
 src/tui/tui-session-events.ts	1
 src/tui/tui-session-projection.ts	2
 src/tui/tui-task-suggestions.ts	6
@@ -2247,7 +2234,6 @@ src/wizard/setup.migration-snapshot.ts	3
 src/wizard/setup.migration-stage.ts	7
 src/wizard/setup.plugin-config.ts	4
 src/wizard/setup.post-install-migration.ts	1
-src/wizard/setup.shared.ts	1
 src/wizard/setup.ts	1
 src/worker/inference-stream.runtime.ts	1
 src/worker/launch-descriptor.ts	1
@@ -2275,7 +2261,7 @@ ui/src/app/settings.ts	2
 ui/src/app/startup-settings.ts	1
 ui/src/app/user-profile.ts	2
 ui/src/app/web-push.runtime.ts	1
-ui/src/components/app-sidebar-session-narration.ts	2
+ui/src/components/app-sidebar-session-narration.ts	1
 ui/src/components/browser/browser-annotation.ts	1
 ui/src/components/browser/browser-client.ts	1
 ui/src/components/config-form.analyze.ts	1
@@ -2287,7 +2273,7 @@ ui/src/components/markdown-assistant-transcript.ts	1
 ui/src/components/markdown-parser.ts	1
 ui/src/components/mcp-app-theme.ts	1
 ui/src/components/session-data.ts	1
-ui/src/components/session-organizer.ts	5
+ui/src/components/session-organizer.ts	2
 ui/src/components/terminal/terminal-connection.ts	2
 ui/src/components/terminal/terminal-panel-upload.ts	2
 ui/src/components/terminal/terminal-pending-actions.ts	1

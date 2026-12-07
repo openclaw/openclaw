@@ -31,6 +31,7 @@ import {
   buildDeveloperInstructions,
   resolveCodexOpenClawBaseInstructions,
 } from "./thread-prompt.js";
+import { CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG } from "./thread-requests.js";
 
 export async function prepareCodexAttemptContext(
   runtime: CodexAttemptRuntime,
@@ -39,6 +40,7 @@ export async function prepareCodexAttemptContext(
   const {
     connection,
     runtimeParams,
+    preparedRuntimePrompt,
     effectiveContextWindowInfo,
     effectiveContextTokenBudget,
     effectiveRuntimeProviderId,
@@ -205,7 +207,7 @@ export async function prepareCodexAttemptContext(
       // The lifecycle restores this section to creation policy if no relay is selected.
       omitConversationTurnContext: true,
       dynamicTools: toolBridge.specs,
-      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
+      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint,
       nativeCodeModeOnlyEnabled:
         runtime.nativeToolSurfaceEnabled && connection.appServer.codeModeOnly,
     }),
@@ -215,6 +217,8 @@ export async function prepareCodexAttemptContext(
   // early reports. Reports adopt the lifecycle's own render once the thread is ready.
   const startupBinding = connection.mutable.startupBinding;
   const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(runtimeParams, {
+    preparedRuntimePrompt,
+    config: attemptTools.directToolEndpoint ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG : undefined,
     dynamicTools: toolBridge.specs,
     nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
     nativeModelProvider:

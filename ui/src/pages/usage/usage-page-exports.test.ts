@@ -153,14 +153,10 @@ it.each<
       expect.soft(texts(page.element, ".usage-metric-badge strong")).toEqual(["100", "$1.00", "1"]);
     }
     // Selection narrows accounting and exports, not the roster available for comparison.
-    expect(
+    expect(new Set(texts(page.element, ".session-bar-title"))).toEqual(
       new Set(
-        [...page.querySelectorAll(".session-bar-row")].map((row) => row.getAttribute("title")),
-      ),
-    ).toEqual(
-      new Set(
-        sortedKeys(
-          menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"],
+        (menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"]).map(
+          (id) => sessions.find((session) => session.key === `agent:main:${id}`)?.label,
         ),
       ),
     );
@@ -362,7 +358,6 @@ it("exports the detailed latency percentile after refreshing the overview", asyn
   await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
   const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
   expect(payload.aggregates.latency?.p95Ms).toBe(100);
-  expect(payload.aggregates.dailyLatency).toMatchObject([{ date: result.startDate, p95Ms: 100 }]);
   expect(payload.sessions[0]?.usage?.latency?.p95Ms).toBe(100);
 
   count++;

@@ -10,6 +10,8 @@ import { resolveUpdateSqlitePath } from "./update-database-path.js";
 // owner registers its migration attribution when it starts, so workers that open databases
 // never load update inspection code.
 export type UpdateDoctorMigrationCapture = {
+  /** Physical-fingerprint updaters can keep their shared ledger open while waiting for Doctor. */
+  legacyLedger?: { path: string; readerPinned: boolean };
   /** Captured SQLite sources admitted by this Doctor session. */
   openedSqlitePaths?: Set<string>;
   expected(pathname: string): string | null | undefined;

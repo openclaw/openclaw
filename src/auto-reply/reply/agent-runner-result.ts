@@ -6,8 +6,6 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
-import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
-import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -32,7 +30,6 @@ import {
   normalizePendingFinalDeliveryPayloads,
   normalizePendingFinalRecoveryPayloads,
 } from "./pending-final-delivery.js";
-import { readPostCompactionContext } from "./post-compaction-context.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
@@ -134,19 +131,6 @@ export async function finalizeReplyAgentRun(
           });
         }
 
-        if (sessionKey) {
-          const contextContent = await readPostCompactionContext(followupRun.run.workspaceDir, {
-            cfg,
-            agentId: followupRun.run.agentId,
-          });
-          if (contextContent) {
-            enqueueSystemEvent(
-              contextContent,
-              withSystemEventOwner({ sessionKey }, followupRun.run.agentId),
-            );
-          }
-        }
-
         if (accounting.compactionNotice) {
           prefixNotices.push(accounting.compactionNotice);
         }
@@ -216,6 +200,7 @@ export async function finalizeReplyAgentRun(
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
+                replyOperation: current.replyOperation,
                 payloads: finalPayloads,
                 finalText: assistantFinalText,
                 terminalReply: runResult.meta?.terminalReply,
@@ -392,8 +377,6 @@ export async function finalizeReplyAgentRun(
         lifecycleRevision: activeSessionEntry.lifecycleRevision,
         lifecycleGeneration: replyOperation.lifecycleGeneration,
         startedAt: replyOperation.startedAtMs,
-        agentHarnessId: meta.agentMeta.agentHarnessId,
-        compactionRequestBudget: current.execution.compactionRequestBudget,
       });
       if (maintenanceRequest) {
         scheduleSessionMaintenance(

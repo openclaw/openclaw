@@ -2,6 +2,9 @@
   "id": "codex",
   "categories": ["agent-runtimes"],
   "providers": ["codex"],
+  "providerNames": {
+    "codex": "Codex"
+  },
   "syntheticAuthRefs": ["codex"],
   "providerCatalogEntry": "./provider-discovery.ts",
   "backupResources": [
@@ -428,6 +431,10 @@
               "credentialDirectory": { "type": "string" }
             }
           },
+          "directToolEndpoints": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#@\\\\\\s]+(?:/[^?#\\\\\\s]*)?$" }
+          },
           "codeModeOnly": {
             "type": "boolean",
             "default": false
@@ -746,6 +753,11 @@
     "appServer.remoteWorkspaceRoot": {
       "label": "Remote Workspace Root",
       "help": "Remote Codex app-server workspace root used to project OpenClaw cwd suffixes before starting Codex threads.",
+      "advanced": true
+    },
+    "appServer.directToolEndpoints": {
+      "label": "Direct Tool Endpoints",
+      "help": "Native inference base URLs that require ordinary function tools instead of Codex code mode. Match the complete base URL, including its path.",
       "advanced": true
     },
     "appServer.codeModeOnly": {

@@ -305,6 +305,8 @@ async function routeReplyOperation(
     threading?.resolveReplyTransport?.({
       cfg,
       accountId,
+      to,
+      sessionKey: params.sessionKey,
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,
@@ -329,7 +331,11 @@ async function routeReplyOperation(
       : (threadId ?? null);
   const implicitReplyMode =
     implicitReply?.mode ??
-    (replyTransport?.replyToIdSource === "implicit"
+    (replyTransport?.replyToIdSource === "implicit" ||
+    (replyDelivery?.replyToMode === "batched" &&
+      replyTransport?.replyToId === undefined &&
+      replyToId === params.currentMessageId &&
+      payloadMetadata?.replyToIdExplicit === false)
       ? (replyDelivery?.replyToMode ?? "all")
       : undefined);
   const deliveryPayload = copyReplyPayloadMetadata(normalized, {

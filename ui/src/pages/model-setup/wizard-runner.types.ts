@@ -18,14 +18,17 @@ export type ModelSetupWizardCompletion = {
 
 export type WizardTerminalObserver = (result: ModelSetupWizardResult) => (() => boolean) | void;
 
+export type SignInHandoff =
+  | { kind: "native"; window?: never }
+  | { kind: "tab"; window: WindowProxy };
+
 export type WizardRunnerOptions = {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onChange: (state: ModelSetupWizardState) => void;
   onBackgroundCompletion?: (completion: ModelSetupWizardCompletion) => Promise<void>;
   onSessionMissing?: () => void;
-  /** Settles a failed `wizard.next`, such as a sign-in the Gateway lost; rejects to keep the failure. */
-  readLostSession?: (error: unknown) => Promise<WizardNextResult>;
   onStart?: (
     method: ModelSetupWizardStartMethod,
     activation?: Parameters<FirstRunSetup["beginActivation"]>[0],
@@ -41,8 +44,9 @@ export type WizardSession = {
   sessionId: string;
   authChoice: string;
   authKind?: ProviderLoginOption["kind"];
-  reservedWindow?: WindowProxy | null;
+  handoff?: SignInHandoff;
   openedUrl?: string;
+  cardSignIn?: boolean;
   externalInputTimer?: ReturnType<typeof setTimeout>;
   externalInputRequest?: Promise<ModelSetupWizardCompletion | null>;
   admitted?: boolean;

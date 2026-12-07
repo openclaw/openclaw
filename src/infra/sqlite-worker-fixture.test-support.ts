@@ -56,8 +56,12 @@ export type SqliteFixtureOpenArguments =
       callback: OpenCallback,
     ];
 
-// Hold the actual successful OS creation callback while its native owner settles.
 export function holdCreatedFileCallback(pathname: string) {
+  return holdFileOpenCallback(pathname, "wx+");
+}
+
+// Hold the actual successful OS callback while its native owner settles.
+export function holdFileOpenCallback(pathname: string, expectedFlags: "wx+" | "r") {
   const entered = createDeferredCore();
   let descriptor: number | undefined;
   let released = false;
@@ -73,7 +77,7 @@ export function holdCreatedFileCallback(pathname: string) {
         return open(...args);
       }
       const [file, flags, mode, callback] = args;
-      if (String(file) !== pathname || flags !== "wx") {
+      if (String(file) !== pathname || flags !== expectedFlags) {
         return open(file, flags, mode, callback);
       }
       return open(file, flags, mode, (error, fd) => {

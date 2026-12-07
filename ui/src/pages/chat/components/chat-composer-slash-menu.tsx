@@ -93,7 +93,7 @@ export function SlashMenu(props: {
                         state().slashMenuCommand?.name ?? "",
                         arg,
                       ),
-                      name: arg,
+                      name: arg || `/${state().slashMenuCommand?.name}`,
                       current:
                         currentValues()?.[state().slashMenuCommand?.key ?? ""]?.value === arg,
                       icon: <span />,

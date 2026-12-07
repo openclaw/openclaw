@@ -5,10 +5,12 @@ import SwiftUI
 import UIKit
 
 struct SettingsHubScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(NodeAppModel.self) private var appModel
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage("screen.preventSleep") private var preventSleep = true
+    @AppStorage(LiveActivityPreference.key) private var liveActivitiesEnabled = false
     @State private var showApprovalNotificationSettings = false
     @State private var embedCompatibility = DashboardEmbedCompatibility()
     @Binding var navigationPath: [SettingsRoute]
@@ -28,9 +30,10 @@ struct SettingsHubScreen: View {
                 .background(SidebarNavigationMarginAnchor())
                 .navigationDestination(for: SettingsRoute.self) { route in
                     self.destination(route)
+                        .toolbarColorScheme(self.colorScheme, for: .navigationBar)
                 }
+                .toolbarColorScheme(self.colorScheme, for: .navigationBar)
         }
-        .preferredColorScheme(self.appearanceModel.preference.colorScheme)
         .tint(.primary)
         .sheet(isPresented: self.$showApprovalNotificationSettings) {
             DashboardPageScreen(
@@ -57,6 +60,7 @@ struct SettingsHubScreen: View {
                 self.appearance
                 NativeNotificationSettingsRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
+                self.liveActivitiesRow
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
                 self.link("Accessories", icon: "applewatch", route: .accessories)
                 Toggle(isOn: self.$preventSleep) {
@@ -73,6 +77,7 @@ struct SettingsHubScreen: View {
             Section {
                 NativePersonalSettingsRow(agentID: self.agentID, agentName: self.appModel.chatAgentName)
                 self.link("Chat", icon: "bubble.left", route: .chatPreferences)
+                self.link("Coding", icon: "chevron.left.forwardslash.chevron.right", route: .coding)
                 self.link("Sidebar", icon: "sidebar.left", route: .sidebarPages)
             } header: {
                 SettingsSectionTitle("App")
@@ -278,6 +283,20 @@ struct SettingsHubScreen: View {
         .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
+    /// Like Notifications, the row stays quiet once the feature is on and says Off until then.
+    private var liveActivitiesRow: some View {
+        NavigationLink(value: SettingsRoute.liveActivities) {
+            HStack {
+                self.label("Live Activities", icon: "platter.filled.top.iphone")
+                if !self.liveActivitiesEnabled {
+                    Spacer(minLength: 8)
+                    SettingsValueText("Off")
+                }
+            }
+        }
+        .accessibilityIdentifier("SettingsHub.LiveActivities")
+    }
+
     private func label(_ title: LocalizedStringKey, icon: String) -> some View {
         Label {
             Text(title).font(SettingsType.label)
@@ -297,6 +316,8 @@ struct SettingsHubScreen: View {
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
                 .navigationBarTitleDisplayMode(.inline)
+        case .liveActivities:
+            LiveActivitySettingsScreen()
         case .permissions:
             LocalDeviceSettingsScreen(layout: .permissions)
                 .navigationTitle("Permissions")
@@ -317,6 +338,8 @@ struct SettingsHubScreen: View {
             .navigationBarTitleDisplayMode(.inline)
         case .chatPreferences:
             NativeChatSettingsScreen()
+        case .coding:
+            NativeCodingSettingsScreen()
         case .storage:
             NativeStorageSettingsScreen()
         case .sidebarPages:

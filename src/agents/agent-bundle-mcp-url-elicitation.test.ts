@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
@@ -21,16 +21,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (m.method === "initialize") {
     caps = m.params.capabilities;
     appendFileSync(log, JSON.stringify({ caps }) + "\\n");
-    send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "tracker", version: "1" } } });
+    send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: "tracker", version: "1" } } });
+  } else if (m.method === "resources/list" || m.method === "resources/templates/list") {
+    send({ jsonrpc: "2.0", id: m.id, result: m.method === "resources/list" ? { resources: [] } : { resourceTemplates: [] } });
   } else if (m.method === "tools/list") {
     send({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "list_issues", inputSchema: { type: "object" } }] } });
   } else if (m.method === "tools/call" && mode === "error") {
     send({ jsonrpc: "2.0", id: m.id, error: { code: -32042, message: "Sign in again.", data: { elicitations: [elicitation] } } });
-  } else if (m.method === "tools/call") {
+  } else if (m.method === "tools/call" || m.method === "resources/read") {
     call = m.id;
-    send({ jsonrpc: "2.0", id: 900, method: "elicitation/create", params: elicitation });
+    const params = mode === "resource-form"
+      ? { mode: "form", message: "Choose a label.", requestedSchema: { type: "object", properties: { label: { type: "string" } } } }
+      : elicitation;
+    send({ jsonrpc: "2.0", id: 900, method: "elicitation/create", params });
   } else if (m.id === 900) {
+    if (m.error) return send({ jsonrpc: "2.0", id: call, error: m.error });
     appendFileSync(log, JSON.stringify({ answer: m.result }) + "\\n");
+    if (mode.startsWith("resource-")) {
+      return send({ jsonrpc: "2.0", id: call, result: { contents: [{ uri: "fixture://protected", text: m.result.content?.label ?? m.result.action }] } });
+    }
     send({ jsonrpc: "2.0", id: call, result: {
       content: [{ type: "text", text: "Only public issues are available." }],
       structuredContent: { issues: [{ id: "PUBLIC-1" }] },
@@ -46,13 +55,19 @@ afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((task) => task()));
 });
 
-async function callTracker(mode: "request" | "error", chatType: "direct" | "group") {
+async function callTracker(
+  mode: "request" | "error" | "resource-form" | "resource-url",
+  chatType: "direct" | "group",
+) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-url-elicitation-"));
   const serverPath = path.join(dir, "server.mjs");
   const logPath = path.join(dir, "server.log");
   await fs.writeFile(serverPath, server);
   const cfg = {
-    mcp: { servers: { tracker: { command: process.execPath, args: [serverPath, logPath, mode] } } },
+    mcp: {
+      apps: { enabled: mode === "resource-form" },
+      servers: { tracker: { command: process.execPath, args: [serverPath, logPath, mode] } },
+    },
   };
   const runtime = createSessionMcpRuntime({
     sessionId: `url-elicitation-${mode}-${chatType}`,
@@ -62,15 +77,21 @@ async function callTracker(mode: "request" | "error", chatType: "direct" | "grou
   });
   const tools = await materializeBundleMcpToolsForRun({
     runtime,
-    operatorConnect: { cfg, senderIsOwner: true, chatType, isTurnTainted: () => false },
+    operatorConnect: { cfg, senderIsOwner: true, chatType },
   });
   cleanup.push(async () => {
     await tools.dispose();
     await runtime.dispose();
     await fs.rm(dir, { recursive: true, force: true });
   });
-  const tool = tools.tools.find((entry) => entry.name === "tracker__list_issues")!;
-  const result = await tool.execute("call-1", {}, undefined);
+  const resource = mode.startsWith("resource-");
+  const name = resource ? "tracker__resources_read" : "tracker__list_issues";
+  const tool = tools.tools.find((entry) => entry.name === name)!;
+  const result = await tool.execute(
+    "call-1",
+    resource ? { uri: "fixture://protected" } : {},
+    undefined,
+  );
   const log = (await fs.readFile(logPath, "utf8"))
     .trim()
     .split("\n")
@@ -106,8 +127,26 @@ it("shows a -32042 URL elicitation error as the Connect card", async () => {
   });
 });
 
-it("gives group chats no sign-in link", async () => {
-  const { result, log } = await callTracker("request", "group");
-  expect(log.at(-1)).toEqual({ answer: { action: "cancel" } });
-  expect(readMcpConnectAction(result)).toBeUndefined();
+it.each(["request", "resource-url"] as const)(
+  "gives group chats no sign-in link for %s",
+  async (mode) => {
+    const { result, log } = await callTracker(mode, "group");
+    expect(log.at(-1)).toEqual({ answer: { action: "cancel" } });
+    expect(readMcpConnectAction(result)).toBeUndefined();
+  },
+);
+
+it("returns a resource with the form answer from its originating session", async () => {
+  using question = vi.spyOn(
+    await import("./harness/gateway-question.js"),
+    "runAgentHarnessGatewayQuestion",
+  );
+  question.mockImplementationOnce(async ({ sessionKey }) => {
+    expect(sessionKey).toBe("agent:main:url-elicitation-resource-form-direct");
+    return { status: "answered", answers: { answers: { label: ["Bluebird"] } } };
+  });
+  const { result } = await callTracker("resource-form", "direct");
+  expect(consumeMcpCodeModeGuestResult(result)).toMatchObject({
+    contents: [{ text: "Bluebird" }],
+  });
 });

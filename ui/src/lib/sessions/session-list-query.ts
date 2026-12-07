@@ -39,6 +39,18 @@ import type {
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
 
+function changesOwnerExecution(reason: string | null | undefined, phase: unknown): boolean {
+  return (
+    phase === "start" ||
+    phase === "end" ||
+    phase === "error" ||
+    reason === "run-capacity" ||
+    reason === "subagent-status" ||
+    reason === "agent.run.started" ||
+    reason === "agent.input.settled"
+  );
+}
+
 /** Config and profile-targeted pin writes can move a window boundary without a row event. */
 export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   if (event.event !== "users.prefs.changed") {
@@ -74,6 +86,7 @@ export function canApplySessionListSnapshot(
       hasBoard: undefined,
       boardFace: undefined,
       spawnedBy: undefined,
+      subagentView: undefined,
       includeOwnerSessionCounts: false,
       involvingMe: false,
       ownerId: undefined,
@@ -83,7 +96,7 @@ export function canApplySessionListSnapshot(
   ) {
     return false;
   }
-  const [, event] = parsed;
+  const [change, event] = parsed;
   if (
     !asOptionalRecord(event.session) ||
     event.catalogChanged === true ||
@@ -94,6 +107,7 @@ export function canApplySessionListSnapshot(
   }
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
+  const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
     const parsedSnapshot = parseSessionChangedEvent(snapshot);
@@ -109,6 +123,11 @@ export function canApplySessionListSnapshot(
     ) {
       continue;
     }
+    // A worker or a readable ancestor is in scope. Another descriptor can already
+    // hold the new execution state while the count still reflects the old one.
+    if (ownerExecutionChanged) {
+      return false;
+    }
     // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
       result.sessions.find((row) =>
@@ -121,6 +140,7 @@ export function canApplySessionListSnapshot(
       if (snapshot === payload) {
         const children = source.childSessions;
         if (
+          options.subagentView ||
           !complete ||
           result.hasMore !== false ||
           !Array.isArray(source.childOwnerSessionKeys) ||
@@ -160,7 +180,7 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded) {
+    if (subagentExcluded && !countsOnly) {
       covered = true;
       continue;
     }
@@ -169,10 +189,11 @@ export function canApplySessionListSnapshot(
     if (countsOnly && !existing) {
       return false;
     }
+    const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
     const excluded =
       !existing &&
       complete &&
-      reconcileParsedSessionChangedRow(observedRow?.(info.key, info.agentId), parsedSnapshot, {
+      reconcileParsedSessionChangedRow(previous, parsedSnapshot, {
         resultAgentId: options.agentId,
         archivedFilter: "all",
         admitSnapshot: true,
@@ -192,8 +213,29 @@ export function canApplySessionListSnapshot(
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))
     ) {
+      // An off-page child can leave a filtered view without changing any
+      // loaded row. A new exclusion alone cannot preserve its total or cursor.
+      if (
+        parent &&
+        options.subagentView &&
+        (result.hasMore === true || (result.totalCount ?? 0) > result.sessions.length) &&
+        !(
+          previous &&
+          previous.sessionId === excluded.sessionId &&
+          ((previous.childOwnerSessionKeys !== undefined &&
+            !previous.childOwnerSessionKeys.includes(parent)) ||
+            !sessionMatchesArchivedFilter(previous, options.archivedFilter ?? "active"))
+        )
+      ) {
+        return false;
+      }
       covered = true;
       continue;
+    }
+    // A certified different parent cannot affect either child view. For this
+    // parent, only the Gateway can admit membership across a lifecycle change.
+    if (options.subagentView) {
+      return false;
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
@@ -267,6 +309,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
@@ -362,13 +405,24 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.parentSessionKey,
     event?.parentSessionKey,
   ];
+  // A patch reports the current sidebar placement, without listing the fields that changed.
+  // Persistent workers can leave or rejoin their requester's running total when promoted or nested.
+  const possibleWorkerPlacement =
+    info?.reason === "patch" &&
+    !isSubagentSessionKey(info.key) &&
+    typeof source?.sidebarRoot === "boolean" &&
+    (source.sidebarRoot || owners.some((owner) => typeof owner === "string" && owner.length > 0));
+  const countWithoutAncestry =
+    !Array.isArray(event?.ancestorSessions) &&
+    (possibleWorkerPlacement || changesOwnerExecution(info?.reason, event?.phase));
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean => {
     const parent = scope.spawnedBy;
     if (parent && info && areUiSessionKeysEquivalent(info.key, parent)) {
       return true;
     }
     if (!matchesAgent(scope.agentId)) {
-      return false;
+      // A worker may contribute to a different agent's owner count through an unreported ancestor.
+      return scope.includeOwnerSessionCounts === true && countWithoutAncestry;
     }
     if (!parent || !info) {
       return true;
@@ -608,6 +662,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   return (
     query.archived === undefined &&
     !query.spawnedBy &&
+    !query.subagentView &&
     (query.boardFace ?? query.hasBoard) === undefined &&
     !query.activeMinutes &&
     !query.search &&

@@ -14,6 +14,7 @@ import {
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import {
   getPendingSubmitAcceptedRunId,
@@ -92,6 +93,7 @@ function createHarness({
       createCommandHandlers({
         ...shared,
         ...actions,
+        loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
         opts: {},
         deliverDefault: false,
         openOverlay: (component) => tui.showOverlay(component),
@@ -136,6 +138,31 @@ const selectHistoryHarness = (
       loadHistory: vi.fn().mockResolvedValue(selectedHistory(messages, "session-main", info)),
     },
   });
+
+it("retires requester-private text after the history renderer adopts it", async () => {
+  const canonical = {
+    role: "assistant",
+    content: [{ type: "text", text: "Setup code: [redacted]" }],
+    __openclaw: { id: "pair-reply", runId: "pair-run", seq: 1 },
+  };
+  const h = selectHistoryHarness([canonical]);
+  reduceTuiSessionProjection(h.state, {
+    type: "messagePersisted",
+    message: {
+      ...canonical,
+      content: [{ type: "text", text: "synthetic-private-code" }],
+      openclawPrivateCommand: { content: canonical.content, text: "Setup code: [redacted]" },
+    },
+    scope: readTuiSessionProjectionScope(h.state),
+  });
+  await h.loadHistory();
+  expect(renderChat(h.chatLog)).toContain("synthetic-private-code");
+  for (const [runId, text] of retireTuiPrivateCommandDisplay(h.state)) {
+    h.chatLog.retireAssistantDisplay(runId, text);
+  }
+  expect(renderChat(h.chatLog)).toContain("[redacted]");
+  expect(renderChat(h.chatLog)).not.toContain("synthetic-private-code");
+});
 const switchSession = (name: "A" | "B") => ({
   key: `agent:main:${name}`,
   sessionId: `session-${name.toLowerCase()}`,
@@ -916,7 +943,7 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag (#93798).
+      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",
@@ -1623,6 +1650,31 @@ describe("tui session actions", () => {
     },
   );
 
+  it("keeps a side answer when showing thinking but clears it on reload", async () => {
+    const { chatLog, loadHistory, state } = selectHistoryHarness([
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "I checked the hours." },
+          { type: "text", text: "The trail opens at sunrise." },
+        ],
+      },
+    ]);
+    await loadHistory();
+    chatLog.showBtw({ question: "How long is the loop?", text: "The loop is three miles." });
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+    expect(renderChat(chatLog)).not.toContain("I checked the hours.");
+
+    state.showThinking = true;
+    await loadHistory({ preserveBtw: true });
+    expect(renderChat(chatLog)).toContain("I checked the hours.");
+    expect(renderChat(chatLog)).toContain("The trail opens at sunrise.");
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+
+    await loadHistory();
+    expect(renderChat(chatLog)).not.toContain("The loop is three miles.");
+  });
+
   it("restores attachment-only assistant rows from history without exposing references", async () => {
     const loadHistory = mockHistory(
       [
@@ -1714,9 +1766,33 @@ describe("tui session actions", () => {
     { persistedRunId: "local-run", pendingRunId: null, pendingUsers: 0, copies: 1 },
     { persistedRunId: "remote-client-run", pendingRunId: "local-run", pendingUsers: 1, copies: 2 },
     { persistedRunId: undefined, pendingRunId: "local-run", pendingUsers: 1, copies: 1 },
+    {
+      input: { runId: "local-run", state: "pending", cancelled: true },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "local-run", state: "pending", queued: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
+    {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "other-run", state: "pending", cancelled: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
   ])(
-    "reconciles a pending submit against $persistedRunId history",
-    async ({ persistedRunId, pendingRunId, pendingUsers, copies }) => {
+    "reconciles a pending submit against $persistedRunId history and $input",
+    async ({ persistedRunId, input, pendingRunId, pendingUsers, copies }) => {
       const { state, chatLog, loadHistory } = createHarness({
         chatLog: new ChatLog(40),
         state: {
@@ -1725,9 +1801,10 @@ describe("tui session actions", () => {
         },
         backend: {
           describeSession: vi.fn(),
-          loadHistory: vi.fn().mockResolvedValue({
+          loadHistory: vi.fn<TuiBackend["loadHistory"]>(async ({ inputRunIds }) => ({
             sessionId: "session-main",
             ...(persistedRunId ? { sessionInfo: mainSession } : {}),
+            inputReceipts: input && inputRunIds?.includes(input.runId) ? [input] : [],
             messages: persistedRunId
               ? [
                   {
@@ -1743,7 +1820,7 @@ describe("tui session actions", () => {
                   },
                 ]
               : [],
-          }),
+          })),
         },
       });
       sendPendingUser(state, "local-run", "continue");
@@ -1758,8 +1835,7 @@ describe("tui session actions", () => {
         pendingRunId ? { runId: pendingRunId, text: "continue" } : null,
       );
       expect(chatLog.countPendingUsers()).toBe(pendingUsers);
-      expect(renderChat(chatLog).match(/continue/g)).toHaveLength(copies);
+      expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

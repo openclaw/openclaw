@@ -284,7 +284,7 @@ has_controlling_tty() {
 
 # Prints the controlling terminal's own device, such as /dev/ttys003, for OpenClaw stdin.
 # macOS resolves /dev/tty against the caller's session on every use, so a detached
-# Node grandchild that inherits it aborts at startup (#200244). The device keeps working.
+# Node grandchild that inherits it aborts at startup. The device keeps working.
 controlling_tty_path() {
   local name=""
   name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
@@ -622,7 +622,7 @@ linked_node_is_usable() {
     return 1
   fi
   candidate_bin="${candidate_node%/*}"
-  if ! PATH="${candidate_bin}:${PATH}" "$candidate_npm" --version >/dev/null 2>&1; then
+  if ! PATH="${candidate_bin}:${PATH}" "$candidate_npm" --version --global >/dev/null 2>&1; then
     return 1
   fi
 
@@ -887,7 +887,7 @@ require_openclaw_version_compatible() {
 
 resolve_npm_openclaw_version() {
   local requested="$1"
-  "$(npm_bin)" view "openclaw@${requested}" version 2>/dev/null | awk 'NF { value = $0 } END { print value }'
+  installer_npm_view "openclaw@${requested}" version 2>/dev/null | awk 'NF { value = $0 } END { print value }'
 }
 
 resolve_git_checkout_openclaw_version() {
@@ -1101,7 +1101,7 @@ fix_npm_prefix_if_needed() {
   fi
 
   local prefix
-  prefix="$("$(npm_bin)" config get prefix 2>/dev/null || true)"
+  prefix="$("$(npm_bin)" config get prefix --global 2>/dev/null || true)"
   if [[ -z "$prefix" ]]; then
     return
   fi
@@ -1112,7 +1112,7 @@ fix_npm_prefix_if_needed() {
 
   local target="${HOME}/.npm-global"
   (umask 077; mkdir -p "$target")
-  "$(npm_bin)" config set prefix "$target"
+  "$(npm_bin)" config set prefix "$target" --location=user --no-update-notifier
 
   local path_line="export PATH=\"${target}/bin:\$PATH\""
   local zsh_rc_dir="${ZDOTDIR:-$HOME}"
@@ -1173,13 +1173,13 @@ install_openclaw() {
     # || true: a failed npm view must reach the explicit fail below instead
     # of dying silently through set -e with no error event.
     resolved_requested="$(resolve_npm_openclaw_version "$requested" || true)"
-    if [[ -z "$resolved_requested" ]]; then
+    if ! is_published_npm_version "$resolved_requested"; then
       fail "Could not resolve OpenClaw ${requested} before compatibility checking."
     fi
     require_openclaw_version_compatible "$resolved_requested"
   fi
   local install_spec="openclaw@${resolved_requested}"
-  if [[ "$resolved_requested" == *"://"* || "$resolved_requested" == /* || "$resolved_requested" == ./* || "$resolved_requested" == ../* || "$resolved_requested" =~ ^(file|github|git\+|npm): || "$resolved_requested" =~ \.(tgz|tar\.gz)$ ]]; then
+  if [[ "$resolved_requested" == *"://"* || "$resolved_requested" == /* || "$resolved_requested" == ./* || "$resolved_requested" == ../* || "$resolved_requested" =~ ^(file|github|git\+|npm): || "$(to_lowercase_ascii "$resolved_requested")" =~ \.(tgz|tar|tar\.gz)$ ]]; then
     install_spec="$resolved_requested"
   fi
   local npm_cmd="" lifecycle_arg=""
@@ -1249,7 +1249,8 @@ install_openclaw_from_git() {
 
   local git_ref
   git_ref="$(resolve_git_openclaw_ref)"
-  if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+  classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+  if [[ -z "$GIT_REF_KIND" ]]; then
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
@@ -1261,11 +1262,6 @@ install_openclaw_from_git() {
   else
     log "Repo is dirty; skipping git checkout/update"
     emit_json step name git-update status warn reason dirty
-    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-      GIT_REF_KIND="moving"
-    else
-      GIT_REF_KIND="immutable"
-    fi
   fi
 
   if [[ -n "${REQUIRED_COMPATIBLE_VERSION:-}" ]]; then
@@ -1312,7 +1308,7 @@ gateway_service_refresh_scope() {
 const fs = require("node:fs");
 const path = require("node:path");
 const [prefix, gitDir] = process.argv.slice(1);
-const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { service, gateway } = JSON.parse(fs.readFileSync(0, "utf8"));
 if (service?.loaded !== true) {
   console.log("not-loaded");
 } else {
@@ -1349,21 +1345,40 @@ if (service?.loaded !== true) {
     const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
     return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
   }
-  console.log(ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage() ? "owned" : "unowned");
+  if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
+    // Failed systemd units also report stopped; reinstall must still repair and start those.
+    const state = service.runtime?.state;
+    let scope = "owned";
+    if (process.platform === "linux" && state !== "active" && state !== "failed") {
+      scope = state === "inactive" ? "inactive" : "runtime-unknown";
+    }
+    console.log(scope, gateway?.portSource === "service args" ? gateway.port : "");
+  } else {
+    console.log("unowned");
+  }
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
-  local claw="${PREFIX}/bin/openclaw" refresh_output scope
+  local claw="${PREFIX}/bin/openclaw" refresh_output scope port
+  local install_args=(gateway install --force)
   if [[ ! -x "$claw" ]]; then
     return 0
   fi
 
-  scope="$(gateway_service_refresh_scope "$claw")" || scope=unknown
-  if [[ "$scope" != owned ]]; then
+  read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
+  if [[ "$scope" == inactive ]]; then
+    if ! can_refresh_stopped_gateway "$claw"; then
+      emit_json step name gateway-service status skip reason stage-unavailable
+      return 0
+    fi
+    install_args+=(--stage-only)
+  elif [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"
-    if [[ "$scope" != not-loaded ]]; then
+    if [[ "$scope" == runtime-unknown ]]; then
+      log "Leaving the Gateway unchanged: could not tell whether it was running."
+    elif [[ "$scope" != not-loaded ]]; then
       log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
     fi
     return 0
@@ -1371,8 +1386,11 @@ refresh_gateway_service_if_loaded() {
 
   emit_json step name gateway-service status start
   log "Refreshing loaded gateway service..."
+  if [[ -n "$port" ]]; then
+    install_args+=(--port "$port")
+  fi
 
-  if ! refresh_output="$({ set +x; "$claw" gateway install --force; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+  if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
     refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
     if [[ -n "$refresh_output" ]]; then
       emit_json step name gateway-service status warn reason definition-mutation-denied
@@ -1381,7 +1399,11 @@ refresh_gateway_service_if_loaded() {
       return 0
     fi
     emit_json step name gateway-service status warn reason install-failed
-    log "Warning: gateway service refresh failed; continuing."
+    if [[ "$scope" == inactive ]]; then
+      log "OpenClaw was installed, but the stopped Gateway's service files could not be refreshed."
+    else
+      log "Warning: gateway service refresh failed; continuing."
+    fi
     return 0
   fi
   if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
@@ -1390,7 +1412,9 @@ refresh_gateway_service_if_loaded() {
 
   # `gateway install --force` activates the replacement service. A second
   # restart can kill startup migrations and strand their lock until expiry.
-  "$claw" gateway status --json >/dev/null 2>&1 || true
+  if [[ "$scope" != inactive ]]; then
+    "$claw" gateway status --json >/dev/null 2>&1 || true
+  fi
   emit_json step name gateway-service status ok
 }
 

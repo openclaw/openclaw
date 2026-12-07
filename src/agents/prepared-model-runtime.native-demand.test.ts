@@ -4,7 +4,9 @@ import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-ha
 import { describe, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
@@ -15,15 +17,21 @@ import {
   loadPreparedGatewayModelCatalogSnapshot,
   readPreparedGatewayModelCatalogOwnerSnapshot,
 } from "../gateway/server-model-catalog.js";
+import { createSessionActivitySummaries } from "../gateway/session-activity-summaries.js";
+import { prepareSessionUtilityRoute } from "../gateway/session-utility-route.js";
+import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
   createOwnedTestInstance,
   createTestInstance,
 } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveEmbeddedRunModelSetup } from "./embedded-agent-runner/run/model-setup.js";
 import type { AgentHarnessModelCatalogResult, AgentHarness } from "./harness/types.js";
 import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
@@ -32,6 +40,7 @@ import { loadPreparedModelCatalogSnapshot as loadCatalog } from "./prepared-mode
 import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
+  loadPublishedGatewayReplyDispatchRuntime,
   publishPreparedModelRuntimeSnapshot,
   getPreparedModelRuntimeSnapshot as readSnapshot,
   markPreparedModelRuntimeSnapshotsStale as invalidate,
@@ -111,6 +120,59 @@ async function prepareOwner(
   await owner.loadFullModelCatalog!(options);
   return owner;
 }
+
+it("admits a recap when native discovery makes the retained utility catalog authoritative", async () => {
+  const config = nativeConfig("custom/vendor/chat", {});
+  const utility = { ...saved, id: "vendor/small" };
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: "router",
+        modelCatalog: {
+          providers: { custom: { defaultUtilityModels: { vendor: utility.id }, models: [] } },
+        },
+      },
+    ],
+  });
+  installHarnesses({ id: "native-test", loadModelCatalog: async () => [] });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([utility]));
+  setRuntimeConfigSnapshot(config);
+  setGatewayPluginMetadataSnapshot(metadata, { config });
+  const scheduler = createTestGatewayScheduler();
+  const service = createSessionActivitySummaries({
+    scheduler,
+    getConfig: () => config,
+    onChanged: () => {},
+  });
+  try {
+    await publish(config);
+    const agentId = "pro";
+    const owner = readSnapshot(fixture.agentInput(agentId, config))!;
+    const catalog = await owner.loadFullModelCatalog!({ includeNative: false });
+    expect(catalog.authoritative).toBe(false);
+    const target = {
+      key: "agent:pro:catalog-recap",
+      agentId,
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+    };
+    const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
+    expect(service.beginCompletion(target, entry)).toBeUndefined();
+
+    expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
+    expect(catalog.authoritative).not.toBe(false);
+    expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
+    const completion = service.beginCompletion(target, entry);
+    expect(completion).toBeDefined();
+    completion?.release();
+
+    setGatewayPluginMetadataSnapshot(createPluginMetadataSnapshotFixture(), { config });
+    expect(service.beginCompletion(target, entry)).toBeUndefined();
+  } finally {
+    await service.dispose();
+    await scheduler.stop();
+    clearCurrentPluginMetadataSnapshot();
+  }
+});
 
 it("serves published models while native discovery outlives the requesting scope", async ({
   signal,
@@ -220,6 +282,12 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
 
   await owner.loadNativeModelCatalog!();
+  await using leases = new AsyncDisposableStack();
+  const reply = await loadPublishedGatewayReplyDispatchRuntime({
+    agentId: "pro",
+    onRuntimeLease: (lease) => leases.use(lease),
+  });
+  expect(reply?.modelCatalog.entries).toContainEqual(expect.objectContaining(native));
   expect(owner.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(native));
   await createPicker(config, { preparedOnly: true })();
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
@@ -333,6 +401,18 @@ it.each(["discovery failure", "superseded owner"])(
     const owner = await prepareOwner(config);
     expect(loadNative).not.toHaveBeenCalled();
     const pick = createPicker(config);
+    if (outcome === "discovery failure") {
+      const providerCatalog = await owner.loadFullModelCatalog!({
+        providerIds: [saved.provider],
+        refresh: true,
+        wait: true,
+        includeNative: false,
+      });
+      expect(providerCatalog.providerOutcomes).toContainEqual({
+        provider: saved.provider,
+        status: "ready",
+      });
+    }
     const respond = await pick();
     expect(loadNative).toHaveBeenCalledOnce();
     if (outcome !== "discovery failure") {

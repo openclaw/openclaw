@@ -27,6 +27,7 @@ import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sq
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
+  isTranscriptSearchSubstringTerm,
   SESSION_SEARCH_MATCH_MARKERS,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
@@ -526,7 +527,9 @@ function* readSessionTranscriptSearch(
           .selectFrom("hits")
           .crossJoin("session_transcript_fts")
           .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("hits.fts_rowid")))
-          .where(match)
+          // FTS5 needs its MATCH cursor to render snippets. PostgreSQL reads the
+          // already-selected row by identity in the same statement snapshot.
+          .$if(!postgres, (builder) => builder.where(match))
           .select([
             "hits.session_key",
             "session_transcript_fts.session_id",
@@ -550,9 +553,7 @@ function* readSessionTranscriptSearch(
     // the persisted tokenizer would rebuild every existing transcript index.
     substringTerms = fullQuery.clauses
       .map((clause) => clause.text)
-      .filter((term) =>
-        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term),
-      );
+      .filter(isTranscriptSearchSubstringTerm);
   } while (substringTerms.length > 0);
   return {
     found: true,

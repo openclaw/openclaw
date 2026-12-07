@@ -9,6 +9,7 @@ import type { SessionControllerWatchdogAttempt } from "../../../sessions/session
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
 import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -20,7 +21,7 @@ import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
@@ -69,6 +70,8 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   joinObservation?: ReplyMessageJoinObservation;
   /** The logical run already invoked model routing before preparing its candidate chain. */
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
+  /** Pure profile selection carried from this candidate's model and harness preparation. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
   preparedTtsPreferences?: PreparedTtsPreferences;
   /** Fail-closed caller input admission against the actual prepared model, before dispatch. */
   assertModelInput?: (model: Pick<Model, "input">) => void;
@@ -120,7 +123,14 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   ) => ((completed?: boolean) => void) | undefined;
 };
 
-export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
+export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
+  /** Only the automatic source owner without an explicit delivery observer may confirm progress. */
+  confirmSourceProgress?: true;
+};
+
+export type EmbeddedRunAttemptInternalParams<
+  TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
+> = TAttempt &
   Pick<
     RunEmbeddedAgentInternalParams,
     | "onContextAccountingEvent"

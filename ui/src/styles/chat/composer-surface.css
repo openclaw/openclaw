@@ -793,7 +793,9 @@
   height: var(--chat-composer-icon-size);
 }
 
-.agent-chat__input :is(.chat-send-btn--send, .new-session-page__start-submit) > svg {
+.agent-chat__input
+  :is(.chat-send-btn--send, .chat-send-btn--talk-idle, .new-session-page__start-submit)
+  > svg {
   width: var(--chat-composer-primary-icon-size);
   height: var(--chat-composer-primary-icon-size);
 }
@@ -893,9 +895,8 @@
   background: var(--chat-composer-hover);
 }
 
-/* Send is the primary action of the whole surface, so it gets the same solid
-   accent treatment as .btn.primary; variants (--stop, --voice*) override the
-   fill instead of reintroducing borders. */
+/* The primary action (Send or idle Talk) shares the solid accent treatment of
+   .btn.primary. Stop and capture controls override the fill. */
 .chat-send-btn {
   width: 36px;
   border-radius: var(--radius-full);
@@ -1010,10 +1011,6 @@
   color: var(--chat-composer-secondary, var(--text));
 }
 
-.agent-chat__input .chat-send-btn--talk-idle:not(:disabled, [aria-disabled="true"]) {
-  color: var(--accent);
-}
-
 .agent-chat__input .chat-send-btn--voice:disabled {
   background: transparent;
 }
@@ -1065,6 +1062,8 @@
 /* Soft danger fill so Stop reads as the one destructive control
    next to the accent-filled send button. */
 .chat-send-btn--stop {
+  /* Paint the square relative to the disc so fractional positions round together. */
+  contain: paint;
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
   box-shadow: none;
@@ -1545,16 +1544,14 @@
   }
 }
 
-/* With Talk shown, a narrow composer may not fit Dictation, Talk and Send on one
-   row; the actions then wrap to a trailing row. Composers that fit keep one row,
-   so the new-session to thread handoff keeps its height. */
+/* Active Talk can add camera and Stop response controls. Let those controls
+   wrap at narrow widths without changing the idle Talk/Send layout. */
 @container chat-composer (max-width: 360px) {
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live) {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) {
     flex-wrap: wrap;
   }
 
-  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
-    .agent-chat__composer-actions {
+  .agent-chat__composer-footer:has(.chat-send-btn--voice-live) .agent-chat__composer-actions {
     margin-inline-start: auto;
   }
 
@@ -1562,7 +1559,7 @@
      above the actions: the group shares the row with the leading controls when it
      fits, else takes the next row and shrinks the chips beside the actions. */
   .agent-chat__input--mobile-toolbar
-    .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-footer:has(.chat-send-btn--voice-live)
     .agent-chat__composer-trail {
     display: flex;
     flex: 1 1 auto;

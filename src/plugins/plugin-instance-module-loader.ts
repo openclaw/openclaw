@@ -266,6 +266,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     bindSharedPluginModuleLoader({
       instance: params.instance,
       rootDir: params.rootDir,
+      preparedIdentity: params.preparedBundledIdentity,
       cache,
       loader,
       source:
@@ -361,6 +362,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           }
         : load,
       hasSource,
+      (source) => (artifact.hasSource(source) ? artifact.resolve(source) : undefined),
     );
   const aliases = preparePluginLoaderAliases({
     modulePath: params.source,

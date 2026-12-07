@@ -16,6 +16,19 @@ describe.each(["managed", "direct"] as const)("%s required reasoning replay", (m
     { id: "kimi-k3.1-pro", reasoning: true, effort: "off", preserve: true },
     { id: "kimi-k3.1-pro", reasoning: true, effort: "none", preserve: true },
     { id: "kimi-k3.1-pro", reasoning: false, effort: "off", preserve: true },
+    { id: "DeepSeek-V4.1-Flash-1017-oQ3e", reasoning: false, effort: "off", preserve: true },
+    {
+      id: "mlx-community/DeepSeek-V4.1-Flash-1017-oQ3e-ngram-mtp",
+      reasoning: false,
+      effort: "off",
+      preserve: true,
+    },
+    {
+      id: "DeepSeek-V4.1-Flash-1017-oQ3e-distill",
+      reasoning: false,
+      effort: "off",
+      preserve: false,
+    },
     { id: "custom-model", reasoning: true, effort: "off", required: true, preserve: true },
     { id: "custom-model", reasoning: true, effort: "off", preserve: false },
   ] as const)(
@@ -73,7 +86,13 @@ describe.each(["managed", "direct"] as const)("%s required reasoning replay", (m
         const second = await collectStream(stream(model, context, options));
         expect(second.result.stopReason).toBe("stop");
         expect(second.text).toBe("Sunny.");
+        expect(second.thinking).toBe("");
         expect(requests).toHaveLength(2);
+        if (!testCase.reasoning) {
+          for (const request of requests) {
+            expect(request).not.toHaveProperty("reasoning_effort");
+          }
+        }
         const assistant = requests[1]?.messages.find((message) => message.role === "assistant");
         expect(assistant).toBeDefined();
         if (testCase.preserve) {

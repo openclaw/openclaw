@@ -75,7 +75,7 @@ extension OpenClawChatViewModel {
         sanitized.content = message.content.map { content in
             guard let text = content.text else { return content }
             var sanitized = content
-            sanitized.text = ChatMarkdownPreprocessor.preprocess(markdown: text).cleaned
+            sanitized.text = ChatMarkdownPreprocessor.preprocess(markdown: text, extractImages: false).cleaned
             return sanitized
         }
         return sanitized
@@ -210,6 +210,15 @@ extension OpenClawChatViewModel {
         var adopted = incoming
         adopted.id = existing.id
         adopted.content = self.preservingLocalAudioDurations(in: incoming.content, from: existing.content)
+        if existing.privateCommandRedactedContent != nil,
+           incoming.privateCommandRedactedContent == nil,
+           (incoming.transcriptMessageID != nil && incoming.transcriptMessageID == existing.transcriptMessageID) ||
+           (Self.finalMessageRunID(for: incoming) != nil &&
+               Self.finalMessageRunID(for: incoming) == Self.finalMessageRunID(for: existing))
+        {
+            adopted.privateCommandRedactedContent = incoming.content
+            adopted.content = existing.content
+        }
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
         adopted.transcriptMessageID = incoming.transcriptMessageID ?? existing.transcriptMessageID
         adopted.transcriptRunID = incoming.transcriptRunID ?? existing.transcriptRunID
@@ -847,6 +856,14 @@ extension OpenClawChatViewModel {
             id: self.lastIssuedHistoryRequestID,
             session: sessionSnapshot ?? self.currentSessionSnapshot(),
             pendingRunIDs: self.pendingRuns,
+            outboxReceiptIDs: self.outboxCommandIDsByMessageID.compactMap { messageID, commandID in
+                switch self.outboxStatesByMessageID[messageID] {
+                case .sending, .confirming, .failed(reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError):
+                    commandID
+                default:
+                    nil
+                }
+            }.sorted(),
             visibleMessagesByID: Dictionary(uniqueKeysWithValues: self.messages.map { ($0.id, $0) }),
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
@@ -976,7 +993,9 @@ extension OpenClawChatViewModel {
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
-        confirmOutboxCommands(in: incoming)
+        confirmOutboxCommands(
+            in: incoming,
+            cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
         self.prunePendingLocalUserEchoMessageIDs()
         self.clearProvisionalFinalMarkersAdoptedByHistory(incoming)
         self.pruneProvisionalFinalMessages()

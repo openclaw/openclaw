@@ -9,6 +9,7 @@ import {
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { FORCED_WORKER_ABANDONMENT_ERROR } from "./placement-record.js";
+import { removePreparedRepositoryArtifacts } from "./prepared-repository-checkpoint.js";
 import type {
   WorkerEnvironmentAbandonment,
   WorkerProviderLifecycleOptions,
@@ -279,6 +280,7 @@ export function createWorkerProviderOwnerLifecycle(
     if (destroying.nodeSetupId) {
       await options.retireNodeEnrollment?.(destroying);
     }
+    await removePreparedRepositoryArtifacts(destroying.environmentId);
     if (destroying.teardownTerminalState !== "failed") {
       return move(destroying, "destroyed");
     }

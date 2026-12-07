@@ -336,7 +336,6 @@ function renderSidebarMenus(
             {...{
               nativeGatewaySnapshot: view.nativeGatewaySnapshot,
               position: menu,
-              canPairDevice: view.canPairDevice,
               basePath: view.basePath,
               gatewayVersion: view.gatewayVersion,
               updateAvailable: updateAvailable(),
@@ -348,7 +347,6 @@ function renderSidebarMenus(
               triggerWidth: menu.width,
               ...projected.positionedMenuHandlers("identity"),
               onNavigate: (routeId, options) => view.onNavigate?.(routeId, options),
-              onPairMobile: () => view.onPairMobile?.(),
               onRetryConnect: view.onRetryConnect,
             }}
           />
@@ -371,7 +369,8 @@ function renderSidebarMenus(
             currentPluginSession() ??
             Object.values(view.sessionData.sessionResultsByAgent)
               .flatMap((result) => result.sessions)
-              .find((candidate) => candidate.key === menu.session.key);
+              .find((candidate) => candidate.key === menu.session.key) ??
+            view.pinnedSessions.observedRow(menu.session.key);
           return row?.sessionId === menu.session.sessionId ? row : undefined;
         };
         // Appearance editing keeps this menu open. Refresh its row without adopting
@@ -613,7 +612,7 @@ function renderSidebarMenus(
       {(menu) => renderSidebarSessionSortMenuForMenus(projected, view, menu)}
     </Show>,
     <Show when={projected.peopleFilterMenuPosition} keyed>
-      {(menu) => renderSidebarPeopleFilterMenuForMenus(projected, view, menu)}
+      {(_menu) => renderSidebarPeopleFilterMenuForMenus(projected, view)}
     </Show>,
     <Show when={projected.automationsFilterMenuPosition}>
       {renderSidebarAutomationsFilterMenuForMenus(projected, view)}

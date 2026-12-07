@@ -658,13 +658,15 @@ export async function containerRpcRequest<T = unknown>(
           payload.quote_message = typeof quoteMessage === "string" ? quoteMessage : "";
         }
       }
-      const result = await containerRestRequest<{ timestamp?: unknown }>(
+      type SendResult = { timestamp?: unknown };
+      const result = await containerRestRequest<SendResult | SendResult[]>(
         "/v2/send",
         opts,
         "POST",
         payload,
       );
-      const timestamp = parseContainerSendTimestamp(result?.timestamp);
+      const sent = Array.isArray(result) ? result[0] : result;
+      const timestamp = parseContainerSendTimestamp(sent?.timestamp);
       return (timestamp === undefined ? {} : { timestamp }) as T;
     }
 

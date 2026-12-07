@@ -33,10 +33,12 @@ import {
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
+  readActiveTranscriptEntryAnchor,
   resolveSessionTranscriptRuntimeTarget,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -137,6 +139,42 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const original = "Choose another model.";
+      await persistGatewaySessionLifecycleEvent({
+        ...target,
+        event: {
+          ...event,
+          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
+        },
+      });
+      const [before] = await reports();
+      assert(isRecord(before));
+      expect(before).toMatchObject({ content: original, details: { runId, error } });
+      const notice = "Please try this request again later.";
+      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+      assert(input);
+      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          id: before.id,
+          content: notice,
+          details: { runId, error, summaryAsTitle: true },
+        }),
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({
+        lastRunId: runId,
+        lastRunError: notice,
+        status: "failed",
+        endedAt: event.ts,
+        goal: { status: "paused" },
+      });
+    });
+  });
+
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
     async (route) => {
@@ -364,6 +402,8 @@ describe("durable pre-reply run failure", () => {
         try {
           expect(
             abortChatRunById(ops, {
+              diagnosticReason:
+                stopReason === "timeout" ? "timeout" : stopReason === "restart" ? "restart" : "rpc",
               runId: queuedRunId,
               stopReason,
             }),

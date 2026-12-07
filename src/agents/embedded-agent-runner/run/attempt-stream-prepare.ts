@@ -12,6 +12,7 @@ import { closeDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
@@ -349,13 +350,16 @@ function prepareStream(
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,
     onAssistantMessageStart: attempt.onAssistantMessageStart,
+    onCommentaryText: attempt.onCommentaryText,
     onAgentEvent: attempt.onAgentEvent,
     onExecutionPhase: attempt.onExecutionPhase,
     onToolStreamBoundary: attempt.onToolStreamBoundary,
     enforceFinalTag: attempt.enforceFinalTag,
     silentExpected: attempt.silentExpected,
-    suppressLiveStreamOutput: attempt.suppressLiveStreamOutput,
+    suppressLiveStreamOutput:
+      attempt.suppressLiveStreamOutput || Boolean(attempt.completionCheck?.memoryScribe),
     config: attempt.config,
+    clientCaps: attempt.clientCaps,
     sessionPersistence: attempt.sessionPersistence,
     currentChannelId: attempt.currentChannelId,
     currentMessagingTarget: attempt.currentMessagingTarget,
@@ -375,6 +379,7 @@ function prepareStream(
     toolUsageIdsByName: agentSession.toolUsageIdsByName,
     trustedLocalMediaToolNames: agentSession.trustedLocalMediaToolNames,
     session: activeSession,
+    toolSearchCatalogRef: input.toolSearchCatalogRef,
     getUserTranscriptContexts: input.getUserTranscriptContexts,
     onModelUsage: input.onModelUsage,
     messageChannel: input.runtimeChannel,
@@ -474,17 +479,22 @@ function prepareStream(
     if (!options || !isUserReply || options.terminalReplyExpectation === "optional") {
       return;
     }
-    if (!supportsUserReplyPromotion || getAgentRunContext(attempt.runId) !== runContext) {
+    if (
+      !supportsUserReplyPromotion ||
+      !attempt.replyOperation ||
+      getAgentRunContext(attempt.runId) !== runContext
+    ) {
       throw new Error("Accepted user input lost its reply owner");
     }
-    runContext.acceptedUserReply = {
-      operationalRunInstance: instance,
-      expectation:
-        options.terminalReplyExpectation === "result-required" ||
-        runContext.acceptedUserReply?.expectation === "result-required"
-          ? "result-required"
-          : "required",
-    };
+    // The operation outlives this run, so delivery and failure handling still see the person.
+    // A person who joins an automatic run is owed a result: an authored NO_REPLY is no answer.
+    markReplyOperationUserReplyAccepted(
+      attempt.replyOperation,
+      options.terminalReplyExpectation === "result-required" ||
+        attempt.inputProvenance?.kind === "internal_system"
+        ? "result-required"
+        : "required",
+    );
   };
   const composeInjectionGuard = (assertCurrent?: () => void) => () => {
     assertCurrent?.();

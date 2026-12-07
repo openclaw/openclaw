@@ -8,7 +8,6 @@ import { profileDirectory } from "../lib/profile-directory.ts";
 import type { ApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import {
-  containers,
   mountMenu,
   menuItemLabels,
   menuItem,
@@ -35,7 +34,7 @@ function press(target: EventTarget, key: string, options: KeyboardEventInit = {}
 function focusButton() {
   const button = document.createElement("button");
   document.body.append(button);
-  containers.push(button);
+  onTestFinished(() => button.remove());
   return button;
 }
 
@@ -198,7 +197,8 @@ describe("session menu", () => {
     const menu = await mountMenu({ context: owner.context });
     await waitForFast(() => expect(owner.request).toHaveBeenCalledWith("users.list", {}));
     await waitForFast(() => expect(menu.textContent).not.toContain("Loading"));
-    expect(menuItemLabels(menu).includes("Assign to…")).toBe(expected);
+    const assign = queryButton(menu, '[data-value="submenu:assign-owner"]');
+    expect(Boolean(assign && !assign.disabled)).toBe(expected);
   });
 
   it("keeps known assignees while refreshing and coalesces repeated opens", async () => {
@@ -214,7 +214,24 @@ describe("session menu", () => {
     expect(owner.request).toHaveBeenCalledTimes(2);
     expect(menuItemLabels(menu)).toContain("Assign to…");
     pending.resolve(sessionOwnerProfiles("Ada"));
-    await waitForFast(() => expect(menuItemLabels(menu)).not.toContain("Assign to…"));
+    await waitForFast(() => expect(menuItem(menu, "Assign to…").disabled).toBe(true));
+    await reopen(menu);
+    expect(menuItemLabels(menu)).not.toContain("Assign to…");
+  });
+
+  it("can retry a failed first directory read without offering a nonexistent assignee", async () => {
+    const pending = deferred<ReturnType<typeof sessionOwnerProfiles>>();
+    const owner = createSessionOwnerMenuHarness(() => pending.promise);
+    owner.context.agents.state.agentsList!.agents = [];
+    const menu = await mountMenu({ context: owner.context });
+    pending.reject(new Error("Directory offline"));
+    await waitForFast(() => expect(menuItem(menu, "Assign to…").disabled).toBe(false));
+    const panel = await openSubmenu(menu, "Assign to…");
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Directory offline");
+    expect(panel.querySelector('[role="menuitemradio"]')).toBeNull();
+    owner.request.mockImplementation(() => sessionOwnerProfiles("Ada", "Bob"));
+    await selectMenuValue(menu, "reload-owners");
+    await waitForOwners(menu, ["Me", "Bob"]);
   });
 
   it("filters owner names typed in another Unicode form", async () => {

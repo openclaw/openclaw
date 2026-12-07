@@ -24,6 +24,7 @@ import {
 } from "./capability-offers.js";
 import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { selectOpenCodeProxyOffer } from "./opencode-offer.js";
 import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
 
 export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
@@ -35,6 +36,16 @@ export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
 const PROVIDER_ID = "clawrouter";
 /** Code on the refusal for a model the selected key's catalog does not offer. */
 export const CLAWROUTER_MODEL_NOT_OFFERED_CODE = "clawrouter_model_not_offered";
+export const CLAWROUTER_POOL_UNAVAILABLE_CODE = "upstream_grant_pool_unavailable";
+
+export class ClawRouterCatalogRefusal extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
 // Inventory changes infrequently; inference still enforces current grants and budgets.
 // Explicit catalog refresh bypasses this response cache at the acquisition owner.
 const CATALOG_CACHE_TTL_MS = 60 * 60_000;
@@ -86,6 +97,7 @@ type RouteMetadata = {
   serviceTiers?: string[];
   permittedServiceTiers?: string[];
   hostedWebSearch?: true;
+  openCode?: ReturnType<typeof selectOpenCodeProxyOffer>;
 };
 
 export function normalizeClawRouterReasoningEfforts(
@@ -288,6 +300,13 @@ function buildRoutedModel(
   let baseUrl: string;
   let upstreamModel: string | undefined;
   let endpoint: string | undefined;
+  const isOpenCode = provider.id === "opencode" || provider.id === "opencode-go";
+  const openCode = isOpenCode
+    ? selectOpenCodeProxyOffer(provider.id, id, upstream, capabilities, provider.httpOffers)
+    : undefined;
+  if (isOpenCode && !openCode) {
+    return undefined;
+  }
 
   if (
     provider.id === "xai" &&
@@ -316,7 +335,12 @@ function buildRoutedModel(
             offer.url.endsWith("/chat/completions"),
         )
       : undefined;
-  if (provider.id === "aws-bedrock") {
+  if (openCode) {
+    api = openCode.api;
+    endpoint = openCode.endpoint;
+    baseUrl = openCode.baseUrl;
+    upstreamModel = openCode.routeKind === "native" ? upstream : undefined;
+  } else if (provider.id === "aws-bedrock") {
     const converse = selectConverseOffer(provider.httpOffers, id, upstream);
     if (!converse) {
       return undefined;
@@ -522,9 +546,10 @@ function buildRoutedModel(
     },
     reasoning:
       supportedReasoningEfforts !== undefined ||
-      /(?:claude-|gemini-|gpt-5|gpt-oss|deepseek-v|reasoner|glm-5|grok-4|minimax-m)/u.test(
-        qualifiedId,
-      ),
+      ((openCode ? identityFacts?.reasoning : undefined) ??
+        /(?:claude-|gemini-|gpt-5|gpt-oss|deepseek-v|reasoner|glm-5|grok-4|minimax-m)/u.test(
+          qualifiedId,
+        )),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
@@ -570,6 +595,7 @@ function buildRoutedModel(
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,
+        ...(openCode ? { openCode } : {}),
         ...(upstreamModel ? { upstreamModel } : {}),
         // Support is not a grant: require this key's exact matching route admission.
         ...(provider.id === "openai" &&
@@ -649,11 +675,32 @@ export async function buildClawRouterProviderConfig(params: {
       }))
   ) {
     // An undefined preparation result lets a configured row bypass this catalog denial.
-    throw Object.assign(
-      new Error(
-        `ClawRouter catalog does not offer ${requestedModelId} to this key. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
-      ),
-      { code: CLAWROUTER_MODEL_NOT_OFFERED_CODE },
+    const poolUnavailable = providers.some(
+      ({ declaration, uniqueProvider, models: declaredModels }) =>
+        uniqueProvider &&
+        declaration.allowed === true &&
+        declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId) &&
+        Array.isArray(declaration.offers) &&
+        declaration.offers.some((value) => {
+          const offer = asOptionalRecord(value);
+          return (
+            offer?.modelId === requestedModelId &&
+            offer.endpoint === "messages" &&
+            offer.transport === "http" &&
+            offer.eligible === false &&
+            offer.reasonCode === CLAWROUTER_POOL_UNAVAILABLE_CODE
+          );
+        }),
+    );
+    if (poolUnavailable) {
+      throw new ClawRouterCatalogRefusal(
+        `ClawRouter cannot serve ${requestedModelId} right now: its upstream grant pool is unavailable.`,
+        CLAWROUTER_POOL_UNAVAILABLE_CODE,
+      );
+    }
+    throw new ClawRouterCatalogRefusal(
+      `ClawRouter catalog does not offer ${requestedModelId} to this key. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
+      CLAWROUTER_MODEL_NOT_OFFERED_CODE,
     );
   }
   return {

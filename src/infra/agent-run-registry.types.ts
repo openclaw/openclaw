@@ -46,11 +46,6 @@ export type AgentRunContext = {
    * Later candidates of this run continue the transcript instead of resubmitting input.
    */
   transcriptContinuation?: { unsettledTail: boolean };
-  /** Accepted human input owns a reply even when the run began as an optional wake. */
-  acceptedUserReply?: {
-    operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
-    expectation: "required" | "result-required";
-  };
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;

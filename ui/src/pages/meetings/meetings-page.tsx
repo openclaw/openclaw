@@ -90,6 +90,13 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const routeSearch = () => latest(() => props.routeSearch ?? "");
   const context = useApplication();
   const projection = projectGateway(context.gateway);
+  const connection = createMemo(() => {
+    const { phase, offlineStable } = projection.read().snapshot;
+    if (phase === "connected") {
+      return "connected";
+    }
+    return phase === "connecting" && !offlineStable ? "connecting" : "unavailable";
+  });
   const gateway = createGatewayConnectionLifecycle(context.gateway.snapshot);
   let active = true;
   const [drafts, setDrafts] = createStore<Record<string, string>>({});
@@ -652,7 +659,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
             draft[key] = value;
           })
         }
-        connected={projection.read().snapshot.phase === "connected"}
+        connection={connection()}
         allowed={hasOperatorReadAccess(projection.read().snapshot.hello?.auth ?? null)}
         list={requestClient() ? list() : null}
         listRead={listTask.read}

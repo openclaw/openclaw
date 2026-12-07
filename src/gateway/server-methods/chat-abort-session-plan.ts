@@ -128,8 +128,9 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
+  const keepQueued = params.keepQueued === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
-    chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
     authority,
   );
   const {
@@ -155,7 +156,11 @@ export function prepareChatSessionAbort(
     hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
   const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
-  const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
+  const candidates = captureSessionControllerStop({
+    targets,
+    resolveGatewayContext,
+    ...(keepQueued ? { includeQueued: false } : {}),
+  });
   const candidateInputs = candidates.inputs.filter(
     (input) => includesSource(input) && inIncarnation(input),
   );
@@ -365,6 +370,7 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
+        diagnosticReason: params.diagnosticReason,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
     };
@@ -378,8 +384,10 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
+        // Newly stopped commands name the runs that started them, so the reply is never
+        // aborted with an empty run list; a repeat Stop finds them already cancelled.
         if (commands.cancel()) {
-          result.aborted = true;
+          commands.requestRunIds.forEach(recordRun);
         }
       }
     };
@@ -399,7 +407,7 @@ export function prepareChatSessionAbort(
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason, params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
       hookContext: params.hookContext,
       onCancelled,
       onEffectCancelled: (effect) => {
@@ -428,6 +436,7 @@ export function prepareChatSessionAbort(
             ...stopRequest,
             source: params.stopSource,
             mutation: { cancelQueued: true, stopChildren: false },
+            cause: params.diagnosticReason,
           })
         : stopSession({ ...stopRequest, source: params.stopSource });
     return result;

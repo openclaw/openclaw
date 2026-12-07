@@ -129,7 +129,7 @@ async function arrangeAuthorityProof(
   const send = (
     caller = parent,
     approvalSignal?: AbortSignal,
-    options: { mode?: "resume"; timeoutSeconds?: number; watch?: boolean } = {},
+    options: { mode?: "resume"; timeoutSeconds?: number } = {},
     idempotencyKey: string | null = runId,
   ) => {
     const tool = createSessionsSendTool({
@@ -267,7 +267,7 @@ it.for([
           "preparing successor abort controller",
         );
         entry.adapter.abortStopReason = "rpc";
-        expect(requestRpcSourceCancellation(entry)).toBe(true);
+        expect(requestRpcSourceCancellation(entry, undefined)).toBe(true);
       }
       release.resolve();
       const result = await sending;
@@ -455,7 +455,7 @@ it.each(["explicit", "automatic"] as const)(
           proof.send(
             parent,
             undefined,
-            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30, watch: true },
+            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30 },
             null,
           ),
       );
