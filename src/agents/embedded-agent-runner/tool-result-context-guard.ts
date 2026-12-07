@@ -189,18 +189,18 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
   return projected.map((message, index) => {
     const original = activeTurn[index]!;
     const expected = sent[index]!;
-    if (message.role !== "toolResult" || original.role !== "toolResult") {
+    if (
+      message.role !== "toolResult" ||
+      original.role !== "toolResult" ||
+      expected.role !== "toolResult"
+    ) {
       if (!isDeepStrictEqual(message, expected)) {
         throw new Error("context engine changed the active turn beyond tool result content");
       }
       return original;
     }
     const { content, details: _details, ...kept } = message;
-    const {
-      content: sentContent,
-      details: _sentDetails,
-      ...expectedKept
-    } = expected as typeof original;
+    const { content: sentContent, details: _sentDetails, ...expectedKept } = expected;
     if (!Array.isArray(content) || !isDeepStrictEqual(kept, expectedKept)) {
       throw new Error("context engine changed the active turn beyond tool result content");
     }
