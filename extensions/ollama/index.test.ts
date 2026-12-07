@@ -1273,10 +1273,11 @@ describe("ollama plugin", () => {
         models: [
           { ...createModel("pinned", "pinned"), baseUrl: "http://127.0.0.1:11436" },
           createModel("inherited", "inherited"),
+          { ...createModel("same", "same"), baseUrl: "http://127.0.0.1:11435/v1/" },
         ],
       },
     });
-    for (const id of ["pinned", "inherited"]) {
+    for (const id of ["pinned", "inherited", "same"]) {
       provider.createStreamFn?.({
         config,
         model: { id, provider: "ollama", api: "ollama", baseUrl: "http://127.0.0.1:11436" },
@@ -1285,6 +1286,7 @@ describe("ollama plugin", () => {
     }
     expect(streamMock.mock.calls.map(([params]) => params.providerBaseUrl)).toEqual([
       undefined,
+      "http://127.0.0.1:11435",
       "http://127.0.0.1:11435",
     ]);
   });

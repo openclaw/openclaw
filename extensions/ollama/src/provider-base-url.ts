@@ -14,8 +14,18 @@ export function readProviderBaseUrlForModel(
   modelId: string,
   fallback?: string,
 ): string | undefined {
-  const authored = provider?.models?.some((entry) => entry.id === modelId && entry.baseUrl?.trim());
-  return authored ? undefined : (readProviderBaseUrl(provider) ?? fallback);
+  const providerBaseUrl = readProviderBaseUrl(provider);
+  const authored = provider?.models?.find(
+    (entry) => entry.id === modelId && entry.baseUrl?.trim(),
+  )?.baseUrl;
+  // A model URL that repeats the provider endpoint keeps the provider's managed service.
+  if (
+    authored &&
+    !(providerBaseUrl && resolveOllamaChatUrl(authored) === resolveOllamaChatUrl(providerBaseUrl))
+  ) {
+    return undefined;
+  }
+  return providerBaseUrl ?? fallback;
 }
 
 export function resolveOllamaChatUrl(baseUrl: string): string {
