@@ -364,7 +364,7 @@ async function buildTalkCatalog(
                   provider.resolveConfig?.(context))) ?? rawInput
               );
             } catch (error) {
-              if (provider.id === activeRealtimeProvider || !isUnresolvedSecretInputError(error)) {
+              if (selected || !isUnresolvedSecretInputError(error)) {
                 throw error;
               }
               // Unlike request-wide provider failure isolation, Talk expects unresolved refs

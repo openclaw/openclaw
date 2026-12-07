@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/config.js";
-import { assertSecretInputResolved } from "../../../config/types.secrets.js";
+import {
+  assertSecretInputResolved,
+  UnresolvedSecretInputError,
+} from "../../../config/types.secrets.js";
 import { validateConfigObject } from "../../../config/validation-core.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
@@ -245,6 +248,36 @@ describe("talk.catalog handler", () => {
           { id: "openai", configured: true },
           { id: "google", configured: false },
         ],
+      },
+    });
+  });
+
+  it("returns an unconfigured row when the explicitly requested provider fails selection", async () => {
+    const ref = { source: "store", provider: "default", id: "GEMINI_API_KEY" } as const;
+    const path = "talk.realtime.providers.google.apiKey";
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockRejectedValue(
+      new UnresolvedSecretInputError({ path, ref }),
+    );
+    mocks.listRealtimeVoiceProviders.mockReturnValue([
+      {
+        id: "google",
+        label: "Google",
+        resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+          assertSecretInputResolved({ value: rawConfig.apiKey, path });
+          return rawConfig;
+        },
+      },
+    ] as never);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      client: readClient(),
+      params: { provider: "google" },
+      config: realtimeConfig({ provider: "openai", providers: { google: { apiKey: ref } } }),
+    });
+    expect(expectRespondOk(respond)).toMatchObject({
+      realtime: {
+        ready: false,
+        activeProvider: "google",
+        providers: [{ id: "google", configured: false }],
       },
     });
   });
