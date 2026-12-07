@@ -77,7 +77,6 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
     },
     // Listing only reads; ending an election the session's agent made is the owner's call.
     ownerOnly: (_params, match) => match.action === "cancel",
-    silentUnauthorized: true,
   },
   async (params, { action, recordIds }) => {
     const sessionKey = resolveCommandSourceSessionKey(params);
