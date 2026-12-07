@@ -4,7 +4,7 @@ import fsp from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
 import { startNodeWorkspaceTransferTestServer } from "../gateway/worker-environments/node-workspace-transfer.test-support.js";
@@ -353,7 +353,7 @@ describe("prepared node workspace ownership", () => {
     expect(bound.count).toBe(0);
   });
 
-  it.each([
+  it.for([
     "idle",
     "prewarm",
     "service-inspection",
@@ -367,81 +367,99 @@ describe("prepared node workspace ownership", () => {
     "unknown",
     "restart",
     "refresh",
-  ] as const)("reuses only an untouched READY witness in a fresh node: %s", async (mode) => {
-    const f = await fixture(true);
-    const stats = path.join(f.root, "claim-stats");
-    const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
-    const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
-    const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
-    const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
-    const inspectionUrl = resolveRuntimeWorkerUrl(
-      workspaceProcessTestEntrypoints.serviceInspection,
-    );
-    const bundle =
-      mode === "prewarm" || mode === "idle-prewarm"
-        ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+  ] as const)(
+    "reuses only an untouched READY witness in a fresh node: %s",
+    async (mode, { signal }) => {
+      const f = await fixture(true);
+      const stats = path.join(f.root, "claim-stats");
+      const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
+      const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
+      const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
+      const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
+      const inspectionUrl = resolveRuntimeWorkerUrl(
+        workspaceProcessTestEntrypoints.serviceInspection,
+      );
+      const bundle =
+        mode === "prewarm" || mode === "idle-prewarm"
+          ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+          : undefined;
+      await using bundleServer = bundle
+        ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
         : undefined;
-    await using bundleServer = bundle
-      ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
-      : undefined;
-    await using checkpoint =
-      mode === "checkpoint" || mode === "checkpoint-abort"
-        ? await (async () => {
-            const transfer = createNodeWorkspaceTransferService({
-              temporaryRoot: path.join(f.root, "transfers"),
-              getOwner: () => ({
-                credential: undefined,
-                environment: {
-                  ownerEpoch: 2,
-                  provisionOperationId: "preparation",
-                  attachedSessionIds: [],
-                  destroyRequestedAtMs: null,
-                  state: "provisioning",
+      await using checkpoint =
+        mode === "checkpoint" || mode === "checkpoint-abort"
+          ? await (async () => {
+              const transfer = createNodeWorkspaceTransferService({
+                temporaryRoot: path.join(f.root, "transfers"),
+                getOwner: () => ({
+                  credential: undefined,
+                  environment: {
+                    ownerEpoch: 2,
+                    provisionOperationId: "preparation",
+                    attachedSessionIds: [],
+                    destroyRequestedAtMs: null,
+                    state: "provisioning",
+                  },
+                }),
+              });
+              const server = await startNodeWorkspaceTransferTestServer(transfer);
+              if (mode === "checkpoint") {
+                const uploads = new Set<string>();
+                const bothReceiving = createDeferred();
+                const receiveUpload = transfer.receiveUpload.bind(transfer);
+                vi.spyOn(transfer, "receiveUpload").mockImplementation(async (request) => {
+                  if (request.authorization.route.kind === "reconcile") {
+                    uploads.add(request.authorization.route.baseManifestRef);
+                    if (uploads.size === 2) {
+                      bothReceiving.resolve();
+                    }
+                    // Registration must send both real uploads before either can finish.
+                    await withinTest(bothReceiving.promise, signal);
+                  }
+                  return receiveUpload(request);
+                });
+              }
+              await transfer.prepareRepository({
+                environmentId: binding.environmentId,
+                ownerEpoch: 2,
+                provisionOperationId: "preparation",
+                sessionId: null,
+                baseCommit: f.baseCommit,
+                baseManifestRef: f.registration.sourceManifestRef,
+                isAuthorized: () => true,
+              });
+              return {
+                gateway: { url: server.gatewayUrl },
+                tokens: {
+                  checkpointToken: transfer.prepareUpload(
+                    binding.environmentId,
+                    f.registration.sourceManifestRef,
+                    () => {},
+                    2,
+                  ),
+                  publicationToken: transfer.prepareUpload(
+                    binding.environmentId,
+                    NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+                    () => {},
+                  ),
                 },
-              }),
-            });
-            const server = await startNodeWorkspaceTransferTestServer(transfer);
-            await transfer.prepareRepository({
-              environmentId: binding.environmentId,
-              ownerEpoch: 2,
-              provisionOperationId: "preparation",
-              sessionId: null,
-              baseCommit: f.baseCommit,
-              baseManifestRef: f.registration.sourceManifestRef,
-              isAuthorized: () => true,
-            });
-            return {
-              gateway: { url: server.gatewayUrl },
-              tokens: {
-                checkpointToken: transfer.prepareUpload(
-                  binding.environmentId,
-                  f.registration.sourceManifestRef,
-                  () => {},
-                  2,
-                ),
-                publicationToken: transfer.prepareUpload(
-                  binding.environmentId,
-                  NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-                  () => {},
-                ),
-              },
-              async [Symbol.asyncDispose]() {
-                await server.close();
-                await transfer.closeAll();
-              },
-            };
-          })()
-        : undefined;
-    const result = await processExec.runCommandWithTimeout(
-      [
-        resolveTestNodeExecPath(),
-        "--import",
-        "./scripts/tsx.mjs",
-        "--import",
-        "./src/node-host/node-worker-prepared-workspace.process.test-support.ts",
-        "--input-type=module",
-        "-e",
-        `
+                async [Symbol.asyncDispose]() {
+                  await server.close();
+                  await transfer.closeAll();
+                },
+              };
+            })()
+          : undefined;
+      const result = await processExec.runCommandWithTimeout(
+        [
+          resolveTestNodeExecPath(),
+          "--import",
+          "./scripts/tsx.mjs",
+          "--import",
+          "./src/node-host/node-worker-prepared-workspace.process.test-support.ts",
+          "--input-type=module",
+          "-e",
+          `
           import fs from 'node:fs';
           import { NodeWorkerWorkspaceRuntime } from ${JSON.stringify(workspaceUrl.href)};
           import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(stateUrl.href)};
@@ -563,48 +581,49 @@ describe("prepared node workspace ownership", () => {
             await closeOpenClawStateDatabaseAsync();
           }
           `,
-      ],
-      {
-        baseEnv: {
-          ...f.env,
-          OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
-          OPENCLAW_PREPARED_TEST_STATS: stats,
-        },
-        input: JSON.stringify({
-          registration: {
-            ...f.registration,
-            ...(checkpoint ? { initialCheckpointCapture: checkpoint.tokens } : {}),
+        ],
+        {
+          baseEnv: {
+            ...f.env,
+            OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
+            OPENCLAW_PREPARED_TEST_STATS: stats,
           },
-          binding,
-          mode,
-          gateway: checkpoint?.gateway,
-          ...(bundle && bundleServer
-            ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
-            : {}),
-        }),
-        timeoutMs: 30_000,
-      },
-    );
-    expect(result.code, result.stderr).toBe(0);
-    const body = JSON.parse(result.stdout.trim());
-    const observations = await fsp.readFile(stats, "utf8");
-    if (
-      [
-        "idle",
-        "prewarm",
-        "service-inspection",
-        "idle-prewarm",
-        "checkpoint",
-        "checkpoint-abort",
-      ].includes(mode)
-    ) {
-      expect(body).toEqual({ verified: true });
-      expect(observations).toBe("");
-    } else {
-      expect(body.error).toContain("does not match its manifest");
-      expect(observations).toContain("stat\n");
-    }
-  });
+          input: JSON.stringify({
+            registration: {
+              ...f.registration,
+              ...(checkpoint ? { initialCheckpointCapture: checkpoint.tokens } : {}),
+            },
+            binding,
+            mode,
+            gateway: checkpoint?.gateway,
+            ...(bundle && bundleServer
+              ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
+              : {}),
+          }),
+          timeoutMs: 30_000,
+        },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      const body = JSON.parse(result.stdout.trim());
+      const observations = await fsp.readFile(stats, "utf8");
+      if (
+        [
+          "idle",
+          "prewarm",
+          "service-inspection",
+          "idle-prewarm",
+          "checkpoint",
+          "checkpoint-abort",
+        ].includes(mode)
+      ) {
+        expect(body).toEqual({ verified: true });
+        expect(observations).toBe("");
+      } else {
+        expect(body.error).toContain("does not match its manifest");
+        expect(observations).toContain("stat\n");
+      }
+    },
+  );
 
   it("verifies completed setup before readiness and claim, preserving edits on replay and restart", async () => {
     const f = await fixture(true);
