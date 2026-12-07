@@ -331,7 +331,10 @@ export async function dispatchCronDelivery(
   }
   if (params.resolvedDelivery.ok && !sentByTool) {
     deliveryAttempted = true;
-    const stale = resolveStaleCronDeliveryError(params);
+    const stale = resolveStaleCronDeliveryError({
+      ...params,
+      userTimezone: params.cfgWithAgentDefaults.agents?.defaults?.userTimezone,
+    });
     if (stale) {
       record("not-delivered", stale);
       return finish({ kind: "suppressed" });
