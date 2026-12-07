@@ -495,7 +495,23 @@ export async function resolveGatewayScopedTools(
     nodeExecSurface &&
     execDefaults?.canRequestNode === true &&
     params.nodeExecAvailable?.(execDefaults.node) === true
-      ? execDefaults
+      ? {
+          ...execDefaults,
+          // Prepared defaults already include session overrides and host floors.
+          // Bind the turn model last without replaying those policy layers.
+          ...projectAgentToolsExecPolicy({
+            options: { config: params.cfg },
+            execConfig: {
+              ...execDefaults,
+              mode:
+                resolveExactExecModeFromPolicy(execDefaults) === null
+                  ? undefined
+                  : execDefaults.mode,
+            },
+            agentId: policyAgentId,
+            model: { provider: params.modelProvider, id: params.modelId },
+          }),
+        }
       : undefined;
   const includeNodeExecTool = nodeExecDefaults !== undefined;
   const execConfig = includeNodeExecTool
