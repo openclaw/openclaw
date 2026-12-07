@@ -288,7 +288,7 @@ async function prepareLaunchAgentPlist(
     // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
-  if (!params.preservePolicy?.length && !params.parkIdleLaunchAgent) {
+  if (!params.preservePolicy && !params.parkIdleLaunchAgent) {
     return plist;
   }
   const { preserveServicePolicyXml, rebindLaunchAgentCommandXml } =
@@ -303,7 +303,7 @@ async function prepareLaunchAgentPlist(
     previous,
     keys,
     "plist",
-    keys.some((key) => LAUNCH_AGENT_ACTIVATION_KEYS.has(key))
+    !keys.length || keys.some((key) => LAUNCH_AGENT_ACTIVATION_KEYS.has(key))
       ? LAUNCH_AGENT_ACTIVATION_KEYS
       : undefined,
   );

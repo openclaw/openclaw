@@ -321,12 +321,14 @@ describe("launchd install", () => {
     [true, undefined],
     [false, false],
     [undefined, false],
+    [undefined, undefined],
   ] as const)(
     "stages an idle Gateway without replaying login and preserves its triggers on start (RunAtLoad=%s, KeepAlive=%s)",
     async (runAtLoad, keepAlive) => {
+      const watchDirectory = !runAtLoad && keepAlive !== undefined;
       setLegacyGatewayLaunchAgentPlist(PLIST, [
         ...(runAtLoad === undefined ? [] : [`<key>RunAtLoad</key><${runAtLoad}/>`]),
-        ...(!runAtLoad
+        ...(watchDirectory
           ? ["<key>WatchPaths</key><array><string>/fixture/incoming</string></array>"]
           : []),
         ...(keepAlive === undefined ? [] : ["<key>KeepAlive</key><false/>"]),
@@ -343,7 +345,7 @@ describe("launchd install", () => {
       const plist = await decodeLaunchdPlistMetadata(await fs.readFile(PLIST));
       expect(plist?.ProgramArguments).toEqual(defaultProgramArguments);
       expect(plist?.RunAtLoad).toBe(runAtLoad);
-      expect(plist?.WatchPaths).toEqual(runAtLoad ? undefined : ["/fixture/incoming"]);
+      expect(plist?.WatchPaths).toEqual(watchDirectory ? ["/fixture/incoming"] : undefined);
       expect(plist?.KeepAlive).toBe(keepAlive);
       expect(state.serviceLoaded).toBe(false);
       expect(launchctlCommandNames()).not.toContain("bootstrap");
@@ -365,8 +367,13 @@ describe("launchd install", () => {
     expect(state.serviceRunning).toBe(true);
   });
 
-  it("restores a failed parked write and retries on the unloaded definition without launching", async () => {
-    const old = setGatewayPlist(PREVIOUS_ARGS);
+  it("keeps the old schedule registered when staging fails and retries without launching", async () => {
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      ["<key>StartInterval</key><integer>300</integer>"],
+      PREVIOUS_ARGS,
+    );
+    const old = state.files.get(PLIST);
     Object.assign(state, {
       serviceRunning: false,
       printOutput: "state = not running\nproperties = inferred program",
@@ -378,7 +385,8 @@ describe("launchd install", () => {
     );
     expect(beforeRecovery).toHaveBeenCalledOnce();
     expect(state.files.get(PLIST)).toBe(old);
-    expect(state.serviceLoaded).toBe(false);
+    expect(state.serviceLoaded).toBe(true);
+    expect(launchctlCommandNames()).not.toContain("bootout");
     await install({ parkIdleLaunchAgent: true });
     expect((await decodeLaunchdPlistMetadata(await fs.readFile(PLIST)))?.ProgramArguments).toEqual(
       defaultProgramArguments,
@@ -587,6 +595,8 @@ describe("launchd install", () => {
     expect(state.dirs.has(tmpDir)).toBe(true);
     expect(state.dirModes.get(tmpDir)).toBe(0o700);
     expect(plist).toContain("<key>Umask</key>\n    <integer>63</integer>");
+    expect(plist).toContain("<key>KeepAlive</key>\n    <true/>");
+    expect(plist).toContain("<key>RunAtLoad</key>\n    <true/>");
     expect(envFile).toContain(`export OPENAI_API_KEY='${apiKey}'`);
     expect(envFile).toContain("export NODE_OPTIONS=''");
     expect(envFile).not.toContain("UNUSED");
@@ -724,7 +734,7 @@ describe("launchd install", () => {
     expect(plist).toContain("<key>StandardInPath</key>");
     expect(plist).toContain(`<key>StandardOutPath</key>\n    <string>${logPath}</string>`);
     expect(plist).toContain(`<key>StandardErrorPath</key>\n    <string>${logPath}</string>`);
-    expect(plist).toContain("<key>KeepAlive</key>\n    <true/>");
+    expect(plist).not.toContain("<key>KeepAlive</key>");
     expect(plist).toContain("<string>node</string>");
     expect(plist).not.toContain("OPENCLAW_SERVICE_VERSION");
   });

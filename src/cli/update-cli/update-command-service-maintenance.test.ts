@@ -790,9 +790,10 @@ it.each([
         { runId: run.runId, repair: true },
         { root: process.cwd(), assertCurrent: () => {}, warn: vi.fn() },
       );
-      const recovery = state === "respawning" || state === "path-keepalive";
+      const recovery =
+        state === "respawning" || state === "path-keepalive" || state === "scheduled";
       expect(stopped).toBe(recovery);
-      expect(loaded).toBe(state === "disabled" || state === "on-demand" || state === "scheduled");
+      expect(loaded).toBe(state === "disabled" || state === "on-demand");
       const receipts = getUpdateRun(run.runId, { env })?.steps.filter((step) =>
         step.step.startsWith("finalize:predecessor-stop:"),
       );

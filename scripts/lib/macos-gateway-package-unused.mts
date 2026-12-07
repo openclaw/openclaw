@@ -3,7 +3,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { isPotentialGatewayServiceName } from "../../src/daemon/inspect-files.ts";
-import { execLaunchctl } from "../../src/daemon/launchd-exec.ts";
 import { resolveLaunchAgentLabel } from "../../src/daemon/launchd-label.ts";
 import { readLaunchAgentProgramArgumentsFromFile } from "../../src/daemon/launchd-plist.ts";
 import { resolveLaunchAgentGuiDomain } from "../../src/daemon/launchd-runtime.ts";
@@ -16,7 +15,9 @@ import {
   readManagedGatewayBindingState,
 } from "../../src/daemon/managed-gateway-bindings.ts";
 import { gatewayServiceCommandOverlapsPhysicalInstallation } from "../../src/daemon/service-layout.ts";
+import { resolveServiceManagerEnv } from "../../src/daemon/service-process-env.ts";
 import { isPathInside } from "../../src/infra/path-guards.ts";
+import { runCommandBuffered } from "../../src/process/exec.ts";
 
 async function packageIsUnused(root: string) {
   const physicalRoot = await realpath(root);
@@ -73,18 +74,41 @@ async function packageIsUnused(root: string) {
       }
     }
   }
-  // A job can outlive its plist, and the same label can exist in both domains.
+  // Read registered commands as well as labels: an operator-named job can outlive its plist.
+  const dump = await runCommandBuffered(["launchctl", "dumpstate"], {
+    baseEnv: resolveServiceManagerEnv(),
+    timeoutMs: 5000,
+    maxOutputBytes: 32 * 1024 * 1024,
+    discardOutput: { stderr: true },
+  });
+  if (dump.termination !== "exit" || dump.code !== 0) {
+    return false;
+  }
+  const records = new Map<string, string>();
+  for (const match of dump.stdout
+    .toString("utf8")
+    .matchAll(/^((?:system|gui\/\d+)(?:\/[^\n]+)?) = \{\n([\s\S]*?)^\}$/gm)) {
+    records.set(match[1]!, match[2]!);
+  }
   for (const domain of [resolveLaunchAgentGuiDomain(), "system"]) {
-    const result = await execLaunchctl(["print", domain], 5000);
-    const services = result.stdout.match(/^\tservices = \{\n((?:\t\t[^\n]*\n)*)\t\}$/m);
-    if (result.code !== 0 || !services) {
+    const services = records.get(domain)?.match(/^\tservices = \{\n((?:\t\t[^\n]*\n)*)\t\}$/m);
+    if (!services) {
       return false;
     }
     for (const row of services[1]!.trim().split("\n").filter(Boolean)) {
-      const label = row.trim().split(/\s+/, 3)[2];
+      const label = row.trim().match(/^\S+\s+\S+\s+(.+)$/)?.[1];
+      const target = `${domain}/${label}`;
+      const job = records.get(target);
+      if (!label || !job || !/^\tprogram = .+$/m.test(job)) {
+        return false;
+      }
       if (
-        !label ||
-        (isPotentialGatewayServiceName(label, "darwin") && !inspected.has(`${domain}/${label}`))
+        !inspected.has(target) &&
+        (isPotentialGatewayServiceName(label, "darwin") ||
+          job.includes("\n\t\tgateway\n") ||
+          job.includes("\n\t\tOPENCLAW_SERVICE_KIND => gateway\n") ||
+          job.includes(root) ||
+          job.includes(physicalRoot))
       ) {
         return false;
       }

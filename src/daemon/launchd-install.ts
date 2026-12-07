@@ -133,7 +133,9 @@ async function bootoutLaunchAgent(serviceTarget: string): Promise<void> {
 
 function canStageLaunchAgent(probe: Awaited<ReturnType<typeof probeLaunchAgentState>>) {
   return (
-    probe.state === "not-loaded" || (probe.state === "stopped" && probe.runtime.subState === "idle")
+    probe.state === "not-loaded" ||
+    (probe.state === "stopped" &&
+      (probe.runtime.subState === "idle" || probe.runtime.subState === "waiting-for-trigger"))
   );
 }
 
@@ -181,7 +183,7 @@ export async function installLaunchAgent(
           );
           const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
           captured.files.hooks.preservePolicy = keys;
-          customRunAtLoad = keys.length > 0 && plist?.RunAtLoad !== true;
+          customRunAtLoad = keys !== undefined && plist?.RunAtLoad !== true;
         }
         if (wasLoaded && !wasRestorable) {
           args.warn?.(
@@ -229,21 +231,11 @@ export async function installLaunchAgent(
   };
   let activationAttempted = false;
   const install = async () => {
-    if (args.parkIdleLaunchAgent && previousJob) {
-      await (publication.kind === "local"
-        ? publication.files.assertCurrent()
-        : publication.hooks.beforeWrite());
-      await assertNoSystemLaunchDaemonOwnership(label);
-      activationAttempted = true;
-      await bootoutLaunchAgent(serviceTarget);
-      await waitForLaunchAgentUnloaded(serviceTarget, [], assertGatewayServiceUpdateCurrent);
-    }
     const published = await writeLaunchAgentPlist(
       args,
       publication.kind === "local" ? publication.files : undefined,
     );
-    if (args.parkIdleLaunchAgent) {
-      // The saved login policy takes effect on the next start, never during this rebind.
+    if (args.parkIdleLaunchAgent && !previousJob) {
       return published;
     }
     await (publication.kind === "local"
@@ -252,9 +244,19 @@ export async function installLaunchAgent(
     // Recheck immediately before activation; another supervisor can appear during publication.
     await assertNoSystemLaunchDaemonOwnership(label);
     assertGatewayServiceUpdateCurrent();
+    if (
+      args.parkIdleLaunchAgent &&
+      !canStageLaunchAgent(await probeLaunchAgentState(serviceTarget))
+    ) {
+      throw new Error("The Gateway started while its service files were being refreshed.");
+    }
     activationAttempted = true;
     if (previousJob) {
       await bootoutLaunchAgent(serviceTarget);
+    }
+    if (args.parkIdleLaunchAgent) {
+      await waitForLaunchAgentUnloaded(serviceTarget, [], assertGatewayServiceUpdateCurrent);
+      return published;
     }
     await bootstrap(published.plistPath, "openclaw gateway install --force", previousJob);
     assertGatewayServiceUpdateCurrent();
@@ -268,10 +270,16 @@ export async function installLaunchAgent(
           // A booted-out process that never exits, or a failing hook, never skips restoring the
           // previous agent; its error is thrown once that recovery is done.
           let failure: { error: unknown } | undefined;
-          if (args.parkIdleLaunchAgent) {
+          if (args.parkIdleLaunchAgent && activationAttempted) {
             await files.assertCurrent();
-            if (!canStageLaunchAgent(await probeLaunchAgentState(serviceTarget))) {
+            const current = await probeLaunchAgentState(serviceTarget);
+            if (!canStageLaunchAgent(current)) {
               throw new Error("Cannot restore a staged LaunchAgent while its job may be running.");
+            }
+            if (current.state === "not-loaded") {
+              args.warn?.(
+                "The Gateway is unloaded. Run `openclaw gateway start` to load it and start it now.",
+              );
             }
           } else if (activationAttempted) {
             await files.assertCurrent();

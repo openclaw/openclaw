@@ -6,7 +6,7 @@ import {
 
 export type LaunchctlPrintInfo = {
   state?: string;
-  subState?: "idle";
+  subState?: "idle" | "waiting-for-trigger";
   pid?: number;
   lastExitStatus?: number;
   lastExitReason?: string;
@@ -71,7 +71,10 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     !fields.has("semaphores") &&
     (!fields.has("event triggers") || demandEvents)
   ) {
-    runtime.subState = "idle";
+    runtime.subState =
+      demandEvents || fields.has("run interval") || fields.has("sockets") || fields.has("endpoints")
+        ? "waiting-for-trigger"
+        : "idle";
   }
   const status = parseStrictInteger(fields.get("last exit status"));
   if (status !== undefined) {

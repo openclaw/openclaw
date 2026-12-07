@@ -438,12 +438,16 @@ async function stopManagedServiceBeforeMutableUpdate(
         assertExecutor();
       },
     });
-  // Keep a possible respawn or an explicit plugin park under maintenance ownership.
+  // A pre-Doctor caller can also park timed jobs before the state lock excludes new launches.
+  const subState = serviceState.runtime?.subState;
   const shouldParkRegistration =
     params.shouldRestart &&
     serviceState.loadState.status === "loaded" &&
     (process.platform === "darwin"
-      ? (params.parkIfIdle || serviceState.runtime?.subState !== "idle") &&
+      ? (params.parkIfIdle === true ||
+          (subState === "waiting-for-trigger"
+            ? params.parkIfIdle === "scheduled"
+            : subState !== "idle")) &&
         (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
       : process.env.OPENCLAW_UPDATE_RUN_HANDOFF === "1");
   assertCurrent();

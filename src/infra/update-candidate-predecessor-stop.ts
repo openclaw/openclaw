@@ -292,6 +292,7 @@ export async function stopSupervisedPredecessorGateway(
       shouldRestart: true,
       jsonMode: true,
       phase: "prepare",
+      parkIfIdle: "scheduled",
       // The parent Doctor deadline also bounds this stop, while the existing
       // service stop budget remains the cap when more Doctor time is available.
       timeoutMs:

@@ -3480,7 +3480,10 @@ refresh_gateway_service_if_loaded() {
         else
             ui_warn "Gateway service refresh failed; continuing"
         fi
-        if [[ "$mode" == stage && "${OS:-}" == macos ]]; then return 1; fi
+        if [[ "$mode" == stage && "${OS:-}" == macos ]]; then
+            ui_info "To load the saved Gateway and start it now, run: $(openclaw_command_for_user "$claw") gateway start"
+            return 1
+        fi
         return 0
     fi
     if [[ "$refresh_output" == *node-runtime-replaced* ]]; then

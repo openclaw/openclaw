@@ -390,13 +390,16 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
   return { args, workingDirectory, inlineEnvironment };
 }
 
-export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
+/** Undefined uses install defaults. An empty list preserves an existing job's omitted flags. */
+export function launchAgentStartupPolicyKeys(
+  plist: Record<string, unknown> | undefined,
+): string[] | undefined {
   if (!plist) {
-    return [];
+    return undefined;
   }
   const triggers = LAUNCH_AGENT_TRIGGERS.filter((key) => Object.hasOwn(plist, key));
   if (plist.RunAtLoad === true && plist.KeepAlive === true) {
-    return triggers;
+    return triggers.length ? triggers : undefined;
   }
   return [...["RunAtLoad", "KeepAlive"].filter((key) => Object.hasOwn(plist, key)), ...triggers];
 }
@@ -438,14 +441,14 @@ export async function resolveLaunchAgentProgramArguments(
       options?.onEffectiveExecutable?.(executable);
     }
   }
-  const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
+  const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : undefined;
   options?.onManualLaunchAgent?.(
     plist?.RunAtLoad === false &&
       plist.KeepAlive === false &&
       !LAUNCH_AGENT_TRIGGERS.some((key) => Object.hasOwn(plist, key)),
   );
   return {
-    ...(preservePolicy.length ? { preservePolicy } : {}),
+    ...(preservePolicy ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
     ...(workingDirectory ? { workingDirectory } : {}),
