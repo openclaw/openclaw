@@ -830,6 +830,56 @@ test("notices a quiet background command once, and its exit still wakes the chat
   expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
 });
 
+test("keeps an emoji whole when the quiet-command notice caps its command and output", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:quiet-surrogate";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-quiet-surrogate");
+  // 201 UTF-16 code units: the 200-unit output cap would otherwise end on half of the last emoji.
+  const output = `z${"\u{1F9EA}".repeat(100)}`;
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  let check: () => void;
+  let processId: string;
+  try {
+    processId = runningSession(
+      (
+        await backgroundExec(sessionKey, { agentId: "main" })(
+          "quiet-surrogate",
+          `process.stdout.write(${JSON.stringify(output)}); ${waitForRelease(release)}`,
+        )
+      ).details,
+    ).sessionId;
+    const [handler] = expectDefined(
+      timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
+      "quiet-output deadline",
+    );
+    check = handler as () => void;
+  } finally {
+    timers.mockRestore();
+  }
+  const session = expectDefined(getSession(processId), "quiet process");
+  await vi.waitFor(() => expect(session.tail).toContain("\u{1F9EA}"));
+  const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
+  const calls = wakes.mock.calls.length;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  try {
+    session.backgrounded = true;
+    check();
+  } finally {
+    clock.mockRestore();
+  }
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  const notice = String(wakes.mock.calls.at(-1)?.[0]);
+  // A capped astral character is dropped whole instead of reaching the model as half of it.
+  expect(notice).not.toMatch(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+  );
+  expect(notice).toContain(`Last output: z${"\u{1F9EA}".repeat(99)}`);
+  await fs.writeFile(release, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
+
 test("does not promise a hidden subagent without sessions_yield an exit wake", async ({
   signal,
 }) => {
