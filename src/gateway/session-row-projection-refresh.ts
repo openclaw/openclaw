@@ -91,6 +91,10 @@ export function createSessionRowRefresh(
             }),
           );
           if (owed.size > 0) {
+            // Consuming those facts cleaned the row; its display read must still be accepted.
+            for (const id of owed) {
+              owner.dirty.add(id);
+            }
             await owner.runAsOwner(() => readRows(owed, { materializeCold: true }));
           }
           for (;;) {
