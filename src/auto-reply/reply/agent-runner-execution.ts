@@ -60,6 +60,7 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
+import { settledCycleContinuationFields } from "./agent-runner-execution.types.js";
 import {
   markAgentRunFailureReplyPayload,
   resolveTerminalAgentRunFailurePayload,
@@ -554,9 +555,7 @@ async function executeAgentTurnInternalLoop(
     resolved: { provider: fallbackProvider, model: fallbackModel },
     fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },
     autoCompactionCount: compaction.count,
-    compactionTraceparent: cycle.compactionTraceparent,
-    continueWorkRequests: cycle.continueWorkRequests,
-    rawContinuationText: cycle.rawContinuationText,
+    ...settledCycleContinuationFields(cycle),
     hasDirectlySentBlockReply:
       directBlockDeliveries.some((delivery) => delivery.terminalDeliveryConfirmed === true) ||
       undefined,

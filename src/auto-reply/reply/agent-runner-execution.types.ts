@@ -54,6 +54,17 @@ export function isContinuationWrappedRunResult(
   );
 }
 
+/** The continuation outputs a completed fallback cycle carries into its settled turn. */
+export function settledCycleContinuationFields(
+  cycle: Omit<ContinuationWrappedRunResult, "result">,
+): Omit<ContinuationWrappedRunResult, "result"> {
+  return {
+    compactionTraceparent: cycle.compactionTraceparent,
+    continueWorkRequests: cycle.continueWorkRequests,
+    rawContinuationText: cycle.rawContinuationText,
+  };
+}
+
 /** Presentation counts include target-less events; only captured durable facts may be persisted. */
 export type AgentTurnCompaction = {
   count: number;
