@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "tsdown";
 import { afterEach, expect, it } from "vitest";
-import { createWorkerDeployCodeSplitting } from "../../scripts/lib/worker-deploy-chunks.mts";
+import { createWorkerDeployChunking } from "../../scripts/lib/worker-deploy-chunks.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -33,9 +33,13 @@ it("loads startup dependencies together while keeping optional worker imports de
     export const optional = () => import('./optional.ts');
   `,
   );
+  await writeFile(path.join(source, "turn-only.ts"), 'export const value = "turn-only-sentinel";');
   await writeFile(
     path.join(source, "embedded-agent.runtime.ts"),
     `
+    import { value } from './turn-only.ts';
+    export const expectedOnly = value;
+    export const only = () => import('./turn-only.ts').then(m => m.value);
     globalThis.turnLoaded = true;
     export const values = async () => {
       await (await import('./shared0.ts')).nested();
@@ -52,6 +56,7 @@ it("loads startup dependencies together while keeping optional worker imports de
     export const value = 42;
   `,
   );
+  const chunking = createWorkerDeployChunking();
   const { bundles } = await build({
     config: false,
     entry: { worker: path.join(source, "worker-deploy-entry.ts") },
@@ -65,7 +70,8 @@ it("loads startup dependencies together while keeping optional worker imports de
         expect(log.code).not.toBe("INEFFECTIVE_DYNAMIC_IMPORT");
       },
     },
-    outputOptions: { codeSplitting: createWorkerDeployCodeSplitting(), strictExecutionOrder: true },
+    plugins: [chunking.plugin],
+    outputOptions: { codeSplitting: chunking.codeSplitting, strictExecutionOrder: true },
     outExtensions: () => ({ js: ".mjs" }),
   });
   for (const bundle of bundles) {
@@ -77,23 +83,35 @@ it("loads startup dependencies together while keeping optional worker imports de
     `
     import { registerHooks } from 'node:module';
     let loads = 0;
-    registerHooks({ load(url, context, next) { if(url.endsWith('.mjs')) loads++; return next(url, context); } });
+    let turnFileLoads = 0;
+    registerHooks({ load(url, context, next) {
+      if(url.endsWith('.mjs')) loads++;
+      const result = next(url, context);
+      const source = typeof result.source === 'string' ? result.source : Buffer.from(result.source ?? []).toString('utf8');
+      if(source.includes('turn-only-sentinel')) turnFileLoads++;
+      return result;
+    } });
     const worker = await import(${JSON.stringify(pathToFileURL(path.join(output, "worker.mjs")).href)});
     const boot = worker.boot;
     const turnDeferred = globalThis.turnLoaded === undefined;
-    const values = await (await worker.turn()).values();
+    const turnFileDeferred = turnFileLoads === 0;
+    const turn = await worker.turn();
+    const values = await turn.values();
+    const only = await turn.only();
     const startupLoads = loads;
     const deferred = globalThis.optionalLoaded === undefined;
     const optional = (await worker.optional()).value;
-    console.log(JSON.stringify({boot, values, startupLoads, turnDeferred, deferred, optional}));
+    console.log(JSON.stringify({boot, values, startupLoads, turnDeferred, turnFileDeferred, only, deferred, optional}));
   `,
   ]);
   expect(JSON.parse(stdout)).toEqual({
     boot: names,
     values: names,
     // Adding static/dynamic dependencies must not add one startup load per file.
-    startupLoads: 5,
+    startupLoads: 6,
     turnDeferred: true,
+    turnFileDeferred: true,
+    only: "turn-only-sentinel",
     deferred: true,
     optional: 42,
   });
