@@ -16,6 +16,7 @@ import {
 } from "../../auto-reply/thinking.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { runWithSessionEntryConflictRetry } from "../../config/sessions/session-entry-conflict-retry.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
@@ -185,15 +186,21 @@ export async function prepareEmbeddedSessionState(params: {
       }
     }
     let published = false;
-    const persisted = await applySessionEntryOperation(
-      { agentId: params.sessionAgentId, sessionKey, storePath: params.storePath },
-      { kind: "fields", expected: { sessionId: entry.sessionId }, patch },
-      {
-        onCommitted: (current) => {
-          published = true;
-          sessionStore[sessionKey] = current;
-        },
-      },
+    // A concurrent session writer can win the compare-and-swap race; retry the
+    // touch patch once against the freshest entry instead of failing the turn.
+    const persisted = await runWithSessionEntryConflictRetry(
+      () =>
+        applySessionEntryOperation(
+          { agentId: params.sessionAgentId, sessionKey, storePath: params.storePath },
+          { kind: "fields", expected: { sessionId: entry.sessionId }, patch },
+          {
+            onCommitted: (current) => {
+              published = true;
+              sessionStore[sessionKey] = current;
+            },
+          },
+        ),
+      { signal: params.opts.abortSignal },
     );
     sessionEntry = persisted ?? undefined;
     if (!sessionEntry) {

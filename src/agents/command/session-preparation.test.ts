@@ -1,14 +1,16 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSourceConversationContext, buildGroupIntro } from "../../auto-reply/reply/groups.js";
 import { buildInboundMetaSystemPrompt } from "../../auto-reply/reply/inbound-meta.js";
 import type { TemplateContext } from "../../auto-reply/templating.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import {
+  applySessionEntryOperation,
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveVisibleActiveSessionRunState } from "../../gateway/server-methods/session-active-runs.js";
 import { registerAgentRunCapacityWait } from "../../infra/agent-run-capacity-wait.js";
@@ -57,6 +59,35 @@ const { skillSnapshot } = vi.hoisted(() => ({
   })),
 }));
 
+const touchConflict = vi.hoisted(() => ({ remaining: 0 }));
+// mock-isolation: simulates a lost compare-and-swap after a real competing commit on the touch patch.
+vi.mock("../../config/sessions/session-accessor.sqlite-entry.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../config/sessions/session-accessor.sqlite-entry.js")>();
+  return {
+    ...actual,
+    applySessionEntryOperation: vi.fn(
+      async (
+        scope: Parameters<typeof actual.applySessionEntryOperation>[0],
+        operation: Parameters<typeof actual.applySessionEntryOperation>[1],
+        options?: Parameters<typeof actual.applySessionEntryOperation>[2],
+      ) => {
+        if (operation.kind === "fields" && operation.expected && touchConflict.remaining > 0) {
+          touchConflict.remaining -= 1;
+          const current = actual.loadSessionEntry(scope)!;
+          await actual.replaceSessionEntry(scope, {
+            ...current,
+            updatedAt: (current.updatedAt ?? 0) + 1,
+            label: "competing writer",
+          });
+          throw new SqliteSessionMutationConflictError("session-entry.patch");
+        }
+        return actual.applySessionEntryOperation(scope, operation, options);
+      },
+    ),
+  };
+});
+
 type Prepare = Parameters<typeof prepareEmbeddedSessionState>[0];
 const preparedRunId = "command-session-test";
 function prepare(params: Pick<Prepare, "opts"> & Partial<Prepare>) {
@@ -80,6 +111,8 @@ afterEach(() => {
   clearAgentRunContext(preparedRunId);
   skillSnapshot.mockReturnValue({ snapshot: undefined, shouldRefresh: false });
   resetPluginRuntimeStateForTest();
+  touchConflict.remaining = 0;
+  vi.mocked(applySessionEntryOperation).mockClear();
 });
 
 it.each([
@@ -493,4 +526,63 @@ it("describes the session's conversation on internal-channel peer turns", async 
 
   expect(delivering).toContain("### Delivery Format");
   expect(peer).toBe(delivering);
+});
+
+describe("session touch conflict recovery", () => {
+  const touchFixture = async (state: { sessionsDir: () => string; workspaceDir: string }) => {
+    const sessionKey = "agent:main:touch-conflict";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    const initial = (await replaceSessionEntry(scope, {
+      sessionId: "touch-session",
+      updatedAt: 1,
+      sessionStartedAt: 1,
+      lastInteractionAt: 1,
+    }))!;
+    const store: Record<string, SessionEntry> = { [sessionKey]: initial };
+    const run = () =>
+      prepare({
+        opts: { message: "hello" },
+        sessionEntry: initial,
+        sessionStore: store,
+        sessionKey,
+        sessionId: initial.sessionId,
+        storePath: scope.storePath,
+        executionWorkspaceDir: state.workspaceDir,
+        isSubagentLaneTurn: true,
+        suppressVisibleSessionEffects: false,
+        sessionStateActor: { actorType: "human" },
+      });
+    return { scope, run };
+  };
+
+  it("re-reads and retries the touch patch once after a concurrent commit", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { scope, run } = await touchFixture(state);
+      touchConflict.remaining = 1;
+      const prepared = await run();
+      expect(vi.mocked(applySessionEntryOperation)).toHaveBeenCalledTimes(2);
+      expect(prepared.sessionEntry).toMatchObject({
+        sessionId: "touch-session",
+        label: "competing writer",
+      });
+      expect(loadSessionEntry({ ...scope, readConsistency: "latest" })).toEqual(
+        prepared.sessionEntry,
+      );
+    });
+  });
+
+  it("fails only after the touch retry also conflicts", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { run } = await touchFixture(state);
+      touchConflict.remaining = 2;
+      await expect(run()).rejects.toThrow(
+        "SQLite session state changed while preparing session-entry.patch",
+      );
+      expect(vi.mocked(applySessionEntryOperation)).toHaveBeenCalledTimes(2);
+    });
+  });
 });

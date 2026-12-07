@@ -218,6 +218,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/config/sessions/session-accessor.sqlite-lifecycle-artifacts.postgres.test.ts",
   "src/config/sessions/session-accessor.sqlite-transcript-store.test.ts",
   "src/config/sessions/session-accessor.sqlite-entry-revalidation.test.ts",
+  "src/config/sessions/session-entry-conflict-retry.test.ts",
   "src/config/sessions/startup-migration.registry-recovery.test.ts",
   "src/gateway/human-mention-access.test.ts",
   "src/gateway/session-row-invited-access.test.ts",

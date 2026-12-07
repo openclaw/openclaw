@@ -551,6 +551,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
           storePath,
           initialEntry: entry,
           entry: clearPendingFinalDelivery(entry, now),
+          signal: deferredLifecycle.signal,
           assertCommitAllowed: () => {
             assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
             deferredLifecycle.signal.throwIfAborted();

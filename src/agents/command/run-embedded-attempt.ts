@@ -341,6 +341,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               storePath,
               initialEntry: sessionEntry,
               entry: nextSessionEntry,
+              signal: deferredLifecycle.signal,
               shouldPersist: (current) =>
                 Boolean(
                   current &&

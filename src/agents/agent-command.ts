@@ -338,6 +338,7 @@ async function agentCommandInternalOwned(
           storePath,
           initialEntry,
           entry: nextEntry,
+          signal: opts.abortSignal,
           ...(automaticReset
             ? {
                 resetBoundary: {

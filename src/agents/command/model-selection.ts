@@ -256,6 +256,7 @@ export async function resolveEmbeddedModelSelection(params: {
         storePath: params.storePath,
         initialEntry,
         entry,
+        signal: params.opts.abortSignal,
       });
       hasStoredOverride =
         sessionEntry?.modelOverrideSource !== "default" &&
@@ -714,6 +715,7 @@ export async function resolveEmbeddedModelSelection(params: {
         storePath: params.storePath,
         initialEntry: entry,
         entry: next,
+        signal: params.opts.abortSignal,
       })) ?? sessionEntry;
     sessionEntryForAttempt = {
       ...(sessionEntryForAttempt ?? next),

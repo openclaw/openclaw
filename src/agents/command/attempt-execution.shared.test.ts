@@ -1,12 +1,53 @@
 import path from "node:path";
-import { afterAll, afterEach, expect, it } from "vitest";
-import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  loadSessionEntry,
+  patchSessionEntryCore,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 
+const conflictInjection = vi.hoisted(() => ({ remaining: 0 }));
+// mock-isolation: lets a test land a real competing commit inside the patch window.
+vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
+  return {
+    ...actual,
+    patchSessionEntryCore: vi.fn(
+      (
+        scope: Parameters<typeof actual.patchSessionEntryCore>[0],
+        update: Parameters<typeof actual.patchSessionEntryCore>[1],
+        options: Parameters<typeof actual.patchSessionEntryCore>[2],
+      ) =>
+        actual.patchSessionEntryCore(
+          scope,
+          async (entry, context) => {
+            const patch = await update(entry, context);
+            if (conflictInjection.remaining > 0) {
+              conflictInjection.remaining -= 1;
+              // A real competing writer commits after the patch snapshot was captured,
+              // so the data layer's compare-and-swap check fails at commit time.
+              await actual.replaceSessionEntry(scope, {
+                ...entry,
+                updatedAt: (entry.updatedAt ?? 0) + 1,
+              });
+            }
+            return patch;
+          },
+          options,
+        ),
+    ),
+  };
+});
+
 afterEach(clearSessionStoreCacheForTest);
+afterEach(() => {
+  conflictInjection.remaining = 0;
+  vi.mocked(patchSessionEntryCore).mockClear();
+});
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-store-");
 const sessionKey = "agent:main:main";
 
@@ -113,4 +154,53 @@ it("keeps rejecting repeated stale writes after clearing local memory", async ()
   expect(await write({ entry: { ...entry, updatedAt: 2 } })).toBeUndefined();
   expect(sessionStore[sessionKey]).toBeUndefined();
   expect(read()).toBeUndefined();
+});
+
+describe("session-entry patch conflict recovery", () => {
+  it("re-reads and retries once when a concurrent writer wins the patch race", async () => {
+    const { seed, read, write } = fixture();
+    await seed({ sessionId: "session-1", updatedAt: 1 });
+    conflictInjection.remaining = 1;
+    const persisted = await write({
+      entry: { sessionId: "session-1", updatedAt: 5, label: "turn-update" },
+    });
+    expect(vi.mocked(patchSessionEntryCore)).toHaveBeenCalledTimes(2);
+    expect(persisted).toMatchObject({ sessionId: "session-1", label: "turn-update" });
+    expect(read()).toEqual(persisted);
+  });
+
+  it("fails only after the retry also conflicts", async () => {
+    const { seed, write } = fixture();
+    await seed({ sessionId: "session-1", updatedAt: 1 });
+    conflictInjection.remaining = 2;
+    await expect(write()).rejects.toThrow(
+      "SQLite session state changed while preparing session-entry.patch",
+    );
+    expect(vi.mocked(patchSessionEntryCore)).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry non-conflict patch failures", async () => {
+    const { seed, write } = fixture();
+    await seed({ sessionId: "session-1", updatedAt: 1 });
+    await expect(
+      write({
+        shouldPersist: () => {
+          throw new Error("prepare failed for an unrelated reason");
+        },
+      }),
+    ).rejects.toThrow("prepare failed for an unrelated reason");
+    expect(vi.mocked(patchSessionEntryCore)).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry after cancellation", async () => {
+    const { seed, write } = fixture();
+    await seed({ sessionId: "session-1", updatedAt: 1 });
+    conflictInjection.remaining = 1;
+    const controller = new AbortController();
+    controller.abort();
+    await expect(write({ signal: controller.signal })).rejects.toThrow(
+      "SQLite session state changed while preparing session-entry.patch",
+    );
+    expect(vi.mocked(patchSessionEntryCore)).toHaveBeenCalledTimes(1);
+  });
 });

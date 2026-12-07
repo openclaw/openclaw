@@ -2,6 +2,7 @@ import { createSessionWorkStartChangedError } from "../../config/sessions/lifecy
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { SessionResetBoundaryWrite } from "../../config/sessions/session-accessor.lifecycle-types.js";
 import { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
+import { runWithSessionEntryConflictRetry } from "../../config/sessions/session-entry-conflict-retry.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { mergeSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import {
@@ -21,6 +22,7 @@ type PersistSessionEntryParams = {
   creation?: Parameters<typeof buildSessionCreationStamp>[0];
   assertCommitAllowed?: SessionSourceAssertion;
   shouldPersist?: (entry: SessionEntry | undefined) => boolean;
+  signal?: AbortSignal;
 };
 
 /** Persists one session entry while keeping the caller's in-memory store aligned. */
@@ -77,16 +79,22 @@ export async function persistAgentSession(
           afterEntryMutation: ({ nextEntry }) => publish(nextEntry),
         })
       ).nextEntry
-    : await patchSessionEntryCore(
-        { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
-        (_entry, context) => buildEntry(context.existingEntry),
-        {
-          fallbackEntry: params.sessionStore[params.sessionKey] ?? params.entry,
-          replaceEntry: true,
-          ...sessionEntryCommitGuardOptions(params.assertCommitAllowed),
-          requireWriteSuccess: params.creation !== undefined,
-          onCommitted: publish,
-        },
+    : // Retry only the patch itself after a compare-and-swap loss: buildEntry
+      // re-evaluates against the freshest entry, so no agent effect is replayed.
+      await runWithSessionEntryConflictRetry(
+        () =>
+          patchSessionEntryCore(
+            { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
+            (_entry, context) => buildEntry(context.existingEntry),
+            {
+              fallbackEntry: params.sessionStore[params.sessionKey] ?? params.entry,
+              replaceEntry: true,
+              ...sessionEntryCommitGuardOptions(params.assertCommitAllowed),
+              requireWriteSuccess: params.creation !== undefined,
+              onCommitted: publish,
+            },
+          ),
+        { signal: params.signal },
       );
   if (rejectedMissingEntry || !persisted) {
     delete params.sessionStore[params.sessionKey];
