@@ -199,9 +199,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     const hasText = orderedMessages.some((message) => message.type === "text");
     const mediaUrls = resolveOutboundMediaUrls(payload);
     const mediaOptions = {
-      cfg,
-      accountId: accountId ?? undefined,
-      mediaAccess: sendOptions.mediaAccess,
+      ...sendOptions,
       mediaKind: lineData.mediaKind,
       previewImageUrl: lineData.previewImageUrl,
       durationMs: lineData.durationMs,
@@ -216,7 +214,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         }
         await recordResult(
           sendText(to, "", {
-            ...sendOptions,
             ...mediaOptions,
             mediaUrl: trimmed,
           }),

@@ -93,11 +93,7 @@ async function runPluginStopHooks(registry: PluginRegistry): Promise<void> {
   }
 }
 
-function isGatewayOwnedMessageAction(
-  action: string,
-  scopedChannel: string | undefined,
-  args: Record<string, unknown>,
-): boolean {
+function isGatewayOwnedMessageAction(action: string, scopedChannel: string | undefined): boolean {
   const messageAction = CHANNEL_MESSAGE_ACTION_NAMES.find((name) => name === action);
   if (!messageAction || !scopedChannel) {
     return false;
@@ -105,7 +101,6 @@ function isGatewayOwnedMessageAction(
   const plugin = getChannelPlugin(scopedChannel);
   const executionMode = plugin?.actions?.resolveExecutionMode?.({
     action: messageAction,
-    args,
   });
   return executionMode === "gateway";
 }
@@ -194,7 +189,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             const preloadPlugins =
               opts.dryRun === true ||
               action === "broadcast" ||
-              !isGatewayOwnedMessageAction(action, scopedChannel, opts);
+              !isGatewayOwnedMessageAction(action, scopedChannel);
             await measureCliCommandStartup("config-ready", async () => {
               const { ensureConfigReady } = await import("./config-guard.js");
               await ensureConfigReady({
