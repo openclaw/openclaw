@@ -377,11 +377,22 @@ export function sanitizeOpenAIReasoningSignature(
     parsed[OPENAI_REASONING_REPLAY_METADATA_KEY],
     route,
   );
+  // Custom Responses-compatible endpoints (DeepSeek and friends) send the chain of thought as
+  // plaintext and require it back on every continuation; with no `encrypted_content` to replay,
+  // dropping the plaintext makes the next tool-call turn fail with
+  // "The reasoning_text in the thinking mode must be passed back to the API".
+  // Only the `reasoning_text` parts are kept: summaries alone cannot verify stateless reasoning,
+  // and native OpenAI reasoning always carries `encrypted_content`, so its shape is unchanged.
+  const plaintextOnly = !hasEncryptedContent;
   return JSON.stringify({
     ...(parsed.id !== undefined ? { id: parsed.id } : {}),
     type: "reasoning",
     summary: [],
-    ...(Array.isArray(parsed.content) && parsed.content.length === 0 ? { content: [] } : {}),
+    ...(plaintextOnly && Array.isArray(parsed.content) && parsed.content.length > 0
+      ? { content: parsed.content }
+      : Array.isArray(parsed.content) && parsed.content.length === 0
+        ? { content: [] }
+        : {}),
     ...(parsed.status !== undefined ? { status: parsed.status } : {}),
     ...(hasEncryptedContent ? { encrypted_content: encryptedContent } : {}),
     ...(replayMetadata ? { [OPENAI_REASONING_REPLAY_METADATA_KEY]: replayMetadata } : {}),

@@ -10,6 +10,25 @@ export function normalizeOpenAIResponsesReasoningReplayItem(
   if (api === "openai-chatgpt-responses") {
     return Array.isArray(item.summary) ? item : { ...item, summary: [] };
   }
+  // Responses-compatible endpoints that are not the native OpenAI API (DeepSeek, and other
+  // custom `api: "openai-responses"` providers) return the chain of thought as plaintext and
+  // require it to be passed back verbatim on every continuation. They carry no
+  // `encrypted_content` to replay, so keeping only ciphertext-backed fields leaves them
+  // nothing to echo and the continuation fails with
+  // "The reasoning_text in the thinking mode must be passed back to the API".
+  // Keep the plaintext chain of thought only when the field itself is absent: an item that
+  // carries `encrypted_content` (even as null) keeps the ciphertext-backed shape, so native
+  // OpenAI transcripts are unchanged. Summaries are dropped either way — they cannot verify
+  // stateless reasoning on their own, and replaying them poisons the next cached continuation.
+  if (!("encrypted_content" in item)) {
+    return {
+      id: item.id,
+      type: "reasoning",
+      summary: [],
+      ...(Array.isArray(item.content) ? { content: item.content } : {}),
+      status: item.status,
+    };
+  }
   // Match storage's reasoning privacy shape and order before publishing or replaying.
   return {
     id: item.id,
