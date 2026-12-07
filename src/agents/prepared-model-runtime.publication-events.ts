@@ -50,6 +50,10 @@ export function notifyPreparedModelCatalogPublication(
 }
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
+let modelFactsRevision = 0;
+
+/** Identity for prepared reads that depend on published model facts. */
+export const getPreparedModelFactsRevision = () => modelFactsRevision;
 
 type PendingCatalogProviders = Partial<
   Record<PreparedModelCatalogAcquisitionKind | "replay", readonly string[]>
@@ -220,6 +224,9 @@ export function registerPreparedModelRuntimePublicationListener(
 export function notifyPreparedModelRuntimePublication(
   event: PreparedModelRuntimePublicationEvent,
 ): void {
+  if (event.phase === "failed" || event.modelFactsChanged !== false) {
+    modelFactsRevision++;
+  }
   notifyListeners(publicationListeners, event, (error) => {
     log.warn(`prepared model runtime publication listener failed: ${String(error)}`);
   });
