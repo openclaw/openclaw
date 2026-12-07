@@ -118,6 +118,8 @@ function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
 /** Prepares a secrets runtime snapshot and records refresh context for later activation. */
 export async function prepareSecretsRuntimeSnapshot(params: {
   config: OpenClawConfig;
+  /** Restart preflight inspects channel contracts independently of the running plugins. */
+  inspectChannelContracts?: boolean;
   /** Optional assignment projection; resolver/plugin policy still uses the full config. */
   assignmentConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -257,6 +259,7 @@ export async function prepareSecretsRuntimeSnapshot(params: {
     await collectConfigAssignments({
       config: resolvedConfig,
       context,
+      inspectChannelContracts: params.inspectChannelContracts,
       loadablePluginOrigins,
     });
   }

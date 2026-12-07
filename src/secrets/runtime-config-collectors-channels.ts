@@ -11,6 +11,7 @@ export function collectChannelConfigAssignments(params: {
   /** Defaults from the source config, used before assignment writes mutate config. */
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
+  inspectChannelContracts?: boolean;
   /** Optional installed plugin roots for external channel contract loading. */
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
 }): void {
@@ -23,6 +24,7 @@ export function collectChannelConfigAssignments(params: {
       channelId,
       config: params.config,
       env: params.context.env,
+      scope: params.inspectChannelContracts ? "inspection" : "runtime",
       manifestRegistry: params.context.manifestRegistry,
       loadablePluginOrigins: params.loadablePluginOrigins,
     });

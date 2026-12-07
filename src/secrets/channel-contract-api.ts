@@ -149,11 +149,15 @@ export function loadChannelSecretContractApi(params: {
   channelId: string;
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
+  scope?: "runtime" | "inspection";
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
   bundledOnly?: boolean;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): BundledChannelSecretContractApi | undefined {
-  const bundled = loadBundledChannelSecretContractApi(params.channelId, params.env);
+  const bundled = loadBundledChannelSecretContractApi(
+    params.channelId,
+    params.scope === "runtime" ? undefined : params.env,
+  );
   if (bundled || params.bundledOnly) {
     return bundled;
   }

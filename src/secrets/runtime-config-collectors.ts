@@ -11,6 +11,7 @@ export async function collectConfigAssignments(params: {
   /** Mutable config snapshot that resolved secret values will be written back into. */
   config: OpenClawConfig;
   context: ResolverContext;
+  inspectChannelContracts?: boolean;
   /** Explicit diagnostic owner for agent-scoped core assignments. */
   agentId?: string;
   /** Optional installed plugin roots for channel/plugin contract lookup. */
@@ -37,12 +38,7 @@ export async function collectConfigAssignments(params: {
     agentId: params.agentId,
   });
 
-  collectChannelConfigAssignments({
-    config: params.config,
-    defaults,
-    context: params.context,
-    loadablePluginOrigins: params.loadablePluginOrigins,
-  });
+  collectChannelConfigAssignments({ ...params, defaults });
 
   collectPluginConfigAssignments({
     config: params.config,

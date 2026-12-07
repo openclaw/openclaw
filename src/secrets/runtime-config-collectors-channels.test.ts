@@ -47,6 +47,7 @@ describe("runtime channel config collectors", () => {
     expect(loadChannelSecretContractApi).toHaveBeenCalledWith({
       channelId: "imessage",
       config,
+      scope: "runtime",
       env: undefined,
       loadablePluginOrigins: undefined,
     });
@@ -77,6 +78,7 @@ describe("runtime channel config collectors", () => {
     expect(loadChannelSecretContractApi).toHaveBeenCalledWith({
       channelId: "legacy",
       config,
+      scope: "runtime",
       env: undefined,
       loadablePluginOrigins: undefined,
     });

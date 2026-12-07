@@ -8,6 +8,8 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { writeArtifact } from "../plugins/public-surface.test-support.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { loadChannelSecretContractApi } from "./channel-contract-api.js";
+import { createSimpleChannelSecretContract } from "./channel-secret-basic-runtime.js";
+import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { loadPluginMetadataSnapshotMock } = vi.hoisted(() => ({
@@ -36,7 +38,7 @@ describe("channel contract api explicit fast path", () => {
     loadPluginMetadataSnapshotMock.mockClear();
   });
 
-  it("inspects the bundled secret contract while an external channel owner is retiring", ({
+  it("uses the live channel contract for reload and the inspection contract during retirement", async ({
     onTestFinished,
   }) => {
     const channelId = "test-channel";
@@ -52,8 +54,30 @@ describe("channel contract api explicit fast path", () => {
     onTestFinished(async () => {
       await instance.dispose();
     });
-    instance.quiesce();
+    instance.bindModuleLoader(() =>
+      createSimpleChannelSecretContract({
+        channelKey: channelId,
+        label: "Local channel",
+        mode: "channel-only",
+        channelFields: ["localKey"],
+        accountFields: [],
+      }),
+    );
+    const snapshot = await withPluginRuntimeRegistryScope(registry, () =>
+      prepareSecretsRuntimeSnapshot({
+        config: {
+          channels: {
+            [channelId]: { localKey: { source: "env", provider: "default", id: "LOCAL_KEY" } },
+          },
+        },
+        env: { ...env, LOCAL_KEY: "resolved" },
+        includeAuthStoreRefs: false,
+        manifestRegistry: { plugins: [] },
+      }),
+    );
+    expect(snapshot.config.channels?.[channelId]).toMatchObject({ localKey: "resolved" });
 
+    instance.quiesce();
     withPluginRuntimeRegistryScope(registry, () => {
       const request = { channelId, config: {} };
       expect(() => loadChannelSecretContractApi(request)).toThrow(PluginInstanceUnavailableError);
