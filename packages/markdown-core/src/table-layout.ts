@@ -24,7 +24,7 @@ export function renderMarkdownTableBullets<T extends { text: string }>(
         writeCell(header, false);
         writeText(": ");
       } else if (labeled) {
-        writeText(`Column ${index}: `);
+        writeText(`Column ${index + 1}: `);
       }
       writeCell(value, false);
       writeText("\n");
