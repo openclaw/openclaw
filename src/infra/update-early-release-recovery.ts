@@ -10,7 +10,7 @@ import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { escapeXml } from "../shared/xml.js";
 import { VERSION } from "../version.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { resolveRuntimeCompilerArgs, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { readSchemaVersions, type SchemaVersions } from "./update-candidate-check-early-release.js";
 import { waitForGatewayReady } from "./update-early-release-recovery-ready.js";
 import {
@@ -196,11 +196,14 @@ export async function runEarlyGitReleaseRecovery(
   const unitPort = () =>
     Number(/--port(?:\s+|<\/string>\s*<string>)(\d+)/u.exec(definition())?.[1]) || null;
   const cli = (root: string, ...args: string[]) =>
-    run([process.execPath, path.join(root, "openclaw.mjs"), ...args], {
-      cwd: root,
-      stream: true,
-      timeoutMs: 15 * 60_000,
-    });
+    run(
+      [process.execPath, ...resolveRuntimeCompilerArgs(), path.join(root, "openclaw.mjs"), ...args],
+      {
+        cwd: root,
+        stream: true,
+        timeoutMs: 15 * 60_000,
+      },
+    );
   // The CLI's own start check opens state, which the booting release holds for its migration,
   // so readiness is read over HTTP. `switched` is false when the definition never changed.
   const serve = async (root: string) => {
@@ -773,7 +776,12 @@ export function defaultRunnerDeps(plan: RecoveryPlan): RunnerDeps {
         root: current.checkout,
       });
       return runRecoveryCommand(
-        [process.execPath, fileURLToPath(worker), ...earlyReleaseFinishArgs(current, facts)],
+        [
+          process.execPath,
+          ...resolveRuntimeCompilerArgs(),
+          fileURLToPath(worker),
+          ...earlyReleaseFinishArgs(current, facts),
+        ],
         { cwd: current.checkout, stream: true, timeoutMs: 10 * 60_000 },
       );
     },

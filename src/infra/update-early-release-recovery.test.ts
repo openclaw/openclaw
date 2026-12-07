@@ -5,7 +5,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { resolveTestNodeExecPath, withNodeParent } from "../test-utils/node-process.js";
 import { readUpdateLock } from "../update/store.js";
+import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { waitForGatewayReady } from "./update-early-release-recovery-ready.js";
 import type { RecoveryPlan } from "./update-early-release-recovery-record.js";
 import { gatewayServiceControl, type RunCommand } from "./update-early-release-recovery-service.js";
@@ -401,7 +403,9 @@ function runner(opts: Opts) {
     return text === original ? "original" : text.includes(release) ? "release" : "checkout";
   };
   const run: RunCommand = async (argv, options) => {
-    const cli = argv[1]?.endsWith("openclaw.mjs") ? path.dirname(argv[1]) : "";
+    // Compiler flags (#1546) may precede the script, so find it rather than index it.
+    const script = argv.find((arg) => arg.endsWith("openclaw.mjs"));
+    const cli = script ? path.dirname(script) : "";
     const role = cli === release ? "release" : cli ? "checkout" : "";
     const words = argv.filter((arg) => !/^([/-]|\d+$|[0-9a-f]{40}$|gui\/)/u.test(arg));
     const name = [role, ...words].join(" ").trim();
@@ -659,6 +663,44 @@ it.each([...runs, ...launchdRuns])("%s", async (_name, opts, serves, reason, sai
   expect(fx.logs.join("\n")).toContain(said ?? "");
   expect(fx.env()).toBe("A=1\n");
 });
+
+it("starts each build's CLI under the parent's compiler flags (#1546)", async () => {
+  const fx = runner({});
+  const cli: string[][] = [];
+  const run: RunCommand = (argv, options) => {
+    if (argv.some((arg) => arg.endsWith("openclaw.mjs"))) {
+      cli.push(argv);
+    }
+    return fx.deps.run(argv, options);
+  };
+  const deps = { ...fx.deps, run };
+  expect(
+    await withNodeParent(["--no-opt"], () => recovery.runEarlyGitReleaseRecovery(fx.plan, deps)),
+  ).toBe(true);
+  expect(cli.length).toBeGreaterThan(0);
+  expect(cli.map((argv) => argv.slice(0, 2))).toEqual(
+    cli.map(() => [resolveTestNodeExecPath(), "--no-opt"]),
+  );
+});
+
+posix(
+  "finishes through the checkout's worker under the parent's compiler flags (#1546)",
+  async () => {
+    const fx = runner({});
+    const { distWorkerPath } = runtimeProcessEntrypoints.updateMigratedFinalize;
+    const worker = path.join(fx.plan.checkout, "dist", distWorkerPath);
+    const receipt = path.join(fx.plan.checkout, "worker-exec-argv.json");
+    fs.mkdirSync(path.dirname(worker), { recursive: true });
+    fs.writeFileSync(
+      worker,
+      `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.execArgv));`,
+    );
+    const finish = () => recovery.defaultRunnerDeps(fx.plan).finish(fx.plan, { runId: "run-1" });
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    expect(await withNodeParent(["--no-opt"], finish)).toMatchObject({ code: 0 });
+    expect(JSON.parse(fs.readFileSync(receipt, "utf8"))).toEqual(["--no-opt"]);
+  },
+);
 
 it("gives up on a slow crash loop at the unit's restart allowance, not on a long migration", async () => {
   for (const crashEveryMs of [35_000, 0]) {

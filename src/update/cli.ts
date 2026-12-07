@@ -25,6 +25,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { resolveRuntimeCompilerArgs } from "../infra/runtime-worker-url.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -229,6 +230,7 @@ async function delegateInstalledPackageUpdate(
   // Profile/state selection already ran. The resident owns VERSION, before and trial.previous.
   const argv = [
     process.execPath,
+    ...resolveRuntimeCompilerArgs(),
     launcher,
     "update",
     ...(installedTarget

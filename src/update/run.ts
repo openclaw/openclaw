@@ -19,6 +19,7 @@ import { gitCommitPrefixesMatch, resolveLoadedCommitHash } from "../infra/git-co
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { resolveRuntimeCompilerArgs } from "../infra/runtime-worker-url.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
@@ -726,7 +727,7 @@ async function runReleaseCommand(
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
-    [node, path.join(root, "openclaw.mjs"), "update", ...args],
+    [node, ...resolveRuntimeCompilerArgs(node), path.join(root, "openclaw.mjs"), "update", ...args],
     { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
   let parsed: unknown;

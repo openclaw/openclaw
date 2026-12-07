@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
@@ -8,12 +8,14 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import { resolveRuntimeCompilerArgs } from "../infra/runtime-worker-url.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
+import { actAsNodeParent } from "../test-utils/node-process.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { VERSION } from "../version.js";
 import { registerReleaseUpdateGatewayTests } from "./cli.gateway.test-support.js";
@@ -617,13 +619,18 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
 });
 
 it.each([
-  { version: "2026.11.10", target: true, action: undefined, pending: false },
-  { version: "2026.11.7", target: false, action: undefined, pending: false },
-  { version: "2026.11.10", target: true, action: "restart", pending: false },
-  { version: "2026.11.10", target: false, action: "start", pending: true },
+  { version: "2026.11.10", target: true, action: undefined, pending: false, flags: [] },
+  { version: "2026.11.7", target: false, action: undefined, pending: false, flags: [] },
+  { version: "2026.11.10", target: true, action: "restart", pending: false, flags: [] },
+  { version: "2026.11.10", target: false, action: "start", pending: true, flags: [] },
+  // #1546: the resident's update runs under the parent's reviewed compiler flags.
+  { version: "2026.11.10", target: true, action: undefined, pending: false, flags: ["--no-opt"] },
 ] as const)(
-  "lets the resident update from npm $version without an implicit downgrade ($action, pending=$pending)",
-  async ({ version, target, action, pending }) => {
+  "lets the resident update from npm $version without an implicit downgrade ($action, pending=$pending, flags=$flags)",
+  async ({ version, target, action, pending, flags }) => {
+    if (flags.length > 0) {
+      onTestFinished(actAsNodeParent(flags));
+    }
     const npmPrefix = path.join(home.home, "npm");
     const frontend = path.join(
       npmPrefix,
@@ -649,7 +656,7 @@ it.each([
     const receipt = path.join(home.home, "resident-update.json");
     await fs.writeFile(
       path.join(resolvePrefix(), "openclaw-launcher.mjs"),
-      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify([process.execArgv, process.argv.slice(2)])); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     if (pending) {
@@ -677,7 +684,8 @@ it.each([
       });
       return;
     }
-    const args: string[] = JSON.parse(await fs.readFile(receipt, "utf8"));
+    const [childFlags, args]: string[][] = JSON.parse(await fs.readFile(receipt, "utf8"));
+    expect(childFlags).toEqual(flags.length > 0 ? flags : resolveRuntimeCompilerArgs());
     expect(args).toEqual([
       "update",
       ...(target ? ["--tag", `file:${frontend}`] : []),
