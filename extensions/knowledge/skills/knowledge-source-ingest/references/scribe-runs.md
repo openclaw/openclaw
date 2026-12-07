@@ -432,7 +432,8 @@ that is cut short.
      searches.
 
    When `pending` is empty and `covered` is `null`, nothing was listed: stop
-   with `Scribe status: failed — Notion could not be read`.
+   with
+   `Scribe status: failed — no Notion search result could be read, so no page was listed; nothing was lost: run the scribe again (Run now, or Start again… for a once scribe)`.
    - Problem `plan-unsupported`, or in an `edited` listing a notice saying
      the editor or last-edited filter was left out or that no search was
      run: stop with
@@ -446,10 +447,13 @@ that is cut short.
    - Problem `temporary`: wait (`retry_after_seconds` when given, otherwise
      a few seconds) and search that window again, up to twice. If it is
      still `temporary`, stop with
-     `Scribe status: failed — Notion could not be read`. Problem
-     `bad-result` or `notion-error`: search the window it names once more and
-     save it again. If the problem is still there, stop with
-     `Scribe status: failed — Notion could not be read`.
+     `Scribe status: failed — Notion asked to retry later and was still busy after two retries; nothing was lost: run the scribe again later (Run now, or Start again… for a once scribe)`.
+   - Problem `notion-error` or `bad-result`: search the window it names once
+     more and save it again. If the problem is still there, stop with, for
+     `notion-error`,
+     `Scribe status: failed — Notion answered a search with an error twice; nothing was lost: check that the Notion connection <name> is still signed in (Scribes tab), then run the scribe again (Run now, or Start again… for a once scribe)`,
+     and for `bad-result`
+     `Scribe status: failed — a Notion search result could not be saved in a form the scribe reads, twice; nothing was lost: run the scribe again (Run now, or Start again… for a once scribe)`.
    - `over_budget` (the listing needs more than 40 searches): go on with the
      candidates the script printed; they come from the dates in `covered`.
      For `edited` pages the next run continues from there. For `created`
@@ -514,7 +518,7 @@ that is cut short.
    - If three candidates in a row end `failed (read)`, Notion is down: put
      those three lines back to what they were before this run, so the outage
      is not counted against them, and stop with
-     `Scribe status: failed — Notion could not be read`.
+     `Scribe status: failed — Notion could not be read for three pages in a row; nothing was counted against them: run the scribe again later (Run now, or Start again… for a once scribe), and if it fails the same way, check that the Notion connection <name> is still signed in (Scribes tab)`.
 6. **Source check.** `knowledge_source_check` with provider `notion`, the
    script's `key` and `sha256`.
    - `unchanged`: these exact bytes were ingested and bound before. Check
