@@ -160,6 +160,7 @@ it("does not report Scheduled Task settings that staging left unchanged as recon
   const f = await fixture("win32");
   audit.definitionDrift = [
     { kind: "outdated", key: "Triggers.BootTrigger.Enabled", sourcePath: f.sourcePath },
+    { kind: "outdated", key: "Environment.OPERATOR_SETTING", sourcePath: f.sourcePath },
   ];
   const warnings: string[] = [];
   try {
@@ -181,10 +182,9 @@ it("does not report Scheduled Task settings that staging left unchanged as recon
     audit.definitionDrift = [];
   }
   expect(f.task()).toBe(f.originalTask);
-  expect(warnings.join("\n")).not.toContain("Reconciled");
   expect(warnings).toContainEqual(
     expect.stringMatching(
-      /^Refreshed Gateway service definition\. Scheduled Task settings were left unchanged: Triggers\.BootTrigger\.Enabled\. Run .*openclaw doctor --fix.* from a terminal opened with Run as administrator to apply them\./u,
+      /^Reconciled Gateway service definition: Environment\.OPERATOR_SETTING\. Scheduled Task settings were left unchanged: Triggers\.BootTrigger\.Enabled\. Run .*openclaw doctor --fix.* from a terminal opened with Run as administrator to apply them\./u,
     ),
   );
 });
