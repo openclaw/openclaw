@@ -53,6 +53,7 @@ it.each<
   [name: string, usage: Usage, tiered: boolean, expected: string | undefined, preparations: number]
 >([
   ["costless flat-price runtime", completeUsage, false, "est $1.00", 1],
+  ["one token at $1 per million", { input: 1, output: 0 }, false, "est $0.000001", 1],
   ["placeholder zero total", { ...completeUsage, cost: { total: 0 } }, false, "est $1.00", 1],
   ["placeholder zero tiered total", { ...completeUsage, cost: { total: 0 } }, true, undefined, 1],
   ["incomplete tiered cost", completeUsage, true, undefined, 1],

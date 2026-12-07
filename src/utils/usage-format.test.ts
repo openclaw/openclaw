@@ -28,6 +28,15 @@ describe("usage-format", () => {
     expect([1.234, 0.5, 0.0042].map(formatUsd)).toEqual(["$1.23", "$0.50", "$0.0042"]);
   });
 
+  it("keeps nonzero costs visible when 4 decimals would round them to zero", () => {
+    expect([0, 0.00002, 0.000049, 1e-9].map(formatUsd)).toEqual([
+      "$0.0000",
+      "$0.00002",
+      "$0.000049",
+      "$0.000000001",
+    ]);
+  });
+
   it.each([
     ["refreshing", "Usage totals may be incomplete (refreshing). Run this command again later.\n"],
     ["fresh", ""],
