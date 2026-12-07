@@ -19,6 +19,7 @@ import {
   identity,
   isCurrentGeneration,
   isPreparedSessionRowDatabaseFacts,
+  needsSessionRowFallbackTitle,
   type RetainedSessionRowDatabaseFacts,
   type PreparedSessionRowDatabaseFacts,
   type Row,
@@ -106,16 +107,21 @@ export async function withSessionRowDatabaseFacts(
       };
       groups.set(key, group);
     }
-    if (!row.retainedDatabaseFacts) {
+    // Retained publications keep shared facets but may still owe the transcript facts.
+    const previous = row.retainedDatabaseFacts;
+    if (
+      previous?.transcriptPreview === undefined ||
+      (previous.fallbackTitle === undefined && needsSessionRowFallbackTitle(previous.entry))
+    ) {
       const facts = readSessionActorRowFacts({
         path: group.database.path,
         sessionKey: row.key,
       });
-      if (facts?.transcriptHasMessages !== undefined) {
+      if (facts?.transcriptPreview !== undefined) {
         actorFacts.set(identity(row), facts);
       } else {
-        // Entry-only actor receipts do not cover history presence. Prepare that
-        // required row fact here rather than publishing it later as enrichment.
+        // Entry-only actor receipts do not cover history. Prepare those required
+        // row facts here rather than publishing them later as enrichment.
         group.rows.push(row);
       }
     }

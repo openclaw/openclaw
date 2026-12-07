@@ -1,9 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok } from "@openclaw/normalization-core/result";
+import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
+import { needsSessionRowFallbackTitle } from "../../gateway/session-row-projection-record.js";
+import { readSessionRowTranscriptFieldsInDatabase } from "../../gateway/session-row-transcript-backfill.worker.js";
 import {
   EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
+import { readSessionTitleFieldsFromTranscript } from "../../gateway/session-transcript-title-reader.worker.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -650,6 +654,8 @@ export function readSessionRowDatabaseFacts(
   if (request.sessionKeys.length === 0) {
     return { kind: "session-row-facts", rows: [] };
   }
+  const env = cloneEnvWithPlatformSemantics(request.env);
+  const transcriptScope = { agentId: request.database.agentId, storePath: request.database.path };
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       readWithCanonicalSessionReaderContinuation(database, request.continuation, () => {
@@ -679,18 +685,43 @@ export function readSessionRowDatabaseFacts(
                     transcriptUpdatedAt: selected.row.row_transcript_source_updated_at,
                     indexedSeq: selected.row.row_transcript_indexed_seq,
                   });
+              // A legacy or append-only cache misses facts; the page's exact read owns them.
+              const transcript =
+                storedTranscript && storedTranscript.lastAssistantMessage !== "unknown"
+                  ? storedTranscript
+                  : (readSessionRowTranscriptFieldsInDatabase(database, {
+                      ...transcriptScope,
+                      sessionKey,
+                      sessionId: entry.sessionId,
+                    }) ?? storedTranscript);
               const facts: SessionRowDatabaseFacts = {
                 sessionKey,
                 entry,
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
-                transcriptPreview: storedTranscript?.lastMessagePreview,
-                transcriptHasMessages: storedTranscript?.hasMessages,
-                transcriptAssistantMessage: storedTranscript
-                  ? storedTranscript.lastAssistantMessage
-                  : "unknown",
-                transcriptTerminalModel: storedTranscript?.terminalModel,
+                // Unreadable (cold) history is settled for this read: no preview.
+                transcriptPreview: transcript ? transcript.lastMessagePreview : null,
+                transcriptHasMessages: transcript?.hasMessages,
+                transcriptAssistantMessage:
+                  transcript && transcript.lastAssistantMessage !== "unchanged"
+                    ? transcript.lastAssistantMessage
+                    : "unknown",
+                transcriptTerminalModel: transcript?.terminalModel,
               };
+              // Only a settled failed title shows the first message, never as a saved name.
+              if (needsSessionRowFallbackTitle(entry)) {
+                facts.fallbackTitle = !transcript?.hasMessages
+                  ? null
+                  : (deriveGoalSessionTitle(
+                      readSessionTitleFieldsFromTranscript({
+                        ...transcriptScope,
+                        env,
+                        sessionKey,
+                        sessionId: entry.sessionId,
+                        sessionEntry: { sessionId: entry.sessionId },
+                      }).firstUserMessage,
+                    ) ?? null);
+              }
               if (readSessionActivitySummary(entry)) {
                 facts.activitySummaryWatermark = readSessionTranscriptWatermarkInDatabase(
                   database,

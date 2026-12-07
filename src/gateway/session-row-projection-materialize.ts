@@ -193,7 +193,6 @@ export function createSessionRowMaterializer(owner: {
     read: typeof readResidentSessionRow,
     facts?: records.PreparedSessionRowDatabaseFacts,
   ) => boolean;
-  forgetBackfill: (id: string) => void;
   retainArchived: (row: records.MaterializedRow) => void;
 }) {
   function refresh(ids: readonly string[], accepted = false) {
@@ -228,7 +227,6 @@ export function createSessionRowMaterializer(owner: {
           current && (accepted ? current : owner.acquireEntry(current, databaseFacts.entry));
         if (row && isColdArchivedSessionRow(row) && !accepted) {
           owner.dirty.delete(id);
-          owner.forgetBackfill(id);
           continue;
         }
         if (row && owner.materialize(row, readRow, databaseFacts)) {
@@ -295,7 +293,6 @@ export function createSessionRowMaterializer(owner: {
               row.retainedDatabaseFacts = databaseFacts;
             }
             owner.dirty.delete(id);
-            owner.forgetBackfill(id);
           } else if (row) {
             row.pendingDatabaseFacts = databaseFacts;
             row.retainedDatabaseFacts = databaseFacts;

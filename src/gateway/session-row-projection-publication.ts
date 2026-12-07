@@ -185,6 +185,13 @@ export function createSessionRowPublication(owner: {
             transcriptTerminalModel: sameTranscript
               ? previousFacts.transcriptTerminalModel
               : undefined,
+            // A title-fallback publication owes the first-message title from the next exact read.
+            fallbackTitle:
+              sameTranscript &&
+              (previousFacts.fallbackTitle !== undefined ||
+                !records.needsSessionRowFallbackTitle(entry))
+                ? previousFacts.fallbackTitle
+                : undefined,
             runtimeOwnership: sameRuntimeOwner ? previousFacts.runtimeOwnership : undefined,
             runtimeOwnershipDependencies: sameRuntimeOwner
               ? previousFacts.runtimeOwnershipDependencies
