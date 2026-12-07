@@ -610,9 +610,15 @@ export function buildInboundUserContext(
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
   let replyTarget: QueuedGroupHistory["replyTarget"];
   let initialReplyEdit: ReturnType<NonNullable<QueuedGroupHistory["replyTarget"]>["renderEdit"]>;
-  if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
-    appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
-  } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
+  const uncoveredReplyChainPayload = replyChainPayload.filter(
+    (entry) => !entry.message_id || !chatWindowMessageIds.has(entry.message_id),
+  );
+  if (uncoveredReplyChainPayload.length > 0 && !chatWindowCoversReplyContext) {
+    appendJsonContext(
+      "Reply chain of current user message (nearest first):",
+      uncoveredReplyChainPayload,
+    );
+  } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext) {
     const label = markInboundContextLabel("Reply target of current user message:");
     const metadata = {
       message_id: replyToId,
