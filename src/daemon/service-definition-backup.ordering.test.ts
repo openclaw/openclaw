@@ -28,7 +28,8 @@ import { stageSystemdService } from "./systemd-install.js";
 import * as systemdScope from "./systemd-scope.js";
 
 const audit = vi.hoisted(() => ({ definitionDrift: [] as unknown[] }));
-vi.mock("./service-audit.js", () => ({
+vi.mock("./service-audit.js", async (original) => ({
+  ...(await original<typeof import("./service-audit.js")>()),
   auditGatewayServiceConfig: async () => ({ issues: [], definitionDrift: audit.definitionDrift }),
 }));
 vi.mock("./service-layout.js", async (original) => ({
