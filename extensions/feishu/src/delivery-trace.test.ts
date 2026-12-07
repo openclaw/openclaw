@@ -598,8 +598,10 @@ describe("feishu delivery trace goldens", () => {
                 send(text, { source: "implicit", replyToId: "om_inbound", mode: "all" }),
               ),
             );
-            expect(replies[0].details).toMatchObject({ receipt: { parts: [{ kind: "card" }] } });
-            expect(replies[1].details).toMatchObject({ ok: true });
+            expect(replies).toMatchObject([
+              { details: { receipt: { parts: [{ kind: "card" }] } } },
+              { details: { ok: true } },
+            ]);
           } finally {
             options.onAgentRunTerminalOutcome?.("completed");
             await plan.dispatcherOptions.onIdle?.();
