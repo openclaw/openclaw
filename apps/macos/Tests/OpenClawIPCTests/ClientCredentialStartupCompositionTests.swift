@@ -106,9 +106,16 @@ struct ClientCredentialStartupCompositionTests {
             try #require(receipt.source?.kind == "canonical")
             try #require(receipt.sharedFile == actualBinding)
             // A remount changes the volume's device number while preserving this file's inode.
-            receipt.sharedFile?.dev = actualBinding.dev == "1" ? "2" : "1"
+            var shiftedIno = receipt
+            shiftedIno.sharedFile?.ino = actualBinding.ino == "1" ? "2" : "1"
+            try owner.writeReceipt(shiftedIno)
+            #expect(throws: OpenClawNativeStateError.self) { try owner.assertReady(rootURL: root, readOnly: true) }
+
+            let shiftedDev = actualBinding.dev == "1" ? "2" : "1"
+            receipt.sharedFile?.dev = shiftedDev
             try owner.writeReceipt(receipt)
-            #expect(throws: OpenClawNativeStateError.self) { try owner.assertReady(rootURL: root) }
+            try owner.assertReady(rootURL: root, readOnly: true)
+            #expect(try owner.readReceipt()?.receipt.sharedFile?.dev == shiftedDev)
         }
         try await Self.assertAppCredentials(
             app: app, root: root, profileName: profileName, material: material,

@@ -234,7 +234,7 @@ public enum DeviceCredentialAccess {
         defer { owner.close() }
         try NativeClientCredentialMigration.prepare(
             root: root, owner: owner, allowIndependentSource: independent, inspection: inspection)
-        try owner.assertReady(rootURL: root)
+        try owner.assertReady(rootURL: root, readOnly: inspection)
         try Task.checkCancellation()
         try OpenClawNativeStateSQLite.assertNoOfflineMaintenance(databaseURL: shared)
         return try operation(owner)

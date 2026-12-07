@@ -72,7 +72,18 @@ enum NativeClientCredentialMigration {
         guard try ClientCredentialReceipt.SharedFile.inspect(sourceURL) == binding else {
             throw OpenClawNativeStateError("Native credential source changed during import; retry")
         }
-        if recorded?.receipt.source == fingerprint, recorded?.receipt.sharedFile == binding {
+        if var existing = recorded?.receipt,
+           recorded?.phase == "complete",
+           let existingSource = existing.source,
+           let existingSharedFile = existing.sharedFile,
+           existingSource.matchesIndependentSource(fingerprint, sharedFile: binding),
+           existingSharedFile.matchesFile(binding)
+        {
+            if !inspection, existingSource != fingerprint || existingSharedFile != binding {
+                existing.source = fingerprint
+                existing.sharedFile = binding
+                try owner.writeReceipt(existing)
+            }
             return
         }
         guard !inspection else {

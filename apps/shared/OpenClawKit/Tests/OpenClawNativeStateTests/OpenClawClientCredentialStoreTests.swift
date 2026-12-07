@@ -278,6 +278,53 @@ struct OpenClawClientCredentialStoreTests {
         }
     }
 
+    @Test func `canonical receipt tolerates device renumbering and still rejects inode replacement`() throws {
+        try self.withRoot { root in
+            let sharedURL = root.appendingPathComponent("state/openclaw.sqlite")
+            try FileManager.default.createDirectory(
+                at: sharedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("anchor".utf8).write(to: sharedURL)
+            let actual = try ClientCredentialReceipt.SharedFile.inspect(sharedURL)
+            let oldDev = actual.dev == "1" ? "2" : "1"
+            let otherIno = actual.ino == "1" ? "2" : "1"
+
+            let owner = try Store(rootURL: root, migration: true)
+            defer { owner.close() }
+            var shiftedDev = actual
+            shiftedDev.dev = oldDev
+            try owner.writeReceipt(ClientCredentialReceipt(sharedFile: shiftedDev))
+
+            // Read-only readiness accepts a dev-only shift without mutating the receipt.
+            try owner.assertReady(rootURL: root, readOnly: true)
+            #expect(try owner.readReceipt()?.receipt.sharedFile?.dev == oldDev)
+
+            // Writable readiness refreshes the stored device number in place.
+            try owner.assertReady(rootURL: root)
+            #expect(try owner.readReceipt()?.receipt.sharedFile == actual)
+
+            // A changed inode is still rejected in both modes and leaves the receipt untouched.
+            var shiftedIno = actual
+            shiftedIno.ino = otherIno
+            try owner.writeReceipt(ClientCredentialReceipt(sharedFile: shiftedIno))
+            #expect(throws: OpenClawNativeStateError.self) {
+                try owner.assertReady(rootURL: root, readOnly: true)
+            }
+            #expect(throws: OpenClawNativeStateError.self) {
+                try owner.assertReady(rootURL: root)
+            }
+            #expect(try owner.readReceipt()?.receipt.sharedFile?.ino == otherIno)
+        }
+    }
+
+    @Test func `independent source identity matching compares inode across signed and unsigned device numbers`() {
+        #expect(ClientCredentialReceipt.Source.matchesIndependentIdentity("16777234:998877", inode: "998877"))
+        #expect(ClientCredentialReceipt.Source.matchesIndependentIdentity("-1:998877", inode: "998877"))
+        #expect(!ClientCredentialReceipt.Source.matchesIndependentIdentity("16777234:998876", inode: "998877"))
+        #expect(!ClientCredentialReceipt.Source.matchesIndependentIdentity("bad:998877", inode: "998877"))
+        #expect(!ClientCredentialReceipt.Source.matchesIndependentIdentity("1:2:3", inode: "3"))
+        #expect(!ClientCredentialReceipt.Source.matchesIndependentIdentity(":998877", inode: "998877"))
+    }
+
     private func identity(key: String = "primary", deviceID: String = "device-id") -> Store.Identity {
         .init(
             key: key,

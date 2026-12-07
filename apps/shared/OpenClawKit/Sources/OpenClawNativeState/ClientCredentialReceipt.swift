@@ -24,6 +24,34 @@ public struct ClientCredentialReceipt: Codable, Sendable {
             self.sha256 = sha256
             self.destinationVersion = destinationVersion
         }
+
+        /// Independent source identities embed `<dev>:<ino>`; only the inode survives volume renumbering.
+        public static func matchesIndependentIdentity(_ identity: String, inode: String) -> Bool {
+            let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+                return false
+            }
+            let devDigits = parts[0].hasPrefix("-") ? parts[0].dropFirst() : parts[0]
+            guard !devDigits.isEmpty,
+                  devDigits.utf8.allSatisfy({ (48...57).contains($0) }),
+                  parts[1].utf8.allSatisfy({ (48...57).contains($0) })
+            else {
+                return false
+            }
+            return parts[1] == inode
+        }
+
+        public func matchesIndependentSource(
+            _ current: Self,
+            sharedFile: ClientCredentialReceipt.SharedFile) -> Bool
+        {
+            self.kind == current.kind &&
+                self.engine == current.engine &&
+                self.generation == current.generation &&
+                self.sha256 == current.sha256 &&
+                self.destinationVersion == current.destinationVersion &&
+                Self.matchesIndependentIdentity(self.identity, inode: sharedFile.ino)
+        }
     }
 
     public struct SharedFile: Codable, Sendable, Equatable {
@@ -61,6 +89,11 @@ public struct ClientCredentialReceipt: Codable, Sendable {
                 path: OpenClawClientCredentialStore.canonicalPath(url),
                 dev: String(info.st_dev),
                 ino: String(info.st_ino))
+        }
+
+        /// Path and inode identify the same shared file; `st_dev` can change across macOS APFS reboots.
+        public func matchesFile(_ other: Self) -> Bool {
+            self.path == other.path && self.ino == other.ino
         }
     }
 
@@ -145,7 +178,7 @@ extension OpenClawClientCredentialStore {
             [.text(text), .text(phase), .integer(Int64(Date().timeIntervalSince1970 * 1000))])
     }
 
-    public func assertReady(rootURL: URL) throws {
+    public func assertReady(rootURL: URL, readOnly: Bool = false) throws {
         let sharedURL = rootURL.appendingPathComponent("state/openclaw.sqlite")
         let current = try ClientCredentialReceipt.SharedFile.inspectIfPresent(sharedURL)
         guard let state = try readReceipt() else {
@@ -160,7 +193,16 @@ extension OpenClawClientCredentialStore {
             throw OpenClawNativeStateError(
                 "Client credential migration is incomplete; run openclaw doctor --fix before starting the app")
         }
-        guard current == state.receipt.sharedFile else {
+        switch (state.receipt.sharedFile, current) {
+        case (nil, nil):
+            return
+        case let (recorded?, current?) where recorded.matchesFile(current):
+            if !readOnly, state.receipt.source?.kind != "independent", recorded.dev != current.dev {
+                var updated = state.receipt
+                updated.sharedFile = current
+                try self.writeReceipt(updated, phase: state.phase)
+            }
+        default:
             throw OpenClawNativeStateError(
                 "Client credentials do not match restored shared state; run openclaw doctor --fix")
         }

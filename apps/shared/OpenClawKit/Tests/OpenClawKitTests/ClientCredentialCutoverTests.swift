@@ -422,6 +422,96 @@ struct ClientCredentialCutoverTests {
         #expect(try self.snapshot(root) == before)
     }
 
+    @Test func `device renumbering preserves independent identities, refreshed tokens, and origin tokens`() throws {
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let primaryMaterial = DeviceIdentityStore.generateMaterial()
+        let nodeMaterial = DeviceIdentityStore.generateMaterial()
+        try self.createLegacy(root: root, material: primaryMaterial)
+        let sourceURL = root.appendingPathComponent("state/openclaw.sqlite")
+        let owner = try OpenClawClientCredentialStore(rootURL: root, migration: true)
+        defer { owner.close() }
+        try NativeClientCredentialMigration.prepare(root: root, owner: owner, allowIndependentSource: true)
+        let nodeRow = OpenClawClientCredentialStore.Identity(
+            key: "node",
+            deviceID: nodeMaterial.identity.deviceId,
+            publicKeyPEM: nodeMaterial.publicKeyPEM,
+            privateKeyPEM: nodeMaterial.privateKeyPEM,
+            createdAtMs: nodeMaterial.identity.createdAtMs,
+            updatedAtMs: nodeMaterial.identity.createdAtMs)
+        _ = try owner.createIdentity(nodeRow)
+        var refresh = ClientCredentialOperation(kind: .tokenReplace)
+        refresh.key = .init(deviceID: primaryMaterial.identity.deviceId, role: "node")
+        refresh.token = .init(
+            deviceID: primaryMaterial.identity.deviceId,
+            role: "node",
+            token: "refreshed-token",
+            scopesJSON: "[\"fresh\"]",
+            updatedAtMs: 21)
+        _ = try owner.execute(refresh)
+        var origin = ClientCredentialOperation(kind: .tokenReplace)
+        origin.key = .init(
+            deviceID: nodeMaterial.identity.deviceId,
+            role: "node",
+            gatewayScope: "wss://gw.example.ts.net")
+        origin.token = .init(
+            deviceID: nodeMaterial.identity.deviceId,
+            role: "node",
+            gatewayScope: "wss://gw.example.ts.net",
+            token: "origin-token",
+            scopesJSON: "[\"node\"]",
+            updatedAtMs: 22)
+        _ = try owner.execute(origin)
+
+        let actualBinding = try ClientCredentialReceipt.SharedFile.inspect(sourceURL)
+        let oldDev = actualBinding.dev == "1" ? "2" : "1"
+        var shiftedReceipt = try #require(owner.readReceipt()?.receipt)
+        shiftedReceipt.source?.identity = "\(oldDev):\(actualBinding.ino)"
+        shiftedReceipt.sharedFile?.dev = oldDev
+        try owner.writeReceipt(shiftedReceipt)
+
+        // Read-only inspection admits the renumbered volume without mutating the receipt or rows.
+        try NativeClientCredentialMigration.prepare(
+            root: root, owner: owner, allowIndependentSource: true, inspection: true)
+        try owner.assertReady(rootURL: root, readOnly: true)
+        #expect(try owner.readReceipt()?.receipt.sharedFile?.dev == oldDev)
+        #expect(try owner.readReceipt()?.receipt.source?.identity == "\(oldDev):\(actualBinding.ino)")
+
+        // Writable startup refreshes only the recorded device number and preserves all destination rows.
+        try NativeClientCredentialMigration.prepare(root: root, owner: owner, allowIndependentSource: true)
+        try owner.assertReady(rootURL: root)
+        #expect(try owner.readIdentity(key: "primary")?.deviceID == primaryMaterial.identity.deviceId)
+        #expect(try owner.readIdentity(key: "node")?.deviceID == nodeMaterial.identity.deviceId)
+        #expect(try owner.readToken(deviceID: primaryMaterial.identity.deviceId, role: "node")?
+            .token == "refreshed-token")
+        #expect(try owner.readToken(
+            deviceID: nodeMaterial.identity.deviceId,
+            role: "node",
+            gatewayScope: "wss://gw.example.ts.net")?.token == "origin-token")
+        let refreshedReceipt = try #require(owner.readReceipt()?.receipt)
+        #expect(refreshedReceipt.sharedFile == actualBinding)
+        #expect(refreshedReceipt.source?.identity == "\(actualBinding.dev):\(actualBinding.ino)")
+
+        // An actual inode change still rejects inspection and rebuilds on writable startup.
+        let otherIno = actualBinding.ino == "1" ? "2" : "1"
+        var replacedReceipt = refreshedReceipt
+        replacedReceipt.source?.identity = "\(actualBinding.dev):\(otherIno)"
+        replacedReceipt.sharedFile?.ino = otherIno
+        try owner.writeReceipt(replacedReceipt)
+        #expect(throws: OpenClawNativeStateError.self) {
+            try NativeClientCredentialMigration.prepare(
+                root: root, owner: owner, allowIndependentSource: true, inspection: true)
+        }
+        try NativeClientCredentialMigration.prepare(root: root, owner: owner, allowIndependentSource: true)
+        #expect(try owner.readIdentity(key: "node") == nil)
+        #expect(try owner.readToken(deviceID: primaryMaterial.identity.deviceId, role: "node")?
+            .token == "retained-token")
+        #expect(try owner.readToken(
+            deviceID: nodeMaterial.identity.deviceId,
+            role: "node",
+            gatewayScope: "wss://gw.example.ts.net") == nil)
+    }
+
     @Test(arguments: [
         "UPDATE device_identities SET created_at_ms=-1",
         "UPDATE device_identities SET created_at_ms=9007199254740992",
