@@ -496,6 +496,101 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     await turnSettled;
   });
 
+  it.each(["profile", "ambiguous"] as const)(
+    "projects foreground A and accepted mid-turn B authors: %s",
+    async (identity) => {
+      const row = (key: string, id?: string) => ({
+        role: "user" as const,
+        content: `synthetic ${key}`,
+        timestamp: 1,
+        idempotencyKey: key,
+        provenance: { kind: "external_user" as const },
+        __openclaw: {
+          senderId: id ?? "openclaw-android",
+          senderName: "Alex",
+          ...(id ? { senderIdentity: { type: "profile", id } } : {}),
+          transport: { clients: [{ id: "openclaw-android", mode: "ui" }] },
+        },
+      });
+      const a = row("foreground", "profile-alice");
+      const b = row("steering", identity === "profile" ? "profile-bob" : undefined);
+      let persisted = false;
+      const steering = {
+        ...createSteeringRecorder(
+          b,
+          async () => {
+            persisted = true;
+            return undefined;
+          },
+          () => persisted,
+        ),
+        getPersistedMessage: () => (persisted ? b : undefined),
+      };
+      const attempt = await heldAttempt({
+        prompt: a.content,
+        suppressNextUserMessagePersistence: true,
+        userTurnTranscriptRecorder: {
+          ...createSteeringRecorder(
+            a,
+            async () => undefined,
+            () => true,
+          ),
+          getPersistedMessage: () => a,
+        },
+      });
+      const { agentEnd, releaseAgentEnd, harness, params, run, turnSettled } = attempt;
+      try {
+        await run.waitForTurnAccepted();
+        expect(
+          queueActiveRunMessageForTest(params.sessionId!, b.content, {
+            debounceMs: 0,
+            isInboundUserMessage: true,
+            toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+            userTurnTranscriptRecorder: steering,
+          }),
+        ).toBe(true);
+        await harness.waitForMethod("turn/steer");
+        const request = steeringRequests(harness)[0]?.params as { clientUserMessageId: string };
+        await harness.notify(
+          itemNotification("item/completed", {
+            id: "accepted-steering",
+            type: "userMessage",
+            clientId: request.clientUserMessageId,
+          }),
+        );
+        await harness.notify(agentMessage("answer-authors", "Done.", { status: "completed" }));
+        await complete(harness);
+        await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledTimes(1), fastWait);
+        const event = mockCall(agentEnd, "agent_end")[0] as {
+          messages: Array<{ role: string; content: unknown }>;
+          acceptedInputAuthors: {
+            inputs: Array<{ message: unknown; author: { id: string } | null }>;
+          };
+        };
+        const users = event.messages.filter((message) => message.role === "user");
+        expect(users.map((message) => message.content)).toEqual([a.content, b.content]);
+        expect(event.acceptedInputAuthors.inputs.map((input) => input.author)).toEqual([
+          { type: "profile", id: "profile-alice" },
+          identity === "profile" ? { type: "profile", id: "profile-bob" } : null,
+        ]);
+        expect(event.acceptedInputAuthors.inputs.map((input) => input.message)).toEqual(users);
+        for (const [index, input] of event.acceptedInputAuthors.inputs.entries()) {
+          expect(input.message).toBe(users[index]);
+        }
+      } finally {
+        releaseAgentEnd();
+        await run;
+        await turnSettled;
+      }
+      // The observer projection must not widen the model-result transcript fence.
+      expect(
+        (await run).messagesSnapshot.some(
+          (message) => message.role === "user" && message.content === b.content,
+        ),
+      ).toBe(false);
+    },
+  );
+
   it("keeps the persisted request when steering is present in agent_end observations", async () => {
     let pendingRefresh = false;
     const persistedUser = {

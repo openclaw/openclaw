@@ -5,6 +5,7 @@ import {
   awaitAgentEndSideEffects,
   embeddedAgentLog,
   formatErrorMessage,
+  projectAgentHarnessEndInputAuthors,
   runAgentEndSideEffectsAsync,
   runAgentCleanupStep,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -80,9 +81,20 @@ type CodexAgentEndHookParams = Parameters<typeof runAgentEndSideEffectsAsync>[0]
 export async function runCodexAgentEndHook(
   params: CodexRunAttemptParams,
   hookParams: CodexAgentEndHookParams,
+  acceptedInputRecorders?: Iterable<
+    NonNullable<CodexRunAttemptParams["userTurnTranscriptRecorder"]>
+  >,
 ): Promise<void> {
   const sideEffectParams = {
     ...hookParams,
+    event: {
+      ...hookParams.event,
+      acceptedInputAuthors: projectAgentHarnessEndInputAuthors(
+        hookParams.event.messages,
+        params.userTurnTranscriptRecorder,
+        acceptedInputRecorders,
+      ),
+    },
     ctx: { ...hookParams.ctx, config: params.config },
   };
   if (!params.messageChannel && !params.messageProvider) {
