@@ -156,39 +156,44 @@ it("inspects current stores on ordinary boot without allocating a private whole-
 
 // Every configured catalog exists, so discovery never needs the fresh-catalog source scan.
 function openCurrentStores(root: string, sql: string) {
-  const files = ["state", "main", "openclaw", "crestodian"].map((id) =>
-    id === "state"
-      ? path.join(root, "state", "openclaw.sqlite")
-      : path.join(root, "agents", id, "agent", "openclaw-agent.sqlite"),
-  );
-  const versions = files.map((_, index) =>
-    index === 0 ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION,
-  );
-  const stores = files.map((file, index) => {
+  function open(id: string) {
+    const file =
+      id === "state"
+        ? path.join(root, "state", "openclaw.sqlite")
+        : path.join(root, "agents", id, "agent", "openclaw-agent.sqlite");
+    const version = id === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const db = new DatabaseSync(file);
-    db.exec(`${sql}; ${index === 0 ? OPENCLAW_STATE_SCHEMA_SQL : ""}`);
-    db.exec(`PRAGMA user_version = ${versions[index]}`);
-    return db;
-  });
-  return { files, stores, expected: new Map(files.map((file, index) => [file, versions[index]])) };
+    db.exec(`${sql}; ${id === "state" ? OPENCLAW_STATE_SCHEMA_SQL : ""}`);
+    db.exec(`PRAGMA user_version = ${version}`);
+    return { file, db, version };
+  }
+  const state = open("state");
+  const main = open("main");
+  const catalogs = [state, main, open("openclaw"), open("crestodian")];
+  return {
+    state,
+    main,
+    stores: catalogs.map(({ db }) => db),
+    expected: new Map(catalogs.map(({ file, version }) => [file, version])),
+  };
 }
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
   const root = dirs.make("state-boundary-in-place-");
   // Only the live WAL holds the schemas and versions, so a stale image would miss them.
   const sql = "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE rig (v)";
-  const { stores, expected } = openCurrentStores(root, sql);
+  const { stores, main, expected } = openCurrentStores(root, sql);
   try {
     const statSync = fs.statSync;
     vi.spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof statSync>) => {
-      stores[1].exec("INSERT INTO rig VALUES (1)");
+      main.db.exec("INSERT INTO rig VALUES (1)");
       return statSync(...args);
     }) as typeof statSync);
     const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
     const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
     expect(prepare).not.toHaveBeenCalled();
-    expect(stores[1].prepare("SELECT count(*) AS n FROM rig").get()).not.toEqual({ n: 0 });
+    expect(main.db.prepare("SELECT count(*) AS n FROM rig").get()).not.toEqual({ n: 0 });
     expect(new Map(targets.map((target) => [target.path, target.version]))).toEqual(expected);
   } finally {
     stores.forEach((db) => db.close());
@@ -199,34 +204,37 @@ it.each([false, true])(
   "still inspects a hot rollback journal through a private copy (legacy-auth scan: %s)",
   async (legacyAuthScan) => {
     const root = dirs.make("state-boundary-hot-journal-");
-    const { files, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
+    const { state, main, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
     if (legacyAuthScan) {
-      stores[0]
+      state.db
         .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
         .run(JSON.stringify({ location: "legacy-main" }));
-      stores[1].exec(`
+      main.db.exec(`
       CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
       INSERT INTO auth_profile_state VALUES ('primary', '{"version":1}', 1);
     `);
       expected.set(path.join(root, "agents", "pending", "agent", "openclaw-agent.sqlite"), 0);
     }
-    stores[1].exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+    main.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
     INSERT INTO rig SELECT zeroblob(4096) FROM n`);
     stores.forEach((db) => db.close());
     // A writer killed mid-transaction after spilling pages leaves a hot journal.
-    const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(files[1])});
+    const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(main.file)});
     db.exec("PRAGMA cache_size = 1; BEGIN; UPDATE rig SET b = randomblob(4096)");
     process.kill(process.pid, "SIGKILL");`;
     spawnSync(process.execPath, ["-e", crash]);
-    const bytes = () => [files[1], `${files[1]}-journal`].map((file) => fs.readFileSync(file));
+    const bytes = () => ({
+      database: fs.readFileSync(main.file),
+      journal: fs.readFileSync(`${main.file}-journal`),
+    });
     const before = bytes();
-    expect(before[1].length).toBeGreaterThan(0);
+    expect(before.journal.length).toBeGreaterThan(0);
     const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
     const inventory = await preflightStateUpgrade(
       { OPENCLAW_STATE_DIR: root },
       legacyAuthScan ? { agents: { entries: { main: {}, pending: {} } } } : {},
     );
-    expect(prepare.mock.calls.filter(([file]) => file === files[1])).toHaveLength(
+    expect(prepare.mock.calls.filter(([file]) => file === main.file)).toHaveLength(
       legacyAuthScan ? 2 : 1,
     );
     expect(new Map(inventory.targets.map((target) => [target.path, target.version]))).toEqual(
