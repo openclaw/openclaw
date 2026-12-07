@@ -187,6 +187,12 @@ async function fixture(
   return { proxy, controller, registration, body };
 }
 
+const personaMessage = {
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text: "synthetic persona" }],
+};
+
 const providerDnsCases = [
   { address: "198.18.0.42", family: 4, allowed: true },
   { address: "fc00::42", family: 6, allowed: true },
@@ -489,7 +495,10 @@ describe("private inference HTTP relay", () => {
     transport.fetch.mockImplementation(async (args) => {
       args.beforeRequest();
       const bytes = await new Response(args.init.body).text();
-      expect(JSON.parse(bytes).instructions).toBe("native base\n\nsynthetic persona");
+      expect(JSON.parse(bytes)).toMatchObject({
+        instructions: "native base",
+        input: [...body.input, personaMessage],
+      });
       const first = args.init.headers.authorization === "Bearer synthetic-access";
       expect(args.init.headers).not.toHaveProperty("chatgpt-account-id");
       expect(args.init.headers).not.toHaveProperty("openai-organization");
@@ -791,13 +800,12 @@ describe("private inference WebSocket relay", () => {
           compose.mockRestore();
         }
       }
-      const expected = {
-        ...body,
-        instructions: withInstructions ? "native base\n\nsynthetic persona" : "synthetic persona",
-        type: "response.create",
-        previous_response_id: "previous",
-      };
-      expect(received).toEqual([expected, { ...expected, input: [] }]);
+      const expected = { ...body, type: "response.create", previous_response_id: "previous" };
+      // The first continuation carries the context once; the next one already chains from it.
+      expect(received).toEqual([
+        { ...expected, input: [personaMessage, ...body.input] },
+        { ...expected, input: [] },
+      ]);
       expect(transport.dials).toEqual(["wss://api.openai.com/v1/responses"]);
       expect(transport.resolve).toHaveBeenCalledTimes(proxied ? 0 : 1);
       if (proxied) {
@@ -812,6 +820,83 @@ describe("private inference WebSocket relay", () => {
     },
   );
 });
+
+it.each([
+  { change: "changed", nextText: "changed persona" },
+  { change: "withdrawn", nextText: "" },
+])(
+  "replays a later turn's WebSocket continuation in full when relay text is $change",
+  async ({ nextText }) => {
+    const final = '{"type":"response.completed","response":{"id":"synthetic-response"}}';
+    const received = await upstreamFixture(final);
+    const { proxy, registration, body } = await fixture();
+    const frame = (generation: string, extra: Record<string, unknown>) => ({
+      ...body,
+      type: "response.create",
+      client_metadata: {
+        thread_id: "root",
+        "x-codex-turn-metadata": JSON.stringify({
+          thread_id: "root",
+          request_kind: "turn",
+          [CODEX_INFERENCE_GENERATION_KEY]: generation,
+        }),
+      },
+      ...extra,
+    });
+    const open = async () => {
+      const socket = connect(proxy);
+      await once(socket, "open");
+      return socket;
+    };
+    const exchange = async (socket: WebSocket, wire: Record<string, unknown>) => {
+      const response = Promise.race([
+        once(socket, "message").then(([data]) => String(data)),
+        once(socket, "close").then(() => "closed"),
+      ]);
+      socket.send(JSON.stringify(wire));
+      return await response;
+    };
+
+    // Turn one: a full request places the text, and its continuation chains from it.
+    const first = await open();
+    expect(await exchange(first, frame(registration.generation, {}))).toBe(final);
+    const continued = { previous_response_id: "turn-one", input: [] };
+    expect(await exchange(first, frame(registration.generation, continued))).toBe(final);
+
+    // Turn two: native Codex continues the stored chain, which still holds the old text.
+    const next = await proxy.context.register({
+      threadId: "root",
+      text: nextText,
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+    });
+    const closed = once(first, "close");
+    registration.release();
+    await closed;
+    const second = await open();
+    const stale = {
+      previous_response_id: "turn-one-final",
+      input: [{ role: "user", content: "next" }],
+    };
+    expect(await exchange(second, frame(next.generation, stale))).toBe("closed");
+    expect(received).toHaveLength(2);
+
+    // Native Codex replays the turn in full on a fresh connection; only current text remains.
+    const replay = await open();
+    const history = [...body.input, { role: "user", content: "next" }];
+    expect(await exchange(replay, frame(next.generation, { input: history }))).toBe(final);
+    expect(received).toHaveLength(3);
+    expect(received[2]).toEqual(
+      frame(next.generation, {
+        input: nextText
+          ? [...history, { ...personaMessage, content: [{ type: "input_text", text: nextText }] }]
+          : history,
+      }),
+    );
+    expect(JSON.stringify(received[2])).not.toContain("synthetic persona");
+    next.release();
+  },
+);
 
 it("preserves WebSocket connection error headers and body for native auth recovery", async () => {
   const body = JSON.stringify({

@@ -18,11 +18,23 @@ export type CodexInferenceStreamParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
 >[0]["streamParams"];
 type PreparedPrefix = { text: string };
+/**
+ * Where a thread's relay text sits in its native input: after `index` items, the last of
+ * which serialized as `after`. Native history only appends, so later requests keep the
+ * text there, and the provider's cached prefix covers it.
+ */
+type RelayAnchor = { index: number; after: string };
+type RelayPlacement = { text: string; anchor?: RelayAnchor };
 type CarriedBytes = Partial<Record<(typeof RETAINED_FIELDS)[number], number>>;
 const retained = defineCodexBuildState("openclaw.codexPreparedRequests", () => ({
   requests: new Map<
     PreparedPrefix,
-    { body: JsonObject; bytes: number; carriedBytes?: CarriedBytes }
+    {
+      body: JsonObject;
+      bytes: number;
+      carriedBytes?: CarriedBytes;
+      placement: RelayPlacement | undefined;
+    }
   >(),
   bytes: 0,
 }))();
@@ -38,7 +50,12 @@ function forgetRequest(prefix: PreparedPrefix | undefined) {
   }
 }
 
-function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: number) {
+function retainRequest(
+  prefix: PreparedPrefix,
+  body: JsonObject,
+  placement: RelayPlacement | undefined,
+  wireBytes: number,
+) {
   const continuation = body.previous_response_id != null;
   const previous = continuation ? retained.requests.get(prefix) : undefined;
   forgetRequest(prefix);
@@ -74,7 +91,7 @@ function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: numb
   while (retained.bytes + bytes > MAX_RETAINED_REQUEST_BYTES) {
     forgetRequest(retained.requests.keys().next().value);
   }
-  retained.requests.set(prefix, { body: snapshot, bytes, carriedBytes });
+  retained.requests.set(prefix, { body: snapshot, bytes, carriedBytes, placement });
   retained.bytes += bytes;
 }
 
@@ -82,6 +99,7 @@ type Registration = {
   generation: string;
   text: string;
   forkPrefix?: JsonObject;
+  forkPlacement?: RelayPlacement;
   denyToolCalls: boolean;
   streamParams?: CodexInferenceStreamParams;
   controller: AbortController;
@@ -94,6 +112,8 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
   const roots = new Map<string, Registration>();
   // Prepared bytes survive turn settlement, but confer no execution authority.
   const prefixes = new Map<string, PreparedPrefix>();
+  // Top-level `instructions` sit outside the cached prompt prefix, so relay text rides input.
+  const placements = new Map<string, RelayPlacement>();
   const waiters = new Set<{ admit: () => void; cancel: (error: unknown) => void }>();
   const drain = () => {
     while (roots.size < MAX_ACTIVE_ROOTS && waiters.size > 0) {
@@ -115,6 +135,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       assertCurrent: () => void;
       retainPrefix?: boolean;
       forkPrefix?: JsonObject;
+      forkPlacement?: RelayPlacement;
       denyToolCalls?: boolean;
       streamParams?: CodexInferenceStreamParams;
     }) {
@@ -142,6 +163,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           generation: randomUUID(),
           text: params.text,
           forkPrefix: params.forkPrefix,
+          forkPlacement: params.forkPlacement,
           denyToolCalls: params.denyToolCalls === true,
           streamParams: params.streamParams,
           controller,
@@ -231,6 +253,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         threadId: params.threadId,
         text: prefix.text,
         forkPrefix: request?.body,
+        forkPlacement: request?.placement,
         retainPrefix: false,
         denyToolCalls: true,
         signal: params.signal,
@@ -240,6 +263,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
     forget(threadId: string) {
       forgetRequest(prefixes.get(threadId));
       prefixes.delete(threadId);
+      placements.delete(threadId);
       roots.get(threadId)?.release();
     },
     /** Caller must authenticate its private transport before parsing any model request. */
@@ -251,6 +275,10 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       const kind = metadata.requestKind;
       // Native children/reviewers and compaction/memory keep their original instructions.
       if (!requireAdmission && (child || kind === "compaction" || kind === "memory")) {
+        if (metadata.threadId) {
+          // The next continuation may chain from a response that never saw relay text.
+          placements.delete(metadata.threadId);
+        }
         return { body, assertCurrent: assertOpen, signal: undefined };
       }
       if (
@@ -268,6 +296,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         body.generate === false &&
         generation == null
       ) {
+        if (metadata.threadId) {
+          placements.delete(metadata.threadId);
+        }
         return { body, assertCurrent: assertOpen, signal: undefined };
       }
       if (!registration || generation !== registration.generation) {
@@ -275,21 +306,8 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       }
       registration.assertCurrent();
       let preparedBody = body;
-      if (kind !== "compaction") {
-        // Responses Lite carries native base instructions in input and omits this optional field.
-        const instructions = body.instructions;
-        if (instructions !== undefined && typeof instructions !== "string") {
-          throw new Error("Codex inference request has invalid top-level instructions");
-        }
-        if (registration.text) {
-          preparedBody = {
-            ...body,
-            instructions:
-              instructions === undefined
-                ? registration.text
-                : instructions + "\n\n" + registration.text,
-          };
-        }
+      if (body.instructions !== undefined && typeof body.instructions !== "string") {
+        throw new Error("Codex inference request has invalid top-level instructions");
       }
       if (kind === "turn") {
         const prefix = registration.forkPrefix;
@@ -352,14 +370,67 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           };
         }
       }
-      const retainedPrefix =
-        kind === "turn" && metadata.threadId ? prefixes.get(metadata.threadId) : undefined;
+      const threadId = metadata.threadId;
+      const retainedBody = preparedBody;
+      let placement: RelayPlacement | undefined;
+      const carried = threadId ? placements.get(threadId) : undefined;
+      if (
+        kind !== "compaction" &&
+        preparedBody.previous_response_id != null &&
+        carried &&
+        carried.text !== registration.text
+      ) {
+        // The provider's stored chain still holds earlier relay text that is now changed or
+        // withdrawn, and a delta cannot remove it. Failing the frame closes the socket; native
+        // Codex then replays the request in full on a fresh connection, without that text.
+        throw new Error("Codex parent-local context changed; replay the request in full");
+      }
+      if (!registration.text && threadId) {
+        // Withdrawn context leaves no position to keep.
+        placements.delete(threadId);
+      }
+      if (kind !== "compaction" && registration.text && threadId) {
+        const text = registration.text;
+        const item = {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text }],
+        };
+        // A cache-parity fork starts from the parent's wire prefix, text included.
+        placement = placements.get(threadId) ?? registration.forkPlacement;
+        const input = preparedBody.input ?? [];
+        if (!Array.isArray(input)) {
+          throw new Error("Codex inference request has invalid input for parent-local context");
+        }
+        if (preparedBody.previous_response_id != null) {
+          // The provider continues its stored prompt; only a chain without the text needs it.
+          if (placement?.text !== text) {
+            preparedBody = { ...preparedBody, input: [item, ...input] };
+            placement = { text };
+          }
+        } else {
+          const kept = placement?.text === text ? placement.anchor : undefined;
+          const anchor =
+            kept &&
+            kept.index <= input.length &&
+            JSON.stringify(input[kept.index - 1]) === kept.after
+              ? kept
+              : { index: input.length, after: JSON.stringify(input.at(-1)) };
+          preparedBody = {
+            ...preparedBody,
+            input: [...input.slice(0, anchor.index), item, ...input.slice(anchor.index)],
+          };
+          placement = { text, anchor };
+        }
+        placements.set(threadId, placement);
+      }
+      const retainedPrefix = kind === "turn" && threadId ? prefixes.get(threadId) : undefined;
       return {
         body: preparedBody,
         assertCurrent: registration.assertCurrent,
         signal: registration.controller.signal,
         retain: retainedPrefix
-          ? (bytes: number) => retainRequest(retainedPrefix, preparedBody, bytes)
+          ? (bytes: number) => retainRequest(retainedPrefix, retainedBody, placement, bytes)
           : undefined,
       };
     },
@@ -372,6 +443,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         forgetRequest(prefix);
       }
       prefixes.clear();
+      placements.clear();
       for (const registration of roots.values()) {
         registration.release();
       }

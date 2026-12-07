@@ -33,6 +33,17 @@ function request(
   );
 }
 
+function relay(text: string): JsonObject {
+  return { type: "message", role: "developer", content: [{ type: "input_text", text }] };
+}
+
+function relayIndexes(body: JsonObject): number[] {
+  const input = Array.isArray(body.input) ? body.input : [];
+  return input.flatMap((item, index) =>
+    JSON.stringify(item).includes('"type":"input_text"') ? [index] : [],
+  );
+}
+
 function fixture(assertCurrent = () => {}) {
   const context = createCodexInferenceContext(() => {});
   onTestFinished(() => context.close());
@@ -96,9 +107,12 @@ describe("native inference context", () => {
         controller.signal,
         "websocket",
       );
-      expect(stringify).toHaveBeenCalledTimes(text ? 1 : 0);
+      // With relay text: the wire body, plus the one input item its position is anchored after.
+      expect(stringify).toHaveBeenCalledTimes(text ? 2 : 0);
       if (text) {
-        expect(JSON.parse(prepared.bytes.toString()).instructions).toBe("native base\n\nprivate");
+        const sent = JSON.parse(prepared.bytes.toString()) as JsonObject;
+        expect(sent.instructions).toBe("native base");
+        expect(relayIndexes(sent)).toEqual([1]);
       } else {
         expect(prepared.bytes).toBe(requestBytes);
       }
@@ -215,7 +229,11 @@ describe("native inference context", () => {
       parentAuthority.signal.throwIfAborted(),
     );
     const parent = await register("private persona\n\nskills\n\nmemory");
-    const expectedInstructions = prepare(request("root", parent.generation)).body.instructions;
+    const expectedInput = prepare(request("root", parent.generation)).body.input;
+    expect(expectedInput).toEqual([
+      ...(request("root").input as JsonObject[]),
+      relay("private persona\n\nskills\n\nmemory"),
+    ]);
     parent.release();
     controller.abort();
     parentAuthority.abort(new Error("parent authority ended"));
@@ -232,16 +250,17 @@ describe("native inference context", () => {
     });
     const source = request("fork", fork.generation);
     const prepared = prepare(source);
-    expect(prepared.body.instructions).toBe(expectedInstructions);
+    expect(prepared.body.input).toEqual(expectedInput);
+    expect(prepared.body.instructions).toBe("native base");
     parent.release();
-    expect(prepare(source).body.instructions).toBe(expectedInstructions);
+    expect(prepare(source).body.input).toEqual(expectedInput);
     rejects(request("fork", parent.generation), "current admitted");
     await expect(
       forkContext(context, { sourceThreadId: "missing", threadId: "another" }),
     ).rejects.toThrow("prepared parent");
     context.forget("root");
     await expect(forkContext(context, { threadId: "later" })).rejects.toThrow("prepared parent");
-    expect(prepare(source).body.instructions).toBe(expectedInstructions);
+    expect(prepare(source).body.input).toEqual(expectedInput);
     forkActive = false;
     rejects(source, "fork authority ended");
     forkActive = true;
@@ -278,7 +297,8 @@ describe("native inference context", () => {
       ...request("fork", fork.generation),
       input: [{ ...declarations, tools: [] }, ...history],
     }).body;
-    expect(prepared.input).toEqual([declarations, ...history]);
+    // Rebuilt history no longer matches the parent's anchor, so the text follows it.
+    expect(prepared.input).toEqual([declarations, ...history, relay("private")]);
     expect(prepared.tool_choice).toBe("none");
     expect(prepared).not.toHaveProperty("previous_response_id");
   });
@@ -325,10 +345,10 @@ describe("native inference context", () => {
         ],
       };
       const prepared = contexts[index].prepare(rebuilt).body;
-      expect(
-        prepared.instructions === `${index === 1 ? "rebuilt" : "native base"}\n\n${text}`,
-      ).toBe(true);
-      expect(prepared.input).toHaveLength(2);
+      expect(prepared.instructions).toBe(index === 1 ? "rebuilt" : "native base");
+      // A retained parent keeps its text where the parent's wire prefix had it.
+      expect(relayIndexes(prepared)).toEqual([index === 1 ? 2 : 1]);
+      expect(prepared.input).toHaveLength(3);
       child.release();
     }
   });
@@ -350,9 +370,9 @@ describe("native inference context", () => {
       });
     }
     const fork = await forkContext(context);
-    expect(prepare(request("fork", fork.generation)).body.instructions).toBe(
-      "native base\n\nprivate",
-    );
+    const forked = prepare(request("fork", fork.generation)).body;
+    expect(forked.instructions).toBe("native base");
+    expect(relayIndexes(forked)).toHaveLength(1);
     fork.release();
 
     const other = await register("", "other");
@@ -361,10 +381,12 @@ describe("native inference context", () => {
       input: [{ role: "user", content: "x".repeat(19 * 1024 * 1024) }],
     });
     const rebuilt = await forkContext(context);
-    expect(
-      prepare({ ...request("fork", rebuilt.generation), instructions: "rebuilt" }).body
-        .instructions,
-    ).toBe("rebuilt\n\nprivate");
+    const rebuiltBody = prepare({
+      ...request("fork", rebuilt.generation),
+      instructions: "rebuilt",
+    }).body;
+    expect(rebuiltBody.instructions).toBe("rebuilt");
+    expect(relayIndexes(rebuiltBody)).toHaveLength(1);
   });
 
   it("refreshes and removes parent instructions without rewriting native history or affecting children", async () => {
@@ -373,16 +395,20 @@ describe("native inference context", () => {
     const source = request("root", first.generation);
     const original = structuredClone(source);
     const prepared = prepare(source);
-    expect(prepared.body).toEqual({ ...source, instructions: "native base\n\npersona A" });
+    expect(prepared.body).toEqual({
+      ...source,
+      input: [...(source.input as JsonObject[]), relay("persona A")],
+    });
     expect(source).toEqual(original);
     const second = await register("persona B");
     first.release();
     expect(prepared.signal?.aborted).toBe(true);
     expect(() => prepared.assertCurrent()).toThrow();
     rejects(source, "current admitted");
-    expect(prepare(request("root", second.generation)).body.instructions).toBe(
-      "native base\n\npersona B",
-    );
+    expect(prepare(request("root", second.generation)).body).toEqual({
+      ...request("root", second.generation),
+      input: [...(source.input as JsonObject[]), relay("persona B")],
+    });
     const child = request("child", second.generation, {
       parent_thread_id: "root",
       subagent_kind: "collab_spawn",
@@ -393,6 +419,58 @@ describe("native inference context", () => {
     expect(prepare(after).body).toEqual(after);
     context.close();
     rejects(after, "closed");
+  });
+
+  it("keeps parent-local text at one input position so warm requests reuse the cached prefix", async () => {
+    const { register, prepare } = fixture();
+    const first = await register("turn context");
+    const user = { role: "user", content: "first task" };
+    const firstInput = [...(request("root").input as JsonObject[]), user];
+    const opened = prepare({ ...request("root", first.generation), input: firstInput }).body;
+    // Top-level instructions are outside the provider's cached prefix; the text rides input.
+    expect(opened.instructions).toBe("native base");
+    expect(opened.input).toEqual([...firstInput, relay("turn context")]);
+    const delta = { ...request("root", first.generation), previous_response_id: "r1", input: [] };
+    expect(prepare(delta).body).toEqual(delta);
+    const answer = { role: "assistant", content: "first answer" };
+    const nextTurn = [...firstInput, answer, { role: "user", content: "second task" }];
+    const second = await register("turn context");
+    first.release();
+    const warm = prepare({ ...request("root", second.generation), input: nextTurn }).body;
+    expect(warm.input).toEqual([...firstInput, relay("turn context"), ...nextTurn.slice(2)]);
+    // Rewritten history (native compaction) gets the current text after its new input.
+    const compacted = [
+      ...(request("root").input as JsonObject[]),
+      { role: "user", content: "summary" },
+    ];
+    expect(prepare({ ...request("root", second.generation), input: compacted }).body.input).toEqual(
+      [...compacted, relay("turn context")],
+    );
+    const changed = await register("changed context");
+    second.release();
+    // Changed text replaces the old copy instead of accumulating in history.
+    expect(prepare({ ...request("root", changed.generation), input: nextTurn }).body.input).toEqual(
+      [...nextTurn, relay("changed context")],
+    );
+    const startup = { ...request("root", undefined, { request_kind: "prewarm" }), generate: false };
+    expect(prepare(startup).body).toEqual(startup);
+    // A continuation of a response that never carried the text receives it once.
+    const unprimed = {
+      ...request("root", changed.generation),
+      previous_response_id: "r2",
+      input: [],
+    };
+    expect(prepare(unprimed).body.input).toEqual([relay("changed context")]);
+    const withdrawn = await register("");
+    changed.release();
+    const withdrawnRequest = { ...request("root", withdrawn.generation), input: nextTurn };
+    expect(prepare(withdrawnRequest).body).toEqual(withdrawnRequest);
+    const restored = await register("changed context");
+    withdrawn.release();
+    // Returning text is placed again at the end, not at a position the provider no longer has.
+    expect(
+      prepare({ ...request("root", restored.generation), input: nextTurn }).body.input,
+    ).toEqual([...nextTurn, relay("changed context")]);
   });
 
   it("requires exact physical owner, root identity and admitted generation", async () => {
@@ -469,11 +547,11 @@ describe("native inference context", () => {
     const rootWithClassifierHint = request("root", registration.generation, {
       guardian_classifier_source_thread_id: "root",
     });
-    expect(prepare(rootWithClassifierHint).body.instructions).toContain("persona B");
+    expect(prepare(rootWithClassifierHint).body.input).toContainEqual(relay("persona B"));
     const startup = { ...request("root", undefined, { request_kind: "prewarm" }), generate: false };
     expect(prepare(startup).body).toEqual(startup);
-    expect(prepare(request("root", registration.generation)).body.instructions).toContain(
-      "persona B",
+    expect(prepare(request("root", registration.generation)).body.input).toContainEqual(
+      relay("persona B"),
     );
   });
 
@@ -492,8 +570,8 @@ describe("native inference context", () => {
       threadId: "side",
       signal: controller.signal,
     });
-    expect(context.prepare(request("side", fork.generation)).body.instructions).toBe(
-      "native base\n\nprepared",
+    expect(context.prepare(request("side", fork.generation)).body.input).toContainEqual(
+      relay("prepared"),
     );
     context.close();
     await expect(

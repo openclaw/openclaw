@@ -714,13 +714,13 @@ function renderModelBoundPromptLayers(params: {
   const additionalContextText = additionalContextLayers.map(({ text }) => text).join("\n\n");
   const textOnlyTotal = [
     openClawBaseInstructions,
-    parentLocalInstructions,
     CODEX_YOLO_PERMISSION_INSTRUCTIONS,
     codexConfigInstructions,
     openClawDeveloperInstructions,
     codexCollaborationModeInstructions,
     additionalContextText,
     turnInputText,
+    parentLocalInstructions,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -729,7 +729,7 @@ function renderModelBoundPromptLayers(params: {
   return [
     "## Reconstructed Model-Bound Prompt Layers",
     "",
-    "This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses OpenClaw's thread/start base instructions in place of Codex's model prompt, appends any parent-local context (a selected personal profile overlay or cron policy) to the model request instructions, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including managed collaboration policy and workspace persona, any supplied per-turn collaboration text, supplied additional context with its native role, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as native workspace `AGENTS.md`, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.",
+    "This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses OpenClaw's thread/start base instructions in place of Codex's model prompt, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including managed collaboration policy and workspace persona, any supplied per-turn collaboration text, supplied additional context with its native role, turn input with OpenClaw runtime context, any parent-local context (a selected personal profile overlay or cron policy) as a request-only developer message after that input, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as native workspace `AGENTS.md`, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.",
     "",
     "### Layer Metadata",
     "",
@@ -748,7 +748,8 @@ function renderModelBoundPromptLayers(params: {
             "extensions/codex app-server turn/start input OpenClaw runtime context",
           developerInstructionsFrom:
             "extensions/codex app-server thread/start developerInstructions",
-          parentLocalInstructionsFrom: "extensions/codex inference relay Responses.instructions",
+          parentLocalInstructionsFrom:
+            "extensions/codex inference relay request-only developer input message",
           collaborationModeDeveloperInstructionsFrom:
             "extensions/codex app-server turn/start collaborationMode.settings.developer_instructions",
           additionalContextFrom: "extensions/codex app-server turn/start additionalContext",
@@ -786,12 +787,6 @@ function renderModelBoundPromptLayers(params: {
     "",
     markdownFence("text", openClawBaseInstructions),
     "",
-    "### Request Instructions: OpenClaw Parent-Local Context",
-    "",
-    "Appended to the same top-level model request instructions, not to native conversation history.",
-    "",
-    markdownFence("text", parentLocalInstructions),
-    "",
     "### Developer: Codex Permission Instructions",
     "",
     markdownFence("text", CODEX_YOLO_PERMISSION_INSTRUCTIONS),
@@ -819,6 +814,12 @@ function renderModelBoundPromptLayers(params: {
     "### User: Turn Input Text",
     "",
     markdownFence("text", turnInputText),
+    "",
+    "### Developer (request-only): OpenClaw Parent-Local Context",
+    "",
+    "Added by the inference relay as one developer input message after the turn input, kept at that position while unchanged, and never written to native conversation history.",
+    "",
+    markdownFence("text", parentLocalInstructions),
     "",
     "### Tools: Dynamic Tool Catalog",
     "",
