@@ -25,7 +25,7 @@ import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js"
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -644,7 +644,8 @@ export async function prepareUpdate(params: {
           throw error;
         }
       }
-      if (superseded) {
+      // An app-published trial has no ledger run to retire.
+      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(
           superseded,
           { status: "failed", reason: "interrupted" },

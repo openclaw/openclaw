@@ -554,6 +554,19 @@ describe("package release conversion", () => {
           status: "failed",
           reason: "interrupted",
         });
+        // An app-published trial has no ledger run; replacing it must still succeed.
+        await writeTrial({ ...(await readTrial())!, runId: "app-published" });
+        const after = await createUpdateRunAsync({ trigger: "cli" });
+        expect(
+          await prepareUpdate({
+            runId: after.runId,
+            runningRoot: target.checkout,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+          }),
+        ).toMatchObject({ status: "pending" });
+        expect(await readTrial()).toMatchObject({ phase: "pending", runId: after.runId });
       } else {
         expect(outcome).toMatchObject(
           releaseAware === "unreadable"
