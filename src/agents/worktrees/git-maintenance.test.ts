@@ -15,6 +15,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
+import { runBoundedPackGit } from "./git-pack-consolidation.js";
 import { requireGit, requireGitBuffer } from "./git.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
 import { makeWorktreeRecord, useManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -38,6 +39,27 @@ beforeEach(() => {
   setRuntimeConfigSnapshot({});
 });
 afterEach(() => clearRuntimeConfigSnapshot());
+
+it.skipIf(process.platform !== "linux")(
+  "bounds Git data without restricting address space",
+  async () => {
+    const directory = tempDirs.make("worktree-pack-limit-");
+    const inheritedAddressLimit = (await fs.readFile("/proc/self/limits", "utf8"))
+      .split("\n")
+      .find((line) => line.startsWith("Max address space"));
+    expect(inheritedAddressLimit).toBeDefined();
+    const result = await runBoundedPackGit(
+      directory,
+      ["-c", "alias.openclaw-probe=!cat /proc/self/limits", "openclaw-probe"],
+      { timeoutMs: 10_000 },
+    );
+    expect(result?.code).toBe(0);
+    expect(result?.stdout).toMatch(/^Max data size\s+536870912\s+536870912\s+bytes\s*$/m);
+    expect(result?.stdout.split("\n").find((line) => line.startsWith("Max address space"))).toBe(
+      inheritedAddressLimit,
+    );
+  },
+);
 
 it("folds the small promisor tail before large history packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-small-tail-"));
@@ -69,12 +91,12 @@ it("folds the small promisor tail before large history packs", async () => {
       await Promise.all(names.map(async (name) => (await stat(path.join(directory, name))).size))
     ).reduce((sum, size) => sum + size, 0);
   const inputBytes = await bytes(tail);
-  // Real packs, scaled admission only: 4/5/9/11 GiB history and a sub-GiB tail.
+  // Real packs, scaled admission only: 512+ MiB history and a sub-budget tail.
   using sizes = vi.spyOn(fs, "stat");
   sizes.mockImplementation(async (...args) => {
     const result = await stat(...args);
     if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".pack")) {
-      result.size = Number(result.size) * 32768;
+      result.size = Number(result.size) * 4096;
     }
     return result;
   });
@@ -304,12 +326,12 @@ it.each([false, true])(
     for (let i = 0; i < 6; i++) {
       await pack([...base, await blob(Buffer.from(`history-${i}`))]);
     }
-    // Scale only admission bytes to exercise the 16 GiB limit with tiny real Git packs.
+    // Scale only admission bytes to require several batches of tiny real Git packs.
     using sizes = vi.spyOn(fs, "stat");
     sizes.mockImplementation(async (...args) => {
       const result = await stat(...args);
       if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".pack")) {
-        result.size = Number(result.size) * 32768;
+        result.size = Number(result.size) * 512;
       }
       return result;
     });
