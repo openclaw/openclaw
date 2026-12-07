@@ -369,7 +369,8 @@ export async function executeQueuedContextEngineCompaction(input: {
               params.trigger === "manual",
             ...(params.forcePreflight === true || params.preflightRequired === true
               ? { reason: "preflight" as const }
-              : params.trigger
+              : // Continuation (karmaterminal): an agent-requested compaction has no host reason.
+                params.trigger && params.trigger !== "volitional"
                 ? { reason: params.trigger }
                 : {}),
             runtimeContext: {
