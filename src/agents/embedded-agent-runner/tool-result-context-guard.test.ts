@@ -6,6 +6,7 @@ import { createAssistantMessageEventStream, type Message } from "openclaw/plugin
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { renderSolidColorPngBase64 } from "../../../test/helpers/live-image-probe.js";
+import * as engineRegistry from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
 import { sanitizeToolUseResultPairing } from "../session-transcript-repair.js";
@@ -330,28 +331,41 @@ describe("installContextEngineLoopHook", () => {
     const engine = makeEngine();
     const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
     // Host-only symbol keys do not survive the copy the engine receives.
-    const call = Object.assign(makeAssistant("calling", { stopReason: "toolUse" }), {
+    const call = {
+      ...makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+        stopReason: "toolUse",
+      }),
       [Symbol("host")]: true,
-    });
-    const output = makeToolResult("call_1", "raw output ".repeat(500));
+    };
+    const output = makeReadToolResult("call_1", "raw output ".repeat(500));
     const history = makeUser("earlier turn");
     const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-    const { run } = hook(
-      { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
-      {
-        deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
-        getPrePromptMessageCount: () => 1,
-        getCurrentUserIdempotencyKey: () => "run:user",
-      },
-    );
-    engine.assemble.mockImplementationOnce(async ({ messages }) => ({
-      messages: messages.map((message) =>
-        message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
-      ),
+    const retry = () =>
+      hook(
+        { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
+        {
+          deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
+          // On an in-place retry the completed exchange is already in the initial history.
+          getPrePromptMessageCount: () => 4,
+          getCurrentUserIdempotencyKey: () => "run:user",
+        },
+      );
+    const { run } = retry();
+    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+    byteLimit.mockReturnValue(4096);
+    engine.assemble.mockImplementation(async ({ messages }) => ({
+      messages: [
+        makeUser("x".repeat(9 * 1024)),
+        ...messages.map((message) =>
+          message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
+        ),
+      ],
       estimatedTokens: 0,
     }));
-    const view = await run([history, user, call, output]);
+    const restored = [history, user, call, output];
+    const view = await run(restored);
     expect(view).toEqual([history, user, call, folded]);
     expect(view[2]).toBe(call);
     const offered = engine.assemble.mock.lastCall![0].messages;
@@ -363,6 +377,8 @@ describe("installContextEngineLoopHook", () => {
     ]);
     expect(offered[1]).toEqual(user);
     expect(offered[1]).not.toBe(user);
+    const continuation = makeUser("Continue from the completed read.");
+    expect(await retry().run([...restored, continuation])).toEqual([...view, continuation]);
     // Rewriting the admitted prompt, by replacement or in place, is refused; the
     // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];

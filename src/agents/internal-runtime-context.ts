@@ -431,18 +431,25 @@ function isUserMessage(message: unknown): message is { role: "user"; idempotency
   );
 }
 
+export function findPersistedUserMessageIndex(
+  messages: readonly unknown[],
+  key: string | undefined,
+) {
+  return key
+    ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)
+    : -1;
+}
+
 /** Budget and submission share the carrier projection for the exact recorded turn. */
 export function resolvePendingRuntimeContextReplay<T>(params: {
   messages: readonly unknown[];
   pendingContextMessages: T[];
   persistedUserIdempotencyKey?: string;
 }) {
-  const persistedUserIndex = params.persistedUserIdempotencyKey
-    ? params.messages.findLastIndex(
-        (message) =>
-          isUserMessage(message) && message.idempotencyKey === params.persistedUserIdempotencyKey,
-      )
-    : -1;
+  const persistedUserIndex = findPersistedUserMessageIndex(
+    params.messages,
+    params.persistedUserIdempotencyKey,
+  );
   let replayPersistedCarrier = false;
   const replayStart = persistedUserIndex >= 0 ? persistedUserIndex + 1 : params.messages.length;
   for (let index = replayStart; index < params.messages.length; index++) {

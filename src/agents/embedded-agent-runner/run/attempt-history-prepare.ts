@@ -16,8 +16,8 @@ import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/h
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
+import { findPersistedUserMessageIndex } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
-import type { AgentMessage } from "../../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
@@ -281,11 +281,7 @@ export async function prepareEmbeddedAttemptHistory(
       "before-current-turn-entry-v1"
       ? admission?.idempotencyKey
       : undefined;
-  const isAdmittedUser = (message: AgentMessage) =>
-    message.role === "user" &&
-    "idempotencyKey" in message &&
-    message.idempotencyKey === admittedKey;
-  const turnStart = admittedKey ? restored.findLastIndex(isAdmittedUser) : -1;
+  const turnStart = findPersistedUserMessageIndex(restored, admittedKey);
   let pending = turnStart >= 0 ? restored.slice(turnStart) : undefined;
   if (pending && transcriptPolicy.repairToolUseResultPairing) {
     pending = sanitizeToolUseResultPairingForModel(pending, isOpenAIResponsesApi);
@@ -336,7 +332,7 @@ export async function prepareEmbeddedAttemptHistory(
   let messages = assembled;
   if (pending) {
     // Compaction may have imported a keyed copy. Keep the host's complete turn in its place.
-    const imported = assembled.findIndex(isAdmittedUser);
+    const imported = findPersistedUserMessageIndex(assembled, admittedKey);
     messages = (imported < 0 ? assembled : assembled.slice(0, imported)).concat(pending);
     prepared.unwindowedContextEngineMessagesForPrecheck =
       prepared.unwindowedContextEngineMessagesForPrecheck?.concat(pending);
