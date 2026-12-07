@@ -354,7 +354,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
       // +5: AgentHarnessV3, AgentHarnessAttemptParamsV3, EmbeddedRunAttemptParamsV3 on
       // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
-      3963,
+      // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
+      // +7: approved channel command-source types and projection helpers (#214012).
+      3971,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -427,7 +429,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: listSessionEntriesByKeyAsync for Discord, Codex, and Zalo Personal.
       // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
-      2279,
+      // +5: the same channel command-source projection helpers (#214012).
+      2284,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

@@ -61,18 +61,14 @@ suite.define(() => {
         });
         expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
         await gateway.waitForRequest("update.status");
-        const section = page.locator(".settings-section").filter({
-          has: page.getByRole("heading", { name: "Update status", exact: true }),
-        });
-        const policy = page.locator(".settings-section").filter({
-          has: page.getByRole("heading", { name: "Update policy", exact: true }),
-        });
+        const section = page.locator(".updates-timeline");
+        const policy = page.locator(".updates-facts");
         const frame = await takeControlUiScreenshotFrame(
           page,
           policy,
           [
             policy.getByText("Automatic updates", { exact: true }),
-            section.getByText("Status", { exact: true }),
+            section.locator(".updates-event__title").first(),
           ],
           { animations: "disabled", elements: [policy, section], scrollTo: policy },
         );
@@ -102,7 +98,7 @@ suite.define(() => {
             ),
         ).toBe(true);
         expect(
-          await page.getByRole("button", { name: "Update Gateway…", exact: true }).count(),
+          await page.getByRole("button", { name: "Update and restart", exact: true }).count(),
         ).toBe(0);
         expect(await policy.textContent()).toContain(
           "Updates are managed by the app or host that runs this Gateway.",
@@ -137,9 +133,7 @@ suite.define(() => {
         await gateway.waitForRequest("config.get");
         const automatic = page.getByRole("switch", { name: "Automatic updates", exact: true });
         await expect.poll(() => automatic.isChecked()).toBe(true);
-        const policy = page
-          .locator(".settings-section")
-          .filter({ has: page.getByRole("heading", { name: "Update policy", exact: true }) });
+        const policy = page.locator(".updates-facts");
         const capture = async (name: string) => {
           const frame = await takeControlUiScreenshotFrame(
             page,
@@ -223,15 +217,15 @@ suite.define(() => {
           },
         },
       });
-      const status = page.locator("#config-section-update .settings-status");
+      const status = page.locator(".updates-timeline > .updates-event").first();
       await expect.poll(() => status.textContent()).toMatch(/Applying update|Update held/);
       expect(await status.textContent()).toContain("Applying update");
       expect(await policy.isDisabled()).toBe(true);
       expect(await checks.isDisabled()).toBe(true);
       await expectRadiosDisabled(page);
-      expect(await page.getByRole("button", { name: "Updating…", exact: true }).isDisabled()).toBe(
-        true,
-      );
+      expect(
+        await status.getByRole("button", { name: "Updating…", exact: true }).isDisabled(),
+      ).toBe(true);
 
       await gateway.setMethodResponse("update.status", {
         sentinel: {
@@ -243,31 +237,27 @@ suite.define(() => {
         schedule,
       });
       await gateway.emitGatewayEvent("update.available", { schedule });
-      await status.filter({ hasText: "Stop the foreground Gateway" }).waitFor();
+      await expect.poll(() => status.textContent()).toContain("Stop the foreground Gateway");
       expect(await policy.isDisabled()).toBe(false);
       expect(await checks.isDisabled()).toBe(false);
       expect(await gateway.getRequests("update.run")).toHaveLength(0);
       await status.scrollIntoViewIfNeeded();
+      // The recovery guidance wraps inside the timeline instead of overflowing it.
       const geometry = await status.evaluate((element) => {
-        const row = element.closest(".settings-row");
-        const title = row?.querySelector(".settings-row__title");
-        if (!row || !title) {
-          throw new Error("Missing update status row or title");
+        const body = element.querySelector(".updates-event__main");
+        const timeline = element.closest(".updates-timeline");
+        if (!body || !timeline) {
+          throw new Error("Missing update state or timeline");
         }
-        const bounds = element.getBoundingClientRect();
-        const rowBounds = row.getBoundingClientRect();
-        const titleBounds = title.getBoundingClientRect();
+        const bounds = body.getBoundingClientRect();
+        const timelineBounds = timeline.getBoundingClientRect();
         return {
-          insideRow: bounds.left >= rowBounds.left && bounds.right <= rowBounds.right,
-          overlapsTitle:
-            bounds.left < titleBounds.right &&
-            bounds.right > titleBounds.left &&
-            bounds.top < titleBounds.bottom &&
-            bounds.bottom > titleBounds.top,
-          overflows: element.scrollWidth > element.clientWidth,
+          insideTimeline:
+            bounds.left >= timelineBounds.left && bounds.right <= timelineBounds.right,
+          overflows: body.scrollWidth > body.clientWidth,
         };
       });
-      expect(geometry).toEqual({ insideRow: true, overlapsTitle: false, overflows: false });
+      expect(geometry).toEqual({ insideTimeline: true, overflows: false });
     });
   });
 
@@ -361,7 +351,11 @@ suite.define(() => {
       await expectRadiosDisabled(page);
       expect(await page.getByRole("switch", { name: "Automatic updates" }).isDisabled()).toBe(true);
       expect(await page.getByRole("switch", { name: "Check for updates" }).isDisabled()).toBe(true);
-      expect(await page.getByRole("button", { name: "Update Gateway…" }).isDisabled()).toBe(true);
+      expect(
+        await page
+          .getByRole("button", { name: /^Update (and restart|anyway)$/u })
+          .evaluateAll((buttons) => buttons.every((button) => button.matches(":disabled"))),
+      ).toBe(true);
       expect(await page.getByText("Update schedule", { exact: true }).count()).toBe(1);
       expect(
         await page

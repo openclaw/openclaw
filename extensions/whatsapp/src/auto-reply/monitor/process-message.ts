@@ -32,6 +32,8 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  groupHistoryOwner,
+  isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
   snapshotGroupHistory,
@@ -214,17 +216,22 @@ export async function processMessage(params: {
         )
       : undefined;
   const historySnapshot = params.groupHistory ?? snapshot;
-  const visibleGroupHistory =
+  const historyLimit = params.groupHistoryLimit ?? 0;
+  const historyVisibility = {
+    mode: contextVisibilityMode,
+    groupPolicy: inboundPolicy.groupPolicy,
+    groupAllowFrom: [...inboundPolicy.groupAllowFrom],
+    authDir: account.authDir,
+  };
+  const visibleRows =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
           history: historySnapshot?.entries ?? [],
-          mode: contextVisibilityMode,
-          groupPolicy: inboundPolicy.groupPolicy,
-          groupAllowFrom: inboundPolicy.groupAllowFrom,
-          authDir: account.authDir,
+          ...historyVisibility,
         })
       : undefined;
 
+  const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
     if (history.length > 0) {
@@ -444,7 +451,9 @@ export async function processMessage(params: {
           result.dispatched &&
           turnAdmission.kind === "dispatch" &&
           !result.dispatchResult.commandReply &&
-          !result.dispatchResult.queueCapRejected
+          !result.dispatchResult.queueCapRejected &&
+          !result.dispatchResult.collaborativeSteeringRefused &&
+          !result.dispatchResult.beforeAgentRunBlocked
         ) {
           historySnapshot.markConsumed();
         }
@@ -493,6 +502,29 @@ export async function processMessage(params: {
             },
           },
           ...replyPlan,
+          replyOptions: {
+            ...replyPlan.replyOptions,
+            ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
+              ? {
+                  pendingGroupHistory: {
+                    owner: groupHistoryOwner(params.groupHistories),
+                    key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
+                    limit: historyLimit,
+                    rowCount: visibleRows.length,
+                    senders: new WeakMap(
+                      (inbound.message.inboundHistory ?? []).map((entry, i) => [
+                        entry,
+                        visibleRows[i]!.senderIds,
+                      ]),
+                    ),
+                    includesSender: isWhatsAppGroupHistorySenderVisible.bind(
+                      null,
+                      historyVisibility,
+                    ),
+                  },
+                }
+              : {}),
+          },
         };
       },
     },

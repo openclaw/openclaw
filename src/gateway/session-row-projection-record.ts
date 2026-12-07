@@ -99,6 +99,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
   /** Presentation retains committed facets until their owner publishes or the row is demoted. */
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
+  /** An exact recovery observation for a binding with no registry row. */
+  missingWorktree?: SessionWorktreeObservation;
   /** Durable search metadata survives archive demotion, until its owner invalidates it. */
   preparedAcpMeta?: SessionAcpMeta | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
@@ -200,7 +202,9 @@ export type Query = {
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
 export type SnapshotOptions = Pick<Inputs, "now" | "excludedChildKeys"> & {
   childActivity?: SessionChildActivity;
-  backgroundProcessCount?: number;
+  backgroundProcessActivity?: Parameters<
+    typeof rowProjection.presentSessionRow
+  >[1]["backgroundProcessActivity"];
   includeDerivedTitles?: boolean;
   includeLastMessage?: boolean;
   active?: boolean;
@@ -323,10 +327,13 @@ export function seedSessionRowEntries(params: {
   targets: GatewayStoredSessionTargets;
   rows: ReadonlyMap<string, Row>;
   replaced: ReadonlySet<string>;
+  /** Keys published during the read keep their live rows; the projection marks them dirty. */
+  touched: ReadonlySet<string>;
+  sources: ReadonlyMap<string, unknown>;
   remove: (id: string) => void;
   put: (row: Row) => void;
 }) {
-  const { targets, rows, replaced, remove, put } = params;
+  const { targets, rows, replaced, touched, sources, remove, put } = params;
   const admitted = new Set<string>();
   const acquisitions: Array<{ row: Row; entry: SessionEntry }> = [];
   for (const [key, target] of targets) {
@@ -341,15 +348,16 @@ export function seedSessionRowEntries(params: {
     };
     const id = identity(fields);
     admitted.add(id);
-    if (!rows.has(id) || replaced.has(target.storeTarget.storePath)) {
+    if (!rows.has(id) || (replaced.has(target.storeTarget.storePath) && !touched.has(fields.key))) {
       remove(id);
       const row = create(fields, entry);
       put(row);
       acquisitions.push({ row, entry });
     }
   }
-  for (const id of rows.keys()) {
-    if (!admitted.has(id)) {
+  for (const [id, row] of rows) {
+    // A store that left topology retires its rows even when they were published during the read.
+    if (!admitted.has(id) && !(touched.has(row.key) && sources.has(row.storeTarget.storePath))) {
       remove(id);
     }
   }
@@ -365,6 +373,7 @@ export function renewGeneration(row: Row): Row {
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts: undefined,
+    missingWorktree: undefined,
     preparedAcpMeta: undefined,
     preparedRuntimeOwnership: undefined,
     runtimeOwnershipDependencies: undefined,
@@ -496,7 +505,7 @@ export function present(
     activeModel: active ? (live ?? undefined) : record.fallbackModel,
     excludedChildKeys: options.excludedChildKeys,
     childActivity: options.childActivity,
-    backgroundProcessCount: options.backgroundProcessCount,
+    backgroundProcessActivity: options.backgroundProcessActivity,
     preparedRunState: options.preparedRunState,
   });
   Object.assign(row, options.preparedFacts ?? record.facts?.present());
@@ -711,12 +720,22 @@ export function acquireSessionRowEntry(params: {
       : Symbol("row");
   const retainedDatabaseFacts =
     row.retainedDatabaseFacts?.entry === storedEntry ? row.retainedDatabaseFacts : undefined;
+  const previousWorktree = row.entry?.worktree;
+  const worktree = entry.worktree;
   let next: Row = {
     ...row,
     storedEntry,
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts,
+    missingWorktree:
+      row.missingWorktree &&
+      worktree &&
+      previousWorktree?.id === worktree.id &&
+      previousWorktree.branch === worktree.branch &&
+      previousWorktree.repoRoot === worktree.repoRoot
+        ? row.missingWorktree
+        : undefined,
     databaseFactsRevision: row.databaseFactsRevision + (retainedDatabaseFacts ? 0 : 1),
     ...lineage,
     sharingEntry: storedEntry,
@@ -728,6 +747,7 @@ export function acquireSessionRowEntry(params: {
         : undefined,
     ...(generation !== row.generation
       ? {
+          missingWorktree: undefined,
           fallbackTitle: undefined,
           lastMessagePreview: undefined,
           lastAssistantMessage: undefined,

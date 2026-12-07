@@ -9,6 +9,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
+import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
@@ -21,6 +24,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -104,6 +108,18 @@ function mockPlutil() {
     return decodeLaunchAgentPlistFixture(options.input, args[1]);
   });
 }
+
+it("routes a node-only LaunchAgent install to its package installer", async () => {
+  mockProcessPlatform("darwin");
+  const { env, plistPath } = fixture("gateway", {}, true);
+  const nodeEnv = { ...env, ...resolveNodeServiceIdentityEnvironment(env) };
+  await writePlist(serviceFiles.resolveLaunchAgentPlistPath(nodeEnv), {
+    label: nodeEnv.OPENCLAW_LAUNCHD_LABEL,
+  });
+  await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(true);
+  await writePlist(plistPath, { label: env.OPENCLAW_LAUNCHD_LABEL });
+  await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
+});
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);
@@ -264,8 +280,13 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     },
   );
 
-  const actions = ["started", "restarted", "native restart"] as const;
-  it.each(actions)("runs the saved command after an nvm install moves: %s", async (action) => {
+  const actions = [
+    ["started", false],
+    ["started", true],
+    ["restarted", false],
+    ["native restart", false],
+  ] as const;
+  it.each(actions)("runs the moved nvm install: %s, pinned: %s", async (action, pinned) => {
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
@@ -296,6 +317,12 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       environment: { ...args.environment, ...env },
       programArguments: [oldNode, "--no-warnings", oldEntry, "gateway", "--port", "29123"],
     });
+    const scope = { kind: "gateway" as const, env };
+    const pin = { runtime: "node" as const, path: oldNode };
+    if (pinned) {
+      const expected = readDaemonRuntimePin(scope, null);
+      commitDaemonRuntimePin(scope, { expected, pin }, await readLaunchAgentProgramArguments(env));
+    }
     if (action !== "native restart") {
       await fs.rm(oldPrefix, { recursive: true });
     } else {
@@ -320,6 +347,11 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     );
     if (action === "started") {
       expect(argv).toContain(oldNode);
+    }
+    if (pinned) {
+      expect(readDaemonRuntimePin(scope, await readLaunchAgentProgramArguments(env)).pin).toEqual(
+        pin,
+      );
     }
   });
 

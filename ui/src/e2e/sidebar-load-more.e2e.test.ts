@@ -11,9 +11,82 @@ import {
   sessionsListResponse,
   controlUiSessionUrl,
 } from "./session-management.test-support.ts";
+import { seedSidebarSettings } from "./sidebar-contract.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 suite.define(() => {
+  it("does not request older sessions when Other is closed in the flat sidebar", async () => {
+    await withSessionPage(
+      suite,
+      async (page) => {
+        const offset = 16;
+        const rows = Array.from({ length: offset + 1 }, (_, i) =>
+          sessionRow(`agent:main:thread-${i}`, `Conversation ${i}`, 1000 - i),
+        );
+        const gateway = await installMockGateway(page, {
+          sessions: rows,
+          sessionKey: rows[0]!.key,
+          methodResponses: {
+            "sessions.list": {
+              cases: [
+                { match: { offset }, response: sessionPage(rows, offset, offset) },
+                { response: sessionPage(rows, 0, offset) },
+              ],
+            },
+          },
+        });
+        await seedSidebarSettings(page, suite.server.baseUrl, { sidebarAgentsMode: "chip" });
+        await page.addInitScript(() => {
+          localStorage.setItem("openclaw:sidebar:sessions:grouping", "none");
+          localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "updated");
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
+        await evaluateControlUiContext(
+          page,
+          ({ navigation }, entry) => navigation.update({ sidebarEntries: [entry] }),
+          `session:${rows[1]!.key}`,
+        );
+        const sidebar = page.locator("openclaw-app-sidebar");
+        const pinned = sidebar
+          .locator('[data-session-section="pinned"]')
+          .getByText("Conversation 1", { exact: true });
+        const other = sidebar.locator('[data-session-section="ungrouped"]');
+        const toggle = other.getByRole("button", { name: "Other", exact: true });
+        const more = sidebar.getByRole("button", { name: "Show more", exact: true });
+        const older = { source: "sidebar", includeGlobal: true, offset };
+        await pinned.waitFor();
+        await expectBrowser(toggle).toHaveAttribute("aria-expanded", "true");
+        await more.waitFor({ state: "attached" });
+        await expectBrowser(more).not.toBeInViewport();
+        expect(await gateway.getRequests("sessions.list", older)).toEqual([]);
+
+        await toggle.click();
+        await expectBrowser(toggle).toHaveAttribute("aria-expanded", "false");
+        // Let the real observer see the layout change before counting roster reads.
+        await page.evaluate(
+          () =>
+            new Promise((done) => {
+              requestAnimationFrame(() => requestAnimationFrame(done));
+            }),
+        );
+        expect(await gateway.getRequests("sessions.list", older)).toEqual([]);
+        await expectBrowser(more).toHaveCount(0);
+        await expectBrowser(pinned).toBeVisible();
+
+        await toggle.click();
+        await expectBrowser(toggle).toHaveAttribute("aria-expanded", "true");
+        await more.scrollIntoViewIfNeeded();
+        await gateway.waitForRequest("sessions.list", { match: older });
+        await sidebar
+          .locator(".sidebar-shell__body")
+          .evaluate((el) => el.scrollTo(0, el.scrollHeight));
+        await other.getByText(`Conversation ${offset}`, { exact: true }).waitFor();
+        expect(await gateway.getRequests("sessions.list", older)).toHaveLength(1);
+      },
+      { viewport: { width: 1100, height: 500 }, reducedMotion: "reduce" },
+    );
+  });
+
   it.each([false, true])("gets past hidden-only pages (retry=%s)", async (retry) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const limit = SIDEBAR_SESSION_ROSTER_LIMIT;

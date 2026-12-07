@@ -11,7 +11,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { npmCommandArgs } from "../test-utils/npm-command.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { resolvePluginInstallOwnerMigrations } from "./install-transaction.js";
 import {
@@ -75,6 +75,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
     ...actual,
     // Channel routing fixtures stub installers; update-channel.consent.test.ts owns staged proof.
     prepareManagedPluginArtifactConsentHandler: async () => ({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: <T extends PluginInstallRecord>(_pluginId: string, record: T): T =>
         record,
@@ -85,6 +86,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
 vi.mock("./update-capability-consent.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./update-capability-consent.js")>();
   return {
+    ...actual,
     preparePluginUpdateCapabilityConsent: (
       params: Parameters<typeof actual.preparePluginUpdateCapabilityConsent>[0],
     ) => {
@@ -93,6 +95,7 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
         return actual.preparePluginUpdateCapabilityConsent(params);
       }
       return {
+        onPluginArtifactAccept: async () => {},
         onBeforePluginArtifactCommit: async () => {},
         acceptInstallRecord: <T extends PluginInstallRecord>(record: T): T => record,
       };
@@ -1025,6 +1028,25 @@ describe("updateNpmInstalledPlugins", () => {
     const result = await updateNpmInstalledPlugins({ config, signal: AbortSignal.abort() });
     expect(installPluginFromNpmSpecMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ config, changed: false, outcomes: [] });
+  });
+
+  it("finishes an empty update without discovering bundled plugins", async () => {
+    const config: OpenClawConfig = {
+      plugins: { entries: { demo: { enabled: true } }, installs: {} },
+    };
+    using sourceIds = vi.spyOn(
+      await import("./bundled-sources.js"),
+      "resolveSourceCheckoutBundledPluginIds",
+    );
+
+    const result = await updateNpmInstalledPlugins({ config });
+
+    expect(result).toEqual({ config, changed: false, outcomes: [] });
+    expect(result.config).toBe(config);
+    expect({
+      bundledSources: resolveBundledPluginSourcesMock.mock.calls.length,
+      sourceIds: sourceIds.mock.calls.length,
+    }).toEqual({ bundledSources: 0, sourceIds: 0 });
   });
 
   it("does not treat inherited prototype names as install records", async () => {
@@ -2464,7 +2486,9 @@ describe("updateNpmInstalledPlugins", () => {
     expectDefined(config.plugins?.installs?.[pluginId], "ClawHub install fixture").version =
       "2026.2.9";
     const warnings: string[] = [];
-    const result = await updatePlugin(config, pluginId, {
+    const result = await updateNpmInstalledPlugins({
+      config,
+      pluginIds: [],
       logger: { warn: (message) => warnings.push(message) },
     });
     expect(installPluginFromClawHubMock).not.toHaveBeenCalled();

@@ -1,6 +1,14 @@
-import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
+import {
+  DEFAULT_MISSING_TOOL_RESULT_TEXT,
+  hasLegacyRuntimeContextEnvelope,
+  isRuntimeContextMessage,
+  labelRuntimeContextContent,
+  setRuntimeContextDataRanges,
+} from "@openclaw/llm-core/types";
+import type { AiTransportHost } from "./host.js";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
+import { withoutAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
@@ -15,10 +23,44 @@ import type {
   Model,
   TextContent,
   ToolCall,
+  UserMessage,
 } from "./types.js";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+const legacyRuntimeContextProjections = new WeakMap<UserMessage, UserMessage>();
+
+/** Project saved runtime system updates with the common runtime-context framing. */
+export function projectLegacyRuntimeContextMessage(
+  message: UserMessage,
+  immutable?: AiTransportHost["immutableData"],
+): UserMessage {
+  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+    return message;
+  }
+  const cached = immutable && legacyRuntimeContextProjections.get(message);
+  if (cached) {
+    return cached;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => block.text).join("");
+  const projected = {
+    ...message,
+    content: hasLegacyRuntimeContextEnvelope(text)
+      ? message.content
+      : labelRuntimeContextContent(message.content),
+  };
+  delete projected.operatorMessage;
+  // The shipped fallback discarded unlabelled offsets before framing its user content.
+  setRuntimeContextDataRanges(projected, []);
+  // Replay uses the same immutable framing across requests without retaining transcript rows.
+  if (immutable?.isDeeplyFrozenPlainData(message)) {
+    legacyRuntimeContextProjections.set(message, immutable.freezeJsonSnapshot(projected));
+  }
+  return projected;
+}
 
 function replaceImagesWithPlaceholder(
   content: (TextContent | ImageContent)[],
@@ -89,7 +131,10 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      return sameModel ? block : { type: "text" as const, text: block.text };
+      if (!sameModel) {
+        return { type: "text" as const, text: block.text };
+      }
+      return replayMode === "drop" ? withoutAnthropicProgressUpdateSignature(block) : block;
     }
     // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();
@@ -118,6 +163,7 @@ export function transformMessages<TApi extends Api>(
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
   toolArgumentReplay: "normalized" | "raw" = "normalized",
+  immutable?: AiTransportHost["immutableData"],
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -192,6 +238,9 @@ export function transformMessages<TApi extends Api>(
   for (let message of source) {
     if (message.content == null) {
       message = { ...message, content: [] };
+    }
+    if (message.role === "user") {
+      message = projectLegacyRuntimeContextMessage(message, immutable);
     }
     if (message.role === "assistant") {
       const failedReplay = resolveFailedAssistantReplay(message, { pairingAware: false });

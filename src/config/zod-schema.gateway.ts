@@ -160,6 +160,15 @@ export const GatewayConfigSchema = z
                 .string()
                 .startsWith("/", "Permanent portal path must begin with /")
                 .optional(),
+              /** Small inline image (data URI) shown for the portal's rail pin instead of its initial. */
+              icon: z
+                .string()
+                .max(32_768)
+                .regex(
+                  /^data:image\/(?:svg\+xml|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/u,
+                  "Permanent portal icon must be a base64 data:image/svg+xml, png or webp URI",
+                )
+                .optional(),
             }),
           )
           .optional(),

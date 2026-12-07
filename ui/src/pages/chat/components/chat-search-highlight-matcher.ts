@@ -33,11 +33,11 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement): BlockText {
+function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: readableNode },
+    { acceptNode },
   );
   const nodes: SearchTarget[] = [];
   const starts: number[] = [];
@@ -135,7 +135,7 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): NodeMatches[] {
+function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -186,8 +186,9 @@ function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): Nod
           node,
           matches: [],
           clip:
-            node.parentElement?.closest(".code-block-viewport, .markdown-table__viewport") ??
-            (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
+            node.parentElement?.closest(
+              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport, .markdown-math-inline-group",
+            ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
       }
@@ -197,8 +198,16 @@ function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): Nod
         entry.matches.push({ from: 0, to: node.childNodes.length });
       }
     }
-    if (firstOnly && matched.size) {
-      break;
+    if (reveal && matched.size) {
+      const occurrence = [...matched.values()];
+      const firstPart = occurrence[0]!;
+      const lastPart = occurrence.at(-1)!;
+      reveal.setStart(firstPart.node, firstPart.matches[0]!.from);
+      reveal.setEnd(lastPart.node, lastPart.matches[0]!.to);
+      if (reveal.getBoundingClientRect().height) {
+        return occurrence;
+      }
+      matched.clear();
     }
   }
   return [...matched.values()];
@@ -206,23 +215,58 @@ function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): Nod
 
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
 
-export function createSearchHighlightMatcher(pattern: RegExp) {
-  return {
-    firstMatch(element: HTMLElement) {
-      const nodes = matchesFor(readBlock(element), pattern, true);
-      const first = nodes[0];
-      const last = nodes.at(-1);
-      if (!first || !last) {
-        return null;
+function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+  const matches = matchText(content, pattern, reveal);
+  // A phrase spanning math and prose already has its outer endpoints.
+  if (reveal && matches.length !== 1) {
+    return matches;
+  }
+  return matches.flatMap((entry) => {
+    const { node } = entry;
+    if (!(node instanceof HTMLElement)) {
+      return entry;
+    }
+    // Match visible text, not the duplicate accessibility MathML.
+    const glyphs = readBlock(node, (child) => {
+      if (child instanceof Text) {
+        return NodeFilter.FILTER_ACCEPT;
       }
+      return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    });
+    const rendered = matchText(glyphs, pattern, reveal);
+    if (rendered.length) {
+      for (const part of rendered) {
+        part.clip = entry.clip ?? part.clip;
+      }
+      return rendered;
+    }
+    // TeX commands need not have a literal counterpart on screen.
+    reveal?.selectNodeContents(node);
+    return entry;
+  });
+}
+
+export function createSearchHighlightMatcher(pattern: RegExp) {
+  let pendingMatch: (() => void) | undefined;
+  return {
+    onNextMatch(callback: () => void) {
+      pendingMatch = callback;
+    },
+    firstMatch(element: HTMLElement) {
       const range = element.ownerDocument.createRange();
-      range.setStart(first.node, first.matches[0]!.from);
-      range.setEnd(last.node, last.matches[0]!.to);
-      return { range, clip: first.clip };
+      const [first] = matchesFor(readBlock(element), pattern, range);
+      // Keep an unmeasurable match for the transcript's layout retry.
+      return range.collapsed ? null : { range, clip: first?.clip ?? null };
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
-      return { content, nodes: matchesFor(content, pattern) };
+      const nodes = matchesFor(content, pattern);
+      if (nodes.length && pendingMatch) {
+        const notify = pendingMatch;
+        pendingMatch = undefined;
+        notify();
+      }
+      return { content, nodes };
     },
     visibleBounds: textViewportBounds,
   };

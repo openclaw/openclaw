@@ -246,6 +246,12 @@
   max-height: 100%;
 }
 
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
+}
+
 .agent-chat__capability-menu-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -1440,6 +1446,39 @@
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
+
+  > .chat-selection-annotations__chip.chat-attachment-thumb {
+    --chat-attachment-radius: calc(var(--radius-md) * var(--openclaw-corner-radius-scale));
+
+    height: 30px;
+    max-width: min(216px, 100%);
+
+    .chat-attachment-file {
+      gap: 6px;
+      padding: 6px 2px 6px 8px;
+    }
+
+    .chat-attachment-preview-icon {
+      display: grid;
+      place-items: center;
+      flex: 0 0 16px;
+      width: 16px;
+      height: 16px;
+      color: var(--muted);
+    }
+
+    .chat-attachment-remove {
+      --oc-icon-button-size: 24px;
+      position: relative;
+      inset: auto;
+      margin-inline-end: 3px;
+      opacity: 1;
+    }
+
+    .chat-attachment-remove::before {
+      content: none;
+    }
+  }
 
   .chat-comment-preview {
     .chat-selection-annotations__chip.chat-attachment-thumb {

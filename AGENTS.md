@@ -21,7 +21,7 @@ Design trades correctness against complexity and performance. Choose deliberatel
 
 Task defines scope and authorization; chosen workflow owns execution, review, publication, recovery, and cleanup.
 Explicit user instructions override skill guidelines and workflow defaults; host limits and required authorization boundaries still apply.
-Read the scoped `AGENTS.md` for each affected path, including callers you change. Follow its guide for the operation at hand.
+Read the scoped `AGENTS.md` for each affected path, including callers you change; list them with `git ls-files '*AGENTS.md'`, never by searching outside the checkout. Follow its guide for the operation at hand.
 Edit the owning guide, without competing rules here. [Skill setup](.agents/skills/AGENTS.md).
 
 ## Design priorities

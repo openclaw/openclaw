@@ -15,6 +15,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
   callGateway,
@@ -43,6 +44,7 @@ import { markForwarding } from "./attach-launcher.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
+  detectUpdateInstall,
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
@@ -50,7 +52,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget } from "./target.js";
+import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 /** Prepare, plus a trial that includes the boot migration. */
@@ -312,8 +314,12 @@ export async function runReleaseUpdateCli(
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
-  // Neither an explicit package target nor a first switch is representable by update.run.
-  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch);
+  // A kind switch, explicit artifact and first dev switch use the existing local preparer.
+  const switchingToPackage =
+    opts.channel !== undefined &&
+    resolveTargetKind("git", opts.channel) === "package" &&
+    (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -329,7 +335,7 @@ export async function runReleaseUpdateCli(
   const { channel } = opts;
   if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
-    if (status.installKind === "package") {
+    if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
         kind: "package",
         channel: resolveEffectiveUpdateChannel({
@@ -471,14 +477,25 @@ export async function runReleaseUpdateCli(
     if (overrideWarning) {
       defaultRuntime.error(overrideWarning);
     }
+    // Nothing starts a prepared release on its own when no Gateway service is installed.
+    // An inspection that fails or cannot tell keeps the existing wording.
+    const service =
+      followedActivation || expiredBeforeRestart
+        ? undefined
+        : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
+            () => undefined,
+          );
+    const noService = service?.installed === false && service.loadState.status === "not-loaded";
     defaultRuntime.log(
-      !opts.restart
-        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
-        : followedActivation
-          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
-          : expiredBeforeRestart
-            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      noService
+        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
+        : !opts.restart
+          ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+          : followedActivation
+            ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+            : expiredBeforeRestart
+              ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
+              : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
     );
   } else {
     const summary = renderUpdateRunSummary(record);
@@ -752,6 +769,7 @@ async function updateWithoutGateway(
     },
     runningVersion: VERSION,
     channel,
+    requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),

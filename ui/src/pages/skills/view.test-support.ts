@@ -92,6 +92,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     onLoadMore: () => undefined,
     readClawHubSearch: () => read(true, value<string | null>("clawhubSearchError", null)),
     libraryEntries: [],
+    workspaceInventoryVisible: true,
     canUpdate: true,
     canInstall: true,
     loading: state.skillsLoading,

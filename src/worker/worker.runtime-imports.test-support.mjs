@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import nodeModule from "node:module";
+import { setImmediate } from "node:timers/promises";
 import { WebSocketServer } from "ws";
 const [mode, workspaceDir, runtimeUrl, launchDescriptorUrl, admissionUrl, websocketDataUrl] =
   process.argv.slice(2);
@@ -13,10 +15,28 @@ const { rawDataToString } = await import(websocketDataUrl);
 assert(["rejected", "cancelled", "import-error", "accepted"].includes(mode));
 const previousStateDir = process.env.OPENCLAW_STATE_DIR;
 const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
-const names = ["embedded", "inference"];
+const names = ["embedded", "inference", "github"];
 const importsStarted = new Map(names.map((name) => [name, Promise.withResolvers()]));
 const importsFinished = new Map(names.map((name) => [name, Promise.withResolvers()]));
 const work = [];
+let preparationStarted = false;
+let preparationCleaned = false;
+const githubStarted = Promise.withResolvers();
+let githubSignal;
+let githubStartedBeforeConnect = false;
+channel("net.client.socket").subscribe(() => {
+  githubStartedBeforeConnect = githubSignal !== undefined;
+});
+process.on("worker-github:started", (signal) => {
+  githubSignal = signal;
+  githubStarted.resolve();
+});
+process.on("worker-preparation:started", () => {
+  preparationStarted = true;
+});
+process.on("worker-preparation:cleaned", () => {
+  preparationCleaned = true;
+});
 const importsRequested = [];
 process.on("worker-import:started", (name) => importsStarted.get(name).resolve());
 process.on("worker-import:finished", (name, stateDir) =>
@@ -25,7 +45,7 @@ process.on("worker-import:finished", (name, stateDir) =>
 process.on("worker-import:work", (name) => work.push(name));
 
 // The runtime, connection, abort controller, and environment cleanup remain real.
-// Controlled preparation proves imports wait for admission and join cleanup.
+// Controlled imports overlap admission; turn work and environment cleanup wait for them.
 const hooks = nodeModule.registerHooks({
   resolve(specifier, context, nextResolve) {
     const name =
@@ -33,19 +53,20 @@ const hooks = nodeModule.registerHooks({
         ? {
             "embedded-agent.runtime.js": "embedded",
             "inference-stream.runtime.js": "inference",
+            "github-binding.runtime.js": "github",
           }[new URL(specifier, context.parentURL).pathname.split("/").at(-1)]
         : undefined;
     if (!name) {
       return nextResolve(specifier, context);
     }
     importsRequested.push(name);
-    if (mode === "rejected" || mode === "cancelled") {
-      return {
-        url: 'data:text/javascript,throw new Error("Unexpected turn import before admission")',
-        shortCircuit: true,
-      };
-    }
-    const preparation = `
+    const preparation =
+      name === "github"
+        ? `
+      process.emit("worker-import:started", "${name}");
+      process.emit("worker-import:finished", "${name}", process.env.OPENCLAW_STATE_DIR);
+    `
+        : `
       const released = once(process, "worker-import:release:${name}");
       process.emit("worker-import:started", "${name}");
       const [reject] = await released;
@@ -55,6 +76,25 @@ const hooks = nodeModule.registerHooks({
     const source =
       `import { once } from "node:events";` +
       `${preparation}
+         ${
+           name === "github"
+             ? `export async function prepareWorkerGitHubEnvironment({ signal }) {
+           const released = once(process, "worker-github:release");
+           process.emit("worker-github:started", signal);
+           return { managedLocalIdentity: true, checkoutReady: released.then(() => {}) };
+         }`
+             : ""
+         }
+         ${
+           name === "embedded"
+             ? `export async function prepareWorkerEmbeddedTurn() {
+           const released = once(process, "worker-preparation:release");
+           process.emit("worker-preparation:started");
+           await released;
+           return { resources: { cleanup: async () => process.emit("worker-preparation:cleaned") } };
+         }`
+             : ""
+         }
          export function ${name === "embedded" ? "runWorkerEmbeddedTurn" : "createWorkerInferenceStreamAdapter"}() {
            process.emit("worker-import:work", "${name}");
          }`;
@@ -110,6 +150,12 @@ const descriptor = parseWorkerLaunchDescriptor({
     transcript: { baseLeafId: null, nextSeq: 1 },
     liveEvents: { ackedSeq: 0, nextSeq: 1 },
     toolAuthority: { allowedToolNames: [] },
+    github: {
+      token: "synthetic-import-github-token",
+      login: "import-fixture",
+      branch: "openclaw/import-session",
+      remoteUrl: "https://github.com/fixture/import.git",
+    },
   },
 });
 let settled = false;
@@ -128,7 +174,22 @@ try {
   const runtimeStateDir = process.env.OPENCLAW_STATE_DIR;
   assert.notEqual(runtimeStateDir, previousStateDir);
   assert((await stat(runtimeStateDir)).isDirectory());
-  assert.deepEqual(importsRequested, [], "Pending hello must not prepare the turn runtime");
+  assert.deepEqual(
+    importsRequested.toSorted((a, b) => a.localeCompare(b)),
+    names.toSorted((a, b) => a.localeCompare(b)),
+    "Turn imports must start while hello is pending",
+  );
+  await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
+  assert.deepEqual(work, [], "Importing must not start turn work before hello");
+  await githubStarted.promise;
+  if (mode !== "import-error") {
+    release("embedded");
+    release("inference");
+    await Promise.all([...importsFinished.values()].map(({ promise }) => promise));
+    await setImmediate();
+    assert.equal(preparationStarted, true, "Descriptor preparation must start before hello-ok");
+    assert.deepEqual(work, [], "Preparation must not execute the admitted turn");
+  }
   if (mode === "rejected") {
     socket.send(
       JSON.stringify({
@@ -197,21 +258,33 @@ try {
       }),
     );
   }
-  if (mode === "accepted" || mode === "import-error") {
-    await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
-    assert.deepEqual(
-      importsRequested.toSorted((a, b) => a.localeCompare(b)),
-      names.toSorted((a, b) => a.localeCompare(b)),
-    );
-    assert.deepEqual(work, []);
-    release("embedded", mode === "import-error");
+  if (mode === "rejected" || mode === "cancelled") {
+    await disconnected.promise;
+  }
+  assert.deepEqual(work, []);
+  if (mode === "import-error") {
+    release("embedded", true);
     assert.equal(await importsFinished.get("embedded").promise, runtimeStateDir);
-    assert.equal(settled, false, "Cleanup must join both runtime imports");
-    assert.equal(process.env.OPENCLAW_STATE_DIR, runtimeStateDir);
-    assert((await stat(runtimeStateDir)).isDirectory());
     release("inference");
     assert.equal(await importsFinished.get("inference").promise, runtimeStateDir);
+    await disconnected.promise;
+  } else {
+    assert.equal(settled, false, "Cleanup must join pending descriptor preparation");
+    assert.equal(process.env.OPENCLAW_STATE_DIR, runtimeStateDir);
+    assert((await stat(runtimeStateDir)).isDirectory());
+    process.emit("worker-preparation:release");
   }
+  await setImmediate();
+  assert.equal(settled, false, "Cleanup and turn execution must join pending GitHub binding");
+  assert.equal(work.includes("embedded"), false, "The turn must wait for checkout reconciliation");
+  if (mode !== "accepted") {
+    assert.equal(
+      githubSignal.aborted,
+      true,
+      "Early GitHub work must be cancelled on failed startup",
+    );
+  }
+  process.emit("worker-github:release");
   await disconnected.promise;
   const outcome = await run;
   if (mode === "accepted") {
@@ -233,9 +306,12 @@ try {
       }[mode],
     );
   }
-  if (mode === "rejected" || mode === "cancelled") {
-    assert.deepEqual(importsRequested, [], "Unadmitted turns must never prepare their runtime");
-  }
+  assert.equal(preparationCleaned, mode !== "import-error");
+  assert.equal(
+    githubStartedBeforeConnect,
+    true,
+    "Assignment-owned GitHub preparation must start before connecting",
+  );
   assert.equal(process.env.OPENCLAW_STATE_DIR, previousStateDir);
   assert.equal(process.env.OPENCLAW_CONFIG_PATH, previousConfigPath);
   await assert.rejects(stat(runtimeStateDir), { code: "ENOENT" });
@@ -245,6 +321,9 @@ try {
   for (const name of names) {
     release(name);
   }
+  await setImmediate();
+  process.emit("worker-preparation:release");
+  process.emit("worker-github:release");
   await run;
   for (const socket of gateway.clients) {
     socket.terminate();

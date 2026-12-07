@@ -8,6 +8,7 @@ import { ExitError } from "../runtime.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
 import {
   explainMachineFailure,
+  measureStateUpgradeStep,
   upgradeStateDirectory,
   type StateUpgradeResult,
 } from "./state-upgrade.js";
@@ -25,7 +26,9 @@ export async function upgradeStateOnGatewayStart(
   deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
 ): Promise<StateUpgradeResult | undefined> {
   try {
-    await replayInterruptedStateUpgrade(env, resolveStateDir(env), log);
+    await measureStateUpgradeStep("replay", () =>
+      replayInterruptedStateUpgrade(env, resolveStateDir(env), log),
+    );
   } catch (error) {
     throw explainMachineFailure(error, resolveStateDir(env));
   }
@@ -45,12 +48,14 @@ export async function upgradeStateOnGatewayStart(
   try {
     // Existing offline custody checks the stopped owner read-only, then admits
     // schema work through lock.run; config-only custody cannot write databases.
-    lock = await acquireGatewayLock({
-      env,
-      role: "sqlite-maintenance",
-      allowInTests: true,
-      waitForTransientSchemaOwner: true,
-    });
+    lock = await measureStateUpgradeStep("acquire", () =>
+      acquireGatewayLock({
+        env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+        waitForTransientSchemaOwner: true,
+      }),
+    );
   } catch (error) {
     throw explainMachineFailure(error, resolveStateDir(env));
   }
@@ -62,6 +67,6 @@ export async function upgradeStateOnGatewayStart(
     }
     return result;
   } finally {
-    await lock?.release();
+    await measureStateUpgradeStep("release", () => lock?.release());
   }
 }
