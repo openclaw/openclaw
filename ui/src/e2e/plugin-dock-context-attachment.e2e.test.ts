@@ -162,7 +162,17 @@ suite.define(() => {
         await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
         expect(await speak()).not.toHaveProperty("workContext");
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await page.getByRole("button", { name: "Open card", exact: true }).click();
+        await chip.waitFor();
+        await gateway.deferNext("talk.client.toolCall");
+        expect(await speak()).toMatchObject({ workContext: card });
+        await chip.waitFor({ state: "detached" });
         await dock.getByRole("button", { name: "Stop voice input", exact: true }).click();
+        await gateway.rejectDeferred("talk.client.toolCall", {
+          code: "INVALID_REQUEST",
+          message: "Consult refused after End Talk",
+        });
+        await chip.waitFor();
       },
     );
   });

@@ -18,6 +18,7 @@ export function captureChatRealtimeWorkContext(
   if (!context) {
     return undefined;
   }
+  const { client, sessionKey } = host;
   const snapshot = captureChatWorkContext(context);
   let claimed = false;
   let consumed = false;
@@ -48,7 +49,16 @@ export function captureChatRealtimeWorkContext(
     settle(wasAccepted) {
       pending--;
       accepted ||= wasAccepted;
-      if (pending || accepted || !consumed || !attachment || !isCurrent()) {
+      // End Talk retires capture/submission, but a refused handoff still belongs
+      // to the unchanged composer even after that voice session has ended.
+      if (
+        pending ||
+        accepted ||
+        !consumed ||
+        !attachment ||
+        host.client !== client ||
+        host.sessionKey !== sessionKey
+      ) {
         return;
       }
       // A newer attachment wins; a late failure never replaces it or another session's draft.

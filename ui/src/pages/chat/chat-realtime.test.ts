@@ -195,6 +195,38 @@ it("does not resurrect a removed reference or attach it to a different session",
   expect(state.chatAttachments[0]?.workContext).toEqual({ page: "next" });
 });
 
+it.each(["unchanged", "newer reference", "different session", "different client"])(
+  "settles a refused reference after End Talk with %s composer scope",
+  async (scope) => {
+    const attachment = {
+      id: "reference",
+      mimeType: "application/x-openclaw-context",
+      workContext: { page: "example" },
+    };
+    state.chatAttachments = [attachment];
+    state.composerDraftChanged = vi.fn();
+    const { callbacks } = await start();
+    const captured = callbacks.captureWorkContext?.();
+    expect(captured?.take()).toEqual({ page: "example" });
+    expect(state.chatAttachments).toEqual([]);
+    stopChatRealtimeTalk(state, { userStopped: true });
+    const newer = { ...attachment, id: "newer", workContext: { page: "newer" } };
+    if (scope === "newer reference") {
+      state.chatAttachments = [newer];
+    } else if (scope === "different session") {
+      state.sessionKey = "another-session";
+    } else if (scope === "different client") {
+      state.client = null;
+    }
+    captured?.settle(false);
+    expect(state.chatAttachments).toEqual(
+      scope === "unchanged" ? [attachment] : scope === "newer reference" ? [newer] : [],
+    );
+    expect(state.composerDraftChanged).toHaveBeenCalledTimes(scope === "unchanged" ? 2 : 1);
+    expect(callbacks.captureWorkContext?.()).toBeUndefined();
+  },
+);
+
 it.each([false, true])(
   "changes only audio while retaining captions and effective microphone (default recovery: %s)",
   async (useSystemDefault) => {
