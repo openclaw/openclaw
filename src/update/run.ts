@@ -43,7 +43,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { buildDevSwitch } from "./build-dev-switch.js";
-import { checkRelease } from "./check-release.js";
+import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
