@@ -176,6 +176,22 @@ it.each([
     expected: undefined,
   },
   {
+    name: "conflicting signed protocol",
+    messageText: undefined,
+    html: "<p>Ambiguous signed body</p>",
+    signed: true,
+    wrongProtocol: true,
+    expected: undefined,
+  },
+  {
+    name: "conflicting related roots",
+    messageText: undefined,
+    html: "<p>Ambiguous related body</p>",
+    related: true,
+    conflictingRoots: true,
+    expected: undefined,
+  },
+  {
     name: "preview only",
     messageText: undefined,
     html: "<style>p { color: red }</style>",
@@ -195,6 +211,8 @@ it.each([
     namedInline,
     extraSignedPart,
     badSignature,
+    wrongProtocol,
+    conflictingRoots,
   }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
@@ -223,7 +241,9 @@ it.each([
                   headers: [
                     {
                       name: "Content-Type",
-                      value: 'multipart/related; start="<body@example.com>"',
+                      value:
+                        'multipart/related; start="<body@example.com>"' +
+                        (conflictingRoots ? '; start="<other@example.com>"' : ""),
                     },
                   ],
                   parts: [
@@ -233,6 +253,15 @@ it.each([
                       headers: [{ name: "Content-ID", value: "<body@example.com>" }],
                       body: { data: b64(html) },
                     },
+                    ...(conflictingRoots
+                      ? [
+                          {
+                            mimeType: "text/html",
+                            headers: [{ name: "Content-ID", value: "<other@example.com>" }],
+                            body: { data: b64("<p>Other body</p>") },
+                          },
+                        ]
+                      : []),
                   ],
                 }
               : { mimeType: "text/html", body: { data: b64(html) } },
@@ -263,6 +292,16 @@ it.each([
           payload: signed
             ? {
                 mimeType: "multipart/signed",
+                ...(wrongProtocol
+                  ? {
+                      headers: [
+                        {
+                          name: "Content-Type",
+                          value: 'multipart/signed; protocol="application/pkcs7-signature"',
+                        },
+                      ],
+                    }
+                  : {}),
                 parts: [
                   payload,
                   badSignature

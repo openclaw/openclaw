@@ -99,6 +99,17 @@ function partText(part, mime) {
     .join("\n");
 }
 
+// Read complete parameters so semicolons inside quoted values aren't delimiters.
+function mimeParameter(part, name) {
+  const header = partHeader(part, "content-type") ?? "";
+  const values = [
+    ...header.matchAll(/;\s*([^=;\s]+)\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|([^;\s]+))/g),
+  ]
+    .filter(([, key]) => key.toLowerCase() === name)
+    .map(([, , quoted, bare]) => quoted ?? bare);
+  return new Set(values).size > 1 ? null : values[0];
+}
+
 // With a known decode failure, require MIME structure to establish that HTML covers the
 // failed body. A separate inline section of a mixed message is not an alternative.
 function fullHtmlAlternative(part, alternative = false) {
@@ -117,16 +128,19 @@ function fullHtmlAlternative(part, alternative = false) {
     return disposition === "inline" || (disposition !== "attachment" && !child.filename);
   });
   if (part.mimeType === "multipart/related") {
-    const [, quoted, bare] =
-      /;\s*start\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(partHeader(part, "content-type") ?? "") ?? [];
-    const start = quoted ?? bare;
+    const start = mimeParameter(part, "start");
+    if (start === null) {
+      return "";
+    }
     const roots = start ? inline.filter((child) => partHeader(child, "content-id") === start) : [];
     const root = start ? (roots.length === 1 ? roots[0] : undefined) : parts[0];
     return root && inline.includes(root) ? fullHtmlAlternative(root, alternative) : "";
   }
   if (part.mimeType === "multipart/signed") {
     const signature = parts[1]?.mimeType;
+    const protocol = mimeParameter(part, "protocol");
     return parts.length === 2 &&
+      (protocol === undefined || protocol?.toLowerCase() === signature) &&
       [
         "application/pgp-signature",
         "application/pkcs7-signature",
