@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "Connettersi a questo Gateway?",
     "native.android.cb4541d4534f81bd": "Aggiornato",
+    "native.android.cb5269bf70e96e9a": "Questo Gateway salvato ora presenta un certificato che questo dispositivo non considera attendibile. La connessione potrebbe essere intercettata. Continua solo dopo aver verificato la nuova impronta sull'host del Gateway.\n\nNuova impronta SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "Connetti il Gateway per caricare i canali.",
     "native.android.cb6ea8a1a1bcc2f2": "Nessuna conversazione archiviata",
     "native.android.cb98d7da9c3804fc": "OpenClaw sensibile al tempo",
