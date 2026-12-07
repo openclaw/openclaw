@@ -1,36 +1,43 @@
 /* Settings → Updates: a timeline beside a facts column. Shared classes carry the rest:
    settings-group and settings-row, btn, muted, InlineAlert. */
 
+/* The facts wrap under the timeline once both no longer fit side by side. */
 .updates-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 300px);
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-8);
   align-items: start;
 }
 
-.updates-layout__main,
-.updates-layout__facts,
+/* One column that never grows past its container, whatever an error line holds. */
+.updates-layout > *,
+.updates-timeline,
 .updates-event__main,
 .updates-steps__step,
 .updates-disclosure__body,
+.updates-card,
 .updates-report,
 .updates-report-notice,
 .updates-facts__links {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   min-width: 0;
 }
 
 .updates-layout__main {
+  flex: 999 1 440px;
   gap: var(--space-4);
 }
 
 .updates-layout__facts {
+  flex: 1 1 280px;
   gap: var(--space-3);
 }
 
-.updates-facts .settings-row__control {
-  max-width: none;
+.updates-output pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .updates-facts__version {
@@ -41,6 +48,7 @@
 }
 
 :is(.updates-facts__version, .updates-commits) code {
+  flex: none;
   color: var(--muted);
   font-family: var(--mono);
   font-size: var(--control-ui-text-xs);
@@ -66,10 +74,6 @@
     width: 12px;
     height: 12px;
   }
-}
-
-.updates-timeline {
-  display: grid;
 }
 
 .updates-event {
@@ -172,7 +176,6 @@
 }
 
 .updates-card {
-  display: grid;
   gap: var(--space-3);
   margin-top: var(--space-2);
   padding: var(--space-4);
@@ -196,6 +199,7 @@
   li {
     display: flex;
     gap: var(--space-2);
+    align-items: baseline;
     overflow-wrap: anywhere;
   }
 }
@@ -255,11 +259,6 @@
   padding-top: var(--space-3);
 }
 
-.updates-facts-list {
-  margin: 0;
-  padding: 0;
-}
-
 .updates-failure-facts {
   margin: 0;
   padding-inline-start: var(--space-4);
@@ -268,12 +267,6 @@
 .updates-month,
 .updates-more {
   padding: var(--space-2) 0 var(--space-3) 40px;
-}
-
-@media (max-width: 900px) {
-  .updates-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* Phones: the strip keeps only the step that matters now. */
