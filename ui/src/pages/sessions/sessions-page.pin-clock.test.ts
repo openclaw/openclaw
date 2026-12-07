@@ -32,8 +32,7 @@ async function mount(connection: Partial<ApplicationGatewaySnapshot>, awake = fa
   const context = createContext(gateway, createSessions());
   context.navigation.update({ sidebarEntries: entries(target, anchor) });
   const page = await createRenderedPage(context, result(awake), "all");
-  const order = () =>
-    [...page.querySelectorAll(".session-key-cell__primary")].map((el) => el.textContent);
+  const order = () => [...page.querySelectorAll(".session-row__title")].map((el) => el.textContent);
   return { page, order, emit, navigation: context.navigation };
 }
 

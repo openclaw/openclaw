@@ -40,7 +40,7 @@ afterEach(() => {
 
 async function setupArchivedPage(
   sessions: SessionCapability,
-  expandedSessionKey: string | null = null,
+  linkedSessionKey: string | null = null,
 ) {
   const { gateway } = createGateway({} as GatewayBrowserClient);
   const { context, changeScope } = withNotifyingAgentSelection(
@@ -51,7 +51,7 @@ async function setupArchivedPage(
     context,
     sessionsResult([archivedRow("agent:writer:old-1")], 1),
     "archived",
-    expandedSessionKey,
+    linkedSessionKey,
   );
   return { page, context, changeScope };
 }
@@ -268,10 +268,10 @@ describe("session selection across roster refresh", () => {
       const page = await createRenderedPage(context, sessionsResult(rows, revision));
       try {
         selectRows(page, original, stable);
-        page.onPageChange(1);
+        page.querySelector<HTMLButtonElement>(".sessions-select")?.click();
         await page.updateComplete;
         expect(page.selectedSessions.size).toBe(2);
-        expect(page.querySelector(".data-table-bulk-bar")?.textContent).toContain("2 selected");
+        expect(page.querySelector(".sessions-selection__count")?.textContent).toBe("2 selected");
 
         vi.mocked(showConfirmDialog).mockReturnValueOnce(confirmation.promise);
         let deletion: ReturnType<typeof page.deleteSelected> | undefined;
