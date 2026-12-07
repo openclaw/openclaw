@@ -2523,7 +2523,7 @@
     "semver": "7.8.6",
     "tslog": "5.5.0",
     "typebox": "1.4.5",
-    "undici": "8.13.1",
+    "undici": "8.14.1",
     "web-push": "3.6.7",
     "web-tree-sitter": "0.27.2",
     "ws": "8.23.0",

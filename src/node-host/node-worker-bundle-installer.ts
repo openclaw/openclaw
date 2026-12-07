@@ -285,6 +285,7 @@ async function downloadBundle(params: BundleDownloadParams): Promise<"archive" |
           headers: {
             ...(offset ? { range: `bytes=${offset}-` } : {}),
             ...(params.representation ? { "x-openclaw-artifact": params.representation.kind } : {}),
+            ...(body ? { "x-openclaw-artifact-compression": "zstd" } : {}),
             ...(body ? { "content-length": String(body.length) } : {}),
           },
           ...(body ? { writeBody: async (write) => write(body) } : {}),

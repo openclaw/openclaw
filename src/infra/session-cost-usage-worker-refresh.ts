@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   openSessionArchiveDecodedStream,
@@ -12,24 +11,20 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import { withTranscriptSelectionScratch } from "../config/sessions/session-accessor.sqlite-archive-selection.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { iterateSessionColdRecords } from "../config/sessions/session-cold-storage-chunks.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
-import {
-  isCanonicalSessionTranscriptEntry,
-  isSessionTranscriptLeafControl,
-} from "../config/sessions/transcript-tree.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import { iterateSqliteQuerySync } from "./kysely-sync.js";
-import {
-  selectBilledUsageEntries,
-  projectUsageScanFields,
-} from "./session-cost-usage-inherited.js";
 import { parseUsageCostTranscriptRecord } from "./session-cost-usage-pricing.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
 import { createUsageRollupScan } from "./session-cost-usage-rollup-scan.js";
+import { appendSessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
+import { createSqliteUsageQuarterFold } from "./session-cost-usage-sqlite-quarter-fold.js";
+import { createSqliteUsageSelection } from "./session-cost-usage-sqlite-selection.js";
 import type { UsageCostWorkerDatabase } from "./session-cost-usage-worker.types.js";
 import type { ParsedTranscriptEntry, UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -409,6 +404,7 @@ type RollupScanInput = {
   resolveCosts: (
     pairs: Array<{ provider?: string; model?: string }>,
   ) => Promise<Array<ModelCostConfig | undefined>>;
+  sqliteRollup: { kind: "quarters" } | { kind: "exact"; startMs: number; endMs: number };
   readGeneration: (marker: SqliteSessionFileMarker) => Promise<string | null | undefined>;
   readRows: (
     marker: SqliteSessionFileMarker,
@@ -488,33 +484,6 @@ async function scanJsonlUsageRollup(params: RollupScanInput): Promise<UsageCostR
   });
 }
 
-function selectIncrementalSqliteRecords(
-  records: Record<string, unknown>[],
-  previousLeafId: string | undefined,
-): { visibleLeafId?: string } | undefined {
-  let visibleLeafId = previousLeafId;
-  for (const record of records) {
-    if (isSessionTranscriptLeafControl(record) || record.appendMode === "side") {
-      return undefined;
-    }
-    if (!isCanonicalSessionTranscriptEntry(record)) {
-      continue;
-    }
-    const id = typeof record.id === "string" && record.id ? record.id : undefined;
-    if (!id) {
-      return undefined;
-    }
-    if (Object.hasOwn(record, "parentId")) {
-      const parentId = record.parentId === null ? undefined : record.parentId;
-      if (parentId !== visibleLeafId) {
-        return undefined;
-      }
-    }
-    visibleLeafId = id;
-  }
-  return { visibleLeafId };
-}
-
 function sqliteCheckpointAnchorHash(event: unknown): string {
   return sha256Base64Url(JSON.stringify(event));
 }
@@ -541,82 +510,62 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   );
   // Full scans start before seq 0: the session header carries the inherited-history marker.
   const afterSeq = appendCandidate ? (previousCheckpoint?.maxSeq ?? 0) : eventCount > 0 ? -1 : 0;
-  type UsageRecord = Record<string, unknown> & {
-    seq: number;
-    usageEntry: ParsedTranscriptEntry | null;
-  };
-  let anchorHash = sha256Base64Url("");
-  // Keep navigation and small usage contributions, never retained message bodies.
-  // Each payload page is parsed once, including during a branch rebuild.
-  const readRange = async (startSeq: number, endSeq: number) => {
-    let after = startSeq;
-    const records: UsageRecord[] = [];
-    while (after < endSeq) {
-      params.checkProgress?.();
-      const lastSeq = await params.readRows(scope, after, endSeq, (seq, event) => {
-        const record: UsageRecord = {
-          seq,
-          usageEntry: isRecord(event) ? parseUsageCostTranscriptRecord(event) : null,
-        };
-        if (isRecord(event)) {
-          projectUsageScanFields(event, record);
+  return withTranscriptSelectionScratch(async (database) => {
+    const selection = createSqliteUsageSelection(database, params.checkProgress);
+    let anchorHash = sha256Base64Url("");
+    const readRange = async (startSeq: number, endSeq: number) => {
+      let after = startSeq;
+      while (after < endSeq) {
+        params.checkProgress?.();
+        const lastSeq = await params.readRows(scope, after, endSeq, (seq, event) => {
+          selection.append(seq, event);
+          if (seq === maxSeq) {
+            anchorHash = sqliteCheckpointAnchorHash(event);
+          }
+        });
+        params.checkProgress?.();
+        if (lastSeq <= after) {
+          throw new Error("SQLite transcript changed while scanning: " + params.file.filePath);
         }
-        if (seq === maxSeq) {
-          anchorHash = sqliteCheckpointAnchorHash(event);
+        after = lastSeq;
+      }
+    };
+    await readRange(afterSeq, maxSeq);
+    const continuation = appendCandidate
+      ? selection.continuation(previousCheckpoint?.visibleLeafId)
+      : undefined;
+    if (!continuation && afterSeq > 0) {
+      // Rewinds and branches need prefix navigation; the suffix is already staged.
+      await readRange(-1, afterSeq);
+    }
+    const { entries, timing, visibleLeafId } = continuation
+      ? { ...continuation, timing: undefined }
+      : selection.select();
+    const scan = createUsageRollupScan({ ...params, appendOnly: continuation !== undefined });
+    const mode = params.sqliteRollup;
+    if (mode.kind === "quarters") {
+      const fold = createSqliteUsageQuarterFold(database, scan.rollup, params.checkProgress);
+      await scan.addEntries(entries, timing, fold.add);
+      fold.finish();
+    } else {
+      await scan.addEntries(entries, timing, (contribution) => {
+        const timestamp = contribution.timestamp;
+        if (timestamp === undefined || (timestamp >= mode.startMs && timestamp <= mode.endMs)) {
+          appendSessionUsageRollupContribution(scan.rollup, contribution);
         }
-        records.push(record);
       });
-      params.checkProgress?.();
-      if (lastSeq <= after) {
-        throw new Error(`SQLite transcript changed while scanning: ${params.file.filePath}`);
-      }
-      after = lastSeq;
     }
-    return records;
-  };
-  let records = await readRange(afterSeq, maxSeq);
-  const incremental = appendCandidate
-    ? selectIncrementalSqliteRecords(records, previousCheckpoint?.visibleLeafId)
-    : undefined;
-  const appendOnly = Boolean(incremental && params.previous);
-  if (!appendOnly && afterSeq > 0) {
-    // A rewind or side branch needs the prefix, but the suffix is already decoded.
-    records = [...(await readRange(-1, afterSeq)), ...records];
-  }
-  const scan = createUsageRollupScan({ ...params, appendOnly });
-  // Appended rows follow any inherited history, so only full scans drop it. An
-  // appended tail is already the active branch and continues the stored cursor;
-  // a full scan resolves billing and timing through canonical navigation.
-  const { entries, timing, visibleLeafId }: ReturnType<typeof selectBilledUsageEntries> = appendOnly
-    ? {
-        visibleLeafId: incremental?.visibleLeafId,
-        entries: records.flatMap((record) =>
-          isCanonicalSessionTranscriptEntry(record) && record.usageEntry ? [record.usageEntry] : [],
-        ),
-      }
-    : selectBilledUsageEntries(records);
-  // Release the navigation projection before building timestamp buckets. Drain
-  // the selected entries in billing order so completed pricing batches can be
-  // collected while those buckets grow.
-  records.length = 0;
-  entries.reverse();
-  function* drainBilledEntries() {
-    while (entries.length > 0) {
-      yield entries.pop()!;
-    }
-  }
-  await scan.addEntries(drainBilledEntries(), timing);
-  // A rewrite arriving during this background scan is handled by its publication;
-  // the next refresh observes the new generation and rebuilds this derived cache.
-  return scan.finish({
-    kind: "sqlite",
-    maxSeq,
-    eventCount,
-    size: params.file.size,
-    mtimeMs: params.file.mtimeMs,
-    anchorHash,
-    ...(generation !== undefined ? { generation } : {}),
-    ...(visibleLeafId ? { visibleLeafId } : {}),
+    // A concurrent rewrite changes the generation and invalidates this derived checkpoint.
+    return scan.finish({
+      kind: "sqlite",
+      maxSeq,
+      eventCount,
+      size: params.file.size,
+      mtimeMs: params.file.mtimeMs,
+      anchorHash,
+      ...(generation !== undefined ? { generation } : {}),
+      ...(visibleLeafId ? { visibleLeafId } : {}),
+    });
   });
 }
 
