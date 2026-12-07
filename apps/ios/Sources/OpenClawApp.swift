@@ -94,6 +94,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         return bundleId
     }
 
+    private var retryGatewayBootstrapOnUnlock = !UIApplication.shared.isProtectedDataAvailable
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
     private var pendingAPNsDeviceToken: Data?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
@@ -161,6 +162,12 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
             await self.registerForRemoteNotificationsIfEnrollmentReady(application)
         }
         return true
+    }
+
+    func applicationProtectedDataDidBecomeAvailable(_: UIApplication) {
+        guard self.retryGatewayBootstrapOnUnlock else { return }
+        self.retryGatewayBootstrapOnUnlock = false
+        GatewaySettingsStore.bootstrapPersistence()
     }
 
     private func registerForRemoteNotificationsIfEnrollmentReady(_ application: UIApplication) async {
@@ -607,6 +614,7 @@ struct OpenClawApp: App {
         UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
+        OpenClawPullRequestPillFilter.migrateLegacySwitch()
         OpenClawType.installUIKitAppearance()
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()
@@ -628,6 +636,9 @@ struct OpenClawApp: App {
             UserDefaults.standard.set(true, forKey: "onboarding.quickSetupDismissed")
             // A run that turned task progress off must not hide it from the next fixture.
             UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestOpenTarget.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
             appModel.enterScreenshotFixtureMode()
             if let state = Self.talkFixtureState {
                 appModel.talkMode.enterChatFixture(state)

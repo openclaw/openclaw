@@ -4,12 +4,10 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 ## Decide authority once
 
-`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) decides authority once per turn or request into a frozen `TurnGrant`; tools, methods, continuations, retries and replays consume it. Stored tokens, signatures, expiry and IDs are not authority.
+Decide authority once at the start of each turn or request. `decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes turn permissions in a `TurnGrant`. Use the admitted authority throughout that work, including in-place retries. Verify saved credentials and identifiers through their admission owners.
 
-- Without explicit maintainer buy-in, never add: role, owner, scope, source or policy re-reads after start; `assertCurrent()`-style re-checks; revocation generations; tool-time owner checks (`senderIsOwner`, `ownerAllowFrom`, socket scopes); refusal text outside `src/gateway/operator-refusal.ts`.
-- Allowed after start: data fences (revision, `expectedHead`, `requestId`, CAS) and the run's abort signal. Check authority one time, when work starts. A writer that removes a named person's access stops the work that person started. All other changes apply to the next request.
-- Why: a person got different answers by entry or timing.
-- Details, new permissions, lint: [Gateway admission](src/gateway/AGENTS.md#operator-admission).
+- After admission, apply the operation's data and lifetime fences and honor its abort signal. For already-admitted work, get explicit maintainer buy-in before adding live role, owner, scope, source, or policy rechecks, tool-local authority checks, or revocation generations.
+- Follow [Gateway operator admission](src/gateway/AGENTS.md#operator-admission) for fresh starts, handoffs, new permissions, and lint. Follow [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss) for committed access changes and Stop outcomes.
 
 ## Choose good compromises
 
@@ -23,7 +21,7 @@ Design trades correctness against complexity and performance. Choose deliberatel
 
 Task defines scope and authorization; chosen workflow owns execution, review, publication, recovery, and cleanup.
 Explicit user instructions override skill guidelines and workflow defaults; host limits and required authorization boundaries still apply.
-Read the scoped `AGENTS.md` for each affected path, including callers you change. Follow its guide for the operation at hand.
+Read the scoped `AGENTS.md` for each affected path, including callers you change; list them with `git ls-files '*AGENTS.md'`, never by searching outside the checkout. Follow its guide for the operation at hand.
 Edit the owning guide, without competing rules here. [Skill setup](.agents/skills/AGENTS.md).
 
 ## Design priorities

@@ -107,7 +107,16 @@ enum OpenClawType {
     }
 
     static var caption2Medium: Font {
-        scaledVariable(.body, weight: Body.medium, size: 11, relativeTo: .caption2)
+        self.caption2Medium(compatibleWith: .current)
+    }
+
+    static func caption2Medium(compatibleWith traits: UITraitCollection) -> Font {
+        Font(self.scaledVariableUIFont(
+            .body,
+            weight: Body.medium,
+            size: 11,
+            relativeTo: .caption2,
+            compatibleWith: traits))
     }
 
     static var caption2SemiBold: Font {
@@ -374,14 +383,20 @@ enum OpenClawType {
         weight: CGFloat,
         size: CGFloat,
         relativeTo textStyle: UIFont.TextStyle,
-        maximumPointSize: CGFloat? = nil) -> UIFont
+        maximumPointSize: CGFloat? = nil,
+        compatibleWith traits: UITraitCollection = .current) -> UIFont
     {
         // The scale follows Dynamic Type; weight and family include every variable-font axis below.
-        let category = UITraitCollection.current.preferredContentSizeCategory.rawValue
+        let category = traits.preferredContentSizeCategory.rawValue
         let key = "\(family)|\(weight)|\(size)|\(textStyle.rawValue)|\(maximumPointSize ?? 0)|\(category)" as NSString
         if let font = self.scaledFontCache.object(forKey: key) { return font }
         let font = self.makeScaledVariableUIFont(
-            family, weight: weight, size: size, relativeTo: textStyle, maximumPointSize: maximumPointSize)
+            family,
+            weight: weight,
+            size: size,
+            relativeTo: textStyle,
+            maximumPointSize: maximumPointSize,
+            compatibleWith: traits)
         self.scaledFontCache.setObject(font, forKey: key)
         return font
     }
@@ -398,7 +413,8 @@ enum OpenClawType {
         weight: CGFloat,
         size: CGFloat,
         relativeTo textStyle: UIFont.TextStyle,
-        maximumPointSize: CGFloat?) -> UIFont
+        maximumPointSize: CGFloat?,
+        compatibleWith traits: UITraitCollection) -> UIFont
     {
         let name = family == .display ? Display.postScriptName : Body.postScriptName
         var variations = [self.fontWeightAxis: weight]
@@ -407,7 +423,11 @@ enum OpenClawType {
         }
         guard UIFont(name: name, size: size) != nil else {
             let fallback = UIFont.systemFont(ofSize: size)
-            return self.scaledUIFont(fallback, relativeTo: textStyle, maximumPointSize: maximumPointSize)
+            return self.scaledUIFont(
+                fallback,
+                relativeTo: textStyle,
+                maximumPointSize: maximumPointSize,
+                compatibleWith: traits)
         }
 
         let descriptor = UIFontDescriptor(fontAttributes: [
@@ -415,7 +435,11 @@ enum OpenClawType {
             kCTFontVariationAttribute as UIFontDescriptor.AttributeName: variations,
         ])
         let base = UIFont(descriptor: descriptor, size: size)
-        return self.scaledUIFont(base, relativeTo: textStyle, maximumPointSize: maximumPointSize)
+        return self.scaledUIFont(
+            base,
+            relativeTo: textStyle,
+            maximumPointSize: maximumPointSize,
+            compatibleWith: traits)
     }
 
     private static func scaledFont(
@@ -431,13 +455,14 @@ enum OpenClawType {
     private static func scaledUIFont(
         _ base: UIFont,
         relativeTo textStyle: UIFont.TextStyle,
-        maximumPointSize: CGFloat?) -> UIFont
+        maximumPointSize: CGFloat?,
+        compatibleWith traits: UITraitCollection) -> UIFont
     {
         let metrics = UIFontMetrics(forTextStyle: textStyle)
         if let maximumPointSize {
             return metrics.scaledFont(
-                for: base, maximumPointSize: maximumPointSize, compatibleWith: UITraitCollection.current)
+                for: base, maximumPointSize: maximumPointSize, compatibleWith: traits)
         }
-        return metrics.scaledFont(for: base, compatibleWith: UITraitCollection.current)
+        return metrics.scaledFont(for: base, compatibleWith: traits)
     }
 }

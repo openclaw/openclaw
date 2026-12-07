@@ -28,7 +28,13 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
+type LaunchAgentCommand = GatewayServiceCommandConfig & {
+  program?: string;
+  preservePolicy?: string[];
+};
+
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
+  forRewrite?: boolean;
   expectedEnvironmentWrapperPath?: string;
   expectedEnvironmentFilePath?: string;
   generatedEnvironmentLabel?: string;
@@ -280,7 +286,7 @@ export function readLaunchdPlistMetadataSync(plistPath: string, inspect: Inspect
 export async function readLaunchAgentProgramArgumentsFromFile(
   plistPath: string,
   options?: ReadLaunchAgentProgramArgumentsOptions,
-): Promise<GatewayServiceCommandConfig | null> {
+): Promise<LaunchAgentCommand | null> {
   try {
     const contents = await fs.readFile(plistPath).catch(async (error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) {
@@ -330,16 +336,27 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
   return { args, workingDirectory, inlineEnvironment };
 }
 
+export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
+  return ["RunAtLoad", "KeepAlive"].filter(
+    (key) => plist?.[key] !== undefined && plist[key] !== true,
+  );
+}
+
 /** Resolve captured plist metadata through the same generated environment owner as file reads. */
 export async function resolveLaunchAgentProgramArguments(
   plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
   plistPath: string,
   options?: ReadLaunchAgentProgramArgumentsOptions,
-): Promise<GatewayServiceCommandConfig> {
+): Promise<LaunchAgentCommand> {
   const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(plist);
+  const program = plist?.Program === undefined ? args[0] : plist.Program;
+  const override =
+    options?.forRewrite && typeof program === "string" && program !== args[0] ? program : undefined;
   const layout = resolveGeneratedEnvWrapperLayout(args, options);
   const fileEnvironment = await readLaunchAgentEnvironmentFile(layout?.envFilePath, options);
-  const effectiveProgramArguments = layout ? args.slice(layout.commandStartIndex) : args;
+  // Preserve the wrapper's private environment even when Program needs its original arguments.
+  const effectiveProgramArguments =
+    layout && !override ? args.slice(layout.commandStartIndex) : args;
   if (options?.requireEffective && !effectiveProgramArguments[0]) {
     throw new Error("Missing LaunchAgent command");
   }
@@ -356,14 +373,16 @@ export async function resolveLaunchAgentProgramArguments(
   }
   // Program owns execvp's executable; argv[0] may deliberately name something else.
   // Only the existing generated wrapper contract exposes its inner executable.
-  const program = plist?.Program === undefined ? args[0] : plist.Program;
   if (typeof program === "string" && program) {
     const executable = layout && program === args[0] ? effectiveProgramArguments[0] : program;
     if (executable) {
       options?.onEffectiveExecutable?.(executable);
     }
   }
+  const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
   return {
+    ...(preservePolicy.length ? { preservePolicy } : {}),
+    ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
     ...(workingDirectory ? { workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment } : {}),
@@ -375,6 +394,7 @@ export async function resolveLaunchAgentProgramArguments(
 export function buildLaunchAgentPlist({
   label,
   comment,
+  program,
   programArguments,
   workingDirectory,
   stdoutPath,
@@ -383,12 +403,16 @@ export function buildLaunchAgentPlist({
 }: {
   label: string;
   comment?: string;
+  program?: string;
   programArguments: string[];
   workingDirectory?: string;
   stdoutPath: string;
   stderrPath: string;
   environment?: Record<string, string | undefined>;
 }): string {
+  const programXml = program
+    ? `<key>Program</key>\n    <string>${escapeXml(program)}</string>\n    `
+    : "";
   const argsXml = programArguments
     .map((arg) => `\n      <string>${escapeXml(arg)}</string>`)
     .join("");
@@ -409,5 +433,5 @@ export function buildLaunchAgentPlist({
       return `    <key>${key}</key>\n    ${xml}`;
     })
     .join("\n");
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n  <dict>\n    <key>Label</key>\n    <string>${escapeXml(label)}</string>\n    ${commentXml}\n${policyXml}\n    <key>ProgramArguments</key>\n    <array>${argsXml}\n    </array>\n    ${workingDirXml}\n    <key>StandardOutPath</key>\n    <string>${escapeXml(stdoutPath)}</string>\n    <key>StandardErrorPath</key>\n    <string>${escapeXml(stderrPath)}</string>${envXml}\n  </dict>\n</plist>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n  <dict>\n    <key>Label</key>\n    <string>${escapeXml(label)}</string>\n    ${commentXml}\n${policyXml}\n    ${programXml}<key>ProgramArguments</key>\n    <array>${argsXml}\n    </array>\n    ${workingDirXml}\n    <key>StandardOutPath</key>\n    <string>${escapeXml(stdoutPath)}</string>\n    <key>StandardErrorPath</key>\n    <string>${escapeXml(stderrPath)}</string>${envXml}\n  </dict>\n</plist>\n`;
 }

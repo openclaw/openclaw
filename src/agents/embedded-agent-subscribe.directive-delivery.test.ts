@@ -1,5 +1,5 @@
 import { AssistantMessageEventStream, type Message, type Model } from "openclaw/plugin-sdk/llm";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   consumeGoogleGenerateContentStream,
   type GoogleStreamChunk,
@@ -12,7 +12,7 @@ import { copyReplyPayloadMetadata, getReplyPayloadMetadata } from "../auto-reply
 import { isAudioPayload } from "../auto-reply/reply/agent-runner-helpers.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
 import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
-import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
+import * as replyDirectives from "../auto-reply/reply/reply-directives.js";
 import { createReplyToModeFilterForChannel } from "../auto-reply/reply/reply-threading.js";
 import { createTypingSignaler } from "../auto-reply/reply/typing-mode.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
@@ -583,7 +583,7 @@ function resolveReplyFrames(frames: readonly { text: string; delta?: string }[],
   });
 }
 const literalVoice = "`[[audio_as_voice]]`";
-const reclassifiedVoice = parseReplyDirectives(literalVoice + "`");
+const reclassifiedVoice = replyDirectives.parseReplyDirectives(literalVoice + "`");
 it("keeps raw XML and directive ownership canonical across replacements", () => {
   const xmlText = "<tool_call>{}</tool_call>Visible\n";
   const frames = [
@@ -612,7 +612,7 @@ it.each([
   const frames = chunks.filter(Boolean).map((delta) => ({ text: (text += delta), delta }));
   const started = performance.now();
   const results = resolveReplyFrames(frames);
-  expect(results.at(-1)?.text).toBe(parseReplyDirectives(text).text);
+  expect(results.at(-1)?.text).toBe(replyDirectives.parseReplyDirectives(text).text);
   expect(performance.now() - started).toBeLessThan(1_000);
 });
 it("streams a long reply-tagged answer without a quadratic slowdown", () => {
@@ -624,11 +624,12 @@ it("streams a long reply-tagged answer without a quadratic slowdown", () => {
     onPartialReply: (payload) => void partials.push(payload),
   });
   emit({ type: "message_start", message: textMessage("") });
-  const started = performance.now();
+  using parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
   for (let end = 40; end - 40 < text.length; end += 40) {
     emitText(emit, "text_delta", text.slice(0, end), { delta: text.slice(end - 40, end) });
   }
   emitText(emit, "text_end", text);
-  expect(performance.now() - started).toBeLessThan(1_000);
   expect(partials.at(-1)?.text).toBe(`Intro.\n\n${body}`);
+  const parsedChars = parse.mock.calls.reduce((sum, [source]) => sum + source.length, 0);
+  expect(parsedChars).toBeLessThan(text.length * 8);
 });

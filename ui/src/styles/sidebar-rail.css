@@ -208,6 +208,11 @@
   line-height: 1;
 }
 
+.sidebar-rail__monogram.sidebar-portal-glyph--icon {
+  object-fit: contain;
+  background: transparent;
+}
+
 .sidebar-rail .sidebar-rail__button,
 .sidebar-rail .nav-item,
 .sidebar-rail .sidebar-brand__icon,

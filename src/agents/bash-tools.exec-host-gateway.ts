@@ -548,8 +548,6 @@ export async function processGatewayAllowlist(
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
     mutableFileApprovalRequiresOneShot ||
-    (params.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !unpinnedEligibility.eligible)) ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;
@@ -637,6 +635,7 @@ export async function processGatewayAllowlist(
         resolvedPath: autoReviewResolvedPath,
         cwd: params.workdir,
         envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
+        hostAddedEnvKeys: params.hostAddedEnvKeys,
         host: "gateway" as const,
         reason: requiresInlineEvalApproval
           ? "strict-inline-eval"
@@ -1087,6 +1086,7 @@ export async function processGatewayAllowlist(
               approvalTransport: params.approvalTransport,
               spillOwner: params.spillOwner,
               command: params.command,
+              title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,

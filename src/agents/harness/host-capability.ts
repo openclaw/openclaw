@@ -163,6 +163,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    userTurnEntryId:
+      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
+        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+        : undefined,
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
     turnSourceAccountId: attempt.agentAccountId,

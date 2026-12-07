@@ -228,7 +228,11 @@ export async function repositoryActivationFixture(
         syncWorkspace: vi.fn(actions.syncWorkspace),
         reconcileWorkspace: vi.fn(actions.reconcileWorkspace),
         measureLaunchTurn: vi.fn(),
-        readLaunchToolNames: async () => [],
+        readLaunchCapabilities: async () => ({
+          toolNames: [],
+          localMcp: false,
+          requesterProcessStop: true,
+        }),
         launchTurn: vi.fn(),
         stop: async () => {},
       };

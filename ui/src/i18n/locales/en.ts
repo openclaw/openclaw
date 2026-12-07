@@ -32,7 +32,8 @@ type EnglishCatalog = TranslationMap & {
       "allowedHosts" | "allowedHostsPlaceholder" | "protectedSecret" | "agentReadable" | "hint",
       string
     >;
-  pluginsPage: TranslationMap & Record<"installed" | "official" | "install", string>;
+  pluginsPage: TranslationMap &
+    Record<"installed" | "official" | "install" | "needsAttention", string>;
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
@@ -379,7 +380,6 @@ const startupEnglish = {
     dashboard: "Dashboard",
   },
   common: {
-    reportBug: "Report a bug",
     suggestFeature: "Suggest a feature",
     showDetails: "Show details",
     uploadsDisabled: "File and image uploads are disabled.",
@@ -475,9 +475,7 @@ const startupEnglish = {
     importing: "Importing…",
     unsavedChanges: "You have unsaved changes",
     working: "Working",
-    showQr: "Show QR",
     relink: "Relink",
-    waitForScan: "Wait for scan",
     logout: "Logout",
     skipToMainContent: "Skip to main content",
   },
@@ -747,6 +745,7 @@ const startupEnglish = {
     provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
+    waitingForBackgroundProcess: "Waiting for a background command",
     subagentsWorking: "Subagents working",
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
@@ -1120,6 +1119,8 @@ const startupEnglish = {
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
     dockRight: "Dock assistant sidebar at right",
+    expand: "Expand assistant sidebar",
+    collapse: "Collapse assistant sidebar",
   },
   custodian: {
     title: {},
@@ -1152,6 +1153,7 @@ const startupEnglish = {
     installed: "Installed",
     official: "Official",
     install: "Install",
+    needsAttention: "Needs attention",
   },
   labsPage: {
     sectionDescription: "Changes save without restarting the Gateway.",
@@ -1388,9 +1390,9 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},
@@ -1572,6 +1574,12 @@ const startupEnglish = {
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
       startingFromSnapshot: "Starting from snapshot",
+      allocating: "Allocating cloud device",
+      booting: "Booting cloud device",
+      "preparing-repository": "Preparing repository",
+      enrolling: "Enrolling cloud device",
+      starting: "Starting",
+      saving: "Saving snapshot",
       preparingCloudEnvironment: "Preparing cloud environment",
       savingSnapshot: "Saving snapshot",
       preparingContext: "Preparing reply",
@@ -1725,6 +1733,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",

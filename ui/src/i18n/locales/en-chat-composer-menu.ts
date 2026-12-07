@@ -32,6 +32,7 @@ const catalog = {
         turnAllOn: "Turn all on",
         turnAllOff: "Turn all off",
         serverNoResponse: "The server didn’t respond.",
+        serverStartFailed: "{name} couldn't start.",
         noServers: "No MCP servers yet. Add one to give the agent new tools.",
         pluginSettingsRestricted: "Plugin settings aren’t available for this account.",
         pluginSettingsUnavailable: "Plugin settings are unavailable.",

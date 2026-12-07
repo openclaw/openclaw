@@ -19,7 +19,6 @@ import {
   loopbackProviderConfig,
 } from "./cross-provider-fallback.test-support.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
-import { captureCronInferenceBinding } from "./inference-binding.runtime.js";
 import { runCronIsolatedAgentTurn } from "./isolated-agent/run.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "./session-run.js";
@@ -107,10 +106,6 @@ it.each(["session-target", "isolated"] as const)(
           setRuntimeConfigSnapshot(cfg);
           clearRuntimeAuthProfileStoreSnapshots();
           const model = "openai/gpt-4.1@openai:main";
-          const binding = await captureCronInferenceBinding({ cfg, agentId: "main", model });
-          if (!binding) {
-            throw new Error("Expected a recorded account");
-          }
           const job: CronStoredJob = {
             ...makeCronJob({
               id: `rate-limited-${path}`,
@@ -121,7 +116,6 @@ it.each(["session-target", "isolated"] as const)(
               delivery: { mode: "none" },
               payload: { kind: "agentTurn", message: "Reply.", model },
             }),
-            inferenceBinding: binding,
           };
           const startedAt = Date.now();
           let result;

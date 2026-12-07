@@ -193,14 +193,13 @@ suite.define(() => {
         });
         const inline = page.locator('[data-plugin-inline-view="live-incident"]');
         await inline.getByText("Loading plugin view…").waitFor();
+        expect(await inline.getByText(summary, { exact: true }).isVisible()).toBe(true);
         await gateway.resolveDeferred("plugins.controlUi.list", catalog);
         await inline.getByRole("heading", { name: incident.title }).waitFor();
         expect((await gateway.getRequests("chat.send")).length).toBe(0);
-        const order = await inline.evaluate((element) => {
-          const bubble = element.closest(".chat-bubble");
-          return bubble?.textContent?.indexOf("INC-42:") ?? -1;
-        });
-        expect(order).toBeGreaterThanOrEqual(0);
+        const bubble = page.locator(".chat-bubble").filter({ has: inline });
+        expect(await bubble.getByRole("group", { name: summary, exact: true }).count()).toBe(1);
+        expect(await bubble.getByText(summary, { exact: true }).count()).toBe(0);
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(
             page,

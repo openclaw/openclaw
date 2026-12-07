@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 
 const validationMocks = vi.hoisted(() => ({
   validateConfigObjectWithPlugins: vi.fn(),
@@ -36,7 +37,7 @@ beforeEach(() => {
 describe("doctor invalid plugin config repair", () => {
   it.each(["pending", "other"])(
     "preserves only the plugin with a declared %s migration",
-    (migrationOwner) => {
+    async (migrationOwner) => {
       invalidConfig("plugins.entries.pending.config", "invalid config: retired root");
       validationMocks.findDoctorLegacyConfigIssues.mockReturnValue([
         { path: `plugins.entries.${migrationOwner}.config.root`, message: "Run doctor --fix" },
@@ -44,7 +45,7 @@ describe("doctor invalid plugin config repair", () => {
       const cfg: OpenClawConfig = {
         plugins: { entries: { pending: { enabled: true, config: { root: "/legacy/documents" } } } },
       };
-      const result = maybeRepairInvalidPluginConfig(cfg);
+      const result = await maybeRepairInvalidPluginConfig(cfg);
       expect(result.config.plugins?.entries?.pending).toEqual(
         migrationOwner === "pending" ? cfg.plugins?.entries?.pending : { enabled: false },
       );
@@ -52,11 +53,11 @@ describe("doctor invalid plugin config repair", () => {
     },
   );
 
-  it("ignores non-plugin validation issues", () => {
+  it("ignores non-plugin validation issues", async () => {
     invalidConfig("gateway.mode", "Expected 'local' or 'remote'");
     const cfg = { gateway: { mode: "invalid" } } as unknown as OpenClawConfig;
 
-    expect(maybeRepairInvalidPluginConfig(cfg)).toEqual({ config: cfg, changes: [] });
+    expect(await maybeRepairInvalidPluginConfig(cfg)).toEqual({ config: cfg, changes: [] });
   });
   it("keeps safe migrations when unrelated plugin validation issues remain (#76798)", () => {
     invalidConfig(
@@ -68,7 +69,10 @@ describe("doctor invalid plugin config repair", () => {
       agents: { defaults: { model: structuredClone(model) } },
       session: { typingMode: "thinking" },
     };
-    const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+    const result = migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
 
     expect(result).toEqual({
       config: {

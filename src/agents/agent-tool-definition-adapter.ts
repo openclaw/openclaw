@@ -46,6 +46,7 @@ import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index
 import type { ToolDefinition } from "./sessions/index.js";
 import { isExecLikeToolName } from "./tool-error-summary.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -239,6 +240,7 @@ export function toToolDefinitions(
       },
     } satisfies ToolDefinition;
     toolDefinitionSources.set(definition, tool);
+    copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
     if (!sourcePreparer) {

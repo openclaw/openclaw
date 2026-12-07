@@ -530,7 +530,9 @@ or protocol-version change.
   and defer hidden views until they become visible. When the event is absent
   from the catalog, retain the older `cron`-event refresh behavior. The notice
   uses the ordinary per-connection sequence and slow-client gap recovery.
-- `shutdown`: gateway shutdown notification.
+- `shutdown`: Gateway shutdown notification. A tracked update restart may include
+  `updateRunId` for `operator.admin` clients that advertise `shutdown-update-run-id`.
+  After reconnecting, query that ID with `update.runs.get`.
 - `node.pair.requested` / `node.pair.resolved`: node pairing lifecycle.
 - `node.invoke.request`: node invoke request broadcast.
 - `device.pair.requested` / `device.pair.resolved`: paired-device approval lifecycle.

@@ -58,6 +58,37 @@ it.each(["gateway", "status"])("foreground progress: %s", async (command) => {
   }
 });
 
+it.each(["resolve", "reject"] as const)(
+  "reports slow state upgrade until it settles: %s",
+  async (outcome) => {
+    vi.useFakeTimers();
+    vi.spyOn(process, "argv", "get").mockReturnValue(["node", "openclaw", "gateway", "run"]);
+    const entered = createDeferredCore();
+    const done = createDeferredCore<string>();
+    const result = measureGatewayBootstrapStep("cli.bootstrap.state-upgrade", () => {
+      entered.resolve();
+      return done.promise;
+    });
+    const observed = result.catch((error: unknown) => error);
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(messages().filter((line) => line.includes("state upgrade still running:"))).toHaveLength(
+      1,
+    );
+    if (outcome === "resolve") {
+      done.resolve("ready");
+      await expect(observed).resolves.toBe("ready");
+    } else {
+      const failure = new Error("stopped");
+      done.reject(failure);
+      await expect(observed).resolves.toBe(failure);
+    }
+    const lines = messages().length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(messages()).toHaveLength(lines);
+  },
+);
+
 it.each(["0", "1"])(
   "reports pending parallel bootstrap steps only when traced (trace=%s)",
   async (enabled) => {

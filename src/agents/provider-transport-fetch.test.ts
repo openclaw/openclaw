@@ -7,6 +7,8 @@ import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
+import { withModelTransportContext } from "../llm/model-transport-context.js";
+import { createProviderRateLimitRequest } from "../llm/provider-rate-limit.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
@@ -24,6 +26,7 @@ import {
   resolveProviderRequestPolicyConfigMock,
   shouldUseEnvHttpProxyForUrlMock,
 } from "./provider-transport-fetch.test-harness.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const model = makeProviderModelFixture<"openai-responses">({
@@ -103,8 +106,88 @@ async function parseSse(response: Response) {
   return items;
 }
 
+function observeResendFloor(apiKey: string, retryAfterMs: number) {
+  createProviderRateLimitRequest(model, { apiKey }).observe?.(
+    makeAgentAssistantMessage({
+      content: [],
+      stopReason: "error",
+      errorMessage: "Rate limit reached in organization on tokens per minute (TPM).",
+      retryAfterMs,
+    }),
+  );
+}
+
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+
+  it.each([
+    { limit: "retry-cap", maxRetryDelayMs: 50_000, timeoutMs: undefined, fetchTimeout: undefined },
+    { limit: "SDK-timeout", maxRetryDelayMs: 0, timeoutMs: 30_000, fetchTimeout: undefined },
+    {
+      limit: "transport-timeout",
+      maxRetryDelayMs: 120_000,
+      timeoutMs: undefined,
+      fetchTimeout: 10_000,
+    },
+  ])(
+    "sends as before when the shared floor exceeds the $limit",
+    async ({ limit, maxRetryDelayMs, timeoutMs, fetchTimeout }) => {
+      const apiKey = "fixture-" + limit;
+      observeResendFloor(apiKey, 55_000);
+      const onRateLimitWait = vi.fn(() => () => {});
+      const send = buildGuardedModelFetch(model, fetchTimeout);
+      const response = await withModelTransportContext(
+        { requestId: limit, maxRetryDelayMs, timeoutMs, onRateLimitWait },
+        () =>
+          send(model.baseUrl + "/responses", { headers: { authorization: "Bearer " + apiKey } }),
+      );
+      expect(await response.text()).toBe("ok");
+      expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce();
+      expect(onRateLimitWait).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not send when cancelled during a permitted shared wait", async () => {
+    const apiKey = "fixture-cancel";
+    observeResendFloor(apiKey, 90_000);
+    const controller = new AbortController();
+    const stopped = vi.fn();
+    const pending = withModelTransportContext(
+      {
+        requestId: "cancel",
+        maxRetryDelayMs: 120_000,
+        onRateLimitWait: () => {
+          controller.abort(new Error("resend cancelled"));
+          return stopped;
+        },
+      },
+      () => request({ signal: controller.signal, headers: { authorization: "Bearer " + apiKey } }),
+    );
+    await expect(pending).rejects.toThrow("resend cancelled");
+    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    expect(stopped).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["arbitrary loopback proxy", "http://127.0.0.1:7799", undefined],
+    ["non-loopback capture endpoint", "http://openclaw-capture:fixture@proxy.test:7799", undefined],
+    ["managed mode", "http://openclaw-capture:fixture@127.0.0.1:7799", "1"],
+  ])("does not exempt %s from existing routing", async (_name, proxyUrl, managed) => {
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_REQUIRE", "1");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_URL", proxyUrl);
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", managed);
+    try {
+      await (await request()).text();
+      expect(resolveProviderRequestPolicyConfigMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { proxy: { mode: "explicit-proxy", url: new URL(proxyUrl).origin } },
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("waits for local reconciliation and releases its lease after consuming the body", async () => {
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");

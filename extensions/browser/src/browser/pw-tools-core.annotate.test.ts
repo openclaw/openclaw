@@ -22,7 +22,7 @@ const annotation = (number: number, rect: Rect, name?: string) =>
   );
 const refs = (count: number): Record<string, { role: string; name?: string }> =>
   Object.fromEntries(Array.from({ length: count }, (_, i) => [`e${i + 1}`, { role: "button" }]));
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const capture = (options: Partial<Parameters<typeof captureScreenshot>[0]> = {}) =>
   captureScreenshot({ ...target, refs: refs(1), ...options });
 beforeEach(() => {

@@ -337,7 +337,7 @@ function renderTrust(trust: PluginsInspectResult["trust"]) {
 
 export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.Element {
   const consent = () => props.consent;
-  const inspection = () => props.inspection;
+  const inspection = createMemo(() => props.inspection);
   const receipt = createMemo(() => props.inspectionRead);
   const details = () => consent().details;
   const plugin = () => inspection()?.plugin;
@@ -403,6 +403,7 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
   }
   return (
     <openclaw-modal-dialog
+      class="plugins-consent-modal"
       label={name()}
       style={{ "--openclaw-modal-width": "min(560px, calc(100vw - 32px))" }}
       onModal-cancel={() => props.onCancel()}

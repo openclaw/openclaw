@@ -422,7 +422,12 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       assertCurrent();
     };
     assertPublicationAction();
+    const { login, accountId } = identity.account;
+    const publisherEmail = `${accountId}+${login}@users.noreply.github.com`;
+    const publisherSignoff = `Signed-off-by: ${login} <${publisherEmail}>`;
     const content = await prepareGitHubPublicationContent({
+      emptyMarkerSignoff:
+        !markerPresent && currentTree === workspaceTree ? publisherSignoff : undefined,
       row,
       requesterProfileId: params.requesterProfileId?.(),
       participantDisplayName: publicationParticipantDisplayName(params.requester?.()),
@@ -451,7 +456,17 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     if (
       markerPresent &&
       remoteHead !== headCommit &&
-      !hasGitHubPublicationMessageFooter(currentMessage, content.trailers, marker)
+      !hasGitHubPublicationMessageFooter(currentMessage, content.trailers, marker) &&
+      !(
+        hasGitHubPublicationMessageFooter(
+          currentMessage,
+          [...content.trailers, publisherSignoff],
+          marker,
+        ) &&
+        (await command(["git", "rev-parse", `${sourceHeadCommit}^{tree}`], {
+          cwd: worktree.path,
+        })) === workspaceTree
+      )
     ) {
       throw new GitHubPublicationCreditChangedError();
     }
@@ -509,10 +524,10 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       identity = await refreshIdentity();
       const authorEnv = {
         ...identity.env,
-        GIT_AUTHOR_NAME: identity.account.login,
-        GIT_COMMITTER_NAME: identity.account.login,
-        GIT_AUTHOR_EMAIL: `${identity.account.accountId}+${identity.account.login}@users.noreply.github.com`,
-        GIT_COMMITTER_EMAIL: `${identity.account.accountId}+${identity.account.login}@users.noreply.github.com`,
+        GIT_AUTHOR_NAME: login,
+        GIT_COMMITTER_NAME: login,
+        GIT_AUTHOR_EMAIL: publisherEmail,
+        GIT_COMMITTER_EMAIL: publisherEmail,
         GIT_AUTHOR_DATE: timestamp,
         GIT_COMMITTER_DATE: timestamp,
       };
@@ -600,9 +615,8 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       };
       remoteHead = await step(observeRemoteHead);
       if (remoteHead !== headCommit) {
-        const login = identity.account.login;
         throw gitHubPublicationPushFailure(pushed, remoteHead === expectedRemoteHead, {
-          login,
+          login: identity.account.login,
           pushRepository,
         });
       }

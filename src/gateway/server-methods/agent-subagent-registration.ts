@@ -5,10 +5,8 @@ import type {
   SubagentAdmissionRejection,
   SubagentSessionEffects,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
-import { resolveAgentMainSessionKey } from "../../config/sessions.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import {
   parseRawSessionConversationRef,
@@ -196,7 +194,6 @@ async function capturePluginSubagentSessionEffects(params: {
 }
 
 export async function registerPluginSubagentRunFromGateway(params: {
-  cfg: OpenClawConfig;
   runId: string;
   childSessionKey: string;
   childAgentId: string;
@@ -211,11 +208,10 @@ export async function registerPluginSubagentRunFromGateway(params: {
   admittedSession?: AdmittedPluginSession;
 }): Promise<void> {
   const { childSessionKey } = params;
-  const ownerSessionKey = resolveAgentMainSessionKey({
-    cfg: params.cfg,
-    agentId: params.childAgentId,
-  });
-  const requesterSessionKey = params.requester?.sessionKey ?? ownerSessionKey;
+  // A requester-bound run belongs to that requester. Without one, the woken session is
+  // its own root: Stop on another session (main included) never reaches its work.
+  const independentWake = params.requester === undefined;
+  const requesterSessionKey = params.requester?.sessionKey ?? childSessionKey;
   const {
     adoptPausedSubagentRunForFollowUp,
     adoptPausedSubagentRunIntoSuccessor,
@@ -260,10 +256,14 @@ export async function registerPluginSubagentRunFromGateway(params: {
       childSessionKey,
       childAgentId: params.childAgentId,
       sessionEntry,
-      controllerSessionKey: ownerSessionKey,
+      controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
+      // A global session key carries no agent id, so launch would otherwise resolve the
+      // requester from config and record the default agent's identity and store locators,
+      // making the wake unreachable from its own agent's Stop. Keep the admitted owner.
+      ...(independentWake ? { requesterAgentId: params.childAgentId } : {}),
       requesterOrigin: params.requester?.origin,
-      requesterDisplayKey: params.requester ? requesterSessionKey : "main",
+      requesterDisplayKey: requesterSessionKey,
       task: params.task,
       cleanup: "keep",
       // Completion must use the admitted runtime's directory scope, including session workspaces.

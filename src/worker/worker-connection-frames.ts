@@ -55,12 +55,15 @@ import {
   validateWorkerInferenceCancelResponseFrame,
 } from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
   createPendingRequestRegistry,
   type PendingRequestEntry,
 } from "../shared/pending-request-registry.js";
 import { WorkerConnectionInterruptedError } from "./worker-connection-contract.js";
+
+const log = createSubsystemLogger("worker/connection");
 
 const WORKER_REQUEST_SPECS = {
   "exec-approval": {
@@ -275,6 +278,7 @@ export class WorkerConnectionFrameDispatcher {
     params: WorkerRequestParams[K],
     beforeResolve?: (frame: WorkerResponseFrames[K]) => void,
     timeoutMs?: number,
+    onWritten?: () => void,
   ): Promise<WorkerResponseFrames[K]> {
     const id = randomUUID();
     const spec = WORKER_REQUEST_SPECS[kind];
@@ -328,8 +332,24 @@ export class WorkerConnectionFrameDispatcher {
       return Promise.reject(new Error("worker request id collision"));
     }
     try {
+      if (kind === "inference-start" && log.isEnabled("debug")) {
+        log.debug("worker inference send", {
+          runId: this.options.connectParams().admission.runId,
+          requestId: id,
+          bufferedBytes: readySocket.bufferedAmount,
+        });
+      }
       readySocket.send(encoded, (error) => {
+        if (kind === "inference-start" && log.isEnabled("debug")) {
+          log.debug("worker inference write complete", {
+            runId: this.options.connectParams().admission.runId,
+            requestId: id,
+            ok: !error,
+            bufferedBytes: readySocket.bufferedAmount,
+          });
+        }
         if (!error) {
+          onWritten?.();
           return;
         }
         const failed = this.pending.take(id, pending);
@@ -373,6 +393,13 @@ export class WorkerConnectionFrameDispatcher {
     } catch (error) {
       completed.reject(toStructuredErrorObject(error));
       return true;
+    }
+    if (completed.value.kind === "turn-admission" && log.isEnabled("debug")) {
+      log.debug("worker turn admission response received", {
+        runId: this.options.connectParams().admission.runId,
+        requestId: id,
+        ok: frame.ok,
+      });
     }
     completed.resolve(frame);
     return true;

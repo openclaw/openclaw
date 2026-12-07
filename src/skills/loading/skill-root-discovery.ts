@@ -457,9 +457,13 @@ export function discoverSkillCandidates(params: {
       resolved || tryRealpath(candidatePath) ? resolved : path.resolve(candidatePath);
     return filePath ? candidate : undefined;
   };
+  const configuredRootCandidate =
+    path.resolve(baseDir) !== rootDir && hasSkillFileCandidate(rootDir)
+      ? readCandidate(rootDir, rootRealPath)
+      : undefined;
   if (!rootIsContainer && hasSkillFileCandidate(baseDir)) {
     const candidate = readCandidate(baseDir, baseDirRealPath);
-    return { candidates: candidate ? [candidate] : [], rootIsSkill: true };
+    return { candidates: candidate ? [candidate] : [], rootIsSkill: true, configuredRootCandidate };
   }
 
   const maxCandidatesPerRoot = Math.max(0, params.limits.maxCandidatesPerRoot);
@@ -516,10 +520,6 @@ export function discoverSkillCandidates(params: {
 
   reportTruncatedScan(childDirScan);
 
-  let configuredRootCandidate: CandidateSkillDir | undefined;
-  if (!rootIsContainer && path.resolve(baseDir) !== rootDir && hasSkillFileCandidate(rootDir)) {
-    configuredRootCandidate = readCandidate(rootDir, rootRealPath);
-  }
   const skillCandidates: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
     (name) => ({
@@ -596,7 +596,7 @@ export function discoverSkillCandidates(params: {
   return {
     candidates: skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name)),
     rootIsSkill: false,
-    ...(configuredRootCandidate ? { configuredRootCandidate } : {}),
+    configuredRootCandidate,
   };
 }
 

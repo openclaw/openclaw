@@ -925,6 +925,11 @@ describe("google-interactions provider", () => {
 
   it.each([
     {
+      modelId: "gemini-3.5-flash",
+      reasoning: "medium" as const,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
       modelId: "gemini-2.5-flash",
       reasoning: "low" as const,
       expected: { thinking_level: "low", thinking_summaries: "auto" },
@@ -969,7 +974,37 @@ describe("google-interactions provider", () => {
       ).result();
 
       const request = requestJson(fetchMock.mock.calls[0]?.[1]?.body);
+      expect(request).toHaveProperty("model", modelId);
       expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
+    },
+  );
+
+  it.each([
+    { reasoning: "xhigh", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
+    { reasoning: "max", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
+    { reasoning: "xhigh", thinkingLevelMap: undefined, expected: "high" },
+  ] as const)(
+    "sends $expected for fixture reasoning=$reasoning map=$thinkingLevelMap",
+    async ({ reasoning, thinkingLevelMap, expected }) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+      await streamSimpleGoogleInteractions(
+        {
+          ...makeInteractionsModel(),
+          id: "fixture-thinking-row",
+          reasoning: true,
+          thinkingLevelMap,
+        },
+        basicContext,
+        { apiKey: "test-api-key", reasoning },
+      ).result();
+
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toHaveProperty(
+        "generation_config.thinking_level",
+        expected,
+      );
     },
   );
 });
