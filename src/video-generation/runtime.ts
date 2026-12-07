@@ -174,6 +174,7 @@ async function runVideoGeneration(
             agentDir: params.agentDir,
             authStore: params.authStore,
             timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            inputImageRoles: params.inputImages?.map((image) => image.role),
           });
           if (!modelCapabilities) {
             return provider;

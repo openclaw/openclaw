@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "¿Conectarse a esta puerta de enlace?",
     "native.android.cb4541d4534f81bd": "Actualizado",
+    "native.android.cb5269bf70e96e9a": "Este Gateway guardado ahora presenta un certificado en el que este dispositivo no confía. Es posible que la conexión esté siendo interceptada. Continúa solo después de verificar la nueva huella digital en el host del Gateway.\n\nNueva huella SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "Conecta el Gateway para cargar los canales.",
     "native.android.cb6ea8a1a1bcc2f2": "No hay hilos archivados",
     "native.android.cb98d7da9c3804fc": "OpenClaw: notificación urgente",

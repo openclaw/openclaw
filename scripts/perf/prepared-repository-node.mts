@@ -27,6 +27,17 @@ process.on("message", (message: { id: number; method: string; args: unknown[] })
         });
         await run.wait();
         await run.waitForExtinction?.();
+      } else if (message.method === "inspect") {
+        // Exercise the Linux node's bootstrap/idle service reads on either host OS.
+        const platform = process.platform;
+        Object.defineProperty(process, "platform", { value: "linux" });
+        try {
+          const { inspectCliGatewayServiceInstallation } =
+            await import("../../src/cli/run-main-service-installation.js");
+          await inspectCliGatewayServiceInstallation(process.env);
+        } finally {
+          Object.defineProperty(process, "platform", { value: platform });
+        }
       } else {
         throw new Error("Unknown benchmark node operation");
       }

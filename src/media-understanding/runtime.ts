@@ -29,6 +29,7 @@ import {
   normalizeMediaProviderId,
 } from "./provider-registry.js";
 import {
+  resolveEntryRunOptions,
   resolveImageRequestEndpoint,
   resolveMaxBytes,
   resolveMediaRuntimeTimeoutMs,
@@ -295,7 +296,6 @@ export async function describePreparedImageWithModel(
   execution?: MediaExecutionContext,
 ) {
   assertMediaExecutionCurrent(execution);
-  const timeoutMs = resolveMediaRuntimeTimeoutMs(params.timeoutMs);
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
@@ -304,6 +304,12 @@ export async function describePreparedImageWithModel(
     capability: "image",
     providerRegistry,
     modelOverride: params,
+  });
+  const { timeoutMs } = resolveEntryRunOptions({
+    capability: "image",
+    cfg: params.cfg,
+    entry: selected?.entry ?? {},
+    request: params,
   });
   const agentDir =
     params.agentDir ??

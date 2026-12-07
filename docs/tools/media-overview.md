@@ -68,6 +68,10 @@ attachments. Paths and symlinks outside these roots are rejected. Sandboxed tool
 read through the sandbox filesystem; selecting a host worktree does not grant
 access outside the sandbox.
 
+Without workspace-only access, unsandboxed media tools can also load other host
+files when the current turn's tool policy allows `read`. Denying `read` keeps
+these tools within their existing media, workspace, and approved attachment roots.
+
 ## Provider capability matrix
 
 Provider tables are generated from plugin manifests and distinguish included

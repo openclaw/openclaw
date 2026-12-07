@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "要連線至此閘道嗎？",
     "native.android.cb4541d4534f81bd": "已更新",
+    "native.android.cb5269bf70e96e9a": "此已儲存的 Gateway 目前提供的憑證不受此裝置信任。連線可能遭到攔截。請先在 Gateway 主機上驗證新的指紋，再繼續操作。\n\n新的 SHA-256：\n$fingerprint",
     "native.android.cb60664be55860e8": "連線至 Gateway 以載入頻道。",
     "native.android.cb6ea8a1a1bcc2f2": "沒有已封存的對話串",
     "native.android.cb98d7da9c3804fc": "OpenClaw 時效性通知",
