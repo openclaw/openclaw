@@ -345,11 +345,11 @@ export async function prepareSessionLifecycleDrain(
         return true;
       }
       try {
-        const release = placementService?.waitForTurnClaimRelease?.(params.sessionId!, {
+        const claimRelease = placementService?.waitForTurnClaimRelease?.(params.sessionId!, {
           timeoutMs,
         });
-        if (release) {
-          await release;
+        if (claimRelease) {
+          await claimRelease;
           return true;
         }
         if (params.action === "delete") {
@@ -378,7 +378,7 @@ export async function prepareSessionLifecycleDrain(
         ),
       ),
     ]);
-    if (!controllerSettled || claimReleased === false) {
+    if (!controllerSettled || !claimReleased) {
       if (params.action === "archive") {
         const run = findChatAbortDrainBlocker(controllerTargets);
         if (run?.kind === "terminal-persistence") {
