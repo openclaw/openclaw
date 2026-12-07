@@ -42,12 +42,7 @@ export function createAcpTurnProgressReporter(
     }
     const tool = { toolCallId, toolName: event.title?.trim() || "acp" };
     if (!resolveAcpToolTerminalOutcome(event.status)) {
-      try {
-        attempt ??= watchdog.attachAttempt({ assertCurrent: () => signal.throwIfAborted() });
-      } catch {
-        // A reply the watchdog already retired or is stopping keeps that stop.
-        return;
-      }
+      attempt ??= watchdog.attachAttempt({ assertCurrent: () => signal.throwIfAborted() });
       attempt.toolEvent({ phase: "start", ...tool });
       return;
     }
