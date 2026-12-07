@@ -150,7 +150,9 @@ parent as soon as it and its descendants settle. Siblings that are still running
 or paused on their own `sessions_yield`, keep their completion wake and wake the
 parent again when they finish; a result is delivered once. The wake names the
 siblings that are still working, so the parent can act on the ready results or
-call `sessions_yield` again to wait for the rest. A still-running child from an
+call `sessions_yield` again to wait for the rest. A parent that is not itself a
+subagent may also end that turn with `NO_REPLY` when nothing needs the user's
+attention yet; the remaining results wake it again. A still-running child from an
 earlier requester turn does not delay that batch's result; the earlier batch
 retains its own completion wake.
 

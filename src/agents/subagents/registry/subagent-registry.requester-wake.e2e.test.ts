@@ -869,6 +869,8 @@ describe("requester settle wake product flow", () => {
       const first = findings(getRequesterWakeCalls()[0]);
       expect(first).toContain("done findings");
       expect(first).toContain("still working: run-slow");
+      // A top-level requester may wait for the paused sibling without a visible reply.
+      expect(first).toContain("reply with exactly NO_REPLY");
       await waitForDeliveredCleanup(done.runId);
 
       // The background command finishes; its continuation completes the paused task.
