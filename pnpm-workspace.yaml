@@ -20,9 +20,6 @@ minimumReleaseAgeExclude:
   # Solid itself is exempt from the release-age gate (Peter, 2026-10-11).
   - "solid-js"
   - "@solidjs/*"
-  # Peter approved 2026-10-24: solid-js rc.18 transitive SSR/hydration serialization dependencies.
-  - "seroval@1.7.0"
-  - "seroval-plugins@1.7.0"
   # Reviewed tar 8.0.5 release for the December 2026 advisory batch; remove after 2026-12-09T00:05:33.721Z.
   - "tar@8.0.5"
   # December security fixes; remove after 2026-12-11T12:42:33.868Z.
@@ -135,8 +132,6 @@ patchedDependencies:
   vitest@5.0.5: patches/vitest@5.0.5.patch
   ghostty-web@0.4.0: patches/ghostty-web@0.4.0.patch
   chrome-devtools-mcp@1.12.0: patches/chrome-devtools-mcp@1.12.0.patch
-  "@solidjs/web@2.0.0-rc.18": patches/@solidjs__web@2.0.0-rc.18.patch
-  "@solidjs/signals@2.0.0-rc.18": patches/@solidjs__signals@2.0.0-rc.18.patch
   "@homebridge/ciao@1.3.12": patches/@homebridge__ciao@1.3.12.patch
   proper-lockfile@4.1.2: patches/proper-lockfile@4.1.2.patch
   "@clawdbot/lobster@2026.10.1": patches/@clawdbot__lobster@2026.10.1.patch

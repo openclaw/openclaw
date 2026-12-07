@@ -53,6 +53,14 @@ function AssignmentAvatar(props: { owner: SessionOwnerOption }) {
   );
 }
 
+// Store rows are matched by owner key: the self field and its list row are separate proxies.
+function isSelfOwner(
+  owner: { type: string; id: string },
+  self: { type: string; id: string } | undefined | null,
+) {
+  return self != null && owner.type === self.type && owner.id === self.id;
+}
+
 export function useSessionMenuDetails(
   actions: SessionMenuActions,
   readState: () => MenuState,
@@ -113,7 +121,7 @@ export function useSessionMenuDetails(
             owner.label,
             owner.id,
             owner.type,
-            owner === state.self ? t("sessionsView.assignToMe") : "",
+            isSelfOwner(owner, state.self) ? t("sessionsView.assignToMe") : "",
           ]
             .join(" ")
             .toLocaleLowerCase(),
@@ -149,8 +157,9 @@ export function useSessionMenuDetails(
       ...options.map((owner): MenuEntry => {
         const checked =
           owner.type === current?.type && owner.id === (current?.identity?.id ?? current?.id);
-        const label =
-          owner === ownerSnapshot().self ? t("sessionsView.assignToMe") : (owner.label ?? owner.id);
+        const label = isSelfOwner(owner, ownerSnapshot().self)
+          ? t("sessionsView.assignToMe")
+          : (owner.label ?? owner.id);
         return {
           id: `assign-owner:${owner.type}:${encodeURIComponent(owner.id)}`,
           label,

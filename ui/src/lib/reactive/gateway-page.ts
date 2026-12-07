@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, onSettled } from "solid-js";
 import { GatewayPageBinding, type GatewayPageBindingOptions } from "../gateway-page-binding.ts";
 
 export type { GatewayPageChange } from "../gateway-page-binding.ts";
@@ -17,6 +17,9 @@ export function useGatewayPage(options: GatewayPageBindingOptions) {
       binding.connect(gateway ?? null);
     }
   });
+  // Retirement runs callers' invalidation, which may publish their own state: a settled page
+  // disposes in its returned cleanup. The owned cleanup only covers a page that never settled.
+  onSettled(() => () => binding.dispose());
   onCleanup(() => binding.dispose());
   return {
     get gateway() {
