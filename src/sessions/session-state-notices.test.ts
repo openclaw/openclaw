@@ -6,7 +6,12 @@ import type {
   enqueueSessionEventForHost,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import type { SystemEvent } from "../infra/system-events.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -197,4 +202,34 @@ it("does not adopt a notice consumed during coalescing", async () => {
   await vi.advanceTimersByTimeAsync(19_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
+});
+
+it("admits the coalesced turn under the producer's Gateway binding", async () => {
+  const gateway = (() => undefined) as GatewayContextResolver;
+  const seen: Array<GatewayContextResolver | undefined> = [];
+  mocks.enqueue.mockImplementation(() => {
+    seen.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
+    return receipt("notice-turn");
+  });
+  withPluginRuntimeGatewayContextResolver(gateway, () => enqueue("agent:main:child"));
+  enqueue("agent:main:unbound");
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(seen.toSorted((a) => (a ? -1 : 1))).toEqual([gateway, undefined]);
+});
+
+it("never coalesces notices from different Gateway owners into one turn", async () => {
+  const gateways = [() => undefined, () => undefined] as GatewayContextResolver[];
+  const seen: Array<[GatewayContextResolver | undefined, number | undefined]> = [];
+  mocks.enqueue.mockImplementation((_text, options) => {
+    seen.push([
+      getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+      options.occurrences?.length,
+    ]);
+    return receipt("notice-turn");
+  });
+  for (const [index, gateway] of gateways.entries()) {
+    withPluginRuntimeGatewayContextResolver(gateway, () => enqueue(`agent:main:child-${index}`));
+  }
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(seen).toEqual(gateways.map((gateway) => [gateway, 1]));
 });

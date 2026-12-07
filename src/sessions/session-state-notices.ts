@@ -15,6 +15,13 @@ import {
 } from "../infra/system-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
+import {
+  bindGatewayContextResolver,
+  getCanonicalGatewayContextResolver,
+  getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -32,8 +39,26 @@ type PendingNotice = {
   occurrence: SystemEvent;
 };
 
+// Notices from different Gateway owners never share a turn; 0 is the unbound owner.
+const gatewayOwnerIds = new WeakMap<object, number>();
+let nextGatewayOwnerId = 1;
+function gatewayOwnerId(notice: PendingNotice): number {
+  const resolver = getGatewayContextResolver(notice);
+  const owner = resolver && getCanonicalGatewayContextResolver(resolver);
+  if (!owner) {
+    return 0;
+  }
+  let id = gatewayOwnerIds.get(owner);
+  if (id === undefined) {
+    id = nextGatewayOwnerId++;
+    gatewayOwnerIds.set(owner, id);
+  }
+  return id;
+}
+
 function noticeKey(notice: PendingNotice): string {
   return JSON.stringify([
+    gatewayOwnerId(notice),
     notice.sessionKey,
     notice.target.storePath,
     notice.target.sessionId,
@@ -75,9 +100,17 @@ const notices = resolveGlobalSingleton(
             if (selected.length > 0) {
               const target = combineSessionEventTargetsForHost(selected.map((item) => item.target));
               const occurrences = selected.map((item) => item.occurrence);
-              const receipt = enqueueSessionEventForHost(
-                occurrences.map((event) => event.text).join("\n"),
-                {
+              // The debouncer runs detached; re-enter the producer's Gateway so the
+              // admitted turn is attributed to it (sessions.list/describe active runs).
+              const resolveGatewayContext = getGatewayContextResolver(latest);
+              const admit = <T>(run: () => T): T =>
+                resolveGatewayContext
+                  ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, run, {
+                      inheritRequestScope: false,
+                    })
+                  : run();
+              const receipt = admit(() =>
+                enqueueSessionEventForHost(occurrences.map((event) => event.text).join("\n"), {
                   agentId: latest.agentId,
                   sessionKey: latest.sessionKey,
                   source: "session_state",
@@ -97,7 +130,7 @@ const notices = resolveGlobalSingleton(
                       { assertCurrent: () => assertSessionEventTargetCurrent(target) },
                     );
                   },
-                },
+                }),
               );
               const outcome = await receipt.settled;
               if (outcome.status === "failed") {
@@ -159,6 +192,8 @@ export function enqueueSessionStateNotice(params: {
     return;
   }
   const storePath = params.watcherStorePath ?? null;
+  // Capture before any await: the coalescing timer fires outside this request scope.
+  const resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
   const occurrence = enqueueSystemEventEntry(
     sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
     {
@@ -183,13 +218,15 @@ export function enqueueSessionStateNotice(params: {
       if (
         peekSystemEventEntries(params.watcherSessionKey).some((event) => event.id === occurrence.id)
       ) {
-        return notices.enqueue({
+        const notice: PendingNotice = {
           sessionKey: params.watcherSessionKey,
           changedSessionKey: params.targetSessionKey,
           agentId,
           target,
           occurrence,
-        });
+        };
+        bindGatewayContextResolver(notice, resolveGatewayContext);
+        return notices.enqueue(notice);
       }
       return undefined;
     })
