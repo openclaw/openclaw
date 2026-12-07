@@ -9,7 +9,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12
 const PARTIAL_SUFFIX = new RegExp(`\\.partial-${UUID}$`, "u");
 const EXTRACT_NAME = new RegExp(`^\\.extract-${UUID}$`, "u");
 const DOWNLOAD_NAME = new RegExp(
-  `^\\.download-${UUID}-llama-b\\d+-bin-(?:(?:macos|ubuntu)-(?:arm64|x64)\\.tar\\.gz|win-(?:cpu-(?:arm64|x64)|cuda-\\d+\\.\\d+-x64)\\.zip)(?:\\.partial-${UUID})?$`,
+  `^\\.download-${UUID}-llama-b\\d+-bin-(?:(?:macos|ubuntu(?:-cuda-\\d+\\.\\d+)?)-(?:arm64|x64)\\.tar\\.gz|win-(?:cpu-(?:arm64|x64)|cuda-\\d+\\.\\d+-x64)\\.zip)(?:\\.partial-${UUID})?$`,
   "u",
 );
 
@@ -107,7 +107,9 @@ export async function cleanupLlamaCppSetupDownloads(
   // The configured cache may be shared. An arbitrary basename does not identify our download.
   const destinations = [
     DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
-    ...LLAMA_CPP_MODEL_RECIPES.map(({ artifact }) => artifact.fileName),
+    ...LLAMA_CPP_MODEL_RECIPES.flatMap(({ artifact, draft }) =>
+      draft ? [artifact.fileName, draft.artifact.fileName] : [artifact.fileName],
+    ),
     ...LLAMA_CPP_MEDIA_RECIPES.flatMap(({ model, projector }) => [
       model.fileName,
       projector.fileName,

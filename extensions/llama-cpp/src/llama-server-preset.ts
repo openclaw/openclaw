@@ -1,8 +1,12 @@
+import path from "node:path";
 import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
 } from "./defaults.js";
+import type { LlamaCppDraftRecipe } from "./model-catalog.js";
+
+const CATALOG_DRAFT_MARKER = "; OpenClaw managed draft companion";
 
 export type ManagedLlamaModel = {
   id: string;
@@ -10,6 +14,7 @@ export type ManagedLlamaModel = {
   contextSize?: number;
   maxTokens?: number;
   projectorPath?: string;
+  draft?: { recipe: LlamaCppDraftRecipe; path?: string };
   imageMaxTokens?: number;
   device?: string;
 };
@@ -154,11 +159,40 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
 }
 
+export function hasLlamaCppDraftOverride(
+  existing: string | undefined,
+  modelId: string,
+  service?: LlamaServerPresetOptions["serviceSettings"],
+): boolean {
+  const keys = new Set(readServiceSettingKeys(service));
+  for (const [name, section] of readModelSections(existing ?? "").sections) {
+    if (
+      name === "*" ||
+      (normalizePresetName(name) === normalizePresetName(modelId) &&
+        !section.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER))
+    ) {
+      for (const key of readSettingKeys(section)) {
+        keys.add(key);
+      }
+    }
+  }
+  return [...keys].some((key) => {
+    const name = key.split("=", 1)[0]!.toLowerCase().replaceAll("_", "-");
+    return (
+      name.startsWith("spec-") ||
+      name.startsWith("llama-arg-spec-") ||
+      name.includes("draft") ||
+      ["md", "ngld", "hfd", "hfrd"].includes(name)
+    );
+  });
+}
+
 function updateModelSection(
   sections: Map<string, string>,
   id: string,
   values: Record<string, string>,
   newline: string,
+  catalogDraft = false,
 ): void {
   assertIniValue(id, "llama.cpp model id");
   if (id.includes("]")) {
@@ -184,6 +218,9 @@ function updateModelSection(
   );
   for (const key of pending) {
     contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${key} = ${values[key]}${newline}`;
+  }
+  if (catalogDraft && !contents.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER)) {
+    contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${CATALOG_DRAFT_MARKER}${newline}`;
   }
   sections.set(name, contents);
 }
@@ -212,6 +249,36 @@ export function buildLlamaServerPreset(
     ...(params.mediaModels ?? []),
   ];
   for (const model of models) {
+    const hasDraftOverride = hasLlamaCppDraftOverride(existing, model.id, params.serviceSettings);
+    const configureDraft = Boolean(model.draft?.path) && !hasDraftOverride;
+    // Only catalog-owned companions are removed here. Expert native settings stay
+    // untouched; a changed target must not inherit an automatically selected draft.
+    for (const [name, section] of sections) {
+      if (normalizePresetName(name) !== normalizePresetName(model.id)) {
+        continue;
+      }
+      const draftPath = [...section.matchAll(PRESET_SETTING_PATTERN)]
+        .find(([, key]) => key === "spec-draft-model")?.[3]
+        ?.trim();
+      const owned = section.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER);
+      if (
+        owned &&
+        (hasDraftOverride ||
+          !draftPath ||
+          path.basename(draftPath) !== model.draft?.recipe.artifact.fileName)
+      ) {
+        sections.set(
+          name,
+          section
+            .replace(/^; OpenClaw managed draft companion(?:\r\n|\n|\r|$)/mu, "")
+            .replace(PRESET_SETTING_PATTERN, (line, key: string) =>
+              ["spec-type", "spec-draft-model", "spec-draft-n-max", "spec-draft-ngl"].includes(key)
+                ? ""
+                : line,
+            ),
+        );
+      }
+    }
     // batch-size/ubatch-size deliberately stay at llama.cpp's defaults. llama.cpp applies a cancel
     // only between logical batches; on a 24-thread CPU run, 1024/512 cut cancel release from ~2.7 s
     // to ~0.6 s but slowed 4k/8k prefill by ~10%. Tune via localService.args if needed.
@@ -223,6 +290,14 @@ export function buildLlamaServerPreset(
         "ctx-size": String(model.contextSize ?? DEFAULT_LLAMA_CPP_CONTEXT_SIZE),
         "n-predict": String(model.maxTokens ?? 2048),
         jinja: "true",
+        ...(configureDraft && model.draft?.path
+          ? {
+              "spec-type": model.draft.recipe.type,
+              "spec-draft-model": assertIniValue(model.draft.path, "llama.cpp draft model path"),
+              "spec-draft-n-max": String(model.draft.recipe.maxTokens),
+              "spec-draft-ngl": "99",
+            }
+          : {}),
         ...(model.projectorPath
           ? {
               mmproj: assertIniValue(model.projectorPath, "llama.cpp projector path"),
@@ -240,6 +315,7 @@ export function buildLlamaServerPreset(
           : {}),
       },
       newline,
+      configureDraft,
     );
   }
   const embeddingPath =

@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { listAgentIds, resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
@@ -13,9 +14,11 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildLlamaCppAuthProfileRemovalPatch } from "./auth-config.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_ID,
   LLAMA_CPP_PROVIDER_ID,
@@ -25,6 +28,7 @@ import {
   resolveLlamaCppEmbeddingModel,
   resolveLlamaCppModelCacheDir,
   resolveLlamaCppModelSource,
+  resolveLlamaCppPresetPath,
 } from "./defaults.js";
 import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
 import {
@@ -42,7 +46,7 @@ import {
   ensureLlamaServerInstalled,
   UnsupportedLlamaServerHostError,
 } from "./llama-server-install.js";
-import type { ManagedLlamaChatModel } from "./llama-server-preset.js";
+import { hasLlamaCppDraftOverride, type ManagedLlamaChatModel } from "./llama-server-preset.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
@@ -50,7 +54,14 @@ import {
   type ManagedLlamaServer,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
-import { recommendLlamaCppModel, resolveLlamaCppModelCandidates } from "./model-catalog.js";
+import {
+  findLlamaCppModelRecipe,
+  recommendLlamaCppModel,
+  resolveLlamaCppDiskBudget,
+  resolveLlamaCppDraftRecipe,
+  resolveLlamaCppModelCandidates,
+  type LlamaCppDraftRecipe,
+} from "./model-catalog.js";
 import { MissingLlamaServerLibraryError } from "./runtime-error.js";
 
 const BYTES_PER_GB = 1_000_000_000;
@@ -62,7 +73,12 @@ type LlamaCppChatCandidate = {
 };
 
 type LlamaCppSetupPlan =
-  | { kind: "chat"; candidate: LlamaCppChatCandidate; cachedPath?: string }
+  | {
+      kind: "chat";
+      candidate: LlamaCppChatCandidate;
+      cachedPath?: string;
+      draft?: { recipe: LlamaCppDraftRecipe; cachedPath?: string };
+    }
   | { kind: "embedding-only" };
 
 type LlamaCppSetupContext = Pick<ProviderAuthContext, "config" | "signal"> & {
@@ -87,6 +103,14 @@ function describeEmbeddingDownload(isDefault: boolean): string {
   return isDefault
     ? "the local embedding model (about 0.3 GB)"
     : "your configured local embedding model";
+}
+
+function describeDraftDownload(plan: Extract<LlamaCppSetupPlan, { kind: "chat" }>): string {
+  if (!plan.draft) {
+    return "";
+  }
+  const { recipe, cachedPath } = plan.draft;
+  return ` Includes a matching speed-up model (${cachedPath ? "verified cache" : `${(recipe.artifact.expectedSize / BYTES_PER_GB).toFixed(2)} GB download`}; ${formatLlamaCppMemory(recipe.memoryBytes)} extra memory).`;
 }
 
 async function configuredCandidates(
@@ -312,6 +336,63 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     runtimeNote = `${error instanceof Error ? error.message : String(error)} This recommendation uses CPU execution.`;
   }
   const candidates = await configuredCandidates(ctx.config);
+  async function chatPlan(
+    candidate: LlamaCppChatCandidate,
+    cachedPath?: string,
+  ): Promise<Extract<LlamaCppSetupPlan, { kind: "chat" }>> {
+    const plan: Extract<LlamaCppSetupPlan, { kind: "chat" }> = {
+      kind: "chat",
+      candidate,
+      cachedPath,
+    };
+    const target = findLlamaCppModelRecipe(resolveLlamaCppModelSource(candidate.model));
+    const draft = resolveLlamaCppDraftRecipe(candidate.model, hardware, asset.backend);
+    if (!target || !draft || !embeddingModel.isDefault) {
+      return plan;
+    }
+    const configuredPresetPath = mediaModels
+      ? resolveLlamaCppPresetPath(managedExisting?.localService)
+      : undefined;
+    const inheritedPresetPath = mediaModels
+      ? (configuredPresetPath ?? resolveManagedLlamaServerPaths(asset).presetPath)
+      : undefined;
+    const inheritedPreset = inheritedPresetPath
+      ? await fs
+          .readFile(
+            path.resolve(managedExisting?.localService?.cwd ?? process.cwd(), inheritedPresetPath),
+            { encoding: "utf8", signal: ctx.signal },
+          )
+          .catch((error: unknown) => {
+            if (!configuredPresetPath && asOptionalRecord(error)?.code === "ENOENT") {
+              return undefined;
+            }
+            throw error;
+          })
+      : undefined;
+    if (
+      hasLlamaCppDraftOverride(inheritedPreset, candidate.model.id, {
+        args: mediaModels ? managedExisting?.localService?.args : undefined,
+        env: { ...process.env, ...managedExisting?.localService?.env },
+      })
+    ) {
+      return plan;
+    }
+    const draftPath = await resolveCachedArtifact(draft.source, cacheDir, ctx.signal);
+    const embeddingPath = await resolveCachedArtifact(embeddingModel.source, cacheDir, ctx.signal);
+    const disk = resolveLlamaCppDiskBudget(
+      hardware,
+      asset.backend,
+      (await safeStat(resolveManagedLlamaServerPaths(asset).command))?.isFile() === true,
+    );
+    const requiredDisk =
+      (cachedPath ? 0 : target.sizeBytes) +
+      (draftPath ? 0 : draft.artifact.expectedSize) +
+      (embeddingPath ? 0 : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES);
+    if (disk.kind === "available" && disk.modelDiskBudget >= requiredDisk) {
+      plan.draft = { recipe: draft, cachedPath: draftPath };
+    }
+    return plan;
+  }
   async function resolveSetupPlan(): Promise<LlamaCppSetupPlan | undefined> {
     const embeddingModelIsDefault = embeddingModel.isDefault;
     if (ctx.embeddingOnly) {
@@ -322,16 +403,17 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       ? await resolveCachedCandidate(candidate, ctx.signal)
       : undefined;
     if (candidate && configuredPath) {
+      const plan = await chatPlan(candidate, configuredPath);
       if (
-        runtimeNote &&
+        (runtimeNote || plan.draft) &&
         !(await ctx.prompter.confirm({
-          message: `${runtimeNote} Use cached ${candidate.model.name} on Gateway host ${os.hostname()} with the verified CPU runtime?`,
+          message: `${runtimeNote ? `${runtimeNote} ` : ""}Use cached ${candidate.model.name} on Gateway host ${os.hostname()} with the verified ${asset.backend.toUpperCase()} runtime?${describeDraftDownload(plan)}`,
           initialValue: false,
         }))
       ) {
         return undefined;
       }
-      return { kind: "chat", candidate, cachedPath: configuredPath };
+      return plan;
     }
 
     const planExisting = ctx.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
@@ -348,7 +430,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
             download: false,
             signal: ctx.signal,
           });
-          return { kind: "chat", candidate, cachedPath };
+          return await chatPlan(candidate, cachedPath);
         }
         size = await resolveLlamaCppModelDownloadSize(source, planCacheDir, ctx.signal);
       } catch (error) {
@@ -359,11 +441,12 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         );
         return undefined;
       }
+      const plan = await chatPlan(candidate);
       const consent = await ctx.prompter.confirm({
-        message: `${runtimeNote ? `${runtimeNote}\n` : ""}Download ${candidate.model.name} (${size ? `${(size / BYTES_PER_GB).toFixed(1)} GB` : "size unknown"}), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime on Gateway host ${os.hostname()}, then use this model?`,
+        message: `${runtimeNote ? `${runtimeNote}\n` : ""}Download ${candidate.model.name} (${size ? `${(size / BYTES_PER_GB).toFixed(1)} GB` : "size unknown"}), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime on Gateway host ${os.hostname()}, then use this model?${describeDraftDownload(plan)}`,
         initialValue: false,
       });
-      return consent ? { kind: "chat", candidate } : undefined;
+      return consent ? plan : undefined;
     }
     const cachedModels = new Map<string, string>();
     // A cancelled activation may leave a complete download without configured inventory.
@@ -395,6 +478,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       const { recipe } = recommendation;
       const cachedPath = cachedModels.get(recipe.model.id);
       candidate = { model: recipe.model, provider };
+      const plan = await chatPlan(candidate, cachedPath);
       const recommendationSummary = [
         `Runs on Gateway host ${os.hostname()} (${hardware.platform}/${hardware.arch}), using ${asset.backend === "metal" ? "Apple Metal" : asset.backend === "cuda" ? "NVIDIA CUDA" : "the CPU"}.`,
         `${formatLlamaCppMemory(hardware.totalMemoryBytes)} RAM; ${formatLlamaCppMemory(hardware.availableDiskBytes ?? 0)} free disk.`,
@@ -403,6 +487,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           : undefined,
         runtimeNote,
         recommendation.reason,
+        describeDraftDownload(plan).trim(),
         !embeddingModelIsDefault
           ? "This estimate includes the default embedding model; your configured embedding model may need more memory and disk space."
           : undefined,
@@ -419,7 +504,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         initialValue: false,
       });
       if (consent) {
-        return { kind: "chat", candidate, cachedPath };
+        return plan;
       }
     } else if (!localMemoryIntent) {
       await ctx.prompter.note(recommendation.reason, "Setup skipped");
@@ -469,6 +554,27 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           onProgress: (status) =>
             progress.update(formatDownloadProgress(plan.candidate.model.name, status)),
         }));
+      let draftPath: string | undefined;
+      if (plan.draft) {
+        try {
+          draftPath =
+            plan.draft.cachedPath ??
+            (await ensureLlamaCppModel({
+              source: plan.draft.recipe.source,
+              cacheDir,
+              download: true,
+              signal: ctx.signal,
+              onProgress: (status) =>
+                progress.update(formatDownloadProgress("matching speed-up model", status)),
+            }));
+        } catch (error) {
+          ctx.signal?.throwIfAborted();
+          await ctx.prompter.note(
+            `Could not prepare the matching speed-up model: ${error instanceof Error ? error.message : String(error)} Using ${plan.candidate.model.name} alone.`,
+            "Local model speed-up unavailable",
+          );
+        }
+      }
       const configuredContext = plan.candidate.model.params?.contextSize;
       chatModel = {
         mode: "configure",
@@ -479,6 +585,9 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
             ? Math.floor(configuredContext)
             : plan.candidate.model.contextTokens,
         maxTokens: plan.candidate.model.maxTokens,
+        ...(draftPath && plan.draft
+          ? { draft: { recipe: plan.draft.recipe, path: draftPath } }
+          : {}),
       };
     } else {
       chatModel = { mode: mediaModels ? "preserve" : "remove" };

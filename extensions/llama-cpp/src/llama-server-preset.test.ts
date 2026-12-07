@@ -5,6 +5,7 @@ import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildLlamaServerPreset, type LlamaServerPresetOptions } from "./llama-server-preset.js";
 import { prepareManagedLlamaServer } from "./managed-server.js";
+import { LLAMA_CPP_MODEL_RECIPES } from "./model-catalog.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -23,6 +24,31 @@ function refreshEmbedding(
     ...options,
   });
 }
+
+it("honors a native override for an already-enabled managed companion", () => {
+  const draft = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.draft!;
+  const chatModel = {
+    mode: "configure" as const,
+    id: "chat",
+    path: "/models/chat.gguf",
+    contextSize: 65536,
+    draft: { recipe: draft },
+  };
+  const initial = refreshEmbedding(undefined, {
+    chatModel: {
+      ...chatModel,
+      draft: { recipe: draft, path: path.join("/models", draft.artifact.fileName) },
+    },
+  });
+  const preset = buildLlamaServerPreset(initial, {
+    chatModel,
+    serviceSettings: { env: { LLAMA_ARG_SPEC_TYPE: "none" } },
+  });
+  expect(preset).not.toMatch(/spec-(?:type|draft-)|OpenClaw managed draft companion/u);
+  expect(preset).toContain("model = /models/chat.gguf");
+  expect(preset).toContain("ctx-size = 65536");
+  expect(preset.slice(preset.indexOf(EMBEDDING))).toBe(initial.slice(initial.indexOf(EMBEDDING)));
+});
 
 describe("managed embedding capacity defaults", () => {
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(

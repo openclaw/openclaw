@@ -166,6 +166,36 @@ const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
     regularFileAliases: LINUX_ALIASES,
   },
   {
+    platform: "linux",
+    arch: "x64",
+    backend: "cuda",
+    archive: "tar.gz",
+    archiveRoot: `llama-${LLAMA_SERVER_RELEASE}`,
+    name: `llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+    sha256: "0b21de91989e04e7cca05a320b1c075046ce427b59256ba51038df61e52bd5fe",
+    sizeBytes: 220_356_732,
+    executable: "llama-server",
+    regularFileAliases: LINUX_ALIASES,
+    limits: CUDA_ARCHIVE_LIMITS,
+    dependencies: [
+      {
+        archive: "tar.gz",
+        archiveRoot: `cudart-llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-cuda-12.8-x64`,
+        name: `cudart-llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+        sha256: "b8fd3ce0bf1a3f437bcd2b2df81e635828d58f3c9f0606faddbe813d56589590",
+        sizeBytes: 594_377_009,
+        regularFileAliases: [],
+        files: ["libcublas.so.12", "libcublasLt.so.12", "libcudart.so.12"],
+        limits: {
+          maxArchiveBytes: 600 * MEBIBYTE,
+          maxExtractedBytes: 850 * MEBIBYTE,
+          maxEntryBytes: 720 * MEBIBYTE,
+          maxEntries: 4,
+        },
+      },
+    ],
+  },
+  {
     platform: "win32",
     arch: "x64",
     backend: "cuda",
@@ -229,30 +259,45 @@ export function selectLlamaServerAsset(
   arch: string = process.arch,
   acceleration?:
     | { kind: "cpu" | "metal" }
-    | { kind: "cuda"; devices: readonly { driverVersion: string; computeCapability?: number }[] },
+    | {
+        kind: "cuda";
+        devices: readonly { name?: string; driverVersion: string; computeCapability?: number }[];
+      },
 ): LlamaServerAsset {
   const backend =
     acceleration?.kind ?? (platform === "darwin" && arch === "arm64" ? "metal" : "cpu");
   if (backend === "cuda" && acceleration?.kind === "cuda") {
-    if (platform !== "win32" || arch !== "x64") {
+    if ((platform !== "win32" && platform !== "linux") || arch !== "x64") {
       throw new Error(
         `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Choose CPU setup or configure a CUDA-enabled server yourself: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
-    // The upstream build uses CUDA 12.4 Update 1 with PTX. Require its full driver
-    // level: CUDA minor-version compatibility does not guarantee PTX JIT support.
+    if (
+      platform === "linux" &&
+      (acceleration.devices.length !== 1 || acceleration.devices[0]?.name !== "NVIDIA L40S")
+    ) {
+      throw new Error(
+        `The managed Linux CUDA build is qualified for a single NVIDIA L40S. Choose CPU setup or configure your own GPU server: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
+      );
+    }
+    // Require the toolkit's full driver level; minor-version compatibility does not
+    // guarantee PTX JIT support. Linux uses CUDA 12.8; Windows uses 12.4 Update 1.
+    // Checked 2026-12-07: https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html
+    const driverMajor = platform === "linux" ? 570 : 551;
+    const driverMinor = platform === "linux" ? 26 : 78;
     const compatible =
       acceleration.devices.length > 0 &&
       acceleration.devices.every((device) => {
         const version = /^(\d+)\.(\d+)(?:\.\d+)?$/u.exec(device.driverVersion);
         const driver =
           version &&
-          (Number(version[1]) > 551 || (Number(version[1]) === 551 && Number(version[2]) >= 78));
+          (Number(version[1]) > driverMajor ||
+            (Number(version[1]) === driverMajor && Number(version[2]) >= driverMinor));
         return driver && (device.computeCapability === undefined || device.computeCapability >= 5);
       });
     if (!compatible) {
       throw new Error(
-        "The verified CUDA 12.4 build requires NVIDIA driver 551.78 or newer and compute capability 5.0 or newer. Update the NVIDIA driver, configure a compatible llama-server manually, or explicitly choose CPU setup.",
+        `The verified CUDA ${platform === "linux" ? "12.8" : "12.4"} build requires NVIDIA driver ${driverMajor}.${driverMinor} or newer and compute capability 5.0 or newer. Update the NVIDIA driver, configure a compatible llama-server manually, or explicitly choose CPU setup.`,
       );
     }
   }
@@ -276,7 +321,7 @@ export function resolveManagedLlamaServerPaths(asset = selectLlamaServerAsset())
   const installDir = path.join(
     resolveLlamaCppDataDir(),
     LLAMA_SERVER_RELEASE,
-    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? "-cuda-12.4" : ""}`,
+    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? (asset.platform === "linux" ? "-cuda-12.8" : "-cuda-12.4") : ""}`,
   );
   return {
     installDir,

@@ -14,6 +14,7 @@ import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssr
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
+  DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION,
@@ -45,7 +46,7 @@ import {
   type ManagedLlamaModel,
 } from "./llama-server-preset.js";
 import { resolveLlamaCppMediaArtifact } from "./media-catalog.js";
-import { resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
+import { findLlamaCppModelRecipe, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
 
 export { resolveLlamaCppPresetPath } from "./defaults.js";
 
@@ -688,17 +689,39 @@ export async function ensureManagedLlamaServerForChat(params: {
         })
       : undefined;
   const configuredContext = params.model.params?.contextSize;
+  const contextSize =
+    typeof configuredContext === "number" && configuredContext > 0
+      ? Math.floor(configuredContext)
+      : (params.model.contextTokens ?? DEFAULT_LLAMA_CPP_CONTEXT_SIZE);
+  const draft = findLlamaCppModelRecipe(resolveLlamaCppModelSource(params.model))?.draft;
+  const asset = findManagedLlamaServerAsset(params.provider.localService.command);
+  // Setup owns hardware qualification and download consent. Inference only keeps
+  // that preset selection while the target, pinned runtime and cached file match.
+  const keepDraft =
+    draft &&
+    asset &&
+    asset.platform === draft.platform &&
+    asset.arch === draft.arch &&
+    asset.backend === draft.backend &&
+    contextSize <= draft.contextSize &&
+    (await fsp.stat(path.join(cacheDir, draft.artifact.fileName)).then(
+      (stat) => stat.isFile(),
+      (error: unknown) => {
+        if (asOptionalRecord(error)?.code === "ENOENT") {
+          return false;
+        }
+        throw error;
+      },
+    ));
   const port = Number(new URL(params.provider.baseUrl).port);
   await prepareManagedLlamaServer({
     chatModel: {
       mode: "configure",
       id: params.model.id,
       path: chatModelPath,
-      contextSize:
-        typeof configuredContext === "number" && configuredContext > 0
-          ? Math.floor(configuredContext)
-          : params.model.contextTokens,
+      contextSize,
       maxTokens: params.model.maxTokens,
+      ...(keepDraft && draft ? { draft: { recipe: draft } } : {}),
       ...(projectorPath ? { projectorPath } : {}),
       ...(typeof params.model.params?.imageMaxTokens === "number"
         ? { imageMaxTokens: params.model.params.imageMaxTokens }
