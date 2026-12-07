@@ -138,6 +138,14 @@ it.each([
     expected: "Complete alternate HTML body",
   },
   {
+    name: "readable HTML when the first decode failure is HTML",
+    messageText: undefined,
+    html: "<p>Complete HTML-only body</p>",
+    brokenHtml: true,
+    htmlOnly: true,
+    expected: "Complete HTML-only body",
+  },
+  {
     name: "separate HTML section",
     messageText: undefined,
     html: "<p>Unrelated section</p>",
@@ -152,7 +160,7 @@ it.each([
   },
 ])(
   "uses only $name when the preferred Gmail body is undecodable",
-  async ({ messageText, html, expected, mixed, related, signed, brokenHtml }) => {
+  async ({ messageText, html, expected, mixed, related, signed, brokenHtml, htmlOnly }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
     const output = path.join(dir, "messages.jsonl");
@@ -163,13 +171,17 @@ it.each([
         {
           mimeType: "multipart/alternative",
           parts: [
-            {
-              mimeType: "multipart/mixed",
-              parts: [
-                { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
-                ...(mixed ? [] : undecodable.payload.parts),
-              ],
-            },
+            ...(htmlOnly
+              ? []
+              : [
+                  {
+                    mimeType: "multipart/mixed",
+                    parts: [
+                      { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
+                      ...(mixed ? [] : undecodable.payload.parts),
+                    ],
+                  },
+                ]),
             related
               ? {
                   mimeType: "multipart/related",

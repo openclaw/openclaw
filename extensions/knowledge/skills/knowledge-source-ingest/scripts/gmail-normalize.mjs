@@ -197,9 +197,7 @@ function bodyOf(message) {
   let decodeError;
   const read = (mime) => {
     try {
-      return decodeError && mime === "text/html"
-        ? fullHtmlAlternative(payload)
-        : partText(payload, mime);
+      return partText(payload, mime);
     } catch (error) {
       if (!(error instanceof MimeBodyDecodeError)) {
         throw error;
@@ -216,15 +214,18 @@ function bodyOf(message) {
   if (typeof message.messageText === "string" && message.messageText.trim()) {
     return message.messageText;
   }
-  const html = read("text/html");
-  if (html.trim()) {
-    const text = fromHtml(html);
-    if (!decodeError || text.trim()) {
-      return text;
+  if (!decodeError) {
+    const html = read("text/html");
+    if (html.trim()) {
+      return fromHtml(html);
     }
   }
   // A snippet is not a complete body when we know decoding failed.
   if (decodeError) {
+    const html = fullHtmlAlternative(payload);
+    if (html) {
+      return fromHtml(html);
+    }
     throw decodeError;
   }
   return String(record(message.preview)?.body ?? message.snippet ?? "");
