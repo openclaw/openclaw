@@ -40,6 +40,7 @@ const repositoryScriptEntries = [
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
+  "scripts/perf/worker-boot-measure.mts!",
   "scripts/perf/worker-bundle-delta-measure.mjs!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
