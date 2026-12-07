@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { embeddedAgentLog, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { boundedJsonUtf8Bytes } from "openclaw/plugin-sdk/text-utility-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { readCodexInferenceMetadata, type CodexInferenceMetadata } from "./inference-metadata.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
@@ -11,12 +12,18 @@ const MAX_CONTEXT_BYTES = 256 * 1024;
 const MAX_ACTIVE_ROOTS = 64;
 const MAX_PREPARED_PREFIXES = 256;
 const MAX_RETAINED_REQUEST_BYTES = 32 * 1024 * 1024;
+const SNAPSHOT_FIELDS = ["instructions", "tools", "input", "prompt_cache_key"] as const;
+const RETAINED_FIELDS = [...SNAPSHOT_FIELDS, "inputTools"] as const;
 export type CodexInferenceStreamParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
 >[0]["streamParams"];
 type PreparedPrefix = { text: string };
+type CarriedBytes = Partial<Record<(typeof RETAINED_FIELDS)[number], number>>;
 const retained = defineCodexBuildState("openclaw.codexPreparedRequests", () => ({
-  requests: new Map<PreparedPrefix, { body: JsonObject; bytes: number }>(),
+  requests: new Map<
+    PreparedPrefix,
+    { body: JsonObject; bytes: number; carriedBytes?: CarriedBytes }
+  >(),
   bytes: 0,
 }))();
 
@@ -31,37 +38,42 @@ function forgetRequest(prefix: PreparedPrefix | undefined) {
   }
 }
 
-function retainRequest(prefix: PreparedPrefix, body: JsonObject) {
-  const previous = retained.requests.get(prefix)?.body;
-  forgetRequest(prefix);
+function retainRequest(prefix: PreparedPrefix, body: JsonObject, bytes: number) {
   const continuation = body.previous_response_id != null;
+  const previous = continuation ? retained.requests.get(prefix) : undefined;
+  forgetRequest(prefix);
+  const prior = previous?.body;
+  const inputTools = Array.isArray(prior?.input)
+    ? prior.input.find((item) => isJsonObject(item) && item.type === "additional_tools")
+    : prior?.inputTools;
   const snapshot: JsonObject = {};
-  for (const key of ["instructions", "tools", "input", "prompt_cache_key"]) {
+  let carriedBytes: CarriedBytes | undefined;
+  // Charge the whole prepared wire body, plus declarations absent from those bytes.
+  for (const key of RETAINED_FIELDS) {
     // A WS delta cannot stand in for full history. Only declarations survive it.
     if (continuation && key === "input") {
       continue;
     }
-    const value = body[key] ?? (continuation ? previous?.[key] : undefined);
+    const sent = key === "inputTools" ? undefined : body[key];
+    const value = sent ?? (key === "inputTools" ? inputTools : prior?.[key]);
     if (value !== undefined) {
       snapshot[key] = value;
+      if (sent == null) {
+        const size =
+          previous?.carriedBytes?.[key] ??
+          boundedJsonUtf8Bytes(value, MAX_RETAINED_REQUEST_BYTES).bytes + key.length + 4;
+        (carriedBytes ??= {})[key] = size;
+        bytes += size;
+      }
     }
   }
-  if (continuation) {
-    const inputTools = Array.isArray(previous?.input)
-      ? previous.input.find((item) => isJsonObject(item) && item.type === "additional_tools")
-      : previous?.inputTools;
-    if (inputTools !== undefined) {
-      snapshot.inputTools = inputTools;
-    }
-  }
-  const bytes = Buffer.byteLength(JSON.stringify(snapshot));
   if (bytes > MAX_RETAINED_REQUEST_BYTES) {
     return;
   }
   while (retained.bytes + bytes > MAX_RETAINED_REQUEST_BYTES) {
     forgetRequest(retained.requests.keys().next().value);
   }
-  retained.requests.set(prefix, { body: snapshot, bytes });
+  retained.requests.set(prefix, { body: snapshot, bytes, carriedBytes });
   retained.bytes += bytes;
 }
 
@@ -307,7 +319,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           for (const key of ["instructions", "tools", "input"]) {
             delete preparedBody[key];
           }
-          for (const key of ["instructions", "tools", "input", "prompt_cache_key"]) {
+          for (const key of SNAPSHOT_FIELDS) {
             const value = prefix[key];
             if (value !== undefined) {
               preparedBody[key] = value;
@@ -338,15 +350,16 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
             ...(temperature !== undefined ? { temperature } : {}),
           };
         }
-        const retainedPrefix = metadata.threadId ? prefixes.get(metadata.threadId) : undefined;
-        if (retainedPrefix) {
-          retainRequest(retainedPrefix, preparedBody);
-        }
       }
+      const retainedPrefix =
+        kind === "turn" && metadata.threadId ? prefixes.get(metadata.threadId) : undefined;
       return {
         body: preparedBody,
         assertCurrent: registration.assertCurrent,
         signal: registration.controller.signal,
+        retain: retainedPrefix
+          ? (bytes: number) => retainRequest(retainedPrefix, preparedBody, bytes)
+          : undefined,
       };
     },
     close() {
