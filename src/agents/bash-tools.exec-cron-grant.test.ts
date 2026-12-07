@@ -669,6 +669,33 @@ it("reports expiry when the grant owner receives a committed use at its expiry t
   expect(await readGrantUseCounts()).toEqual([1]);
 });
 
+it("reports expiry when retrying preflight with an already counted grant", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+  expect(await readGrantUseCounts()).toEqual([1]);
+  result.releaseSpawn?.("retry");
+
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAtMs);
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    clock.mockRestore();
+  }
+
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+  expect(await readGrantUseCounts()).toEqual([1]);
+});
+
 it("never launches or reconsumes after an unknown committed-use publication", async () => {
   await prepareCronRun();
   const result = await runCron();

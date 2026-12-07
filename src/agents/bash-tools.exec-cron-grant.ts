@@ -132,11 +132,14 @@ export async function prepareCronStandingGrantConsumption(
       }
       releaseSpawn("retry");
       launchSignal = signal;
+      let refusedExpiredGrant = false;
       try {
         const assertAttempt = () => {
           assertOccurrence();
           signal?.throwIfAborted();
           if (grantExpired()) {
+            // This attempt refused a previously accounted grant before commit admission.
+            refusedExpiredGrant = true;
             throw new Error("Cron standing grant expired before launch");
           }
         };
@@ -159,6 +162,9 @@ export async function prepareCronStandingGrantConsumption(
         return result;
       } catch (error) {
         releaseSpawn();
+        if (refusedExpiredGrant) {
+          return { outcome: "expired" };
+        }
         throw error;
       }
     },
