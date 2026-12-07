@@ -19,7 +19,7 @@ import { listen } from "./node-worker-transfer-client.test-support.js";
 
 it("preconnects before a worker arrives, preserves buffered frames, and closes unused upstreams", async () => {
   const gateway = http.createServer();
-  const ws = new WebSocketServer({ server: gateway });
+  const ws = new WebSocketServer({ server: gateway, perMessageDeflate: true });
   const url = (await listen(gateway)) + "/__openclaw__/worker";
   const cleanup: Array<() => void> = [];
   try {
@@ -32,6 +32,7 @@ it("preconnects before a worker arrives, preserves buffered frames, and closes u
       }
       cleanup.push(relay.close);
       const [remote] = await connected;
+      expect(remote.extensions).toBe("permessage-deflate");
       const closed = once(remote, "close");
       if (adopt) {
         remote.send("buffered before worker startup");

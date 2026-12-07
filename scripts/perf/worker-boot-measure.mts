@@ -27,6 +27,10 @@ import {
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { projectAgentToolDefinition } from "../../src/agents/prepared-tool-definition.js";
+import {
+  GATEWAY_PER_MESSAGE_DEFLATE,
+  installGatewayDeflateCodec,
+} from "../../src/gateway/server/ws-compression.js";
 import { openNodeWorkerGatewayProxy } from "../../src/node-host/node-worker-gateway-proxy.js";
 import { createWorkerPlacementTools } from "../../src/worker/worker-placement-tools.js";
 
@@ -101,8 +105,12 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     await mkdir(root, { recursive: true });
     const httpsServer = tlsOptions ? https.createServer(tlsOptions) : undefined;
     const gateway = httpsServer
-      ? new WebSocketServer({ server: httpsServer })
-      : new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      ? new WebSocketServer({ server: httpsServer, perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE })
+      : new WebSocketServer({
+          host: "127.0.0.1",
+          port: 0,
+          perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
+        });
     if (httpsServer) {
       httpsServer.listen(0, "127.0.0.1");
     }
@@ -227,6 +235,7 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     let connections = 0;
     gateway.on("connection", (socket) => {
       connections++;
+      assert(installGatewayDeflateCodec(socket), "Both paths must negotiate Gateway compression");
       socket.on("message", (data) => {
         const frame = JSON.parse(rawDataToString(data));
         if (!admitAt) {

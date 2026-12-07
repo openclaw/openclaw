@@ -68,7 +68,6 @@ export async function openNodeWorkerGatewayProxy(
     const request = {
       ...options,
       autoPong: false,
-      perMessageDeflate: false,
       maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
       agent: url.startsWith("wss:") ? https.globalAgent : http.globalAgent,
       signal: AbortSignal.timeout(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
