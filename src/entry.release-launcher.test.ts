@@ -1,4 +1,3 @@
-import "./test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
