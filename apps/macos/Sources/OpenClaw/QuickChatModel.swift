@@ -479,6 +479,9 @@ final class QuickChatModel {
         async let permissionStatus = self.permissionStatusProvider(Self.trackedPermissions)
 
         let agentsResult = try? await self.agentsProvider()
+        if agentsResult != nil, self.offlineDraftOwner != nil {
+            await self.draft.load?.value
+        }
 
         let status = await permissionStatus
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
@@ -817,7 +820,9 @@ final class QuickChatModel {
 
     private func resolveAgents(_ result: AgentsListResult) -> AgentsResolution {
         let displays = result.agents.filter(\.isSelectableAgent).map(QuickChatAgentDisplay.init(summary:))
-        let selected = displays.first { $0.id == self.selectedAgentID }
+        let restoringDraft = self.offlineDraftOwner != nil && !self.text.isEmpty
+        let preferredID = restoringDraft ? self.agentDisplay.id : self.selectedAgentID
+        let selected = displays.first { $0.id == preferredID }
             ?? displays.first { $0.id == result.defaultid }
             ?? displays.first
 
@@ -863,7 +868,7 @@ final class QuickChatModel {
                 QuickChatAgentDisplay(id: identity.defaultAgentID, name: identity.defaultAgentID, emoji: nil)
         }
         self.agents = []
-        self.selectedAgentID = cachedDisplay?.id
+        self.selectedAgentID = nil
         self.agentsScope = nil
         self.agentsMainKey = nil
         self.agentDisplay = cachedDisplay ?? .placeholder
@@ -872,7 +877,7 @@ final class QuickChatModel {
         let modelControlsTask = self.modelControlsTask
 
         if cachedDisplay == nil, let display = try? await self.agentIdentityProvider(resolvedSessionKey) {
-            guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
+            guard self.isCurrentPresentation(id), !Task.isCancelled, self.agentsMainKey == nil else { return }
             self.agentDisplay = display
             self.agents = [display]
             self.selectedAgentID = display.id
@@ -1214,7 +1219,7 @@ extension QuickChatModel {
     }
 
     var conversationTarget: OpenClawChatSessionTarget? {
-        self.draft.address?.target
+        self.draft.address?.target ?? self.routingTarget
     }
 
     private var needsConversationRefresh: Bool {
