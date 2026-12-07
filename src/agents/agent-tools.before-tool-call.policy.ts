@@ -194,18 +194,20 @@ export async function runBeforeToolCallHookForRun(
       markPrivateDecision(outcome, "genericDecision");
       return outcome;
     }
+    // Trusted policies replace the input. Merging here would restore omitted fields.
+    const trustedParams = trustedPolicyResult?.params ?? params;
     let trustedApprovalParams: unknown;
     let trustedApprovalResolution: PluginApprovalResolution | undefined;
     let trustedApprovalGranted = false;
     if (trustedPolicyResult?.requireApproval) {
       const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
-        result: trustedPolicyResult,
+        result: { requireApproval: trustedPolicyResult.requireApproval },
         approvalMode: args.approvalMode,
         toolName,
         ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
         ...(args.ctx ? { ctx: args.ctx } : {}),
         signal: args.signal,
-        baseParams: params,
+        baseParams: trustedParams,
       });
       if (approvalOutcome) {
         if (approvalOutcome.blocked) {
@@ -219,7 +221,7 @@ export async function runBeforeToolCallHookForRun(
         trustedApprovalGranted = true;
       }
     }
-    const policyAdjustedParams = trustedApprovalParams ?? trustedPolicyResult?.params ?? params;
+    const policyAdjustedParams = trustedApprovalParams ?? trustedParams;
     const trustedApprovalBoundary = trustedApprovalGranted;
     const policyAdjustedToolIdentity =
       getCodeModeExecBeforeHookMetadataForToolKind({
