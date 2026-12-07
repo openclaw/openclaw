@@ -36,23 +36,6 @@ vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
 vi.mock("../process/supervisor/index.js", () => ({
   getProcessSupervisor: () => supervisor,
 }));
-const memoryOwner = vi.hoisted(() => ({ resetBudget: () => {} }));
-vi.mock("../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const owner = actual.resolveGlobalSingleton(...args);
-      if (args[0] === Symbol.for("openclaw.hostExecMemory") && owner && typeof owner === "object") {
-        memoryOwner.resetBudget = () => {
-          Object.assign(owner, { budget: undefined });
-        };
-      }
-      return owner;
-    },
-  };
-});
-
 let supervisor: ReturnType<typeof createProcessSupervisor>;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const started: number[] = [];
@@ -68,7 +51,6 @@ afterEach(async () => {
     }
   }
   await supervisor.shutdown();
-  memoryOwner.resetBudget();
   resetProcessRegistryForTests();
   vi.restoreAllMocks();
 });
