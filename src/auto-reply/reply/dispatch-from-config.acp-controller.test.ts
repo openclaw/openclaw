@@ -391,9 +391,13 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           yield { type: "text_delta", text: "Working in ACP", stream: "thought" };
         } else if (activity === "running tool") {
           yield { ...completed, toolCallId: "tool-2", status: "in_progress" };
+          vi.setSystemTime(start + 400_000);
+          yield { ...completed, toolCallId: "tool-2", status: "in_progress" };
         } else {
           yield completed;
           yield { ...completed, status: "in_progress" };
+          yield { ...completed, toolCallId: "tool-3", status: "pending" };
+          yield { ...completed, toolCallId: "tool-4", status: undefined };
           yield { type: "text_delta", text: " " };
           yield { type: "status", text: "usage update", tag: "usage_update" };
         }
@@ -414,7 +418,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         vi.setSystemTime(start + 435_000);
         expect(watchdog?.decide().action).toBe(activity === "noise" ? "stop" : "observe");
         if (activity === "running tool") {
-          // A running tool gets the same bounded quiet allowance as in native runs.
+          // A running tool gets the same bounded quiet allowance as in native
+          // runs, counted from its first in_progress event.
+          vi.setSystemTime(start + 300_000 + 15 * 60_000 - 1);
+          expect(watchdog?.decide().action).toBe("observe");
           vi.setSystemTime(start + 300_000 + 15 * 60_000);
           expect(watchdog?.decide().action).toBe("stop");
         }

@@ -21,11 +21,19 @@ export function createAcpTurnProgressReporter(
   signal: AbortSignal,
 ): { report: (event: AcpTurnOutputEvent) => void; close: () => void } {
   const completedTools = new Set<string>();
-  // A started tool gets the watchdog's quiet-tool allowance, as tools in
-  // native and CLI runs do. Its start is not progress by itself.
+  // A running tool gets the watchdog's quiet-tool allowance, as tools in
+  // native and CLI runs do. Its start is not progress by itself. Pending
+  // tools wait for approval or input, so only in_progress counts.
+  const runningTools = new Set<string>();
   let attempt: SessionControllerWatchdogAttempt | undefined;
+  // A failed attempt's stream can outlive its close; it must not attach.
+  let closed = false;
+  const closeAttempt = () => {
+    attempt?.close();
+    attempt = undefined;
+  };
   const report = (event: AcpTurnOutputEvent) => {
-    if (!watchdog || signal.aborted) {
+    if (closed || !watchdog || signal.aborted) {
       return;
     }
     // The reply controller owns liveness. Report progress before
@@ -40,17 +48,39 @@ export function createAcpTurnProgressReporter(
     if (!toolCallId || completedTools.has(toolCallId)) {
       return;
     }
-    const tool = { toolCallId, toolName: event.title?.trim() || "acp" };
+    // Titles can carry command text; diagnostics get the tool kind only.
+    const tool = { toolCallId, toolName: event.kind ?? "acp" };
     if (!resolveAcpToolTerminalOutcome(event.status)) {
-      attempt ??= watchdog.attachAttempt({ assertCurrent: () => signal.throwIfAborted() });
+      if (event.status?.trim().toLowerCase() !== "in_progress" || runningTools.has(toolCallId)) {
+        return;
+      }
+      try {
+        attempt ??= watchdog.attachAttempt({ assertCurrent: () => signal.throwIfAborted() });
+      } catch {
+        // The watchdog refuses attaches while it is stopping the turn; the
+        // stop wins and the event still reaches the reply.
+        return;
+      }
+      runningTools.add(toolCallId);
       attempt.toolEvent({ phase: "start", ...tool });
       return;
     }
     completedTools.add(toolCallId);
-    attempt?.toolEvent({ phase: "end", ...tool });
+    if (runningTools.delete(toolCallId)) {
+      attempt?.toolEvent({ phase: "end", ...tool });
+      if (runningTools.size === 0) {
+        closeAttempt();
+      }
+    }
     watchdog.progress("semantic", "acp:tool_completed");
   };
-  return { report, close: () => attempt?.close() };
+  return {
+    report,
+    close: () => {
+      closed = true;
+      closeAttempt();
+    },
+  };
 }
 
 /** Mutable gate used to suppress late events after timeout/cancel races. */
