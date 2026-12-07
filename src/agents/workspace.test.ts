@@ -190,11 +190,14 @@ it("keeps warm workspace setup off synchronous filesystem existence checks", asy
   expect(stat).not.toHaveBeenCalled();
 });
 
-it.skipIf(Boolean(process.versions.bun))(
-  "bounds and attributes workspace evidence allocations",
-  async () => {
+it.skipIf(Boolean(process.versions.bun)).each([
+  [16 * 1024, 16 * 1024],
+  [1024 * 1024, 256 * 1024],
+])(
+  "bounds and attributes workspace evidence allocations for a %i-byte file",
+  async (fileBytes, maxReadBuffer) => {
     await ensureWorkspace();
-    await writeWorkspaceFile(AGENTS, "Synthetic workspace instructions\n".repeat(32_768));
+    await writeWorkspaceFile(AGENTS, "a".repeat(fileBytes));
     const allocate = Buffer.allocUnsafeSlow.bind(Buffer);
     const allocations: number[] = [];
     const monitor = createMainThreadStallMonitor();
@@ -207,7 +210,7 @@ it.skipIf(Boolean(process.versions.bun))(
     try {
       await ensureWorkspace();
       expect(allocations.length).toBeGreaterThan(0);
-      expect(Math.max(...allocations)).toBeLessThanOrEqual(256 * 1024);
+      expect(Math.max(...allocations)).toBeLessThanOrEqual(maxReadBuffer);
     } finally {
       spy.mockRestore();
       monitor.stop();
@@ -435,18 +438,18 @@ it("does not read setup state for an absent bootstrap file and refreshes after a
 it("propagates a transient profile read after the retry budget is exhausted", async () => {
   await ensureWorkspace();
   const identityPath = workspacePath(IDENTITY);
-  const createReadStream = fsSync.createReadStream.bind(fsSync);
-  vi.spyOn(fsSync, "createReadStream").mockImplementation((filePath, options) => {
-    const stream = createReadStream(filePath, options);
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (filePath, flags, mode) => {
+    const file = await open(filePath, flags, mode);
     if (filePath === identityPath) {
-      stream.destroy(
+      vi.spyOn(file, "read").mockRejectedValue(
         Object.assign(new Error("Unknown system error -11, read"), {
           code: "EAGAIN",
           errno: -11,
         }),
       );
     }
-    return stream;
+    return file;
   });
   await expect(ensureWorkspace()).rejects.toMatchObject({ code: "EAGAIN" });
 });

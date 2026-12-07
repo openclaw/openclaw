@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
@@ -63,15 +63,22 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
 
 export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
   return runWithMainThreadTask("workspace:bootstrap:read-evidence", async () => {
+    await using file = await fs.open(filePath, "r");
+    const stat = await file.stat();
+    const size = stat.isFile() ? stat.size : 0;
+    const buffer = Buffer.allocUnsafeSlow(size ? Math.min(size, 256 * 1024) : 64 * 1024);
     const hash = createHash("sha256");
     // Attestations hash decoded UTF-8, including replacement characters for malformed input.
-    for await (const text of fsSync.createReadStream(filePath, {
-      encoding: "utf8",
-      highWaterMark: 256 * 1024,
-    })) {
-      hash.update(text);
+    const decoder = new StringDecoder("utf8");
+    for (let remaining = size || Infinity; remaining > 0;) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(remaining, buffer.length), null);
+      if (bytesRead === 0) {
+        break;
+      }
+      hash.update(decoder.write(buffer.subarray(0, bytesRead)));
+      remaining -= bytesRead;
     }
-    return hash.digest("hex");
+    return hash.update(decoder.end()).digest("hex");
   });
 }
 
