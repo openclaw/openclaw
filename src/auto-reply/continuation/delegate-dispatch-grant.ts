@@ -30,6 +30,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import type { ContinuationDelegateDispatchGrant } from "./types.js";
 
@@ -124,6 +125,8 @@ export async function runUnderContinuationDelegateDispatchGrant<T>(
   try {
     restored = await restoreGatewayQueuedOperatorRecovery({
       source: grant.source,
+      // The child starts under the owner session's agent; a role that no longer admits it refuses.
+      agentId: parseAgentSessionKey(grant.ownerSessionKey)?.agentId,
       context,
       assertCurrent: () => {
         if (resolveGatewayContext() !== context) {
