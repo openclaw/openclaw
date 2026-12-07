@@ -3363,63 +3363,82 @@ esac
     { error: "SERVICE_DEFINITION_SEALED: protected", stream: "stdout" },
     { error: "SERVICE_DEFINITION_UNKNOWN: inaccessible", stream: "stderr" },
     { error: "service manager unavailable", stream: "stderr" },
-  ])("handles a traced $error refresh in $stream", ({ error, stream }) => {
-    const root = tempDirs.make("openclaw-install-definition-");
-    const openclaw = join(root, "openclaw");
-    const secretCanary = "installer-sh-secret-canary-never-render";
-    const commandLog = join(root, "commands.log");
-    writeFileSync(
-      openclaw,
-      [
-        "#!/bin/bash",
-        'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
-        'if [[ "$*" == "gateway install --force" ]]; then',
-        '  printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."',
-        '  if [[ "$SERVICE_STREAM" == stdout ]]; then printf "%s\\n" "$SERVICE_ERROR"; else printf "%s\\n" "$SERVICE_ERROR" >&2; fi',
-        '  printf "%s\\n" "$SECRET_CANARY" >&2; exit 1',
-        "fi",
-      ].join("\n"),
-    );
-    chmodSync(openclaw, 0o755);
-
-    const result = runInstallShell(
-      [
-        "set -euo pipefail",
-        `source ${JSON.stringify(SCRIPT_PATH)}`,
-        `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
-        "gateway_service_refresh_plan() { echo restart; }",
-        "set -x",
-        "refresh_gateway_service_if_loaded",
-        "printf 'INSTALL_COMPLETE\\n'",
-      ].join("\n"),
-      {
-        COMMAND_LOG: commandLog,
-        SECRET_CANARY: secretCanary,
-        SERVICE_ERROR: error,
-        SERVICE_STREAM: stream,
-        TERM: "dumb",
-      },
-    );
-
-    const denied = error.startsWith("SERVICE_DEFINITION_");
-    expect(readFileSync(commandLog, "utf8").split("\n")).not.toContain("gateway restart");
-    expect(result.status).toBe(0);
-    expect(result.stderr).toContain("+ refresh_gateway_service_if_loaded");
-    expect(result.stdout + result.stderr).not.toContain(secretCanary);
-    expect(result.stdout + result.stderr).not.toContain("Gateway service Node runtime replaced");
-    if (denied) {
-      expect(result.stdout).toContain("gateway service definition left unchanged");
-      expect(result.stdout).toContain(
-        error.includes("SEALED")
-          ? "privileged deployment owner"
-          : "inspect service-definition access",
+    { error: "service manager unavailable", stream: "stderr", mode: "stage" },
+    {
+      error:
+        "Gateway install blocked: Error: service management skipped: non-default state dir or config path.",
+      stream: "stderr",
+      mode: "stage",
+      skipped: true,
+    },
+  ])(
+    "handles a traced $error refresh in $stream",
+    ({ error, stream, mode = "restart", skipped = false }) => {
+      const root = tempDirs.make("openclaw-install-definition-");
+      const openclaw = join(root, "openclaw");
+      const secretCanary = "installer-sh-secret-canary-never-render";
+      const commandLog = join(root, "commands.log");
+      writeFileSync(
+        openclaw,
+        [
+          "#!/bin/bash",
+          'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
+          'if [[ "$1 $2 $3" == "gateway install --force" ]]; then',
+          '  printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."',
+          '  if [[ "$SERVICE_STREAM" == stdout ]]; then printf "%s\\n" "$SERVICE_ERROR"; else printf "%s\\n" "$SERVICE_ERROR" >&2; fi',
+          '  printf "%s\\n" "$SECRET_CANARY" >&2; exit 1',
+          "fi",
+        ].join("\n"),
       );
+      chmodSync(openclaw, 0o755);
+
+      const result = runInstallShell(
+        [
+          "set -euo pipefail",
+          `source ${JSON.stringify(SCRIPT_PATH)}`,
+          `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
+          `gateway_service_refresh_plan() { echo ${mode}; }`,
+          "set -x",
+          "refresh_gateway_service_if_loaded",
+          "printf 'INSTALL_COMPLETE\\n'",
+        ].join("\n"),
+        {
+          COMMAND_LOG: commandLog,
+          SECRET_CANARY: secretCanary,
+          SERVICE_ERROR: error,
+          SERVICE_STREAM: stream,
+          TERM: "dumb",
+        },
+      );
+
+      const denied = error.startsWith("SERVICE_DEFINITION_");
+      expect(readFileSync(commandLog, "utf8").split("\n")).not.toContain("gateway restart");
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain("+ refresh_gateway_service_if_loaded");
+      expect(result.stdout + result.stderr).not.toContain(secretCanary);
+      expect(result.stdout + result.stderr).not.toContain("Gateway service Node runtime replaced");
+      if (skipped) {
+        expect(result.stdout).toContain("nothing needs fixing");
+        expect(result.stdout).not.toContain("Could not refresh");
+        expect(result.stdout).not.toContain("Gateway service refresh failed");
+        expect(result.stdout).not.toContain("Gateway service metadata refreshed");
+      } else if (denied) {
+        expect(result.stdout).toContain("gateway service definition left unchanged");
+        expect(result.stdout).toContain(
+          error.includes("SEALED")
+            ? "privileged deployment owner"
+            : "inspect service-definition access",
+        );
+      } else {
+        expect(result.stdout).toContain(
+          mode === "stage"
+            ? "Could not refresh the stopped Gateway"
+            : "Gateway service refresh failed; continuing",
+        );
+      }
       expect(result.stdout).toContain("INSTALL_COMPLETE");
-    } else {
-      expect(result.stdout).toContain("Gateway service refresh failed; continuing");
-      expect(result.stdout).toContain("INSTALL_COMPLETE");
-    }
-  });
+    },
+  );
 
   const pathWarningCases: {
     name: string;
