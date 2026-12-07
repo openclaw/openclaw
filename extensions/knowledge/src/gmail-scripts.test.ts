@@ -193,7 +193,7 @@ it.each([
   },
   {
     name: "unreadable supplied text with full HTML",
-    messageText: "� �",
+    messageText: "Total: ��",
     html: "<p>Readable alternate body</p>",
     expected: "Readable alternate body",
   },
@@ -301,7 +301,12 @@ it.each([
               },
             ]
           : []),
-        { mimeType: "application/pdf", filename: "attachment.pdf", body: {} },
+        {
+          mimeType: "application/pdf",
+          filename: "attachment.pdf",
+          headers: [{ name: "Content-Disposition", value: "attachment" }],
+          body: {},
+        },
       ],
     };
     await writeFile(

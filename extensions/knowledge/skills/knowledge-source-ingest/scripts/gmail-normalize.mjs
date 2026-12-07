@@ -125,12 +125,7 @@ function fullHtmlAlternative(part, alternative = false) {
       ?.split(";", 1)[0]
       .trim()
       .toLowerCase();
-    return (
-      disposition !== "attachment" &&
-      (disposition === "inline" ||
-        !child.filename ||
-        /^(?:text|multipart)\//i.test(child.mimeType ?? ""))
-    );
+    return disposition !== "attachment";
   });
   if (part.mimeType === "multipart/related") {
     const start = mimeParameter(part, "start");
@@ -244,7 +239,7 @@ function bodyOf(message) {
   if (
     typeof message.messageText === "string" &&
     message.messageText.trim() &&
-    (!decodeError || /[^\s\uFFFD]/u.test(message.messageText))
+    (!decodeError || !message.messageText.includes("\uFFFD"))
   ) {
     return message.messageText;
   }
