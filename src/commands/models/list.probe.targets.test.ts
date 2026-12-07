@@ -225,6 +225,38 @@ function expectLegacyMissingCredentialsError(
 }
 
 describe("buildProbeTargets", () => {
+  it("chooses a route-compatible fallback per Google credential", async () => {
+    emptyStore();
+    const planId = "google:subscription";
+    const keyId = "google:key";
+    mockStore.profiles[planId] = {
+      type: "oauth",
+      provider: "google",
+      authFlow: "plan-oauth",
+      access: "synthetic-access",
+      refresh: "synthetic-refresh",
+      expires: Date.now() + 60_000,
+    };
+    mockStore.profiles[keyId] = createApiKeyCredential("google", "synthetic-key");
+    loadModelCatalogMock.mockResolvedValue([
+      catalogModel("google", "gemini-4-argon"),
+      catalogModel("google", "gemini-4-hydrogen", "deprecated"),
+      catalogModel("google", "gemini-4-neon"),
+    ]);
+
+    const probe = await plan({ providers: ["google"], modelCandidates: ["openai/gpt-5.4"] });
+
+    expectTargets(
+      probe,
+      target("google", "gemini-4-neon", "profile", {
+        profileId: planId,
+        label: planId,
+        mode: "oauth",
+      }),
+      target("google", "gemini-4-argon", "profile", { profileId: keyId, label: keyId }),
+    );
+  });
+
   beforeEach(() => {
     mockStore = {
       version: 1,

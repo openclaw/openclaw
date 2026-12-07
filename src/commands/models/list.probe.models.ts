@@ -4,6 +4,9 @@ import {
   type LoadPreparedModelCatalogParams,
   readPreparedModelCatalog,
 } from "../../agents/prepared-model-catalog.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ProviderModelRouteAuthRequirement } from "../../plugin-sdk/provider-model-types.js";
+import { createProviderModelRoutesResolver } from "../../plugins/provider-model-routes.js";
 import { DEFAULT_PROVIDER } from "./shared.js";
 
 export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, string> {
@@ -62,10 +65,22 @@ export function selectProbeModel(params: {
   provider: string;
   candidates: ReadonlyMap<string, string>;
   catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status">>;
+  config?: OpenClawConfig;
+  authRequirement?: ProviderModelRouteAuthRequirement;
 }): { provider: string; model: string } | null {
   const { provider, candidates, catalog } = params;
+  const resolveRoutes = params.authRequirement
+    ? createProviderModelRoutesResolver({ provider, config: params.config })
+    : undefined;
+  const supportsAuth = (modelId: string) => {
+    const routes = resolveRoutes?.({ modelId });
+    if (routes?.kind === "routes") {
+      return routes.routes.some((route) => route.authRequirement === params.authRequirement);
+    }
+    return routes?.kind !== "incompatible";
+  };
   const direct = candidates.get(provider);
-  if (direct) {
+  if (direct && supportsAuth(direct)) {
     return { provider, model: direct };
   }
   const fromCatalog = catalog
@@ -73,7 +88,8 @@ export function selectProbeModel(params: {
       (entry) =>
         normalizeProviderId(entry.provider) === provider &&
         entry.status !== "deprecated" &&
-        entry.status !== "disabled",
+        entry.status !== "disabled" &&
+        supportsAuth(entry.id),
     )
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
   return fromCatalog ? { provider, model: fromCatalog.id } : null;
