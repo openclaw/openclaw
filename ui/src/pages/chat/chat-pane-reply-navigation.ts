@@ -93,6 +93,12 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = null;
   }
 
+  revealHistoryRetry(): void {
+    this.transcript.scrollToOffset(0, ({ scrollTop }) => {
+      this.transcriptScrollTop = scrollTop;
+    });
+  }
+
   readonly openReplyMessage = async (messageId: string, route?: URL): Promise<void> => {
     const state = this.state;
     if (!state || parseCatalogSessionKey(state.sessionKey)) {
