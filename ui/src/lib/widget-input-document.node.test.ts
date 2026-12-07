@@ -85,6 +85,25 @@ it("grows inert HTML/SVG under the Control UI HTTP policy and blocks generated r
     await expect
       .poll(() => page.evaluate(() => Reflect.get(window, "inputHeight")))
       .toBeGreaterThan(0);
+    await update(
+      '<div style="min-height:200px"><span hidden>Hidden</span>' +
+        '<span style="visibility:hidden">Invisible</span>' +
+        '<div style="content-visibility:hidden"><p>Skipped subtree</p></div></div>',
+    );
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, "inputHeight"))).toBe(0);
+    await update(
+      '<div style="min-height:73px"><span style="content-visibility:hidden">Visible inline text</span></div>',
+    );
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, "inputHeight"))).toBe(73);
+    for (const [display, height] of [
+      ["table", 97],
+      ["inline-table", 109],
+    ] as const) {
+      await update(
+        `<div style="min-height:${height}px"><table style="display:${display};content-visibility:hidden"><tbody><tr><td>Visible table text</td></tr></tbody></table></div>`,
+      );
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, "inputHeight"))).toBe(height);
+    }
     await update('<div style="min-height:200px"></div>');
     await expect.poll(() => page.evaluate(() => Reflect.get(window, "inputHeight"))).toBe(0);
     await update(

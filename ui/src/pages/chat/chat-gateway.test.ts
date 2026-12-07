@@ -39,6 +39,7 @@ import {
   rememberAuthoritativeTerminal,
   rememberLiveTerminalRun,
 } from "./terminal-message-identity.ts";
+import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -184,10 +185,15 @@ it.each([false, true])(
   "replaces only the native widget preamble when persisted (result first=%s)",
   (resultFirst) => {
     vi.stubGlobal("window", globalThis);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const runId = "widget-persist";
     const user = userText("Compare the routes", { id: "prompt", seq: 1, runId }, 1);
-    const state = createState({ chatRunId: runId, chatMessages: [user] });
+    const sessions: ToolStreamHost["sessions"] = {
+      reconcileMutation: async () => ({ status: "refreshed" }),
+    };
+    const state = { ...createState({ chatRunId: runId, chatMessages: [user] }), sessions };
     const text = "Trail conditions";
     const title = "North Ridge";
     const transcript = () =>

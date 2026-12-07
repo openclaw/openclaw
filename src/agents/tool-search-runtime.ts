@@ -82,7 +82,6 @@ import type {
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
-import { ToolInputError } from "./tools/common.js";
 import {
   readComputerFrameDelivery,
   type ComputerFrameDelivery,

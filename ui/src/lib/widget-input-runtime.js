@@ -6,6 +6,7 @@
   const root = document.createElement("div");
   root.inert = true;
   document.body.append(root);
+  const range = document.createRange();
   /** @param {Node} parent @param {WidgetInputNode[]} next */
   const patch = (parent, next) => {
     for (const [index, value] of next.entries()) {
@@ -67,23 +68,66 @@
     requestAnimationFrame(() => {
       scheduled = false;
       // Empty script-generated containers and styles alone are not a preview.
-      const hasContent =
-        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Sizing needs rendered text, excluding styles and hidden content.
-        root.innerText.trim() ||
-        Array.from(root.querySelectorAll("*")).some((element) => {
+      const hasContent = () => {
+        const walker = document.createTreeWalker(
+          root,
+          NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+          {
+            acceptNode(node) {
+              const parent = node.parentElement;
+              if (!parent) {
+                return NodeFilter.FILTER_ACCEPT;
+              }
+              const { contentVisibility, display } = getComputedStyle(parent);
+              // Measuring a Range can force layout inside a hidden subtree.
+              // Some boxes ignore content-visibility, including Chromium tables
+              // (except table cells) and non-atomic inline boxes.
+              return contentVisibility === "hidden" &&
+                display !== "contents" &&
+                display !== "inline" &&
+                display !== "inline list-item" &&
+                display !== "ruby" &&
+                display !== "ruby-text" &&
+                display !== "table" &&
+                display !== "inline-table" &&
+                (!display.startsWith("table-") || display === "table-cell")
+                ? NodeFilter.FILTER_REJECT
+                : NodeFilter.FILTER_ACCEPT;
+            },
+          },
+        );
+        for (let element = walker.nextNode(); element; element = walker.nextNode()) {
+          if (element instanceof Text) {
+            const parent = element.parentElement;
+            // Raw text includes styles and hidden labels. Only laid-out text counts.
+            if (
+              element.data.trim() &&
+              parent &&
+              getComputedStyle(parent).visibility === "visible"
+            ) {
+              range.selectNodeContents(element);
+              if (range.getBoundingClientRect().width > 0) {
+                return true;
+              }
+            }
+            continue;
+          }
           if (element instanceof SVGGeometryElement || element instanceof SVGTextElement) {
             const rect = element.getBoundingClientRect();
-            return rect.width > 0 || rect.height > 0;
+            if (rect.width > 0 || rect.height > 0) {
+              return true;
+            }
+            continue;
           }
           if (
             !(element instanceof HTMLElement) ||
             !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
           ) {
-            return false;
+            continue;
           }
           const rect = element.getBoundingClientRect();
           // Dimensions alone may be a script placeholder. A generated bar can paint its box.
-          return [null, "::before", "::after"].some((pseudo) => {
+          const paints = [null, "::before", "::after"].some((pseudo) => {
             if (!pseudo && (!rect.width || !rect.height)) {
               return false;
             }
@@ -110,11 +154,16 @@
             }
             return style.backgroundImage !== "none" || !style.backgroundColor.endsWith(", 0)");
           });
-        });
+          if (paints) {
+            return true;
+          }
+        }
+        return false;
+      };
       host.postMessage(
         {
           type: "openclaw:widget-size",
-          height: hasContent ? document.body.scrollHeight : 0,
+          height: hasContent() ? document.body.scrollHeight : 0,
         },
         "*",
       );

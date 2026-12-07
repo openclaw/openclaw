@@ -1,5 +1,5 @@
 import { spread } from "@solidjs/web";
-import { createSignal, omit, onSettled, Show, untrack, useContext } from "solid-js";
+import { createSignal, omit, onSettled, Show, useContext } from "solid-js";
 import {
   CanvasWidgetView,
   type OpenClawCanvasWidgetView,
@@ -45,15 +45,15 @@ function releaseParking(key: string, parked: ParkedWidget): void {
 function CanvasWidgetHost(props: {
   properties: WidgetProperties;
   widgetKey: string;
-  inputKey?: string;
+  inputKey: () => string | undefined;
   onElement: CanvasWidgetMountProps["onElement"];
 }) {
   const presented = useContext(ContentPresentation);
-  // The predecessor belongs to this keyed mount, not to later property updates.
-  const inputKey = untrack(() => props.inputKey);
   let container!: HTMLSpanElement;
   const [element, setElement] = createSignal<OpenClawCanvasWidgetView>();
   onSettled(() => {
+    // The predecessor belongs to this keyed mount, not to later property updates.
+    const inputKey = props.inputKey();
     const onElement = props.onElement;
     const retained =
       container.isConnected && typeof container.moveBefore === "function"
@@ -168,13 +168,17 @@ function CanvasWidgetHost(props: {
 
 export function CanvasWidgetMount(props: CanvasWidgetMountProps) {
   const properties = omit(props, "onElement", "inputViewId");
+  const inputKey = () => {
+    const viewId = props.inputViewId;
+    return viewId ? `${props.sessionKey}\0${viewId}` : undefined;
+  };
   return (
     <Show when={`${props.sessionKey}\0${props.docId}`} keyed>
       {(widgetKey) => (
         <CanvasWidgetHost
           properties={properties}
           widgetKey={widgetKey}
-          inputKey={props.inputViewId ? `${props.sessionKey}\0${props.inputViewId}` : undefined}
+          inputKey={inputKey}
           onElement={props.onElement}
         />
       )}

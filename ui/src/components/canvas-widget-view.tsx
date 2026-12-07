@@ -1,10 +1,10 @@
-import { createEffect, createMemo, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { registerBoardEnglish } from "../i18n/locales/en-board.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { projectCallbackOwner } from "../lib/reactive/callback-owner.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
-import { observeResize } from "../lib/reactive/observers.ts";
+import { createResizeObserver } from "../lib/reactive/observers.ts";
 import { createDocumentVisibility } from "../lib/reactive/platform.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { CanvasWidgetFrame, resolveCanvasWidgetFrameSource } from "./canvas-widget-frame.tsx";
@@ -46,25 +46,24 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       configurable: true,
       get: () => (host.previewFrame ? frameSize : undefined),
     });
-    let releaseFrameSize: (() => void) | undefined;
-    onCleanup(() => releaseFrameSize?.());
+    const [observedFrame, setObservedFrame] = createSignal<HTMLIFrameElement>();
+    createResizeObserver(
+      () => {
+        const frame = observedFrame();
+        return frame && typeof ResizeObserver === "function" ? [frame] : [];
+      },
+      ([entry]) => {
+        const size = entry?.borderBoxSize[0];
+        if (size && size.inlineSize > 0 && size.blockSize > 0) {
+          frameSize = { width: size.inlineSize, height: size.blockSize };
+        }
+      },
+      { box: "border-box" },
+    );
     const setFrame = (frame: HTMLIFrameElement) => {
       widget.setFrame(frame);
-      releaseFrameSize?.();
       frameSize = undefined;
-      releaseFrameSize =
-        frame && typeof ResizeObserver === "function"
-          ? observeResize(
-              [frame],
-              ([entry]) => {
-                const size = entry?.borderBoxSize[0];
-                if (size && size.inlineSize > 0 && size.blockSize > 0) {
-                  frameSize = { width: size.inlineSize, height: size.blockSize };
-                }
-              },
-              { box: "border-box" },
-            )
-          : undefined;
+      setObservedFrame(frame);
     };
     const scriptProperty = Object.getOwnPropertyDescriptor(host, "allowScripts")!;
     // Even a false→true change within one commit must revoke the old private port.
