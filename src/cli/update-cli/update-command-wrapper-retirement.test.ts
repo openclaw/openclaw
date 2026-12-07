@@ -36,14 +36,14 @@ it("keeps a historical Git update's installer command on the shared release laun
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
   vi.stubEnv("PATH", base);
   const slot = gitReleaseSlot(resolveGitReleasePrefix());
-  using _release = vi.spyOn(gitReleaseRunner, "updateGitRelease").mockResolvedValue({
+  using _ = vi.spyOn(gitReleaseRunner, "updateGitRelease").mockResolvedValue({
     status: "ok",
     mode: "git",
     root: slot,
     steps: [],
     durationMs: 0,
   });
-  using _global = vi
+  const globalInstallMock = vi
     .spyOn(globalInstall, "resolveGlobalInstallTarget")
     .mockRejectedValue(new Error("No linked global package"));
   try {
@@ -63,6 +63,7 @@ it("keeps a historical Git update's installer command on the shared release laun
       path.join(resolveGitReleasePrefix(), "openclaw-launcher.mjs"),
     );
   } finally {
+    globalInstallMock.mockRestore();
     vi.unstubAllEnvs();
   }
 });
