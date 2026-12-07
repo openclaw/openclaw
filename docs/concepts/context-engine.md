@@ -527,10 +527,11 @@ protects engines that would corrupt state if they ran in an unsupported host.
     the first, before sending it. When a request extends a matching measured
     prefix from the current run, the host anchors its estimate to that provider
     usage and counts the appended content. Otherwise, it estimates the actual system
-    prompt, messages, and tools afresh. A request whose assembled view exceeds the
-    host's prompt budget (the context window less the compaction reserve) is not
-    sent: it fails as a context overflow, and overflow recovery calls the engine's
-    `compact()` once and retries. The engine's `estimatedTokens` does not control
+    prompt, messages, and tools afresh. A request whose assembled view cannot fit in
+    the context window together with the request's output tokens is not sent: it
+    fails as a context overflow, and overflow recovery calls the engine's
+    `compact()` once and retries. Pressure inside the compaction reserve is left to
+    the engine. The engine's `estimatedTokens` does not control
     this decision.
 
   </Accordion>

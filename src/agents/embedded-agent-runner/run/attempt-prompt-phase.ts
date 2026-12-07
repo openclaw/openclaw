@@ -491,7 +491,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   session: activeSession,
                   runId: attempt.runId,
                   contextTokenBudget: promptContext.contextTokenBudget,
-                  reserveTokens,
+                  maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
                   isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                   compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
                   onRequested: () => {
