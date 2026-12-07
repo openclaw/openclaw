@@ -18,6 +18,8 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
 
     public enum Kind: String, Equatable, Sendable {
         case externalAuthorizationRequired
+        case proxyLoginRequired
+        case proxyAccessRejected
         case gatewayAuthTokenMissing
         case gatewayAuthTokenMismatch
         case gatewayAuthTokenNotConfigured
@@ -222,6 +224,21 @@ public enum GatewayConnectionProblemMapper {
                 actionLabel: "Sign in",
                 retryable: true,
                 pauseReconnect: true)
+        }
+        if let proxyError = error as? GatewayProxyLoginError {
+            let needsLogin = proxyError == .loginRequired || proxyError == .loginRejected ||
+                proxyError == .authorizationConflict || proxyError == .accountLocked
+            return GatewayConnectionProblem(
+                kind: proxyError
+                    .retryable ? .reachabilityFailed : (needsLogin ? .proxyLoginRequired : .proxyAccessRejected),
+                owner: proxyError.retryable ? .network : .iphone,
+                title: proxyError
+                    .retryable ? "Gateway unavailable" :
+                    (needsLogin ? "Proxy login required" : "Proxy access rejected"),
+                message: proxyError.localizedDescription,
+                actionLabel: proxyError.retryable ? "Retry" : "Edit proxy login",
+                retryable: proxyError.retryable,
+                pauseReconnect: !proxyError.retryable)
         }
         if let authError = error as? GatewayConnectAuthError {
             return self.map(authError)

@@ -14,6 +14,7 @@ import { CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS } from "../../../src/gateway/contro
 import { registerListener } from "../../../src/shared/listeners.js";
 import { uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { normalizeAssistantIdentity } from "../lib/assistant-identity.ts";
+import { fetchControlUiResource } from "./browser-http.ts";
 import { resolveControlUiAuthCandidates, type ControlUiAuthSource } from "./control-ui-auth.ts";
 import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
@@ -169,7 +170,7 @@ async function loadApplicationConfig(params: {
       if (candidate) {
         headers.Authorization = `Bearer ${candidate}`;
       }
-      res = await fetch(params.url, {
+      res = await fetchControlUiResource(params.url, {
         method: "GET",
         headers,
         credentials: "same-origin",

@@ -405,6 +405,8 @@ runners and PTY helper have fixed task labels; these measure
 the synchronous launch, not the child's running time. During active event-loop
 sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
+The `http:provider:body` task tracks reads of managed model provider responses.
+It includes Undici byte stream enqueue continuations triggered by those reads.
 For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
 jobs that ran in that interval. If outbound HTTP body metrics are active,
 `outboundHttp` gives the families, bytes, and parser chunks observed in the

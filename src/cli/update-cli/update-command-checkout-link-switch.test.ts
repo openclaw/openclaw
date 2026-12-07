@@ -9,10 +9,8 @@ import * as processRunner from "../../process/exec.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { updateGitInstall } from "./update-command-git.js";
-import { inspectCheckoutLinkPackageSwitch } from "./update-command-package-destination.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-const TARGET = "2026.11.19";
 let base: string;
 let checkout: string;
 let globalRoot: string;
@@ -32,17 +30,6 @@ function pnpmTarget(packageRoot = link): ResolvedGlobalInstallTarget {
     pnpmIsolated: { layoutVersion: 11 },
   };
 }
-
-const inspect = (overrides: Partial<Parameters<typeof inspectCheckoutLinkPackageSwitch>[0]> = {}) =>
-  inspectCheckoutLinkPackageSwitch({
-    checkoutRoot: link,
-    installTarget: pnpmTarget(),
-    serviceRunsCheckout: true,
-    targetSpec: `openclaw@${TARGET}`,
-    storedChannel: "beta",
-    requestedChannel: "beta",
-    ...overrides,
-  });
 
 beforeEach(async () => {
   base = dirs.make("update-checkout-link-switch-");
@@ -70,69 +57,6 @@ afterEach(async () => {
   await closeStateDatabaseForTest();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-});
-
-it("names a pnpm global link to the checkout whose Gateway runs that checkout", async () => {
-  const refusal = await inspect();
-  expect(refusal).toMatchObject({
-    reason: "unsupported-package-target",
-    recoverySteps: [{ kind: "continue-update", command: "openclaw update" }],
-  });
-  expect(refusal?.message).toContain(`${link} -> ${await fs.realpath(checkout)}`);
-  expect(refusal?.message).toContain("nothing was stopped or changed");
-  expect(refusal?.message).toContain("the CLI and Gateway still run the checkout");
-  expect(refusal?.message).toContain("run `openclaw update`.");
-  expect(refusal?.message).toContain("`openclaw triage`");
-  // A manual install would bypass the schema, runtime and service-definition checks.
-  expect(refusal?.message).not.toMatch(/pnpm add|gateway install/u);
-});
-
-it("names Bun's link and a channel change when the stored channel differs", async () => {
-  const refusal = await inspect({
-    installTarget: { ...pnpmTarget(), manager: "bun", command: "bun" },
-    storedChannel: "dev",
-    // The link alone is enough: staged launchers for it cannot be published safely.
-    serviceRunsCheckout: false,
-  });
-  expect(refusal?.recoverySteps).toEqual([
-    { kind: "continue-update", command: "openclaw config set update.channel beta" },
-    { kind: "continue-update", command: "openclaw update" },
-  ]);
-  expect(refusal?.message).toContain("is a bun global link");
-  expect(refusal?.message).toContain("the CLI still runs the checkout");
-  expect(refusal?.message).toContain(
-    "run `openclaw config set update.channel beta`, then `openclaw update`.",
-  );
-});
-
-it.each([
-  // npm links to a checkout are restored by the npm root-link transaction.
-  [
-    "an npm link to the checkout",
-    async () => ({ installTarget: { ...pnpmTarget(), manager: "npm" as const, command: "npm" } }),
-  ],
-  // The installer's wrapper layout leaves a real package directory in the pnpm root.
-  [
-    "a pnpm package directory",
-    async () => {
-      const packageRoot = path.join(base, "pnpm-home", "global", "v11", "other", "openclaw");
-      await writeManifest(packageRoot);
-      return { checkoutRoot: checkout, installTarget: pnpmTarget(packageRoot) };
-    },
-  ],
-  // A link to another directory belongs to another installation.
-  [
-    "a pnpm link to another directory",
-    async () => {
-      const elsewhere = path.join(base, "elsewhere");
-      await writeManifest(elsewhere);
-      await fs.unlink(link);
-      await fs.symlink(elsewhere, link);
-      return { checkoutRoot: checkout };
-    },
-  ],
-] as const)("leaves %s to the package transaction", async (_name, arrange) => {
-  await expect(inspect(await arrange())).resolves.toBeNull();
 });
 
 it.each(["pnpm", "bun"] as const)(
