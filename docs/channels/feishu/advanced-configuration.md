@@ -98,6 +98,32 @@ Reduce the number of Feishu/Lark API calls with two optional flags:
 }
 ```
 
+### Acknowledgment reactions
+
+Feishu can react to an incoming message as soon as the bot accepts it, before the reply starts. Set the reaction to a Feishu [emoji_type](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce) name such as `OK` or `THUMBSUP`; Unicode emoji are not valid Feishu reactions.
+
+```json5
+{
+  messages: {
+    ackReactionScope: "group-mentions", // default
+  },
+  channels: {
+    feishu: {
+      ackReaction: "OK",
+      accounts: {
+        support: { ackReaction: "THUMBSUP" }, // per-account override
+      },
+    },
+  },
+}
+```
+
+- Resolution follows the [shared order](/gateway/config-agents/messages-and-talk#ack-reaction): account, channel, then `messages.ackReaction`. Feishu sends nothing when the resolved value is not an emoji_type name, so the `"👀"` default and Unicode `identity.emoji` values leave Feishu silent. Set `""` on the channel or account to opt out of a global value.
+- `messages.ackReactionScope` selects which messages receive it. The default `group-mentions` acknowledges group messages that mention the bot; use `direct`, `group-all`, or `all` to widen it, or `off` to disable.
+- In topics and reply threads, the reaction goes on the message that triggered the turn. Reaction notifications and card actions are not acknowledged.
+- The reaction stays on the message after the reply. It is separate from the temporary `typingIndicator` reaction, so use a different emoji_type than `Typing`.
+- A failed reaction is logged and never delays the reply. `actions.reactions` controls only the agent's reaction tool.
+
 ### Group session scope and topic threads
 
 `channels.feishu.groupSessionScope` (top-level, per account, or per group) controls how group messages map to agent sessions:
