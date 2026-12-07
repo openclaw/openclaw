@@ -22,6 +22,8 @@ export type AcpPendingPrompt = {
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
+  /** Pre-handoff text present in the consuming run's live projection when steering attached. */
+  steeredPreHandoff?: { agentId: unknown; text: string };
   textLengthBeforeTool?: number | Promise<number | string | undefined>;
   recoverToolResults?: Promise<void>;
   sentPreambles?: Map<string, string>;

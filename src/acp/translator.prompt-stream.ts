@@ -68,6 +68,22 @@ function isAdminScopeProvenanceRejection(err: unknown): boolean {
   );
 }
 
+function extractChatTextFromMessage(message: unknown): string {
+  if (!isRecord(message)) {
+    return "";
+  }
+  if (typeof message.content === "string") {
+    return message.content;
+  }
+  if (!Array.isArray(message.content)) {
+    return "";
+  }
+  return message.content
+    .filter((block): block is Record<string, unknown> => isRecord(block) && block.type === "text")
+    .map((block) => (typeof block.text === "string" ? block.text : ""))
+    .join("\n");
+}
+
 export class AcpTranslatorPromptStream {
   private readonly pendingPrompts = new Map<string, AcpPendingPrompt>();
   private readonly pendingPromptAdmissions = new Map<string, AcpPendingPromptAdmission>();
@@ -219,6 +235,11 @@ export class AcpTranslatorPromptStream {
     // The Gateway drops a connection's subscriptions and live-text receipts when it closes.
     this.chatStreamGeneration += 1;
     this.chatStream.clear();
+    for (const pending of this.pendingPrompts.values()) {
+      if (!pending.sentText) {
+        pending.steeredPreHandoff = undefined;
+      }
+    }
     this.messageSubscriptions.clear();
     this.disconnects.handleGatewayDisconnect(reason);
   }
@@ -286,6 +307,11 @@ export class AcpTranslatorPromptStream {
     }
     const messageData = payload.message;
     if (isRecord(messageData) && (state === "delta" || state === "final")) {
+      if (state === "delta" && !pending.sentText && pending.steeredPreHandoff) {
+        if (payload.replace === true || payload.agentId !== pending.steeredPreHandoff.agentId) {
+          pending.steeredPreHandoff = undefined;
+        }
+      }
       // Consume the terminal snapshot before settling the append-only ACP stream.
       const content = messageData.content as GatewayChatContentBlock[] | undefined;
       const sessionId = pending.sessionId;
@@ -302,10 +328,21 @@ export class AcpTranslatorPromptStream {
           .map((block) => block[field] ?? "")
           .join("\n")
           .trimEnd();
+        let sent = pending[sentField] ?? "";
+        if (state === "delta" && blockType === "text" && !sent && pending.steeredPreHandoff) {
+          const pre = pending.steeredPreHandoff.text;
+          const preTrimmed = pre.trimEnd();
+          if (
+            !fullText ||
+            (!fullText.startsWith(pre) && !(preTrimmed && fullText.startsWith(preTrimmed)))
+          ) {
+            pending.steeredPreHandoff = undefined;
+          }
+        }
         if (!fullText) {
           continue;
         }
-        let sent = pending[sentField] ?? "";
+        let remainder: string | undefined;
         if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
           let boundary = pending.textLengthBeforeTool;
           if (boundary instanceof Promise) {
@@ -324,13 +361,24 @@ export class AcpTranslatorPromptStream {
           // Native live text includes narration and a paragraph break; the final may be answer-only.
           if (boundary !== undefined && boundary <= sent.length) {
             sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+          } else {
+            const reconciled = this.reconcileCommittedReplyPrefix(pending, sent, fullText);
+            if (!reconciled || !reconciled.remainder) {
+              continue;
+            }
+            remainder = reconciled.remainder;
           }
         }
-        if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
-          continue;
+        if (remainder === undefined) {
+          if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
+            continue;
+          }
+          remainder = fullText.slice(sent.length);
+          pending[sentField] = fullText;
+        } else {
+          pending.sentText = `${sent}${remainder}`;
         }
-        pending[sentField] = fullText;
-        await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
+        await this.emitPromptChunk(pending, kind, remainder);
         if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
           return;
         }
@@ -694,6 +742,12 @@ export class AcpTranslatorPromptStream {
       return;
     }
     pending.replyRunId = steerTargetRunId;
+    const preHandoff = this.chatStream.getRunSnapshot(steerTargetRunId, pending.sessionKey);
+    const preHandoffText = extractChatTextFromMessage(preHandoff?.message);
+    pending.steeredPreHandoff =
+      preHandoff && preHandoffText
+        ? { agentId: preHandoff.agentId, text: preHandoffText }
+        : undefined;
     pending.textLengthBeforeTool = undefined;
     pending.recoverToolResults = undefined;
     pending.toolEventSeq = undefined;
@@ -834,6 +888,41 @@ export class AcpTranslatorPromptStream {
     }));
   }
 
+  private reconcileCommittedReplyPrefix(
+    pending: AcpPendingPrompt,
+    sent: string,
+    outputText: string,
+  ): { remainder: string } | undefined {
+    if (outputText.startsWith(sent)) {
+      return { remainder: outputText.slice(sent.length) };
+    }
+    const preHandoff = pending.steeredPreHandoff?.text;
+    if (!preHandoff) {
+      return undefined;
+    }
+    const preTrimmed = preHandoff.trimEnd();
+    const matchedPrefix = sent.startsWith(preHandoff)
+      ? preHandoff
+      : preTrimmed && sent.startsWith(preTrimmed)
+        ? preTrimmed
+        : undefined;
+    if (!matchedPrefix) {
+      return undefined;
+    }
+    const postHandoff = sent.slice(matchedPrefix.length);
+    if (!postHandoff) {
+      return { remainder: outputText };
+    }
+    if (outputText.startsWith(postHandoff)) {
+      return { remainder: outputText.slice(postHandoff.length) };
+    }
+    const stripped = postHandoff.replace(/^(?:\n{1,2}| )/u, "");
+    if (stripped && outputText.startsWith(stripped)) {
+      return { remainder: outputText.slice(stripped.length) };
+    }
+    return undefined;
+  }
+
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
   private async emitCommittedReplyRemainder(
     pending: AcpPendingPrompt,
@@ -841,15 +930,17 @@ export class AcpTranslatorPromptStream {
     const reply = await this.readCommittedReply(pending);
     const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = pending.sentText ?? "";
+    const reconciled = fullText
+      ? this.reconcileCommittedReplyPrefix(pending, sent, fullText)
+      : undefined;
     if (
-      fullText.length <= sent.length ||
-      !fullText.startsWith(sent) ||
+      !reconciled?.remainder ||
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending
     ) {
       return { steerTargetRunId: reply.steerTargetRunId };
     }
-    pending.sentText = fullText;
-    await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
+    pending.sentText = `${sent}${reconciled.remainder}`;
+    await this.emitPromptChunk(pending, "agent_message_chunk", reconciled.remainder);
     return { steerTargetRunId: reply.steerTargetRunId };
   }
 
@@ -896,9 +987,13 @@ export class AcpTranslatorPromptStream {
       void pending.confirmAcceptance?.();
     }
     const sentText = pending.sentText ?? "";
+    const reconciled =
+      outputText !== undefined
+        ? this.reconcileCommittedReplyPrefix(pending, sentText, outputText)
+        : undefined;
     const unavailable =
       reply.unavailable ??
-      (disposition !== "silent" && outputText?.startsWith(sentText) === false
+      (disposition !== "silent" && outputText !== undefined && !reconciled
         ? "reply-rewritten"
         : undefined);
     // A Stop can leave a saved partial without reply metadata, or no answer at all.
@@ -908,7 +1003,7 @@ export class AcpTranslatorPromptStream {
       await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
       return;
     }
-    const recoveredText = outputText?.slice(sentText.length);
+    const recoveredText = disposition === "silent" ? undefined : reconciled?.remainder;
     const recording = recoveredText
       ? this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false)
       : undefined;

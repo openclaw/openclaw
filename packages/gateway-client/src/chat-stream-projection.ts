@@ -50,6 +50,17 @@ export class GatewayChatStreamProjection {
     }
   }
 
+  getRunSnapshot(
+    runId: string,
+    sessionKey: string,
+  ): { agentId: unknown; message: unknown } | undefined {
+    const entry = this.runs.get(runId);
+    if (!entry || entry.sessionKey !== sessionKey) {
+      return undefined;
+    }
+    return { agentId: entry.agentId, message: entry.message };
+  }
+
   clear(): void {
     this.runs.clear();
   }

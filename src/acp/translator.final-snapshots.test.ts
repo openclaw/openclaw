@@ -683,6 +683,296 @@ describe("acp steered follow-up handoff", () => {
     await expect(steeredFirst.result).resolves.toEqual({ stopReason: "end_turn" });
     await expect(steeredSecond.result).resolves.toEqual({ stopReason: "end_turn" });
   });
+
+  it.each(["message-free-final", "post-steer-final-message"] as const)(
+    "reconciles pre-handoff live text against post-steer reply prefix on %s",
+    async (mode) => {
+      let activeRunId = "";
+      const h = createPromptScenario({
+        send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+        request: (method, params) => {
+          if (method === "agent.wait") {
+            return { runId: params?.runId, status: "timeout" };
+          }
+          if (method === "chat.history") {
+            return {
+              sessionId: "session-id",
+              messages: [
+                { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Hello there" }],
+                  __openclaw: { id: "msg-pre", runId: "run-a" },
+                },
+                {
+                  role: "user",
+                  __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+                },
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "reply!" }],
+                  __openclaw: { id: "msg-post", runId: "run-a" },
+                },
+              ],
+            };
+          }
+          return {};
+        },
+      });
+
+      await h.chat("run-a", {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Hello there" }] },
+      });
+      const pending = await h.active();
+      activeRunId = pending.runId;
+      await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+
+      await h.chat("run-a", { state: "delta", deltaText: " reply" });
+      expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply"]);
+
+      await h.chat(
+        "run-a",
+        mode === "message-free-final"
+          ? { state: "final" }
+          : { state: "final", message: { content: [{ type: "text", text: "reply!" }] } },
+      );
+      await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply", "!"]);
+    },
+  );
+
+  it("reconciles pre-handoff live text against post-steer history after gateway reconnect", async () => {
+    let activeRunId = "";
+    let disconnected = false;
+    const h = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          if (!disconnected) {
+            return { runId: params?.runId, status: "timeout" };
+          }
+          return {
+            runId: params?.runId,
+            status: "ok",
+            terminalReply: { disposition: "visible" },
+          };
+        }
+        if (method === "chat.history") {
+          return {
+            sessionId: "session-id",
+            messages: [
+              { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Hello there" }],
+                __openclaw: { id: "msg-pre", runId: "run-a" },
+              },
+              {
+                role: "user",
+                __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "reply!" }],
+                __openclaw: { id: "msg-post", runId: "run-a" },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+
+    await h.chat("run-a", {
+      state: "delta",
+      message: { content: [{ type: "text", text: "Hello there" }] },
+    });
+    const pending = await h.active();
+    activeRunId = pending.runId;
+    await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+    await h.chat("run-a", { state: "delta", deltaText: " reply" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply"]);
+
+    disconnected = true;
+    h.agent.handleGatewayDisconnect("1006: closed");
+    h.agent.handleGatewayReconnect();
+
+    await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply", "!"]);
+  });
+
+  it.each(["message-free-final", "reconnect", "replaced-stream-reconnect"] as const)(
+    "preserves rewrite protection for genuinely rewritten post-steer history (%s)",
+    async (mode) => {
+      let activeRunId = "";
+      let disconnected = false;
+      const h = createPromptScenario({
+        send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+        request: (method, params) => {
+          if (method === "agent.wait") {
+            if (!disconnected) {
+              return { runId: params?.runId, status: "timeout" };
+            }
+            return {
+              runId: params?.runId,
+              status: "ok",
+              terminalReply: { disposition: "visible" },
+            };
+          }
+          if (method === "chat.history") {
+            return {
+              sessionId: "session-id",
+              messages: [
+                { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Hello there" }],
+                  __openclaw: { id: "msg-pre", runId: "run-a" },
+                },
+                {
+                  role: "user",
+                  __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+                },
+                {
+                  role: "assistant",
+                  content: [
+                    {
+                      type: "text",
+                      text: mode === "replaced-stream-reconnect" ? "reply!" : "Different answer",
+                    },
+                  ],
+                  __openclaw: { id: "msg-post", runId: "run-a" },
+                },
+              ],
+            };
+          }
+          return {};
+        },
+      });
+
+      await h.chat("run-a", {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Hello there" }] },
+      });
+      const pending = await h.active();
+      activeRunId = pending.runId;
+      await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+
+      if (mode === "replaced-stream-reconnect") {
+        await h.chat("run-a", {
+          state: "delta",
+          replace: true,
+          deltaText: "Hello there reply",
+        });
+      } else {
+        await h.chat("run-a", { state: "delta", deltaText: " reply" });
+      }
+      expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply"]);
+
+      if (mode === "message-free-final") {
+        await h.chat("run-a", { state: "final" });
+        await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+        expect(textChunks(h.sessionUpdate)).toEqual(["Hello there reply"]);
+        return;
+      }
+
+      disconnected = true;
+      h.agent.handleGatewayDisconnect("1006: closed");
+      h.agent.handleGatewayReconnect();
+
+      await expect(pending.result).rejects.toThrow(
+        "Full reply recovery unavailable (reply-rewritten)",
+      );
+      expect(textChunks(h.sessionUpdate)).toEqual([
+        "Hello there reply",
+        "[OpenClaw interruption] Full reply recovery unavailable (reply-rewritten). Check the session history.",
+      ]);
+    },
+  );
+
+  it("recovers missed consuming-run tool calls and results on reconnect for a steered prompt", async () => {
+    let activeRunId = "";
+    let disconnected = false;
+    const h = createPromptScenario({
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          if (!disconnected) {
+            return { runId: params?.runId, status: "timeout" };
+          }
+          return {
+            runId: params?.runId,
+            status: "ok",
+            terminalReply: { disposition: "visible" },
+          };
+        }
+        if (method === "chat.history" && params?.resumeToolEventsForRun === "run-a") {
+          return {
+            inFlightRun: {
+              runId: "run-a",
+              text: "Hello there reply",
+              events: [
+                {
+                  sessionKey: DEFAULT_SESSION_KEY,
+                  runId: "run-a",
+                  seq: 1,
+                  stream: "tool",
+                  data: { phase: "start", toolCallId: "offline-steer-tool", name: "read" },
+                },
+                {
+                  sessionKey: DEFAULT_SESSION_KEY,
+                  runId: "run-a",
+                  seq: 2,
+                  stream: "tool",
+                  data: {
+                    phase: "result",
+                    toolCallId: "offline-steer-tool",
+                    result: "file contents",
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (method === "chat.history") {
+          return {
+            sessionId: "session-id",
+            messages: [
+              { role: "user", __openclaw: { idempotencyKey: "run-a:user" } },
+              {
+                role: "user",
+                __openclaw: { idempotencyKey: `${activeRunId}:user`, steerTargetRunId: "run-a" },
+              },
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Done." }],
+                __openclaw: { id: "msg-post", runId: "run-a" },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+
+    const pending = await h.active();
+    activeRunId = pending.runId;
+    await h.chat(pending.runId, { state: "final", steerTargetRunId: "run-a" });
+
+    disconnected = true;
+    h.agent.handleGatewayDisconnect("1006: closed");
+    h.agent.handleGatewayReconnect();
+
+    await expect(pending.result).resolves.toEqual({ stopReason: "end_turn" });
+    const toolEvents = h.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+      update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update"
+        ? [`${update.toolCallId}:${update.status}`]
+        : [],
+    );
+    expect(toolEvents).toEqual(["offline-steer-tool:in_progress", "offline-steer-tool:completed"]);
+    expect(textChunks(h.sessionUpdate)).toEqual(["Done."]);
+  });
 });
 
 describe("acp prompt size hardening", () => {
