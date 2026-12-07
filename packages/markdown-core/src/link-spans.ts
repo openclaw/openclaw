@@ -36,13 +36,25 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
   return spans.toSorted((left, right) => left[0] - right[0]);
 }
 
+/** Cheap pre-check for text that may hold an explicit attachment link. */
+export const ATTACHMENT_LINK_HINT_RE = /(?:file|sandbox):/i;
+
+const SANDBOX_PATH_LINK = /^sandbox:\/(?!\/)/i;
+
+function attachmentDestination(url: string): string | undefined {
+  if (/^file:/i.test(url)) {
+    return url;
+  }
+  return SANDBOX_PATH_LINK.test(url) ? `file://${url.slice(8)}` : undefined;
+}
+
 /** Explicit file links are attachment requests; references and images retain their own contracts. */
 export function findMarkdownFileLinkSpans(markdown: string): Array<{
   start: number;
   end: number;
   destination: string;
 }> {
-  if (!/file:/i.test(markdown)) {
+  if (!ATTACHMENT_LINK_HINT_RE.test(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
@@ -58,11 +70,13 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
     while ((node.type === "strong" || node.type === "emphasis") && node.children?.length === 1) {
       node = expectDefined(node.children[0], "Sole emphasis child");
     }
-    if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
+    const destination =
+      node.type === "link" && node.url ? attachmentDestination(node.url) : undefined;
+    if (destination) {
       const start = span.position?.start?.offset;
       const end = span.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
-        links.push({ start, end, destination: node.url });
+        links.push({ start, end, destination });
       }
     } else {
       pending.push(...(node.children ?? []));

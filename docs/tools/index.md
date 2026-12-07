@@ -166,7 +166,7 @@ reads them.
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
-`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)`,
+`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)` (or a `sandbox:/` path link),
 and remote Markdown images use the normal outbound media policy. File links become
 attachments, not browser-local download URLs. Local files supplied through `media`,
 `attachments`, `MEDIA:`, or file links must be within the allowed

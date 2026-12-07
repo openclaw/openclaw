@@ -11,6 +11,7 @@ import {
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { MarkdownImageSpan as MarkdownImageMatch } from "../../packages/markdown-core/src/image-spans.js";
+import { ATTACHMENT_LINK_HINT_RE } from "../../packages/markdown-core/src/link-spans.js";
 import { findCodeRegions } from "../shared/text/code-ranges.js";
 import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
@@ -389,7 +390,7 @@ export function splitMediaOutput(
   const extractMediaDirectives = options.extractMediaDirectives !== false;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
   const mayContainInlineMedia =
-    extractInlineMedia && (trimmedRaw.includes("![") || /file:/i.test(trimmedRaw));
+    extractInlineMedia && (trimmedRaw.includes("![") || ATTACHMENT_LINK_HINT_RE.test(trimmedRaw));
   const mayContainAudioTag = trimmedRaw.includes("[[");
   if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
     return { text: trimmedRaw };
@@ -433,7 +434,7 @@ export function splitMediaOutput(
     lines.some(
       (line) =>
         line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        (line.includes("![") || /file:/i.test(line)),
+        (line.includes("![") || ATTACHMENT_LINK_HINT_RE.test(line)),
     )
       ? inlineExtraction.scan(trimmedRaw)
       : [];
