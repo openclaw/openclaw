@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { stripMarkdown } from "./strip-markdown.js";
+import {
+  MarkdownProjectionLimitError,
+  projectBoundedSpeechMarkdown,
+  stripMarkdown,
+} from "./strip-markdown.js";
 
 describe("stripMarkdown HTML projection", () => {
   it.each([
@@ -37,5 +41,61 @@ describe("stripMarkdown table projection", () => {
     ["| [item](https://example.com) | `   ` |", "item (https://example.com)\n• Value:    "],
   ])("preserves inline-code whitespace and trims cell padding: %s", (rows, expected) => {
     expect(stripMarkdown(tableHeader + rows)).toBe(expected);
+  });
+});
+
+describe("bounded Markdown speech projection", () => {
+  const table = "ID|Temperature\n---|---\nA|1\nB|2\nC|3";
+
+  it("reuses a verbatim paragraph without bypassing speech cleanup or charging its text twice", () => {
+    const prose = "The library  is open!!!";
+    // Admit the source, three block tokens, and the generated paragraph separator.
+    expect(projectBoundedSpeechMarkdown(prose, { maxWorkUnits: prose.length + 5 })).toBe(
+      "The library is open!",
+    );
+    const formatted = `**${prose}**`;
+    expect(() =>
+      projectBoundedSpeechMarkdown(formatted, { maxWorkUnits: formatted.length + 5 }),
+    ).toThrow(MarkdownProjectionLimitError);
+  });
+
+  it("keeps table labels and line breaks when the projection fits", () => {
+    expect(projectBoundedSpeechMarkdown(table, { maxWorkUnits: 256 })).toBe(
+      "A\nTemperature: 1\n\nB\nTemperature: 2\n\nC\nTemperature: 3",
+    );
+  });
+
+  it("charges repeated row headings even when the source fits", () => {
+    // Both inputs fit the same parser allowance. Repeating the heading for the third row does not.
+    expect(projectBoundedSpeechMarkdown(table.replace("\nC|3", ""), { maxWorkUnits: 128 })).toBe(
+      "A\nTemperature: 1\n\nB\nTemperature: 2",
+    );
+    expect(() => projectBoundedSpeechMarkdown(table, { maxWorkUnits: 128 })).toThrow(
+      MarkdownProjectionLimitError,
+    );
+  });
+
+  it("checks raw source before whitespace or markup is removed", () => {
+    expect(() => projectBoundedSpeechMarkdown("  **Hi**  ", { maxWorkUnits: 8 })).toThrow(
+      MarkdownProjectionLimitError,
+    );
+  });
+
+  it("retains speech cleanup and decodes entities only once", () => {
+    expect(
+      projectBoundedSpeechMarkdown("**Read** [this](https://example.com) &amp;amp; wait!!!"),
+    ).toBe("Read this &amp; wait!");
+  });
+
+  it("bounds the fence classifier's parser before returning the code fallback", () => {
+    const source = "```\nhello world\n```";
+    const fencedCodeFallback = { minRatio: 0.5, text: "See screen." };
+    // One source read and one block token suffice; no speech IR is needed for this reply.
+    expect(
+      projectBoundedSpeechMarkdown(source, { fencedCodeFallback, maxWorkUnits: source.length + 1 }),
+    ).toBe("See screen.");
+    expect(() =>
+      projectBoundedSpeechMarkdown(source, { fencedCodeFallback, maxWorkUnits: source.length }),
+    ).toThrow(MarkdownProjectionLimitError);
   });
 });
