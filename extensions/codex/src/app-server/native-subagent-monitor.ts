@@ -105,6 +105,7 @@ import {
   CodexNativeSubagentRecoveryCoordinator,
   logRecoveryFailure,
 } from "./native-subagent-recovery-coordinator.js";
+import { hasCodexNativeSampledFinalAnswer } from "./native-subagent-sampled-receipt.js";
 import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission-owner.js";
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
@@ -199,6 +200,7 @@ class Monitor {
         this.assignments.abandon(state, child, assertCurrent),
       settleNestedCompletion: (state, child, assertCurrent) =>
         this.assignments.settleNestedCompletion(state, child, assertCurrent),
+      hasSampledFinalAnswer: (state, child) => this.hasSampledFinalAnswer(state, child),
       releaseClientRetentionIfIdle: () => this.releaseClientRetentionIfIdle(),
     });
     this.turnObservation = new CodexNativeSubagentTurnObservation({
@@ -2193,6 +2195,31 @@ class Monitor {
     this.admissionCustody.retainOnly(
       (evidence) => evidence.childThreadId !== childThreadId || evidence.kind === "interaction",
     );
+  }
+
+  private async hasSampledFinalAnswer(state: ParentState, child: ChildState): Promise<boolean> {
+    const known = this.knownChildren.get(child.childThreadId);
+    const completion = child.pendingCompletion;
+    // Nested results settle through their immediate native parent instead. A
+    // parent that still owns a turn can still sample the result, or stream its receipt.
+    if (
+      !completion ||
+      known?.parent !== state ||
+      child.nativeParentThreadId !== state.parentThreadId ||
+      state.owners.size > 0 ||
+      this.parentThreadRetentions.has(state.parentThreadId)
+    ) {
+      return false;
+    }
+    const rolloutPath = await this.historyRecovery.readRolloutPath(state.parentThreadId);
+    return rolloutPath
+      ? hasCodexNativeSampledFinalAnswer({
+          rolloutPath,
+          agentPaths: known.agentPaths,
+          result: completion.result,
+          turnIds: state.ownedTurnIds ?? new Set(),
+        })
+      : false;
   }
 
   private registerAgentPath(state: ParentState, childThreadId: string, agentPath: string): void {

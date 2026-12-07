@@ -186,6 +186,9 @@ export type ParentState = {
   // turn/started can precede bindTurn; retain receipt ownership until the
   // foreground run has finalized its reply and releases this registration.
   turnIds: Set<string>;
+  // Foreground turns outlive their owners here: a result delivered after the
+  // parent released can still prove that one of its own turns sampled it.
+  ownedTurnIds?: Set<string>;
   deliveryReceipts: CodexNativeSubagentDeliveryReceipts;
   requesterSessionKey?: string;
   requesterStorePath?: string;

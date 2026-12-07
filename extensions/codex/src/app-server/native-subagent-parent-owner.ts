@@ -97,6 +97,20 @@ export function canNativeParentConsumeCompletion(state: ParentState, turnId?: st
   );
 }
 
+const OWNED_TURN_LIMIT = 32;
+
+function recordOwnedTurn(state: ParentState, turnId: string): void {
+  const owned = (state.ownedTurnIds ??= new Set());
+  owned.delete(turnId);
+  owned.add(turnId);
+  for (const oldest of owned) {
+    if (owned.size <= OWNED_TURN_LIMIT) {
+      break;
+    }
+    owned.delete(oldest);
+  }
+}
+
 export function observeNativeParentTurn(
   state: ParentState,
   notification: CodexServerNotification,
@@ -108,6 +122,7 @@ export function observeNativeParentTurn(
   }
   if (notification.method === "turn/started") {
     state.turnIds.add(turnId);
+    recordOwnedTurn(state, turnId);
   } else if (notification.method === "turn/completed") {
     for (const owner of state.owners.values()) {
       if (owner.turnId === turnId) {
@@ -350,6 +365,7 @@ export async function registerNativeSubagentParent(
       }
       dependencies.submissions.bind(registeredState, turnId);
       registeredState.turnIds.add(turnId);
+      recordOwnedTurn(registeredState, turnId);
       dependencies.closes.bind(registeredState, turnId);
       dependencies.drainAdmissions(registeredState, current, turnId);
       dependencies.clearAdmissions();

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
@@ -275,6 +278,63 @@ describe("native completion delivery ownership", () => {
     await owner.unregister();
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { sampledThrough: 48, deliveries: 0 },
+    { sampledThrough: 47, deliveries: 1 },
+  ])(
+    "uses the resumed parent's rollout when no raw receipt streams (sampled through $sampledThrough)",
+    async ({ sampledThrough, deliveries }) => {
+      // `thread/resume` cannot request raw events, so a resumed parent that
+      // waited for its child never streams the FINAL_ANSWER receipt.
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-resumed-parent-"));
+      onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+      const rolloutPath = path.join(dir, "rollout.jsonl");
+      const turn = { turn_id: "parent-turn" };
+      await fs.writeFile(
+        rolloutPath,
+        [
+          {
+            type: "response_item",
+            payload: {
+              type: "agent_message",
+              author: "/root/worker",
+              recipient: "/root",
+              content: [
+                {
+                  type: "input_text",
+                  text: "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\nThe build passed.",
+                },
+              ],
+              internal_chat_message_metadata_passthrough: turn,
+            },
+            metadata: { history_sequence: 48 },
+          },
+          {
+            type: "response_item",
+            payload: {
+              type: "custom_tool_call",
+              name: "exec",
+              internal_chat_message_metadata_passthrough: turn,
+            },
+            metadata: { history_sequence: 49, sampled_through_sequence: sampledThrough },
+          },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join("\n") + "\n",
+      );
+      const completions = observeCompletionAttempts();
+      const { client, runtime, owner } = await monitorFixture();
+      client.setThreadRead("parent-thread", {
+        thread: { id: "parent-thread", path: rolloutPath },
+      } as unknown as Parameters<typeof client.setThreadRead>[1]);
+      await startChild(client, owner, "/root/worker");
+      await client.notify(completedChild());
+      await owner.unregister();
+      await completions.settle();
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(deliveries);
+    },
+  );
 
   it("does not carry an unmatched receipt into a later parent run", async () => {
     const { client, runtime, monitor, owner: first } = await monitorFixture();
