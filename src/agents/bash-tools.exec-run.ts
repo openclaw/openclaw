@@ -33,6 +33,7 @@ import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
+import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import {
   assertSupportedExecParams,
   createExecRequestPreparation,
@@ -147,6 +148,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
   });
   const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
     name: "exec",
+    ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {

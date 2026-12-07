@@ -34,15 +34,19 @@ export function hasUnrestrictedGatewayExecution(params: {
   );
 }
 
-function hasGatewayExecPolicyGate(): boolean {
+export function hasGatewayExecPolicyGate(): boolean {
+  return hasGatewayToolPolicyGate("exec");
+}
+
+export function hasGatewayToolPolicyGate(toolName: string): boolean {
   const registry = getGlobalHookRunnerRegistry();
   if (!registry) {
     return false;
   }
   // Use the execution owners' matcher semantics. An applicable callback may deny,
-  // constrain, or require approval even when exec's own policy is full/off.
+  // constrain, or require approval based on the original tool arguments.
   return [
     getToolHookMatcherScope(registry, "before_tool_call"),
     getTrustedToolPolicyMatcherScope(registry),
-  ].some((scope) => scope?.matchAll || scope?.toolNames.includes("exec"));
+  ].some((scope) => scope?.matchAll || scope?.toolNames.includes(toolName));
 }

@@ -1,4 +1,7 @@
-import { setInternalBeforeRequest } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  registerInternalBeforeToolCallBridge,
+  setInternalBeforeRequest,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -200,6 +203,10 @@ export abstract class AgentSessionBase {
         }
       });
     };
+
+    registerInternalBeforeToolCallBridge(this.agent.beforeToolCall, () =>
+      this.currentExtensionRunner.hasHandlers("tool_call"),
+    );
 
     this.agent.afterToolCall = async ({ toolCall, args, result, isError }) => {
       // Normalize adapted failures before middleware, which may explicitly recover.

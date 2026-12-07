@@ -8,7 +8,7 @@
  */
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
 import type { AgentTool, AgentToolCall, AgentToolResult, ToolRepeatable } from "./types.js";
 
 export const TOOL_REPEAT_LIMIT_CODE = "tool_repeat_limit";
@@ -16,7 +16,12 @@ export const TOOL_REPEAT_NOTE_AT = 3;
 export const TOOL_REPEAT_STOP_AT = 20;
 
 /** @internal Streak for one accepted user input, kept across Agent.continue() retries. */
-export type ToolRepeatState = { key?: string; count: number };
+export type ToolRepeatState = {
+  key?: string;
+  count: number;
+  exactKey?: string;
+  exactCount: number;
+};
 
 export type ToolRepeatVerdict = {
   kind: "note" | "stop";
@@ -26,12 +31,14 @@ export type ToolRepeatVerdict = {
 };
 
 export function createToolRepeatState(): ToolRepeatState {
-  return { count: 0 };
+  return { count: 0, exactCount: 0 };
 }
 
 export function resetToolRepeatState(state: ToolRepeatState): void {
   state.key = undefined;
   state.count = 0;
+  state.exactKey = undefined;
+  state.exactCount = 0;
 }
 
 function readArgument(args: unknown, name: string): unknown {
@@ -72,26 +79,34 @@ export function observeToolRepeat(
   state: ToolRepeatState,
   toolCall: AgentToolCall,
   tool: AgentTool | undefined,
+  allowArgumentProjection = true,
 ): ToolRepeatVerdict | undefined {
   if (tool && isRepeatable(tool.repeatable, toolCall.arguments)) {
     resetToolRepeatState(state);
     return undefined;
   }
   // An unknown tool has no argument contract, so churned arguments still repeat the name.
-  const key = tool
+  const exactKey = tool
     ? `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`
     : `${toolCall.name}\0unknown`;
+  const projected =
+    tool && allowArgumentProjection
+      ? getInternalToolRepeatArguments(tool)?.(toolCall.arguments)
+      : undefined;
+  const key =
+    projected !== undefined && projected !== toolCall.arguments
+      ? `${toolCall.name}\0projected:${stableStringify(projected)}`
+      : exactKey;
+  // Exact repeats count across eligibility changes. Only consecutive eligible calls
+  // count toward a projected stop: never seed a new projection with the exact streak.
+  state.exactCount = state.exactKey === exactKey ? state.exactCount + 1 : 1;
+  state.exactKey = exactKey;
   state.count = state.key === key ? state.count + 1 : 1;
   state.key = key;
+  const count = Math.max(state.count, state.exactCount);
   const kind =
-    state.count >= TOOL_REPEAT_STOP_AT
-      ? "stop"
-      : state.count === TOOL_REPEAT_NOTE_AT
-        ? "note"
-        : undefined;
-  return kind
-    ? { kind, toolCallId: toolCall.id, toolName: toolCall.name, count: state.count }
-    : undefined;
+    count >= TOOL_REPEAT_STOP_AT ? "stop" : count === TOOL_REPEAT_NOTE_AT ? "note" : undefined;
+  return kind ? { kind, toolCallId: toolCall.id, toolName: toolCall.name, count } : undefined;
 }
 
 function toolLabel(toolName: string): string {
