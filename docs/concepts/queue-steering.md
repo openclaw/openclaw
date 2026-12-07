@@ -45,8 +45,8 @@ tool is running because the model is still answering, the UI shows the steer as
 
 Foreground local `exec` waits for process cleanup before delivery. Interrupting a
 `process` poll only stops that wait; its independently owned background command
-keeps running, and the tool result tells the model how to poll or stop it. Node,
-durable, and explicitly backgrounded execution do not offer this shortcut.
+keeps running, and the tool result tells the model how to poll or stop it. Node
+and explicitly backgrounded execution do not offer this shortcut.
 Code Mode aggregate tools and native or remote backends do not support tool-only
 interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
@@ -203,7 +203,7 @@ completion report to the parent.
 
 Configured permissions are resolved when each new execution is admitted and remain stable for that execution. Human messages waiting for admission use current policy. Already admitted native work retains its prepared policy while waiting to run. A new delegation resolves current destination policy for the original requester, or for an explicitly selected authenticated participant on a tool that supports `user`. Native delegation retains the original requester. A delegation may intentionally use a more capable agent; selecting a participant does not establish that person’s intent or approval. Cancellation and current-owner checks still apply, and accepted asynchronous work survives normal source-turn completion.
 
-This setting does not broaden cross-session authorization. When explicit `sessions_send(mode="steer")` cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
+Inter-session messages from `sessions_send` carry no authority: a message that joins an active run is labelled data under that run's owner. When a steering send cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
 
 Automatic credential rotation and model fallback also retain the active turn.
 New input can steer that turn while the selected model remains unchanged, fallback

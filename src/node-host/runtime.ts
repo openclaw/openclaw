@@ -351,7 +351,6 @@ export async function prepareNodeHostRuntime(params?: {
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
-              gatewayProxyEnv: params?.ephemeral ? undefined : env,
               executionContext,
               filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
               managedIdentityTransport,

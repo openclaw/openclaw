@@ -10,7 +10,6 @@ import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import {
   nodeWorkerPlanHash,
   nodeWorkerTurnMatchesIdentity,
-  validateNodeWorkerLaunchInput,
   type NodeWorkerEnvironmentStopInput,
   type NodeWorkerLaunchInput,
   type NodeWorkerSupervisorIdentity,
@@ -108,7 +107,7 @@ class NodeWorkerSupervisor {
       isRecoveryActive: () => !this.closed,
     });
     this.children = new NodeWorkerChildLifecycle({
-      gatewayProxyEnv: options.gatewayProxyEnv,
+      gatewayProxyEnv: containerEngine ? undefined : env,
       onProcessesChanged: options.onProcessesChanged,
       bundleRoot,
       ...startup,
@@ -165,13 +164,13 @@ class NodeWorkerSupervisor {
   }
 
   async launch(
-    rawInput: NodeWorkerLaunchInput,
+    input: NodeWorkerLaunchInput,
     connectionEndpoint: WorkerConnectionEndpoint,
     signal?: AbortSignal,
     localMcp?: NodeWorkerMcpSession,
   ): Promise<NodeWorkerLaunchReceipt> {
     const launchStartedAt = performance.now();
-    const input = validateNodeWorkerLaunchInput(structuredClone(rawInput));
+    // The node command boundary owns decoding and validation of this launch input.
     const markPhase = (phase: string) =>
       log.debug("Worker launch phase", {
         phase,

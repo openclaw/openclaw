@@ -622,6 +622,34 @@ describe("terminal resolution", () => {
     });
   });
 
+  it("waits for an accepted child instead of reporting a missing result-required answer", async () => {
+    const assistant = textAssistant(SILENT_REPLY_TOKEN);
+    const attempt = makeEmbeddedRunnerAttempt({
+      assistantTexts: [SILENT_REPLY_TOKEN],
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      acceptedSessionSpawns: [
+        {
+          runId: "child-run",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: true,
+        },
+      ],
+    });
+
+    const resolved = await resolveTerminal({
+      attempt,
+      runParams: {
+        replyOperation: { turnKind: "visible" } as never,
+        terminalReplyExpectation: "result-required",
+      },
+    });
+
+    expectComplete(resolved);
+    expect(resolved.result.payloads).toBeUndefined();
+    expect(resolved.result.meta.continuationPending).toBe(true);
+  });
+
   const detachedImageAttempt = (
     overrides: Parameters<typeof makeEmbeddedRunnerAttempt>[0] = {},
   ) => {
