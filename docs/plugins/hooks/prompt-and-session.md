@@ -382,6 +382,8 @@ augmentation.
 
 `agent_end` reports what the finished run did:
 
+- `event.originalUserMessage` identifies the original committed user message by session key, session ID and entry ID, when the runtime recorded it. It remains usable when compaction replaces the model context.
+
 - `event.skillsUsed`: skills the run invoked by command or read from disk, each
   with `name`, `source` (`bundled`, `workspace` or `unknown`) and `activation`
   (`command` or `read`).

@@ -105,6 +105,15 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
       } See https://docs.openclaw.ai/plugins/sdk-runtime#api-runtime-gateway`,
     );
   }
+  const windows = options?.sessionSearchWindows;
+  if (
+    windows &&
+    (method !== "sessions.search" || !params.recall || !windows.length || windows.length > 200)
+  ) {
+    throw new Error(
+      "Session search windows require a scoped history search and one to 200 windows.",
+    );
+  }
   const syntheticScopes = normalizeOperatorScopeList(options?.scopes);
   let requestParams = params;
   const expectedSession = options?.sessionDeliveryGeneration;
@@ -152,6 +161,7 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
   return await dispatchGatewayMethodInProcess<T>(method, requestParams, {
     forceSyntheticClient: true,
     pluginRuntimeOwnerId: pluginId,
+    sessionSearchWindows: windows,
     ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
       ? { allowHostPluginApprovalRequest: true }
       : {}),

@@ -39,6 +39,7 @@ export async function searchRecallSessionTranscripts(params: {
   query: string;
   limit?: number;
   recall: NonNullable<SessionsSearchParams["recall"]>;
+  windows?: readonly import("../../config/sessions/session-transcript-search.types.js").SessionTranscriptSearchWindow[];
   projection: SessionRowProjection;
   client?: GatewayClient | null;
   onResult: (result: SessionsSearchResult) => void;
@@ -230,7 +231,12 @@ export async function searchRecallSessionTranscripts(params: {
     }> = [];
     for (const target of targets) {
       const page = await searchSessionTranscripts(
-        { ...target, query: params.query, limit },
+        {
+          ...target,
+          query: params.query,
+          limit,
+          ...(params.windows ? { windows: params.windows } : {}),
+        },
         undefined,
         (keys) => filter(target, keys),
       );

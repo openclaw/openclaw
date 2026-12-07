@@ -83,6 +83,7 @@ export async function runCodexAgentEndHook(
 ): Promise<void> {
   const sideEffectParams = {
     ...hookParams,
+    originalUserEntry: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
     ctx: { ...hookParams.ctx, config: params.config },
   };
   if (!params.messageChannel && !params.messageProvider) {

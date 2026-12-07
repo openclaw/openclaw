@@ -13,6 +13,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
   createMockPluginRegistry,
+  loadUserTurnTranscriptRecorderFactoryForTest,
   onTrustedInternalDiagnosticEvent,
   withAdmittedSessionTurnForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -21,6 +22,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import type { CodexAppServerClient } from "./client.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
+import { runCodexAgentEndHook } from "./run-attempt-lifecycle.js";
 import {
   assistantMessage,
   createCodexRuntimePlanFixture,
@@ -463,6 +465,29 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     expect(backend.detachBackend).toHaveBeenCalledWith(replyBackend);
     await turnSettled;
     expect(resolveActiveEmbeddedRunSessionId("agent:main:session-1")).toBeUndefined();
+  });
+
+  it("identifies the committed user input in the terminal hook", async () => {
+    const params = createTestParams();
+    const source = { sessionId: params.sessionId, sessionKey: params.sessionKey! };
+    const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+    params.userTurnTranscriptRecorder = createRecorder({
+      input: { text: params.prompt },
+      target: { ...source, agentId: "main", sessionEntry: undefined },
+    });
+    const committed = await params.userTurnTranscriptRecorder.persistApproved();
+    expect(committed?.messageId).toBeTruthy();
+    const agentEnd = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "agent_end", handler: agentEnd }]),
+    );
+    await runCodexAgentEndHook(params, {
+      event: { messages: [], success: true },
+      ctx: { ...source, runId: params.runId },
+    });
+    expect(mockCall(agentEnd, "agent_end")[0]).toMatchObject({
+      originalUserMessage: { ...source, entryId: committed?.messageId },
+    });
   });
 
   it("keeps an already-persisted user request in agent_end observations", async () => {

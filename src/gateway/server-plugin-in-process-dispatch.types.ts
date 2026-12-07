@@ -31,6 +31,7 @@ export type PrepareInProcessAgentExecutionOptions = {
 };
 
 export type DispatchGatewayMethodInProcessOptions = {
+  sessionSearchWindows?: GatewayRequestOptions["sessionSearchWindows"];
   /** Exact host-owned source reference for an in-process agent continuation. */
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;

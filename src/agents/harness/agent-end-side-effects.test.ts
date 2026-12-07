@@ -179,13 +179,19 @@ it("gives plugin hooks the run's skills, iterations and tool names, keeping the 
     { ...params.event, modelIterations: 3 },
     loadMessages,
   );
-  params.ctx = { ...params.ctx, toolNames: ["read", "skill_workshop"] };
+  params.originalUserEntry = { ...reviewSource, entryId: "request-message" };
+  params.ctx = { ...params.ctx, sessionId: "session-1", toolNames: ["read", "skill_workshop"] };
 
   await awaitAgentEndSideEffects(params);
 
   const hook = mockAwaitAgentEndHook.mock.calls[0]?.[0];
   expect(hook?.event).toMatchObject({
     modelIterations: 3,
+    originalUserMessage: {
+      sessionKey: reviewSource.sessionKey,
+      sessionId: reviewSource.sessionId,
+      entryId: "request-message",
+    },
     skillsUsed: [{ name: "deploy", source: "workspace", activation: "read" }],
   });
   expect(hook?.ctx.toolNames).toEqual(["read", "skill_workshop"]);

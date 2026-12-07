@@ -14,6 +14,7 @@ export type SessionActorMemorySearchReads = {
       | "role"
       | "sessionId"
       | "sessionKeys"
+      | "windows"
       | "order"
     >;
     output: SessionTranscriptSearchResult;

@@ -358,12 +358,16 @@ export async function completeEmbeddedAttemptAfterTurn(
       promptError && !lifecycleForAgentEnd.aborted ? formatErrorMessage(promptError) : undefined;
     const sourceTarget = sessionManager.getSessionTarget();
     let terminalEntry: SessionMessageEntry | undefined;
+    let firstUserEntryId: string | undefined;
     let entry = sessionManager.getLeafEntry();
     // Suppressed writes can leave the previous turn as the tail. Partial current
     // turns remain useful, but review must never cross the pre-prompt boundary.
     while (entry && entry.id !== transcriptLeafId) {
-      if (!terminalEntry && entry.type === "message") {
-        terminalEntry = entry;
+      if (entry.type === "message") {
+        terminalEntry ??= entry;
+        if (entry.message.role === "user") {
+          firstUserEntryId = entry.id;
+        }
       }
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
@@ -375,6 +379,15 @@ export async function completeEmbeddedAttemptAfterTurn(
       hasHookError: agentEndError !== undefined,
     });
     await runAgentEndSideEffectsAsync({
+      originalUserEntry:
+        attempt.userTurnTranscriptRecorder?.getAdmissionReceipt() ??
+        (sourceTarget && reachedPromptBoundary && firstUserEntryId
+          ? {
+              sessionKey: sourceTarget.sessionKey,
+              sessionId: sourceTarget.sessionId,
+              entryId: firstUserEntryId,
+            }
+          : undefined),
       [completedTurnMessageAnchor]:
         sourceTarget && terminalEntry && reachedPromptBoundary
           ? captureCompletedTurnMessageAnchor(sessionManager, terminalEntry.id)

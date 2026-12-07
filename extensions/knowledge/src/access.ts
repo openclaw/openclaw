@@ -114,7 +114,7 @@ export function toolGrant(
 // granted it that access; otherwise it keeps its own conversation partition.
 // Revoking or narrowing a grant changes this result, so pinned principals
 // (pinPrincipal) fence work already in flight.
-function audiencePrincipal(
+export function audiencePrincipal(
   audience: MemoryAudience | undefined,
   grants: GrantLookup,
   write: boolean,

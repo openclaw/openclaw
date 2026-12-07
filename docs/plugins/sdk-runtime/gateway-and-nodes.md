@@ -320,6 +320,10 @@ applicable policy also requires fresh publication admission.
     `details`, retry metadata, and the Gateway error code for recovery flows. Use `isAvailable()`
     before choosing this path from tools that can also run in standalone agent processes.
 
+    For `sessions.search` with `recall`, the in-process `sessionSearchWindows`
+    option restricts a search to already-visible chat messages through each
+    supplied `{ sessionKey, sessionId, throughEntryId }` before ranking results.
+
     Pass `signal` in the request options to cancel the request and cooperating handler work,
     for example the signal supplied to an agent tool's `execute` callback. It composes with
     the current request/work lifetime; caller and plugin authority checks still apply.

@@ -172,6 +172,13 @@ describe("actor-owned transcript search", () => {
     ]);
     await create("background", [message("c", "background corpus vocabulary")]);
     const all = await search("saffron");
+    const window = { sessionId: "selected", sessionKey: selected.sessionKey, throughEntryId: "a" };
+    expect(
+      (await search("saffron", { windows: [window], limit: 1 })).hits.map((hit) => hit.messageId),
+    ).toEqual(["a"]);
+    expect(
+      (await search("saffron", { windows: [{ ...window, throughEntryId: "absent" }] })).hits,
+    ).toEqual([]);
     const scoped = await search("saffron", {
       role: "assistant",
       sessionKeys: [selected.sessionKey],

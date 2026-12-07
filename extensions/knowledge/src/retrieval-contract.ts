@@ -85,10 +85,14 @@ const common = {
   freshness: QueryFreshness,
   coverage: Type.Object({ complete: Type.Boolean(), message: text(500) }),
 };
+export const ConversationPassages = Type.Optional(
+  Type.Array(Type.Object({ date: text(40), text: Type.String() }), { maxItems: 2 }),
+);
 export const SearchOutput = Type.Object(
   {
     ...common,
     mode: Type.Literal("keyword"),
+    conversationPassages: ConversationPassages,
     queryMode: Type.Union([Type.Literal("all"), Type.Literal("any"), Type.Literal("phrase")]),
     total: Type.Union([Type.Integer(), Type.Null()]),
     index: Type.Object({

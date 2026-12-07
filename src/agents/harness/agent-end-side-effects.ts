@@ -31,6 +31,7 @@ type AgentEndSideEffectsParams = Omit<BaseAgentEndSideEffectsParams, "ctx"> & {
    * when the turn left no reviewable final entry.
    */
   completedTurnSource?: CompletedTurnSource;
+  originalUserEntry?: Pick<TranscriptEntryAnchor, "entryId" | "sessionId" | "sessionKey">;
   /** @deprecated Set `completedTurnSource`. Supported through 2026-12-31. */
   skillExperienceReviewSource?: CompletedTurnSource;
   ctx: BaseAgentEndSideEffectsParams["ctx"] & {
@@ -50,7 +51,7 @@ type AgentEndSideEffectsParams = Omit<BaseAgentEndSideEffectsParams, "ctx"> & {
  * receipt is consumed here, and the retired context fields map onto their public replacements.
  */
 function prepareAgentEnd(params: AgentEndSideEffectsParams): AgentEndSideEffectsParams {
-  const { skillExperienceReviewSource, ...rest } = params;
+  const { skillExperienceReviewSource, originalUserEntry, ...rest } = params;
   const { modelIterations, skillWorkshopAvailable, ...ctx } = params.ctx;
   for (const [method, replacement, used] of [
     ["ctx.modelIterations", "event.modelIterations", modelIterations !== undefined],
@@ -75,6 +76,15 @@ function prepareAgentEnd(params: AgentEndSideEffectsParams): AgentEndSideEffects
   const loadMessages = takeHookMessageLoader(params.event);
   const event = {
     ...reported,
+    ...(originalUserEntry
+      ? {
+          originalUserMessage: {
+            sessionKey: originalUserEntry.sessionKey,
+            sessionId: originalUserEntry.sessionId,
+            entryId: originalUserEntry.entryId,
+          },
+        }
+      : {}),
     ...(iterations !== undefined ? { modelIterations: iterations } : {}),
     ...(skillsUsed.length > 0 ? { skillsUsed } : {}),
   };

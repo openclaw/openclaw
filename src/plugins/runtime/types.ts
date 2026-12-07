@@ -192,6 +192,7 @@ type RuntimeNodeDuplexChannel = {
 };
 
 export type RuntimeGatewayRequestOptions = {
+  sessionSearchWindows?: readonly import("../../config/sessions/session-transcript-search.types.js").SessionTranscriptSearchWindow[];
   timeoutMs?: number;
   /** Cancel this request without extending the current caller or plugin lifetime. */
   signal?: AbortSignal;

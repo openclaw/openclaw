@@ -23,6 +23,7 @@ type SearchRow = SessionTranscriptSearchResult["hits"][number] & {
   tokens: Token[];
   matches: number[][];
   order: number;
+  inWindow: boolean;
 };
 
 /** BM25 uses the whole owner's searchable corpus, before role/window/result filtering. */
@@ -118,6 +119,16 @@ export function readSessionActorMemorySearch(
         continue;
       }
       const navigation = createSessionActorMemoryHistoryNavigation(window);
+      const endIds = input.windows
+        ?.filter((w) => w.sessionId === sessionId && w.sessionKey === sessionKey)
+        .map((w) => w.throughEntryId);
+      const through =
+        endIds &&
+        navigation.active.reduce(
+          (last, row) =>
+            row.node && endIds.includes(row.node.id) ? Math.max(last, row.rawSeq) : last,
+          -1,
+        );
       for (const row of navigation.active) {
         const indexed = extractTranscriptIndexEntry(
           row.event,
@@ -134,6 +145,7 @@ export function readSessionActorMemorySearch(
           tokens,
           matches: phrases.map((phrase) => [...phraseOffsets(tokens, phrase)]),
           order: row.searchOrder ?? rows.length,
+          inWindow: through === undefined || row.rawSeq <= through,
           snippet: "",
           score: 0,
         });
@@ -146,6 +158,7 @@ export function readSessionActorMemorySearch(
   const selectedKeys = input.sessionKeys?.length ? new Set(input.sessionKeys) : undefined;
   const selected = rows.filter(
     (row) =>
+      row.inWindow &&
       (!selectedKeys || selectedKeys.has(row.sessionKey)) &&
       (input.sessionId === undefined || row.sessionId === input.sessionId) &&
       (input.role === undefined || row.role === input.role) &&

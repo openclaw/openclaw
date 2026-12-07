@@ -29,6 +29,7 @@ import { locatePluginFiles } from "./plugin-files.js";
 import { deriveMemoryFlushRequestId, rememberRequest } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import { registerConversationBookmarks } from "./remembered-conversation.js";
 import type { StorageOperations } from "./storage-host.js";
 import { scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -121,6 +122,7 @@ export function createKnowledgeService(
   if (policy.writesEnabled && typeof api.registerLearnContribution === "function") {
     api.registerLearnContribution(knowledgeLearnContribution);
   }
+  const recallBookmarkedPassages = registerConversationBookmarks(api, stores, policy.writesEnabled);
   if (typeof api.on === "function") {
     registerMemoryIndexHook(api, stores);
     if (policy.recallGate) {
@@ -554,7 +556,14 @@ export function createKnowledgeService(
           issues: catalog.issues,
         };
       },
-      grep: call("search"),
+      grep: async (input, context) => {
+        const found = await use(context, "read", async (runtime, access) => ({
+          result: await runtime.client.call("search", access, input),
+          vaultId: runtime.vaultId,
+          access,
+        }));
+        return recallBookmarkedPassages(input, found.result, context, found.vaultId, found.access);
+      },
       lookup: call("lookup"),
       records_detail: call("records", false, () => ({
         facets: { kinds: {}, origins: {} },

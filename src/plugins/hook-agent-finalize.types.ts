@@ -2,6 +2,7 @@
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 
 export type PluginHookAgentEndEvent = {
+  originalUserMessage?: Readonly<{ sessionKey: string; sessionId: string; entryId: string }>;
   runId?: string;
   messages: unknown[];
   success: boolean;

@@ -62,6 +62,19 @@ The capability declares `knowledge_grep`, `knowledge_lookup`, and
 uses them for deep recall and passes the parent turn's audience to the child
 run.
 
+Send `Please remember this conversation.` to bookmark the chat through that message.
+To include a paste in the same message, quote its lines with `>`. Knowledge also
+recognizes a two-person chat log after a blank line. It starts with a date such
+as `Timestamp: 2023-05-08` or `Timestamp: 1:56 pm on 8 May, 2023`, followed by
+alternating `Name: message` lines in which the speakers address each other by
+name. For other layouts, extra instructions, or references to “this conversation”
+or “our chat” in the paste, quote it or send the save request separately.
+The dated bookmark points to the stored message where you asked. On a later
+unfiltered `knowledge_grep` search, if no record matches all the keywords, Knowledge can also
+return up to two dated passages from bookmarked chats you can still search. Deleting
+a chat removes it from this fallback. The date on each passage is the date of the
+chat message, even when the message quotes an older conversation.
+
 ## Memory prompt
 
 The selected-provider prompt describes Knowledge as the user's world knowledge:

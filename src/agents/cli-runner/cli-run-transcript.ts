@@ -126,11 +126,15 @@ export async function runCliAgentEndHook(
   params: RunCliAgentParams,
   hookParams: CliAgentEndHookParams,
 ): Promise<void> {
+  const completed = {
+    ...hookParams,
+    originalUserEntry: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+  };
   if (!params.messageChannel && !params.messageProvider) {
-    await awaitAgentEndSideEffects(hookParams);
+    await awaitAgentEndSideEffects(completed);
     return;
   }
-  await runAgentEndSideEffectsAsync(hookParams);
+  await runAgentEndSideEffectsAsync(completed);
 }
 
 export async function persistApprovedCliUserTurnTranscript(

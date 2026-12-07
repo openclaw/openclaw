@@ -409,6 +409,7 @@ export async function dispatchGatewayMethodInProcessRaw(
         resolved.assertInvocationCurrent,
       ]),
       sessionMutationCommitGuard,
+      sessionSearchWindows: options?.sessionSearchWindows,
       expectedSessionMutationTarget: options?.expectedSessionMutationTarget,
       questionCallerRead: readQuestionDispatchCapability(options?.prepareDispatchCurrent)
         ?.callerRead,

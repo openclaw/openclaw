@@ -503,6 +503,7 @@ export type GatewayRequestContext = GatewayKernelContext &
 
 /** Full dispatch context for raw request frames before params are normalized. */
 export type GatewayRequestOptions = {
+  sessionSearchWindows?: readonly import("../../config/sessions/session-transcript-search.types.js").SessionTranscriptSearchWindow[];
   /** Host-captured physical target, never accepted from a request frame. */
   expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   /** Transport can forward trusted worker JSON without materializing it. */

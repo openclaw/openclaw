@@ -82,6 +82,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         query,
         limit: params.limit,
         recall: params.recall,
+        windows: options.sessionSearchWindows,
         projection: requireSessionRowProjection(context),
         client: client ?? null,
         onResult: (result) => {

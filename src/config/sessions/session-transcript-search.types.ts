@@ -1,5 +1,11 @@
 import type { SessionsSearchHit } from "../../../packages/gateway-protocol/src/schema/sessions-search.js";
 
+export type SessionTranscriptSearchWindow = Readonly<{
+  sessionKey: string;
+  sessionId: string;
+  throughEntryId: string;
+}>;
+
 /** The host applies current visibility before the worker fills its result window. */
 export type SessionTranscriptSearchFilter = (sessionKeys: string[]) => Promise<boolean[]>;
 
@@ -26,6 +32,7 @@ export type SessionTranscriptSearchParams = {
   role?: "assistant" | "user";
   sessionId?: string;
   sessionKeys?: string[];
+  windows?: readonly SessionTranscriptSearchWindow[];
   order?: "relevance" | "recent";
   storePath?: string;
   sessionKey?: string;

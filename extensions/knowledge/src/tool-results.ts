@@ -297,6 +297,7 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+  ...(o.conversationPassages ? { conversationPassages: o.conversationPassages } : {}),
   // Tells the agent a default search fell back to any-word matching.
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),

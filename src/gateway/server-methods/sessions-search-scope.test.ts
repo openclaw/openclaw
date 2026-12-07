@@ -67,6 +67,7 @@ async function search(
   context: GatewayRequestContext,
   client: GatewayClient,
   params: Record<string, unknown>,
+  sessionSearchWindows?: readonly import("../../config/sessions/session-transcript-search.types.js").SessionTranscriptSearchWindow[],
 ) {
   const releaseForeground = retainSessionListForegroundWork();
   try {
@@ -83,6 +84,7 @@ async function search(
     )({
       req: { type: "req", id: "search-scope-test", method: "sessions.search" },
       params,
+      sessionSearchWindows,
       context,
       client,
       respond,
@@ -423,7 +425,8 @@ test("CJK recall finishes the text pass and retains timestamp-ordered top-N", as
       {
         cwd: "/fixture",
         updateMode: "none",
-        messages: timestamps.map((now) => ({
+        messages: timestamps.map((now, i) => ({
+          eventId: `cjk-${i}`,
           message: { role: "user", content: "明天下午开会讨论" },
           now,
         })),
@@ -441,6 +444,20 @@ test("CJK recall finishes the text pass and retains timestamp-ordered top-N", as
       timestamps[2],
     ]);
     expect(result.payload?.truncated).toBe(true);
+    const bounded = await search(
+      requestContext(cfg),
+      identifiedClient(owner),
+      {
+        query: "会",
+        limit: 1,
+        recall: {
+          requesterAgentId: "main",
+          requesterSessionKey: "agent:main:main",
+        },
+      },
+      [{ sessionKey, sessionId: "main-cjk-order", throughEntryId: "cjk-1" }],
+    );
+    expect(bounded.payload?.results.map((hit) => hit.messageId)).toEqual(["cjk-0"]);
   });
 });
 

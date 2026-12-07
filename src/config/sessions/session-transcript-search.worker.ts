@@ -167,6 +167,13 @@ function* readSessionTranscriptSearch(
           ? eb("session_key", "in", sqliteStringSet(params.sessionKeys))
           : eb.and([]),
     )
+    .$if(params.windows !== undefined, (builder) =>
+      builder.where(
+        "session_id",
+        "in",
+        sqliteStringSet(params.windows!.map((window) => window.sessionId)),
+      ),
+    )
     .$if(params.sessionId !== undefined, (builder) =>
       builder.where("session_id", "=", params.sessionId!),
     );
@@ -245,6 +252,38 @@ function* readSessionTranscriptSearch(
     )
       .where("mapped.id", "=", fullText.identity(textIndex))
       .whereRef("window.session_id", "=", "mapped.session_id")
+      .$if(params.windows !== undefined, (builder) =>
+        builder.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("transcript_event_identities as bound")
+              .innerJoin("session_transcript_active_events as activeBound", (join) =>
+                join
+                  .onRef("activeBound.session_id", "=", "bound.session_id")
+                  .onRef("activeBound.event_seq", "=", "bound.seq"),
+              )
+              .innerJoin("transcript_event_identities as hit", (join) =>
+                join
+                  .onRef("hit.session_id", "=", "bound.session_id")
+                  .onRef("hit.seq", "<=", "bound.seq"),
+              )
+              .select("bound.seq")
+              .whereRef("hit.session_id", "=", "mapped.session_id")
+              .whereRef("hit.event_id", "=", "mapped.message_id")
+              .where((windowFilter) =>
+                windowFilter.or(
+                  params.windows!.map((w) =>
+                    windowFilter.and([
+                      windowFilter("bound.session_id", "=", w.sessionId),
+                      windowFilter("window.session_key", "=", w.sessionKey),
+                      windowFilter("bound.event_id", "=", w.throughEntryId),
+                    ]),
+                  ),
+                ),
+              ),
+          ),
+        ),
+      )
       .where((eb) =>
         eb.not(
           eb.exists(
