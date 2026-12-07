@@ -335,7 +335,8 @@ together may use at most 1 MiB. Exceeding either limit rejects with `RangeError`
 and leaves the store unchanged. `await store(key, undefined)` deletes a key.
 Catch a capacity error by `error instanceof RangeError` or
 `error.code === "store_range"`, then store a summary or smaller value. If the
-total is full, delete unneeded keys before retrying the write. For larger data
+total is full, delete unneeded keys before retrying the write; the error
+names up to 10 stored keys, largest first, with their sizes. For larger data
 needed only in this reply, use `results.save(value)` instead. An uncaught
 capacity error reports `invalid_input`; it does not automatically replay the
 cell or commit that cell's pending writes.
