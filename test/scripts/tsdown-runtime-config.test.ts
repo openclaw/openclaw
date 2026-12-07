@@ -249,6 +249,7 @@ describe("tsdown config", () => {
       [runtimeGraph("plugins/runtime/index"), false, false],
       [runtimeGraph("plugins/plugin-capture-native-resource"), true, false],
       [runtimeGraph("state/openclaw-state-lease-heartbeat.worker"), true, false],
+      [runtimeGraph("process/supervisor/service-child-group-anchor"), true, true],
       [runtimeGraph("config/sessions/disk-budget.worker"), true, true],
       [runtimeGraph("infra/fs-safe-copy.worker"), true, true],
       [runtimeGraph("infra/sqlite-readonly-location.worker"), true, true],
