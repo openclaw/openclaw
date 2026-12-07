@@ -244,7 +244,6 @@ export function createNodeWorkerObservedTerminal(
 export type NodeWorkerActiveOwnership = NodeWorkerRunningChild | NodeWorkerObservedTerminal;
 
 export type NodeWorkerSupervisorOptions = {
-  gatewayProxyEnv?: NodeJS.ProcessEnv;
   bundleRoot?: string;
   env?: NodeJS.ProcessEnv;
   capacity?: number;
