@@ -828,6 +828,30 @@ async function startResourceCapture() {
     clearTimeout(timer);
   }
 }
+function parseNativeDraftAcceptance(log) {
+  return [...log.matchAll(/(\d+) accepted\s*\/\s*(\d+) generated/g)].map((match) => ({
+    accepted: Number(match[1]),
+    generated: Number(match[2]),
+  }));
+}
+function assertNativeDraftEvidence(mode, processes, accepted) {
+  const configuredDraft = processes.some(
+    ({ argv }) =>
+      argv.includes("--model-draft") && argv[argv.indexOf("--spec-type") + 1] === "draft-dflash2",
+  );
+  const hasSpeculativeArgs = processes.some(
+    ({ argv }) => argv.includes("--model-draft") || argv.includes("--spec-type"),
+  );
+  if (
+    mode === "draft"
+      ? !configuredDraft || !accepted.some((item) => item.accepted > 0)
+      : hasSpeculativeArgs || accepted.length > 0
+  ) {
+    throw new Error(
+      "Native process and acceptance evidence do not match the prepared arm: " + mode,
+    );
+  }
+}
 async function main() {
   await startResourceCapture();
   const kinds = ["chat", "code", "long", "invoice", "repair", "data"];
@@ -860,12 +884,20 @@ async function main() {
           source: currentBuild.source,
         });
         persist();
-        const expectedSpeculation = mode === "draft" ? "draft-dflash2" : "none";
-        if (
-          props.default_generation_settings?.params?.["speculative.types"] !== expectedSpeculation
-        ) {
-          throw new Error("Native speculative mode does not match the prepared arm: " + mode);
+        let warmupAccepted = parseNativeDraftAcceptance(fs.readFileSync(nativeLog, "utf8"));
+        if (mode === "draft") {
+          const logDeadline = performance.now() + 5000;
+          while (
+            !warmupAccepted.some((item) => item.accepted > 0) &&
+            performance.now() < logDeadline
+          ) {
+            await delay(50);
+            warmupAccepted = parseNativeDraftAcceptance(fs.readFileSync(nativeLog, "utf8"));
+          }
         }
+        results.loads.at(-1).warmupSpeculation = warmupAccepted;
+        persist();
+        assertNativeDraftEvidence(mode, results.loads.at(-1).nativeProcesses, warmupAccepted);
         for (const kind of order) {
           await turn(kind, rep, mode);
         }
@@ -873,17 +905,9 @@ async function main() {
         await stopBlock();
       }
       const log = fs.readFileSync(nativeLog, "utf8");
-      const accepted = [...log.matchAll(/(\d+) accepted\s*\/\s*(\d+) generated/g)].map((m) => ({
-        accepted: Number(m[1]),
-        generated: Number(m[2]),
-      }));
+      const accepted = parseNativeDraftAcceptance(log);
       results.loads.at(-1).speculation = accepted;
-      if (mode === "draft" && !accepted.some((x) => x.accepted > 0)) {
-        throw new Error("No native draft acceptance was observed in the candidate block");
-      }
-      if (mode === "baseline" && accepted.length) {
-        throw new Error("Baseline unexpectedly used speculative decoding");
-      }
+      assertNativeDraftEvidence(mode, results.loads.at(-1).nativeProcesses, accepted);
       persist();
     }
   }
