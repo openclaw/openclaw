@@ -17,7 +17,10 @@ import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
-import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
+import {
+  endsWithSilentReplyLine,
+  sanitizeAgentRunTerminalReply,
+} from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -29,6 +32,7 @@ import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
+  isOptionalTopLevelSettleWake,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -181,10 +185,22 @@ export async function resolveEmbeddedRunTerminal(input: {
   // A failed isolated finalization is terminal for this user turn. Do not let
   // its settled side effects cascade into any ordinary retry family.
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
-  const emptyAssistantReplyIsSilent = shouldTreatEmptyAssistantReplyAsSilent({
-    terminalReplyExpectation: replyExpectation,
-    ...terminalFacts,
-  });
+  // A settle wake that owes no reply chose silence when it ends on a NO_REPLY line or waits again
+  // at a resuming already_pending yield; text before that is commentary on waiting, not a reply.
+  const quietSettleWake =
+    isOptionalTopLevelSettleWake(runParams) &&
+    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) ||
+      (intentionalTerminalCompletion &&
+        !attempt.yieldDetected &&
+        attempt.toolMetas.some(
+          (entry) => entry.toolName === "sessions_yield" && entry.terminate === true,
+        )));
+  const emptyAssistantReplyIsSilent =
+    quietSettleWake ||
+    shouldTreatEmptyAssistantReplyAsSilent({
+      terminalReplyExpectation: replyExpectation,
+      ...terminalFacts,
+    });
   const authoredSilenceRequiresResult =
     replyExpectation === "result-required" && classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =

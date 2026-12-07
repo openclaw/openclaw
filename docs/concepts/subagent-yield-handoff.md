@@ -381,9 +381,10 @@ one earlier child is active with an armed wake, the runtime ends the turn at the
 `already_pending` result instead, because that wake resumes the session. The
 same applies to a top-level parent's settle wake whose reply is optional (other
 children are still working): it owes no reply, so the runtime ends it at that
-result without one. A message steered into that wake still gets its own answer,
-and a nested subagent's wake is not ended this way, because its reply is the
-result its own parent receives. Paused or unarmed children resume nothing, so
+result without one, and text written before the call is not delivered. A
+message steered into that wake still gets its own answer, and a nested
+subagent's wake is not ended this way, because its reply is the result its own
+parent receives. Paused or unarmed children resume nothing, so
 their result always leaves the turn active for the model to act on.
 
 When settlement resumes a top-level parent with automatic channel delivery,
