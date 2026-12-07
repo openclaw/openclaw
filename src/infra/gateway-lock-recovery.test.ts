@@ -58,11 +58,17 @@ describe("explicit Gateway lock recovery", () => {
     const reservationPath = `${paths.ownerLockPath}.gateway-restoration`;
     fs.mkdirSync(path.dirname(reservationPath), { recursive: true });
     const holder = defaultPayload(databasePath);
+    const namespace = holder.processNamespace;
+    if (namespace?.platform === "linux") {
+      // Containers can share PID numbers while reporting different hostnames.
+      holder.processNamespace = { ...namespace, host: `${namespace.host}-peer` };
+    }
     const confirm = async () =>
       recoverGatewayLock({ confirmation: (await inspectGatewayLockRecovery()).confirmation });
 
     fs.writeFileSync(reservationPath, JSON.stringify(holder));
-    await expect(confirm()).rejects.toThrow("still live");
+    await expect(confirm()).rejects.toThrow(/still live|Cannot verify that PID/);
+    expect(fs.readFileSync(reservationPath, "utf8")).toBe(JSON.stringify(holder));
     fs.writeFileSync(reservationPath, JSON.stringify({ ...holder, pid: 2_147_483_647 }));
     await expect(confirm()).resolves.toEqual({ recovered: true, removed: 1 });
     expect(fs.existsSync(reservationPath)).toBe(false);
