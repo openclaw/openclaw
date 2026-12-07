@@ -205,10 +205,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const catalog = () => {
+  const makeCatalog = () => {
     const Catalog = props.renderCatalog ?? ProviderCatalog;
     return (
       <Catalog
+        presented={first() !== undefined}
         providers={props.catalogProviders}
         connected={connected()}
         first={first() === true}
@@ -238,6 +239,10 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       />
     );
   };
+  // Only normal Settings embeds local setup. Let it load in parallel with credential and agent
+  // details; the search ref and remote actions mount when the page actually presents the catalog.
+  const settingsCatalog = props.renderCatalog ? makeCatalog() : undefined;
+  const catalog = () => settingsCatalog ?? makeCatalog();
   const providerDetails = () => (
     <>
       <Show when={props.loading && first() === false}>

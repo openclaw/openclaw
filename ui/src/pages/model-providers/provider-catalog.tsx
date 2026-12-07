@@ -165,7 +165,9 @@ export function ProviderCatalog(props: {
   onDiscover: () => void;
   discoverDisabled: boolean;
   onManage: (providerId: string) => void;
-  renderLocal?: (search: { query: string }) => JSX.Element;
+  /** Normal Settings starts local discovery while the rest of the page is still loading. */
+  presented?: boolean;
+  renderLocal?: (search: { query: string; onSettled: () => void }) => JSX.Element;
 }) {
   // Only a different provider link clears what the user typed.
   const routeQuery = createMemo(() => props.providerQuery ?? "");
@@ -201,7 +203,27 @@ export function ProviderCatalog(props: {
     );
   // First-run discovery keeps Connect as its add-another-account entry point.
   const manageId = (provider: LoginProvider) => props.renderLocal && connectedId(provider);
-  return (
+  const [localSettled, setLocalSettled] = createSignal(false);
+  // Construct local setup once, independently of the remote catalog’s first paint.
+  const local = props.renderLocal && (
+    <div class="model-providers__local-section">
+      {props.renderLocal({
+        get query() {
+          return needle();
+        },
+        onSettled: () => setLocalSettled(true),
+      })}
+    </div>
+  );
+  // Prefer Local first. Once remote actions are presented, never insert late rows above them.
+  const remoteFirst = createMemo<boolean | undefined>(
+    (placed) =>
+      placed ??
+      (props.presented !== false && !props.loading
+        ? Boolean(local && props.providers.length > 0 && !localSettled())
+        : undefined),
+  );
+  const content = () => (
     <section class="settings-section model-providers__catalog" data-models-catalog>
       <SettingsSectionHeader
         title={t(
@@ -248,15 +270,7 @@ export function ProviderCatalog(props: {
             onInput={(event) => setDraft(event.currentTarget.value)}
           />
         </CatalogDiscoverySearch>
-        <Show when={props.renderLocal}>
-          {(renderLocal) =>
-            renderLocal()({
-              get query() {
-                return needle();
-              },
-            })
-          }
-        </Show>
+        {remoteFirst() ? undefined : local}
         <Show
           when={shown().length > 0}
           fallback={props.loading ? <SettingsLoadingSkeleton rows={2} /> : undefined}
@@ -318,9 +332,11 @@ export function ProviderCatalog(props: {
             )}
           />
         </Show>
+        {remoteFirst() ? local : undefined}
       </div>
     </section>
   );
+  return <Show when={props.presented !== false}>{content()}</Show>;
 }
 
 export function LocalCatalog(props: {

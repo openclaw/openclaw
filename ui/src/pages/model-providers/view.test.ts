@@ -1,12 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { createComponent, flush } from "solid-js";
+import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n, t } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { resolveDefaultModelPresentation, type ModelProviderCard } from "./data.ts";
-import { ProviderCatalog } from "./provider-catalog.tsx";
 import { card, mount, openMoreSettings, props, settingsRow, text } from "./view.test-support.tsx";
 
 function expand(container: Element, providerId = "openai"): Element {
@@ -686,18 +685,6 @@ describe("renderModelProviders", () => {
     button(later!, "Connect")?.click();
     expect(onCatalogConnect).toHaveBeenCalledTimes(2);
     expect(onManageProvider).not.toHaveBeenCalled();
-    const settings = mount(
-      props({
-        catalogProviders: [openai],
-        onManageProvider,
-        onCatalogConnect,
-        renderCatalog: (catalog) =>
-          createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
-      }),
-    );
-    button(settings.querySelector("[data-models-catalog]")!, "Manage")?.click();
-    expect(onManageProvider).toHaveBeenCalledWith("openai");
-    expect(onCatalogConnect).toHaveBeenCalledTimes(2);
   });
 
   it.each([true])(

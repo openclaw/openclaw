@@ -16,13 +16,9 @@ suite.define(() => {
       const detection = setup.makeDetection({
         setupComplete: true,
         candidates: [
-          {
-            kind: "provider-auto:local-extra",
-            modelRef: "local-extra/demo",
-            label: "Local Extra",
+          setup.candidate("provider-auto:local-extra", "Local Extra", "local-extra/demo", {
             detail: "Available locally",
-            credentials: true,
-          },
+          }),
         ],
         prepareOptions: [
           { id: "local-extra", label: "Local Extra", actionLabel: "Connect server" },
@@ -45,7 +41,7 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
-      const localGroup = page.getByRole("button", { name: /local models/i });
+      const localGroup = page.getByRole("button", { name: /^local models\b/iu });
       const search = page.getByRole("searchbox", { name: "Search providers…", exact: true });
       const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
       const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');

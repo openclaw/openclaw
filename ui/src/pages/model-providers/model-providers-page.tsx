@@ -19,7 +19,7 @@ import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
-import type { ModelProvidersRouteData } from "./route.ts";
+import { modelProvidersFirstRun, type ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
@@ -83,6 +83,9 @@ export function ModelProvidersContent(props: {
           >
             <ModelSetup
               routeData={settingsSetupRoute}
+              onSetupState={({ detected }) => {
+                if (detected) search.onSettled();
+              }}
               agentLabel={discoveryData().agentLabel}
               credentialChoices={discoveryData().credentialChoices}
               discoveryOpen={advancedOpen()}
@@ -171,7 +174,7 @@ export function ModelProvidersContent(props: {
           discoveryOpen={firstRunDiscovery()}
           agentLabel={discoveryData().agentLabel}
           credentialChoices={discoveryData().credentialChoices}
-          onFirstRunState={setFirstRunState}
+          onSetupState={setFirstRunState}
           resultsBelow={resultsBelow() === true}
           onClose={() => {
             setFirstRunDiscovery(false);
@@ -294,10 +297,30 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
 
 export function ModelProvidersPageBody(props: ModelProvidersPageProps) {
   // Each mode keeps one selection owner for its mount; changing mode remounts the page body.
-  const firstRun = createMemo(() => props.routeData?.firstRun === true);
+  const context = useApplication();
+  // A first-run URL does not yet identify the agent that owns its activation receipt.
+  const waitingForFirstRun = () =>
+    !props.routeData && modelProvidersFirstRun(context.router.getState().location.search);
   return (
-    <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>
-      <FirstRunModelProviders {...props} />
+    <Show
+      when={!waitingForFirstRun()}
+      fallback={
+        <ModelProvidersPageShell
+          body={
+            <div class="model-providers__loading">
+              <SettingsLoadingSkeleton rows={2} />
+            </div>
+          }
+          login={undefined}
+        />
+      }
+    >
+      <Show
+        when={props.routeData?.firstRun === true}
+        fallback={<SettingsModelProviders {...props} />}
+      >
+        <FirstRunModelProviders {...props} />
+      </Show>
     </Show>
   );
 }

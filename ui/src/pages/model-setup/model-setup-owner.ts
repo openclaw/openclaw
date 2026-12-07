@@ -46,10 +46,10 @@ export type ModelSetupPageProps = {
   credentialChoices?: readonly string[];
   onClose?: () => void;
   /**
-   * First-run state the Models page consumes: an unresolved activation fences catalog sign-in,
-   * and the first finished discovery decides where detected models render.
+   * The first finished discovery decides where results render. In first run, an unresolved
+   * activation also fences catalog sign-in.
    */
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  onSetupState?: (state: { unresolved: boolean; detected: boolean }) => void;
   /** The catalog painted before discovery finished; late results render below it. */
   resultsBelow?: boolean;
 };
@@ -224,7 +224,7 @@ export function createModelSetup(
     };
     if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
       reported = next;
-      props.onFirstRunState?.(next);
+      props.onSetupState?.(next);
     }
   }
 

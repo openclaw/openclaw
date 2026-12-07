@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { flush } from "solid-js";
-import { expect, it } from "vitest";
+import { createComponent, createSignal, flush } from "solid-js";
+import { expect, it, vi } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { ProviderCatalog } from "./provider-catalog.tsx";
 import { card, mount, props, text } from "./view.test-support.tsx";
 
 function actions(container: HTMLElement, providerId: string) {
@@ -33,6 +36,104 @@ const providerCards = [
     availableModelCount: 0,
   }),
 ];
+
+it.each([
+  { localReady: true, remoteReady: true, localFirst: true },
+  { localReady: false, remoteReady: true, localFirst: false },
+  { localReady: false, remoteReady: false, localFirst: true },
+])(
+  "keeps catalog focus and reading order (local ready: $localReady; remote ready: $remoteReady)",
+  ({ localReady, remoteReady, localFirst }) => {
+    const [presented, setPresented] = createSignal(false);
+    const [hasRemote, setHasRemote] = createSignal(remoteReady);
+    const provider = {
+      id: "demo",
+      label: "Demo",
+      choices: [],
+      authProviders: ["demo"],
+      apiKeyProviders: ["demo"],
+    };
+    let settle!: () => void;
+    const { container } = mountSolid(() =>
+      createComponent(ProviderCatalog, {
+        get providers() {
+          return hasRemote() ? [provider] : [];
+        },
+        connected: new Set<string>(),
+        first: true,
+        loading: false,
+        disabled: false,
+        onConnect: vi.fn(),
+        onDiscover: vi.fn(),
+        onManage: vi.fn(),
+        discoverDisabled: false,
+        searchRef: vi.fn(),
+        get presented() {
+          return presented();
+        },
+        renderLocal: (slot) => {
+          settle = slot.onSettled;
+          const local = document.createElement("button");
+          local.textContent = "Local runtime";
+          return local;
+        },
+      }),
+    );
+    if (localReady) {
+      settle();
+      flush();
+    }
+    setPresented(true);
+    flush();
+    const local = container.querySelector<HTMLButtonElement>(
+      ".model-providers__local-section button",
+    )!;
+    const remote = () =>
+      container.querySelector<HTMLButtonElement>('[data-models-catalog-provider="demo"] button')!;
+    const focused = remoteReady ? remote() : local;
+    focused.focus();
+    setHasRemote(true);
+    flush();
+    const precedesRemote = () =>
+      Boolean(local.compareDocumentPosition(remote()) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(precedesRemote()).toBe(localFirst);
+    settle();
+    flush();
+    expect(precedesRemote()).toBe(localFirst);
+    expect(document.activeElement).toBe(focused);
+  },
+);
+
+it("opens Manage, not Connect, for a connected provider in the Settings catalog", async () => {
+  await i18n.setLocale("en");
+  const onManageProvider = vi.fn();
+  const onCatalogConnect = vi.fn();
+  const container = mount(
+    props({
+      catalogProviders: [
+        {
+          id: "openai",
+          label: "OpenAI",
+          choices: [],
+          authProviders: ["openai"],
+          apiKeyProviders: ["openai"],
+        },
+      ],
+      onManageProvider,
+      onCatalogConnect,
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+    }),
+  );
+  const manage = container.querySelector<HTMLButtonElement>(
+    '[data-models-catalog-provider="openai"] button',
+  )!;
+  expect(text(manage)).toBe("Manage");
+  expect(manage.getAttribute("aria-label")).toBe("Manage: OpenAI");
+  manage.click();
+  expect(onManageProvider).toHaveBeenCalledWith("openai");
+  expect(onCatalogConnect).not.toHaveBeenCalled();
+});
 
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));

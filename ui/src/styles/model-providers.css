@@ -534,6 +534,10 @@
   flex: none;
 }
 
+.model-providers__local-section {
+  display: contents;
+}
+
 .model-providers__catalog-group {
   min-width: 0;
 }
