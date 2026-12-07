@@ -377,7 +377,7 @@ export async function editMessageWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp message edit");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });
@@ -410,7 +410,7 @@ export async function deleteMessageWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp message delete");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });
