@@ -35,7 +35,6 @@ import type {
 import {
   createRealtimeVoiceAudioQueue,
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
-  REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   realtimeVoiceAudioDurationMs,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
@@ -49,6 +48,7 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { z } from "zod";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
@@ -60,6 +60,9 @@ import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.
 import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
+  isGemini4LiveModel,
+  isGoogleLiveTranslateModel,
+  withGoogleLiveCapabilities,
 } from "./realtime-voice-metadata.js";
 import {
   buildGoogleLiveInterruptTurn,
@@ -71,14 +74,12 @@ import {
   modelSupportsToolResultContinuation,
   supportsAsyncFunctionCalling,
   supportsClientContentInterrupt,
+  usesGemini4BackgroundReasoning,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
 
 const GOOGLE_REALTIME_DEFAULT_VOICE = "Kore";
 const GOOGLE_REALTIME_DEFAULT_API_VERSION = "v1beta";
-const GOOGLE_REALTIME_BROWSER_API_VERSION = "v1alpha";
-const GOOGLE_REALTIME_BROWSER_WEBSOCKET_URL =
-  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
 const DEFAULT_AUDIO_STREAM_END_SILENCE_MS = 500;
 const GOOGLE_REALTIME_BROWSER_SESSION_TTL_MS = 30 * 60 * 1000;
 const GOOGLE_REALTIME_BROWSER_NEW_SESSION_TTL_MS = 60 * 1000;
@@ -182,10 +183,30 @@ function asTurnCoverage(value: unknown): GoogleRealtimeTurnCoverage | undefined 
   }
 }
 
+// Talk, Meet and Voice Call pass provider-owned settings to this boundary.
+const googleLive4SettingsSchema = z.object({
+  proactiveVideo: z.boolean().optional(),
+  targetLanguageCode: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((tag) => {
+      try {
+        return Intl.getCanonicalLocales(tag).length === 1;
+      } catch {
+        return false;
+      }
+    }, "Expected a BCP-47 language tag")
+    .optional(),
+  echoTargetLanguage: z.boolean().optional(),
+  translationInstruction: z.string().trim().min(1).optional(),
+});
+
 function normalizeProviderConfig(config: RealtimeVoiceProviderConfig, cfg?: OpenClawConfig) {
   const providers = asOptionalRecord(config.providers);
   const raw = asOptionalRecord(providers?.google) ?? asOptionalRecord(config.google) ?? config;
   return {
+    ...googleLive4SettingsSchema.parse(raw),
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey ?? cfg?.models?.providers?.google?.apiKey,
       path: "plugins.entries.voice-call.config.realtime.providers.google.apiKey",
@@ -242,6 +263,7 @@ function buildRealtimeInputConfig(
 function buildFunctionDeclarations(
   tools: RealtimeVoiceTool[] | undefined,
   allowNonBlocking: boolean,
+  requireNonBlocking: boolean,
 ): FunctionDeclaration[] {
   const declarations: FunctionDeclaration[] = [];
   let omitted = 0;
@@ -259,7 +281,10 @@ function buildFunctionDeclarations(
         description: tool.description,
         parameters: tool.parameters as unknown as FunctionDeclaration["parameters"],
       };
-      if (allowNonBlocking && name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
+      if (
+        requireNonBlocking ||
+        (allowNonBlocking && name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME)
+      ) {
         declaration.behavior = Behavior.NON_BLOCKING;
       }
       declarations.push(declaration);
@@ -277,28 +302,63 @@ function buildGoogleLiveConnectConfig(
   config: GoogleRealtimeLiveConfig,
   model: string,
 ): LiveConnectConfig {
-  const allowNonBlocking = supportsAsyncFunctionCalling(model);
-  const functionDeclarations = buildFunctionDeclarations(config.tools, allowNonBlocking);
-  const realtimeInputConfig = buildRealtimeInputConfig(config);
+  const translating = isGoogleLiveTranslateModel(model);
+  const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+  const audioConfig = {
+    responseModalities: [Modality.AUDIO],
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    ...(voice
+      ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
+      : {}),
+  };
+  if (translating) {
+    // Translation is an audio stream, not an assistant. Do not send the host's
+    // persona, reply-language hint, tools or implicit preset voice.
+    return {
+      ...audioConfig,
+      translationConfig: {
+        targetLanguageCode: config.targetLanguageCode ?? "en",
+        echoTargetLanguage: config.echoTargetLanguage ?? false,
+      },
+      ...(config.translationInstruction
+        ? { systemInstruction: config.translationInstruction }
+        : {}),
+    };
+  }
+  // SDK 2.32 forwards the complete proactivity object; its type predates the video flag.
+  const proactivity =
+    isGemini4LiveModel(model) && config.proactiveVideo === true
+      ? { proactiveAudio: true, proactiveVideo: true }
+      : undefined;
+  if (proactivity && config.turnCoverage === "only-activity") {
+    throw new Error(
+      "Google Live proactiveVideo requires turnCoverage audio-activity-and-all-video or all-input",
+    );
+  }
+  const functionDeclarations = buildFunctionDeclarations(
+    config.tools,
+    supportsAsyncFunctionCalling(model),
+    usesGemini4BackgroundReasoning(model, config),
+  );
+  const realtimeInputConfig = buildRealtimeInputConfig(
+    proactivity
+      ? { ...config, turnCoverage: config.turnCoverage ?? "audio-activity-and-all-video" }
+      : config,
+  );
   const thinkingConfig = buildThinkingConfig(config, model);
   return {
-    responseModalities: [Modality.AUDIO],
+    ...audioConfig,
+    ...(proactivity ? { proactivity } : {}),
     ...(config.temperature !== undefined && config.temperature > 0
       ? { temperature: config.temperature }
       : {}),
-    speechConfig: {
-      voiceConfig: {
-        prebuiltVoiceConfig: {
-          voiceName: config.voice ?? GOOGLE_REALTIME_DEFAULT_VOICE,
-        },
-      },
-    },
     systemInstruction: buildGoogleRealtimeSystemInstruction(config.instructions, config.language),
     ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
     ...(realtimeInputConfig ? { realtimeInputConfig } : {}),
-    inputAudioTranscription: {},
-    outputAudioTranscription: {},
-    ...(!isGemini31LiveModel(model) && config.enableAffectiveDialog !== undefined
+    ...(!isGemini31LiveModel(model) &&
+    !isGemini4LiveModel(model) &&
+    config.enableAffectiveDialog !== undefined
       ? { enableAffectiveDialog: config.enableAffectiveDialog }
       : {}),
     ...(thinkingConfig ? { thinkingConfig } : {}),
@@ -352,6 +412,10 @@ type GooglePendingToolResponse = {
 };
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
+  readonly outputAudioMode: "continuous" | "response";
+  // Live has no response.created: serverContent or toolCall simply arrives, also after
+  // turnComplete (tool-result scheduling, background reasoning, client-content turns).
+  readonly announcesResponseStart = false;
   readonly supportsToolResultContinuation: boolean;
   readonly supportsToolResultSuppression = false;
 
@@ -396,7 +460,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     this.inputAudio = new GoogleLiveInputAudio(this.audioFormat);
     this.outputAudio = new GoogleLiveOutputAudio(this.audioFormat, config);
     this.model = config.model ?? GOOGLE_REALTIME_DEFAULT_MODEL;
-    this.supportsToolResultContinuation = modelSupportsToolResultContinuation(this.model);
+    this.outputAudioMode = isGoogleLiveTranslateModel(this.model) ? "continuous" : "response";
+    this.supportsToolResultContinuation = modelSupportsToolResultContinuation(this.model, config);
   }
 
   async connect(): Promise<void> {
@@ -444,7 +509,10 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     const ai = createGoogleGenAI({
       apiKey: this.config.apiKey,
       httpOptions: {
-        apiVersion: this.config.apiVersion ?? GOOGLE_REALTIME_DEFAULT_API_VERSION,
+        apiVersion:
+          isGemini4LiveModel(this.model) || isGoogleLiveTranslateModel(this.model)
+            ? GOOGLE_REALTIME_DEFAULT_API_VERSION
+            : (this.config.apiVersion ?? GOOGLE_REALTIME_DEFAULT_API_VERSION),
       },
     });
 
@@ -596,6 +664,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   }
 
   sendUserMessage(text: string): void {
+    if (isGoogleLiveTranslateModel(this.model)) {
+      return;
+    }
     const normalized = text.trim();
     if (!normalized || !this.session || !this.connected || !this.sessionConfigured) {
       return;
@@ -762,7 +833,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     if (message.serverContent) {
       this.handleServerContent(message.serverContent);
     }
-    if (message.toolCall) {
+    if (message.toolCall && !isGoogleLiveTranslateModel(this.model)) {
       this.handleToolCall(message.toolCall);
     }
     if (message.toolCallCancellation) {
@@ -855,7 +926,12 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       }
       this.flushPendingTranscript("assistant");
     }
-    const done = isResponseDone(this.model, content.interactionStatus, this.responseInterrupted);
+    const done = isResponseDone(
+      this.model,
+      content.interactionStatus,
+      this.responseInterrupted,
+      this.config,
+    );
     if (content.turnComplete && done) {
       const status = this.responseInterrupted ? "cancelled" : "completed";
       this.responseInterrupted = false;
@@ -864,7 +940,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private appendTranscript(role: RealtimeVoiceRole, transcript: GoogleLiveTranscription): boolean {
-    // Live 3.1 and 3.8 emit complete input utterances without the optional finished flag.
+    // Live 3.1, 3.8 and 4 emit complete input utterances without the optional finished flag.
     const completeInput = role === "user" && emitsCompleteInputTranscripts(this.model);
     if (transcript.text) {
       const pending = this.pendingTranscripts[role],
@@ -1130,7 +1206,16 @@ async function createGoogleRealtimeBrowserSession(
     throw new Error("Google Gemini API key missing");
   }
   const model = req.model ?? config.model ?? GOOGLE_REALTIME_DEFAULT_MODEL;
-  const voice = req.voice ?? config.voice ?? GOOGLE_REALTIME_DEFAULT_VOICE;
+  const voice =
+    req.voice ??
+    config.voice ??
+    (isGoogleLiveTranslateModel(model) ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+  const apiVersion =
+    isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
+  const liveConfig = buildGoogleLiveConnectConfig(
+    { ...config, apiKey, voice, instructions: req.instructions, tools: req.tools },
+    model,
+  );
   const nowMs = Date.now();
   const expireTime = new Date(nowMs + GOOGLE_REALTIME_BROWSER_SESSION_TTL_MS).toISOString();
   const newSessionExpiresAtMs = nowMs + GOOGLE_REALTIME_BROWSER_NEW_SESSION_TTL_MS;
@@ -1138,7 +1223,7 @@ async function createGoogleRealtimeBrowserSession(
   const ai = createGoogleGenAI({
     apiKey,
     httpOptions: {
-      apiVersion: GOOGLE_REALTIME_BROWSER_API_VERSION,
+      apiVersion,
       timeout: 30_000,
     },
   });
@@ -1149,17 +1234,7 @@ async function createGoogleRealtimeBrowserSession(
       newSessionExpireTime,
       liveConnectConstraints: {
         model,
-        config: buildGoogleLiveConnectConfig(
-          {
-            ...config,
-            apiKey,
-            model,
-            voice,
-            instructions: req.instructions,
-            tools: req.tools,
-          },
-          model,
-        ),
+        config: liveConfig,
       },
     },
   });
@@ -1173,7 +1248,7 @@ async function createGoogleRealtimeBrowserSession(
     transport: "provider-websocket",
     protocol: "google-live-bidi",
     clientSecret,
-    websocketUrl: GOOGLE_REALTIME_BROWSER_WEBSOCKET_URL,
+    websocketUrl: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContentConstrained`,
     audio: {
       inputEncoding: "pcm16",
       inputSampleRateHz: GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
@@ -1183,13 +1258,19 @@ async function createGoogleRealtimeBrowserSession(
     initialMessage: {
       setup: {
         model: model.startsWith("models/") ? model : `models/${model}`,
-        generationConfig: { responseModalities: [Modality.AUDIO] },
+        generationConfig: {
+          responseModalities: [Modality.AUDIO],
+          // The direct client also needs the negotiated tool-response mode. The token locks it.
+          ...(isGemini4LiveModel(model) && liveConfig.thinkingConfig
+            ? { thinkingConfig: liveConfig.thinkingConfig }
+            : {}),
+        },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
       },
     },
     model,
-    voice,
+    ...(voice ? { voice } : {}),
     expiresAt: newSessionExpiresAtMs,
   };
 }
@@ -1201,25 +1282,8 @@ export function buildGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin 
   }) => normalizeProviderConfig(rawConfig, cfg);
   const isConfigured: RealtimeVoiceProviderPlugin["isConfigured"] = ({ providerConfig }) =>
     Boolean(normalizeProviderConfig(providerConfig).apiKey || resolveGoogleEnvApiKey());
-  return {
+  return withGoogleLiveCapabilities({
     ...GOOGLE_REALTIME_VOICE_METADATA,
-    capabilities: {
-      transports: ["provider-websocket", "gateway-relay"],
-      inputAudioFormats: [
-        REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
-        REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-      ],
-      outputAudioFormats: [
-        REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
-        REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-      ],
-      supportsBrowserSession: true,
-      supportsBargeIn: true,
-      handlesInputAudioBargeIn: true,
-      supportsToolCalls: true,
-      supportsVideoFrames: true,
-      supportsSessionResumption: true,
-    },
     // Retained for public synchronous SDK calls through 2026-12-31.
     resolveConfig,
     isConfigured,
@@ -1234,9 +1298,12 @@ export function buildGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin 
       return new GoogleRealtimeVoiceBridge({
         ...req,
         ...config,
+        ...(isGoogleLiveTranslateModel(config.model ?? "")
+          ? { sessionResumption: false, contextWindowCompression: false }
+          : {}),
         apiKey,
       });
     },
     createBrowserSession: createGoogleRealtimeBrowserSession,
-  };
+  });
 }

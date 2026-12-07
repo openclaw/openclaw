@@ -237,7 +237,6 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
         "scripts/control-ui-parity/vitest.config.ts",
         "scripts/control-ui-retention/vitest.config.ts",
         "test/vitest.codex-worker-authority.config.ts",
-        "extensions/openclaw-id-access/test/member-devices.vitest.config.ts",
       ],
     });
   });
@@ -386,6 +385,13 @@ const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
     );
     expect(compiled).not.toContain("APP_ROUTE_OFFLINE_PREFIXES");
     expect(compile(source, "config/unrelated.mjs")).toBe(source);
+  });
+
+  it("models the script export consumed by Control UI chunking", () => {
+    const compile = scriptExportsKnipConfig.compilers.mjs;
+    expect(compile("", "config/knip-vite-consumers.mjs")).toContain(
+      'import { MARKDOWN_MATH_CHUNK } from "../scripts/lib/control-ui-optional-assets.ts";',
+    );
   });
 
   it("follows only live computed benchmark child launches", () => {

@@ -6,6 +6,9 @@ export type SafeBinProfile = {
   minPositional?: number;
   maxPositional?: number;
   allowedValueFlags?: ReadonlySet<string>;
+  // GNU optional-argument long flags: accept only an attached `=value`,
+  // never consume the next argv token.
+  allowedOptionalValueFlags?: ReadonlySet<string>;
   allowedBooleanFlags?: ReadonlySet<string>;
   deniedFlags?: ReadonlySet<string>;
   // Precomputed long-option metadata for GNU abbreviation resolution.
@@ -25,6 +28,7 @@ export type SafeBinProfileFixtures = Readonly<Record<string, SafeBinProfileFixtu
 
 type BuiltinSafeBinProfileFixture = SafeBinProfileFixture & {
   allowedBooleanFlags?: readonly string[];
+  allowedOptionalValueFlags?: readonly string[];
 };
 
 const NO_FLAGS: ReadonlySet<string> = new Set();
@@ -42,9 +46,15 @@ function collectKnownLongFlags(
   allowedValueFlags: ReadonlySet<string>,
   deniedFlags: ReadonlySet<string>,
   allowedBooleanFlags: ReadonlySet<string> = NO_FLAGS,
+  allowedOptionalValueFlags: ReadonlySet<string> = NO_FLAGS,
 ): string[] {
   const known = new Set<string>();
-  for (const flags of [allowedValueFlags, allowedBooleanFlags, deniedFlags]) {
+  for (const flags of [
+    allowedValueFlags,
+    allowedBooleanFlags,
+    deniedFlags,
+    allowedOptionalValueFlags,
+  ]) {
     for (const flag of flags) {
       if (flag.startsWith("--")) {
         known.add(flag);
@@ -79,13 +89,20 @@ function buildLongFlagPrefixMap(
 
 function compileSafeBinProfile(fixture: BuiltinSafeBinProfileFixture): SafeBinProfile {
   const allowedValueFlags = toFlagSet(fixture.allowedValueFlags);
+  const allowedOptionalValueFlags = toFlagSet(fixture.allowedOptionalValueFlags);
   const allowedBooleanFlags = toFlagSet(fixture.allowedBooleanFlags);
   const deniedFlags = toFlagSet(fixture.deniedFlags);
-  const knownLongFlags = collectKnownLongFlags(allowedValueFlags, deniedFlags, allowedBooleanFlags);
+  const knownLongFlags = collectKnownLongFlags(
+    allowedValueFlags,
+    deniedFlags,
+    allowedBooleanFlags,
+    allowedOptionalValueFlags,
+  );
   return {
     minPositional: fixture.minPositional,
     maxPositional: fixture.maxPositional,
     allowedValueFlags,
+    allowedOptionalValueFlags,
     allowedBooleanFlags,
     deniedFlags,
     knownLongFlags,
@@ -204,15 +221,8 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
   },
   uniq: {
     maxPositional: 0,
-    allowedValueFlags: [
-      "--skip-fields",
-      "--skip-chars",
-      "--check-chars",
-      "--group",
-      "-f",
-      "-s",
-      "-w",
-    ],
+    allowedValueFlags: ["--skip-fields", "--skip-chars", "--check-chars", "-f", "-s", "-w"],
+    allowedOptionalValueFlags: ["--group"],
     allowedBooleanFlags: [
       "--count",
       "--repeated",
@@ -379,11 +389,17 @@ export function validateSafeBinArgv(
   options?: { binName?: string },
 ): boolean {
   const allowedValueFlags = profile.allowedValueFlags ?? NO_VALIDATOR_FLAGS;
+  const allowedOptionalValueFlags = profile.allowedOptionalValueFlags ?? NO_VALIDATOR_FLAGS;
   const allowedBooleanFlags = profile.allowedBooleanFlags ?? NO_VALIDATOR_FLAGS;
   const deniedFlags = profile.deniedFlags ?? NO_VALIDATOR_FLAGS;
   const knownLongFlags =
     profile.knownLongFlags ??
-    collectKnownLongFlags(allowedValueFlags, deniedFlags, allowedBooleanFlags);
+    collectKnownLongFlags(
+      allowedValueFlags,
+      deniedFlags,
+      allowedBooleanFlags,
+      allowedOptionalValueFlags,
+    );
   const knownLongFlagsSet = profile.knownLongFlagsSet ?? new Set(knownLongFlags);
   const longFlagPrefixMap = profile.longFlagPrefixMap ?? buildLongFlagPrefixMap(knownLongFlags);
 
@@ -431,6 +447,12 @@ export function validateSafeBinArgv(
       }
       if (allowedValueFlags.has(flag)) {
         nextIndex = consumeValue(i, token.inlineValue);
+      } else if (allowedOptionalValueFlags.has(flag)) {
+        // Optional-argument flags bind a value only when attached (`--flag=value`);
+        // a separate next token stays an operand and must not be consumed.
+        if (token.inlineValue !== undefined && !isSafeLiteralToken(token.inlineValue)) {
+          return false;
+        }
       } else if (token.inlineValue !== undefined) {
         return false;
       }

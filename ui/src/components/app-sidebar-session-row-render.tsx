@@ -253,7 +253,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           return;
         }
         if (event.dataTransfer) {
-          writeSessionDragData(event.dataTransfer, session().key);
+          writeSessionDragData(event.dataTransfer, session().key, label());
           host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
         }
       }}
@@ -534,14 +534,13 @@ export function renderSessionTree(params: {
               class="sidebar-session-tree__show-more"
               type="button"
               data-show-more-children={session().key}
-              aria-label={t("sessionsView.showMoreChildren", {
+              aria-label={t("chat.selectors.loadMoreSessions")}
+              aria-description={t("sessionsView.showMoreChildren", {
                 count: String(hiddenChildCount()),
               })}
               onClick={() => host().showMoreChildren(session().key)}
             >
-              {t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
+              {t("chat.selectors.loadMoreSessions")}
             </button>
           ) : undefined}
           <For each={session().childLoadParentKeys ?? [session().key]}>

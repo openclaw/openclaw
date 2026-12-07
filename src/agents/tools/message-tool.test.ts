@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import type { DecisionReceiptV1 } from "../../../packages/gateway-protocol/src/index.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureMessageActionDecisionSink } from "../../audit/message-action-decision.js";
@@ -39,6 +40,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import { sanitizeMessageToolVisiblePayload } from "./message-tool-visible-content.js";
@@ -823,6 +825,50 @@ describe("message tool secret scoping", () => {
     },
   );
 
+  it("marks a send batched with another tool call as progress", async () => {
+    mockSendResult();
+    const identity = admitTurn({
+      agentId: "main",
+      runId: "run-batched-send",
+      sessionId: "session-batched-send",
+      sessionKey: "agent:main:telegram:direct:123",
+      toolContext: {
+        currentChannelProvider: "telegram",
+        currentChannelId: "123",
+        currentSourceTurnId: "source-turn-1",
+      },
+    });
+    const tool = createMessageTool({ ...identity, sourceReplyDeliveryMode: "message_tool_only" });
+    const toolCall = (id: string, name: string) => ({
+      type: "toolCall" as const,
+      id,
+      name,
+      arguments: {},
+    });
+    const executeIn = (
+      send: ReturnType<typeof toolCall>,
+      ...siblings: ReturnType<typeof toolCall>[]
+    ) =>
+      runWithAgentToolExecutionContext(
+        {
+          assistantMessage: makeAssistantMessageFixture({
+            content: [send, ...siblings],
+            stopReason: "toolUse",
+            errorMessage: undefined,
+          }),
+          toolCall: send,
+        },
+        () => tool.execute(send.id, { action: "send", message: "checking", to: "123" }),
+      );
+
+    await executeIn(toolCall("message_ack", "message"), toolCall("read_1", "read"));
+    await executeIn(toolCall("message_only", "message"));
+
+    const [batched, alone] = mocks.dispatch.mock.calls.map((call) => call[0]);
+    expect(batched?.sourceReplyFinal).toBe(false);
+    expect(alone?.sourceReplyFinal).toBe(true);
+  });
+
   it("keeps source-less message-tool-only sends outside terminal reconciliation", async () => {
     mockSendResult();
     const sessionKey = "agent:main:telegram:direct:scheduled";
@@ -1173,6 +1219,114 @@ describe("message tool secret scoping", () => {
       }
     },
   );
+
+  it.each([
+    {
+      name: "foreign targets on read",
+      action: "read",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "foreign target on send",
+      action: "send",
+      accountId: "alternate",
+      route: { target: "slack:1" },
+    },
+    {
+      name: "foreign targets on react",
+      action: "react",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching routed account",
+      action: "send",
+      accountId: "current",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching implicit account",
+      action: "send",
+      accountId: "current",
+      route: { target: undefined },
+    },
+    {
+      name: "explicit other provider",
+      action: "send",
+      accountId: "alternate",
+      route: { channel: "slack" },
+    },
+  ])("authorizes the executing provider for $name", async ({ action, accountId, route }) => {
+    const accounts = {
+      listAccountIds: () => ["current", "alternate"],
+      resolveAccount: () => ({ enabled: true }),
+    };
+    registerPlugins(
+      ...["googlechat", "slack"].map((id) =>
+        createChannelPlugin({
+          id,
+          actions: ["send", "read", "react"],
+          config: accounts,
+          outbound: { deliveryMode: "direct", sendText: vi.fn() as never },
+        }),
+      ),
+    );
+    const turn = {
+      agentId: "main",
+      runId: "run-1",
+      sessionKey: "agent:main:googlechat:current:space:current",
+      sessionId: "session-1",
+    };
+    const context = { currentChannelProvider: "googlechat", currentChannelId: "spaces/current" };
+    const token = mintMessageActionTurnCapability({
+      ...turn,
+      requesterAccountId: "current",
+      toolContext: context,
+    });
+    mintedTurnCapabilities.push(token);
+    mockSendResult({ channel: "googlechat", to: "spaces/other" });
+    const tool = createMessageTool({
+      agentId: turn.agentId,
+      runId: turn.runId,
+      agentSessionKey: turn.sessionKey,
+      sessionId: turn.sessionId,
+      messageActionTurnCapability: token,
+      config: {
+        channels: {
+          googlechat: {
+            accounts: accountSecrets("serviceAccount", { current: "one", alternate: "two" }),
+          },
+          slack: { accounts: accountSecrets("botToken", { current: "one", alternate: "two" }) },
+        },
+      } as never,
+      ...context,
+      agentAccountId: "current",
+    });
+    const invocation = tool.execute("1", {
+      action,
+      target: "spaces/other",
+      accountId,
+      message: "hi",
+      ...route,
+    });
+
+    if (accountId !== "current" && route.channel !== "slack") {
+      await expect(invocation).rejects.toThrow("does not match the trusted current account");
+      expect(mocks.resolveSecrets).not.toHaveBeenCalled();
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(invocation).resolves.toBeDefined();
+    const expectedChannel = route.channel === "slack" ? "slack" : "googlechat";
+    expect(mocks.secretTargets).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: expectedChannel, accountId }),
+    );
+    // An implicit source reply must keep its private-sink routing eligibility.
+    expect(firstAction()?.params?.channel).toBe(
+      route.target === undefined && "target" in route ? undefined : expectedChannel,
+    );
+  });
 
   it("does not resolve secrets for broadcast channels that reject the explicit account", async () => {
     const slackPlugin = createChannelPlugin({

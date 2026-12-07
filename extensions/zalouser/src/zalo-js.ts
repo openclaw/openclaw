@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
+import {
+  createChannelCommandSource,
+  projectChannelCommandText,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelMessageSendResult } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
@@ -196,12 +201,12 @@ function toNonNegativeInteger(value: unknown): number | null {
   return null;
 }
 
-function extractOwnMentionSpans(
+function extractMentionSpans(
   rawMentions: unknown,
-  ownUserId: string,
+  ownUserId: string | undefined,
   contentLength: number,
 ): MentionSpan[] {
-  if (!Array.isArray(rawMentions) || !ownUserId || contentLength <= 0) {
+  if (!Array.isArray(rawMentions) || contentLength <= 0) {
     return [];
   }
   const spans: MentionSpan[] = [];
@@ -218,7 +223,7 @@ function extractOwnMentionSpans(
       length?: unknown;
     };
     const uid = toNumberId(record.uid);
-    if (!uid || uid !== ownUserId) {
+    if (!uid || (ownUserId !== undefined && uid !== ownUserId)) {
       continue;
     }
     const startRaw = toNonNegativeInteger(record.pos ?? record.start ?? record.offset);
@@ -257,7 +262,7 @@ function stripOwnMentionsForCommandBody(
   if (!content || !ownUserId) {
     return content;
   }
-  const spans = extractOwnMentionSpans(rawMentions, ownUserId, content.length);
+  const spans = extractMentionSpans(rawMentions, ownUserId, content.length);
   if (spans.length === 0) {
     return stripLeadingAtMentionForCommand(content);
   }
@@ -488,11 +493,19 @@ export function normalizeZaloInboundMessage(
   const wasExplicitlyMentioned = Boolean(
     normalizedOwnUserId && mentionIds.some((id) => id === normalizedOwnUserId),
   );
-  const commandContent = wasExplicitlyMentioned
+  const commandSource = createChannelCommandSource(
+    content,
+    extractMentionSpans(data.mentions, undefined, content.length),
+  );
+  const commandInvocationText = wasExplicitlyMentioned
     ? stripOwnMentionsForCommandBody(content, data.mentions, normalizedOwnUserId)
     : hasAnyMention && !canResolveExplicitMention
       ? stripLeadingAtMentionForCommand(content)
       : content;
+  const commandContent =
+    commandSource.ranges.length > 0
+      ? normalizeCommandBody(projectChannelCommandText(commandSource), { preserveArguments: true })
+      : commandInvocationText;
   const implicitMention = Boolean(
     normalizedOwnUserId && quoteOwnerId && quoteOwnerId === normalizedOwnUserId,
   );
@@ -514,6 +527,8 @@ export function normalizeZaloInboundMessage(
     groupName: isGroup ? resolveGroupNameFromMessageData(data) : undefined,
     content,
     commandContent,
+    commandInvocationText,
+    commandSource,
     timestampMs: resolveInboundTimestamp(data.ts),
     msgId: typeof data.msgId === "string" ? data.msgId : undefined,
     cliMsgId: typeof data.cliMsgId === "string" ? data.cliMsgId : undefined,

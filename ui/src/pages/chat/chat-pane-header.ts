@@ -631,7 +631,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               bubbleModeEnabled: this.context.config.current.chatBubblesEnabled === true,
               mainKey: "main",
               boardWidgetMenu:
-                this.sessionPresentation === "desktop" && !this.compact && !this.onBackToSubagents
+                this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
                   ? undefined
                   : boardWidgetMenu,
               sessionActions: [],

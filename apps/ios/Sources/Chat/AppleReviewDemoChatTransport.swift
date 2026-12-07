@@ -370,7 +370,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         message: String,
         thinking _: String,
         idempotencyKey: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         if ScreenshotFixtureMode.failsSends { throw ScreenshotFixtureMode.sendTimeoutError }
         if let delay = ScreenshotFixtureMode.replyDelay {
@@ -379,7 +379,8 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         return await self.store.sendMessage(
             sessionKey: sessionKey,
             message: message,
-            runId: idempotencyKey)
+            runId: idempotencyKey,
+            attachments: attachments)
     }
 
     func abortRun(sessionKey: String, runId: String) async throws {
@@ -666,7 +667,8 @@ actor LocalFixtureChatStore {
     func sendMessage(
         sessionKey: String,
         message: String,
-        runId: String) -> OpenClawChatSendResponse
+        runId: String,
+        attachments: [OpenClawChatAttachmentPayload] = []) -> OpenClawChatSendResponse
     {
         if self.fixture.sessionIDPrefix == "screenshot-fixture",
            ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode"),
@@ -680,9 +682,11 @@ actor LocalFixtureChatStore {
             return OpenClawChatSendResponse(runId: runId, status: "ok")
         }
         let now = Date().timeIntervalSince1970 * 1000
-        let userMessage = Self.message(
+        let userMessage = OpenClawChatMessage(
             role: "user",
-            text: message,
+            content: [.init(type: "text", text: message)] + attachments.map {
+                .init(type: $0.type, mimeType: $0.mimeType, fileName: $0.fileName, content: .init($0.content))
+            },
             timestamp: now,
             transcriptMessageID: "\(runId):user",
             idempotencyKey: "\(runId):user")
@@ -1167,6 +1171,28 @@ actor LocalFixtureChatStore {
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             return Self.reactionToolMessages(now: now)
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-pr-links-fixture") {
+            // One PR the activity fixture links and one it doesn't, for the PR sheet opened from a message.
+            return [
+                Self.message(
+                    role: "user",
+                    text: "What changed while I was away?",
+                    timestamp: now - 60000,
+                    transcriptMessageID: "fixture-pr-links-request"),
+                Self.message(
+                    role: "assistant",
+                    text: """
+                    Two pull requests moved:
+
+                    - [lisbon-trip/itinerary#4182](https://github.com/lisbon-trip/itinerary/pull/4182) \
+                    is waiting on its last checks.
+                    - https://github.com/openclaw/openclaw/pull/210796 is merged and names why a \
+                    result marker is invalid.
+                    """,
+                    timestamp: now - 30000,
+                    transcriptMessageID: "fixture-pr-links-answer"),
+            ]
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-goal-controls-fixture") {
             return [Self.message(
                 role: "user",
@@ -1279,6 +1305,7 @@ actor LocalFixtureChatStore {
                     transcriptMessageID: "fixture-long-latest"),
             ]
         }
+        if let reading = ScreenshotFixtureMode.readingConversation(at: now) { return reading }
         return ScreenshotFixtureMode.numberedPrompt(at: now) ?? fixture.seedMessages.enumerated().map { i, text in
             self.message(
                 role: "assistant",

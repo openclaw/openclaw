@@ -1062,6 +1062,8 @@
 /* Soft danger fill so Stop reads as the one destructive control
    next to the accent-filled send button. */
 .chat-send-btn--stop {
+  /* Paint the square relative to the disc so fractional positions round together. */
+  contain: paint;
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
   box-shadow: none;

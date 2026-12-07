@@ -169,7 +169,6 @@ jobs:
             /scripts/github/guard-review.mjs
             /scripts/github/guard-shared.mjs
             /scripts/github/security-review-policy.mjs
-            /scripts/github/security-review-rollout.mjs
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
@@ -198,7 +197,6 @@ jobs:
             /scripts/github/guard-review.mjs
             /scripts/github/guard-shared.mjs
             /scripts/github/security-review-policy.mjs
-            /scripts/github/security-review-rollout.mjs
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
@@ -227,7 +225,7 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          app-id: "2729701"
+          client-id: "Iv23liqHwxPRQvijJgQH"
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           permission-members: read
 
@@ -237,7 +235,7 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          app-id: "2971289"
+          client-id: "Iv23ligq9c5OOL43NyqQ"
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY_FALLBACK }}
           permission-members: read
 

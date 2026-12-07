@@ -31,6 +31,7 @@ const ordinary = {
 };
 const options = {
   cdpUrl: "http://127.0.0.1:9222",
+  cdpPolicy: {},
   targetId: "selected",
   partition: "unpartitioned" as const,
 };
@@ -66,7 +67,7 @@ it("excludes whole partition namespaces before lossy normalization, including fa
       cookiePartition: "unpartitioned",
     });
   }
-  expect(await cookiesGetViaPlaywright({ cdpUrl: options.cdpUrl })).toEqual({
+  expect(await cookiesGetViaPlaywright({ cdpPolicy: {}, cdpUrl: options.cdpUrl })).toEqual({
     cookies: [ordinary],
   });
 });

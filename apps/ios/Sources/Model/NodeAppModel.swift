@@ -911,6 +911,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0
+    var hasSavedActiveGateway: Bool {
+        self.savedChatGatewayKey != nil
+    }
+
     private var savedChatGatewayKey: GatewayStableIdentifier.Key?
     @ObservationIgnored private var gatewayRegistryObservation: AnyCancellable?
     private var quarantinedChatOfflineGatewayIDs: Set<GatewayStableIdentifier.Key> = []
@@ -2033,6 +2037,14 @@ final class NodeAppModel {
         guard shouldContinue(), let payload = evt.payload else { return }
         switch evt.event {
         case "config.changed":
+            struct Changed: Decodable { let changedPaths: [String] }
+            // Logging verbosity cannot change the accent or the session route. For other
+            // paths (including indirect changes and older gateways), read the snapshot.
+            if let paths = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.changedPaths,
+               !paths.isEmpty, paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
+            {
+                return
+            }
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         case "users.prefs.changed":
             struct Changed: Decodable { let keys: [String] }
@@ -5174,6 +5186,7 @@ extension NodeAppModel {
             scopes: scopes,
             scopesAreExplicit: forceExplicitScopes,
             caps: [
+                OpenClawGatewayClientCapability.chatVideoUpload,
                 OpenClawGatewayClientCapability.agentKind,
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,

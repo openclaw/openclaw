@@ -1,40 +1,24 @@
-import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { agentSessionAutomaticCompaction } from "../sessions/agent-session-compaction.js";
-import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
+import { useDirectCompactionSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
   createAgentSessionMock,
   hookRunner,
-  loadCompactHooksHarness,
   sessionCompactImpl,
   sessionMessages,
   triggerInternalHookMock,
 } from "./compact.hooks.harness.js";
 
 const sessionKey = "agent:main:noop-hooks";
-const fixture = useCompactHooksSessionFixture(sessionKey);
-let compact: Awaited<
-  ReturnType<typeof loadCompactHooksHarness>
->["compactEmbeddedAgentSessionDirect"];
-let configRuntime: typeof import("../../config/runtime-snapshot.js");
-let storePath: string;
-let prepared: Awaited<ReturnType<typeof fixture.prepareSession>>;
-
-beforeAll(async () => {
-  compact = (await loadCompactHooksHarness()).compactEmbeddedAgentSessionDirect;
-  configRuntime = await import("../../config/runtime-snapshot.js");
-  storePath = await fixture.prepare();
-});
-beforeEach(async () => {
-  configRuntime.setRuntimeConfigSnapshot({});
-  prepared = await fixture.prepareSession();
+const fixture = useDirectCompactionSessionFixture(sessionKey);
+beforeEach(() => {
   hookRunner.hasHooks.mockReturnValue(true);
 });
-
-afterEach(() => configRuntime.clearRuntimeConfigSnapshot());
 
 it.each(["heartbeat", "retention"] as const)(
   "settles a successful %s skip once without changing history or accounting",
   async (kind) => {
+    const { compact, storePath, prepared } = fixture;
     if (kind === "heartbeat") {
       sessionMessages.splice(0, sessionMessages.length, {
         role: "user",

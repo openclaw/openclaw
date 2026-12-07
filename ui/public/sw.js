@@ -32,6 +32,15 @@ function isControlUiChatClient(url) {
   return pathname === "/" || pathname === "/chat" || pathname?.startsWith("/chat/") === true;
 }
 
+// Standalone shellless documents (CONTROL_UI_DOCUMENT_ROUTE_PATHS in
+// ui/src/app-route-paths.ts) have no app shell or Back action, so they must
+// never repurpose an unrelated app tab.
+function isControlUiDocumentPathname(pathname) {
+  return ["/approve", "/ask"].some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+}
+
 // A resumed/BFCache document may have missed activation entirely. Build identity
 // belongs to the running worker, not its potentially old sw.js?v= registration URL.
 self.addEventListener("message", (event) => {
@@ -674,6 +683,8 @@ self.addEventListener("notificationclick", (event) => {
   } catch {
     // Malformed notification targets can only fall back to the registered app scope.
   }
+  const targetPathname = controlUiPathname(targetUrl);
+  const targetIsDocument = targetPathname !== null && isControlUiDocumentPathname(targetPathname);
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
@@ -704,6 +715,12 @@ self.addEventListener("notificationclick", (event) => {
                 ? 2
                 : 1
               : 0;
+        // Repurposing destroys the tab's live session; standalone documents
+        // only reuse tabs already on that document path. SPA targets keep
+        // rank-0 reuse.
+        if (targetIsDocument && clientRank === 0) {
+          continue;
+        }
         if (clientRank > targetClientRank) {
           targetClient = client;
           targetClientRank = clientRank;

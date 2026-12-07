@@ -1,6 +1,6 @@
 import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
   toLocationContext,
   createChannelPartialDeliveryError,
@@ -193,7 +193,7 @@ export async function prepareWhatsAppInboundContext(params: {
   replyThreading?: FinalizedMsgContext["ReplyThreading"];
   visibleReplyTo?: VisibleReplyTarget;
   suppressMessageReceivedHooks?: boolean;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const admission = params.msg.admission;
   const conversationId = admission.conversation.id;
@@ -325,7 +325,7 @@ export async function prepareWhatsAppInboundContext(params: {
       textForCommands: inbound.message.commandBody,
       raw: inbound,
     },
-    ctxPayload: (params.buildContext ?? buildChannelInboundEventContext)(inbound),
+    ctxPayload: params.buildContext(inbound),
   };
 }
 

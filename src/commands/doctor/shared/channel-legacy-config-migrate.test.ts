@@ -1,26 +1,18 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../test-utils/prepare-compiled-subprocesses.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import type { PluginDoctorConfigContracts } from "../../../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
+import type * as ChannelLegacyMigrate from "./channel-legacy-config-migrate.js";
 
-const { applyPluginDoctorCompatibilityMigrations, collectRelevantDoctorPluginIds } = vi.hoisted(
-  () => ({
-    applyPluginDoctorCompatibilityMigrations: vi.fn(),
-    collectRelevantDoctorPluginIds: vi.fn(),
-  }),
+const applyPreparedCompatibility = vi.hoisted(() =>
+  vi.fn<PluginDoctorConfigContracts["applyCompatibilityMigrations"]>(),
 );
+const contracts = createPluginDoctorConfigContractsFixture({
+  applyCompatibilityMigrations: applyPreparedCompatibility,
+});
 const loadBundledChannelDoctorContractApi = vi.hoisted(() => vi.fn());
 const getBootstrapChannelPlugin = vi.hoisted(() => vi.fn());
-
-// mock-isolation: Control migration discovery while retaining the real deferred-migration guard.
-vi.mock(import("../../../plugins/doctor-contract-registry.js"), async (importOriginal) => {
-  const { isPluginDoctorMigrationDeferred } = await importOriginal();
-  return {
-    isPluginDoctorMigrationDeferred,
-    collectDoctorConfigRepairPluginIds: collectRelevantDoctorPluginIds,
-    applyPluginDoctorCompatibilityMigrations,
-    collectRelevantDoctorPluginIds,
-  };
-});
 
 // mock-isolation: Supply migration contracts without activating channel runtimes.
 vi.mock("../../../channels/plugins/doctor-contract-api.js", () => ({
@@ -30,7 +22,7 @@ vi.mock("../../../channels/plugins/doctor-contract-api.js", () => ({
 // mock-isolation: The fixture owns bootstrap lookup; no runtime plugin registry is loaded.
 vi.mock("../../../channels/plugins/bootstrap-registry.js", () => ({ getBootstrapChannelPlugin }));
 
-let applyChannelDoctorCompatibilityMigrations: typeof import("./channel-legacy-config-migrate.js").applyChannelDoctorCompatibilityMigrations;
+let applyChannelDoctorCompatibilityMigrations: typeof ChannelLegacyMigrate.applyChannelDoctorCompatibilityMigrations;
 
 beforeAll(async () => {
   // Commands runs on the shared non-isolated worker, so reload after installing
@@ -41,27 +33,25 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  applyPluginDoctorCompatibilityMigrations.mockReset();
-  collectRelevantDoctorPluginIds.mockReset();
+  applyPreparedCompatibility.mockReset().mockImplementation((config) => ({ config, changes: [] }));
   loadBundledChannelDoctorContractApi.mockReset();
   getBootstrapChannelPlugin.mockReset();
 });
 
 describe("bundled channel legacy config migrations", () => {
   it("does not treat channel metadata or blank ids as channel plugins", () => {
-    collectRelevantDoctorPluginIds.mockReturnValue([]);
-
-    applyChannelDoctorCompatibilityMigrations({
-      channels: { defaults: {}, modelByChannel: { discord: "openai/gpt-5.6-luna" }, " ": {} },
-    });
+    applyChannelDoctorCompatibilityMigrations(
+      {
+        channels: { defaults: {}, modelByChannel: { discord: "openai/gpt-5.6-luna" }, " ": {} },
+      },
+      { pluginCompatibility: contracts },
+    );
 
     expect(loadBundledChannelDoctorContractApi).not.toHaveBeenCalled();
     expect(getBootstrapChannelPlugin).not.toHaveBeenCalled();
-    expect(applyPluginDoctorCompatibilityMigrations).not.toHaveBeenCalled();
   });
 
   it("only renames heartbeat blocks that use the common visibility shape", () => {
-    collectRelevantDoctorPluginIds.mockReturnValue([]);
     loadBundledChannelDoctorContractApi.mockReturnValue({
       normalizeCompatibilityConfig: ({ cfg }: { cfg: OpenClawConfig }) => ({
         config: cfg,
@@ -73,15 +63,18 @@ describe("bundled channel legacy config migrations", () => {
       heartbeat: { visibility: "hidden", intervalMs: 1000 },
       accounts: { work: { heartbeat: { visibility: "visible" } }, empty: { heartbeat: {} } },
     };
-    const result = applyChannelDoctorCompatibilityMigrations({
-      channels: {
-        feishu: structuredClone(customHeartbeat),
-        slack: {
-          heartbeat: { showOk: true },
-          accounts: { work: { heartbeat: { showAlerts: false } } },
+    const result = applyChannelDoctorCompatibilityMigrations(
+      {
+        channels: {
+          feishu: structuredClone(customHeartbeat),
+          slack: {
+            heartbeat: { showOk: true },
+            accounts: { work: { heartbeat: { showAlerts: false } } },
+          },
         },
       },
-    });
+      { pluginCompatibility: contracts },
+    );
 
     expect(result.next.channels).toEqual({
       feishu: customHeartbeat,
@@ -95,7 +88,6 @@ describe("bundled channel legacy config migrations", () => {
   it.each([false, true])(
     "prefers bundled channel doctor contracts (pluginContracts=%s)",
     (pluginContracts) => {
-      collectRelevantDoctorPluginIds.mockReturnValueOnce([]);
       loadBundledChannelDoctorContractApi.mockImplementation((channelId: string) =>
         channelId === "slack"
           ? {
@@ -113,11 +105,8 @@ describe("bundled channel legacy config migrations", () => {
 
       const result = applyChannelDoctorCompatibilityMigrations(
         { channels: { slack: { streaming: true } } },
-        { pluginContracts },
+        pluginContracts ? { pluginCompatibility: contracts } : { pluginContracts: false },
       );
-      expect(collectRelevantDoctorPluginIds).toHaveBeenCalledTimes(pluginContracts ? 1 : 0);
-
-      expect(applyPluginDoctorCompatibilityMigrations).not.toHaveBeenCalled();
       expect(loadBundledChannelDoctorContractApi).toHaveBeenCalledWith("slack");
       expect(result.next).toHaveProperty("channels.slack", {
         streaming: true,
@@ -127,45 +116,39 @@ describe("bundled channel legacy config migrations", () => {
     },
   );
 
-  it("uses registry fallback when a bundled channel contract is unavailable", () => {
-    collectRelevantDoctorPluginIds.mockReturnValueOnce(["mattermost"]);
-    const config = { channels: { mattermost: { allowPrivateNetwork: true } } };
-    const migrated = {
-      channels: { mattermost: { network: { dangerouslyAllowPrivateNetwork: true } } },
-    };
-    const changes = ["Migrated channel config."];
-    applyPluginDoctorCompatibilityMigrations.mockReturnValueOnce({ config: migrated, changes });
-
-    const result = applyChannelDoctorCompatibilityMigrations(config);
-
-    expect(loadBundledChannelDoctorContractApi).toHaveBeenCalledWith("mattermost");
-    expect(getBootstrapChannelPlugin).toHaveBeenCalledWith("mattermost");
-    expect(applyPluginDoctorCompatibilityMigrations).toHaveBeenCalledTimes(1);
-    expect(applyPluginDoctorCompatibilityMigrations).toHaveBeenCalledWith(config, {
-      config,
-      pluginIds: ["mattermost"],
+  it("applies prepared repairs after bundled normalizers without changing the input", () => {
+    loadBundledChannelDoctorContractApi.mockReturnValue({
+      normalizeCompatibilityConfig: ({ cfg }: { cfg: OpenClawConfig }) => ({
+        config: { ...cfg, gateway: { ...cfg.gateway, port: 20000 } },
+        changes: ["bundled repair"],
+      }),
     });
-    expect(result).toEqual({ next: migrated, changes });
-  });
+    applyPreparedCompatibility.mockImplementation((config) => ({
+      config: {
+        ...config,
+        gateway: {
+          ...config.gateway,
+          bind: config.gateway?.port === 20000 ? "loopback" : "auto",
+        },
+      },
+      changes: ["prepared repair"],
+    }));
+    const config = { gateway: { port: 19000 }, channels: { slack: { streaming: true } } };
 
-  it("applies plugin doctor normalizers for configured non-channel plugin entries", () => {
-    const model = "openai-codex/gpt-5.4-mini";
-    const pluginConfig = (config: Record<string, unknown>) => ({
-      plugins: { entries: { "lossless-claw": config } },
+    expect(
+      applyChannelDoctorCompatibilityMigrations(config, {
+        pluginCompatibility: contracts,
+      }),
+    ).toEqual({
+      next: {
+        gateway: { port: 20000, bind: "loopback" },
+        channels: { slack: { streaming: true } },
+      },
+      changes: ["bundled repair", "prepared repair"],
     });
-    collectRelevantDoctorPluginIds.mockReturnValueOnce(["lossless-claw"]);
-    applyPluginDoctorCompatibilityMigrations.mockReturnValueOnce({
-      config: pluginConfig({ llm: { allowModelOverride: true, allowedModels: [model] } }),
-      changes: ["Configured plugins.entries.lossless-claw.llm.allowedModels."],
+    expect(config).toEqual({
+      gateway: { port: 19000 },
+      channels: { slack: { streaming: true } },
     });
-
-    const config = pluginConfig({ config: { summaryModel: model } });
-    const result = applyChannelDoctorCompatibilityMigrations(config);
-
-    expect(applyPluginDoctorCompatibilityMigrations).toHaveBeenCalledExactlyOnceWith(
-      config,
-      expect.objectContaining({ config, pluginIds: ["lossless-claw"] }),
-    );
-    expect(result.changes).toEqual(["Configured plugins.entries.lossless-claw.llm.allowedModels."]);
   });
 });

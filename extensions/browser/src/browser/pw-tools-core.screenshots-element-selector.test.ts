@@ -18,7 +18,7 @@ const { takeScreenshotViaPlaywright: capture, screenshotWithLabelsViaPlaywright:
   await import("./pw-tools-core.interactions.content.js");
 const downloads = await import("./pw-tools-core.downloads.js");
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 
 it("screenshots a ref locator", async () => {
   const refScreenshot = vi.fn(async () => Buffer.from("R"));

@@ -23,6 +23,7 @@ import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import { getLastToolActivityMs, onToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import {
   EXPLICIT_LOCAL_HOSTNAMES,
+  isBareLocalProviderHostname,
   isLocalProviderHostname,
   isSelfHostedProviderId,
 } from "../../model-provider-local.js";
@@ -42,10 +43,6 @@ const LOCAL_LLM_FIRST_EVENT_TIMEOUT_MS = 300_000;
 // Cron has its own outer watchdog; stream stalls must fail early enough for
 // the existing model fallback chain to try the next configured candidate.
 const CRON_LLM_IDLE_TIMEOUT_MS = 60_000;
-const LOCAL_PROVIDER_AUTH_MARKERS = new Set(["custom-local", "ollama-local"]);
-function isBareProviderHostname(hostname: string): boolean {
-  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(hostname);
-}
 
 function findConfiguredProviderConfig(
   cfg: OpenClawConfig | undefined,
@@ -59,10 +56,6 @@ function findConfiguredProviderConfig(
   return (
     providers?.[normalizedProvider] || findNormalizedProviderValue(providers, normalizedProvider)
   );
-}
-
-function hasLocalProviderAuthMarker(apiKey: unknown): boolean {
-  return typeof apiKey === "string" && LOCAL_PROVIDER_AUTH_MARKERS.has(apiKey.trim().toLowerCase());
 }
 
 type LlmTimeoutParams = {
@@ -94,9 +87,11 @@ function resolveRuntimeModelLocality(params?: LlmTimeoutParams) {
         Boolean(
           hostname &&
           (EXPLICIT_LOCAL_HOSTNAMES.has(hostname) ||
-            (isBareProviderHostname(hostname) &&
-              (providerConfig?.localService ||
-                hasLocalProviderAuthMarker(providerConfig?.apiKey)))),
+            isBareLocalProviderHostname(
+              hostname,
+              providerConfig?.apiKey,
+              Boolean(providerConfig?.localService),
+            )),
         )),
   };
 }

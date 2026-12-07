@@ -220,7 +220,6 @@ it("keeps chat setup retryable when the opening lists zero jobs and replies succ
     const zoned = '"schedule":{"kind":"cron","expr":"0 17 * * 5","tz":"America/New_York"}';
     expect(prompts[0]).toContain(zoned);
     // A receipt saved before declarations were recorded still loads; its opening reads the manifest.
-    expect(prompts.at(-1)).toContain("Read `CLAW.md` once for its `automations` entries");
     expect(prompts.at(-1)).toContain('"tz":"America/New_York"');
     expect(prompts.join("\n")).not.toContain("Asia/Tokyo");
     expect(prompts.join("\n")).not.toContain('"action":"list","includeDisabled":true');
@@ -525,7 +524,6 @@ it("creates the Template's agent without a plan and reports dependencies after i
     ]);
     // The opening carries what the manifest declares, so the turn needs no manifest read.
     const opening = greeting.mock.calls[0]![4] as string;
-    expect(opening).toContain("The Gateway is still installing declared skills");
     expect(opening).toContain("@expediagroup/expedia-openclaw");
     expect(opening).not.toContain('"action":"list","includeDisabled":true');
     expect(atGreeting.pending).toBeUndefined();
@@ -850,7 +848,6 @@ it("retries only the hidden setup after a failed first turn, preserving files an
     expect(skills.install).toHaveBeenCalledTimes(installs);
     expect(resolveSource).toHaveBeenCalledTimes(sourceReads);
     expect(greeting).toHaveBeenCalledTimes(2);
-    expect(firstPrompt).toContain("still installing declared");
     for (const prompt of [firstPrompt, greeting.mock.calls[1]![4]]) {
       // This release declares no automations: nothing to schedule, list, or skip.
       expect(prompt).not.toContain('"action":"add"');
@@ -862,7 +859,6 @@ it("retries only the hidden setup after a failed first turn, preserving files an
       await fs.readFile(path.join(gateway.root, "CLAW.md")),
     );
     expect(gateway.cronAddCount()).toBe(0);
-    expect(greeting.mock.calls[1]![4]).not.toContain("still installing declared");
     expect(greeting.mock.calls[1]![4]).toContain('The Gateway added these servers: ["docs"]');
 
     // The client can miss completion and retain its Retry action after the

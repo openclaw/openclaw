@@ -15,6 +15,7 @@ const suite = createControlUiE2eSuite({
 });
 const key = "agent:main:field-planning";
 const sessionId = "field-notes-november";
+const previousId = "earlier-field-notes";
 const time = Date.parse("2026-11-23T12:00:00Z");
 const row = createControlUiSessionRow(key, "Field trip planning", time, { sessionId });
 const entry = (id: string, seq: number, content: string, role = "assistant") => ({
@@ -95,6 +96,83 @@ async function results(page: Page, source: string) {
   return palette.getByRole("option");
 }
 suite.define(() => {
+  it.each(["dashboard", "apps"])(
+    "reveals a loaded reply original without leaving %s",
+    async (face) => {
+      const context = await suite.newBrowserContext({ viewport, colorScheme: "light" });
+      const page = await context.newPage();
+      const original = earlier[1]!;
+      const messages = [
+        original,
+        ...later,
+        {
+          ...entry("budget-reply", 51, "I will reserve the vans within that budget.", "user"),
+          __openclaw: {
+            id: "budget-reply",
+            seq: 51,
+            replyToId: original["__openclaw"].id,
+            replyToMessage: { ok: true, message: original },
+          },
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [{ ...row, boardFace: "dashboard" }],
+        historyMessages: messages,
+        featureMethods: ["board.get", "chat.startup", "mcp.app.discover", "mcp.app.launch"],
+        methodResponses: {
+          "chat.startup": { messages, sessionId, hasMore: false },
+          "mcp.app.discover": {
+            servers: [
+              {
+                serverName: "docs",
+                label: "Docs",
+                entrypoints: [
+                  {
+                    toolName: "open",
+                    title: "Guide",
+                    resourceUri: "ui://docs/guide",
+                    entrypoint: { type: "global" },
+                  },
+                ],
+              },
+            ],
+          },
+          "mcp.app.launch": { toolResult: { content: [] } },
+          "board.get": {
+            revision: 1,
+            sessionKey: key,
+            tabs: [{ tabId: "main", title: "Field trip planning", position: 0, chatDock: "right" }],
+            widgets: [],
+          },
+        },
+      });
+      const destination = new URL(
+        face === "apps" ? "apps?server=docs&tool=open" : "dashboard/main/field-planning",
+        suite.server.baseUrl,
+      );
+      await page.goto(destination.href);
+      const pane = page.locator(
+        face === "apps" ? ".mcp-app-conversation" : ".chat-pane-cache__pane--active",
+      );
+      await pane
+        .locator('[data-entry-id="budget-reply"] .chat-reply-attribution--inline')
+        .getByRole("button")
+        .click();
+      const target = pane.locator('[data-entry-id="budget-decision-17"].chat-bubble--reply-target');
+      await target.waitFor();
+      await expect
+        .poll(() =>
+          target.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            const thread = element.closest(".chat-thread")!.getBoundingClientRect();
+            return box.top >= thread.top && box.bottom <= thread.bottom;
+          }),
+        )
+        .toBe(true);
+      await expect.poll(() => page.url()).toBe(destination.href);
+    },
+  );
   it.each(["sessions", "palette"])("opens the older message from %s", async (source) => {
     const context = await suite.newBrowserContext({
       viewport,
@@ -134,6 +212,131 @@ suite.define(() => {
     }
     expect(await gw.getRequests("chat.send")).toHaveLength(0);
   });
+  it.each(["search", "inline", "replacement"])(
+    "reveals the %s selection after Retry Earlier loads the older page",
+    async (source) => {
+      const context = await suite.newBrowserContext({
+        viewport,
+        colorScheme: "light",
+        serviceWorkers: "block",
+      });
+      const page = await context.newPage();
+      const older = scenario.methodResponses["chat.history"].cases[0]!.response;
+      const selected = earlier[1]!;
+      const reply = {
+        ...entry("budget-reply", 51, "I will reserve the vans within that budget.", "user"),
+        __openclaw: {
+          id: "budget-reply",
+          seq: 51,
+          replyToId: selected["__openclaw"].id,
+          replyToMessage: { ok: true, message: selected },
+        },
+      };
+      const retryTail = {
+        ...tail,
+        messages: later
+          .map((message, index) =>
+            index === 2 && source === "replacement"
+              ? {
+                  ...message,
+                  __openclaw: {
+                    ...message["__openclaw"],
+                    replyToId: later[1]!["__openclaw"].id,
+                    replyToMessage: { ok: true, message: later[1]! },
+                  },
+                }
+              : message,
+          )
+          .concat(reply),
+        totalMessages: tail.totalMessages + 1,
+      };
+      const match = { cursor: tail.olderCursor };
+      const gw = await installMockGateway(page, {
+        ...scenario,
+        historyMessages: retryTail.messages,
+        methodResponses: {
+          ...scenario.methodResponses,
+          "chat.startup": retryTail,
+          "chat.history": {
+            cases: [
+              {
+                match,
+                response: {
+                  __mockError: {
+                    code: "UNAVAILABLE",
+                    message: "Earlier history is temporarily unavailable.",
+                  },
+                },
+              },
+              { response: retryTail },
+            ],
+          },
+        },
+      });
+      if (source !== "search") {
+        await page.goto(suite.server.baseUrl + "chat/main/field-planning");
+        await page
+          .locator('[data-entry-id="budget-reply"] .chat-reply-attribution--inline')
+          .getByRole("button")
+          .click();
+      } else {
+        await page.goto(suite.server.baseUrl + "sessions");
+        await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
+      }
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const target = pane.locator('[data-entry-id="budget-decision-17"]');
+      const retry = pane.getByRole("button", { name: "Retry earlier messages", exact: true });
+      await retry.waitFor();
+      expect(await target.count()).toBe(0);
+      await retry.getByText("Couldn’t load earlier messages. Try again.").waitFor();
+      await expect
+        .poll(() =>
+          retry.evaluate((button) => {
+            const box = button.getBoundingClientRect();
+            const thread = button.closest(".chat-thread")!.getBoundingClientRect();
+            return box.top >= thread.top && box.bottom <= thread.bottom;
+          }),
+        )
+        .toBe(true);
+      expect(await pane.getByText("The original message is unavailable.").count()).toBe(0);
+      const expected = source === "replacement" ? later[1]! : selected;
+      if (source === "replacement") {
+        await pane
+          .locator('[data-entry-id="field-note-2"] .chat-reply-attribution--inline')
+          .getByRole("button")
+          .click();
+        await pane.locator('[data-entry-id="field-note-1"].chat-bubble--reply-target').waitFor();
+        await expect.poll(() => new URL(page.url()).searchParams.get("message")).toBeNull();
+      }
+      const failedAttempts = await gw.deferNext("chat.history", match);
+      expect(failedAttempts).toBeGreaterThan(0);
+
+      await retry.click({ timeout: 5_000 });
+      await gw.waitForRequest("chat.history", { match, after: failedAttempts });
+      await gw.resolveDeferred("chat.history", older, { match });
+      await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
+      expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
+      const revealed = pane.locator(
+        `[data-entry-id="${expected["__openclaw"].id}"].chat-bubble--reply-target`,
+      );
+      await revealed.getByText(expected.content, { exact: true }).waitFor({ timeout: 5_000 });
+      await expect
+        .poll(() =>
+          revealed.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            const thread = element.closest(".chat-thread")!.getBoundingClientRect();
+            return box.top >= thread.top && box.bottom <= thread.bottom;
+          }),
+        )
+        .toBe(true);
+      await expect
+        .poll(() => {
+          const url = new URL(page.url());
+          return [url.searchParams.get("message"), url.searchParams.get("transcript"), url.hash];
+        })
+        .toEqual([null, null, ""]);
+    },
+  );
   it("preserves the opener and locates the chosen message in a real new tab", async () => {
     const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
     const dashboardScenario = { ...scenario, sessions: [{ ...row, boardFace: "dashboard" }] };
@@ -171,6 +374,62 @@ suite.define(() => {
     const title = page.getByRole("option").filter({ hasText: "Field trip planning" });
     await expect.poll(() => title.getAttribute("href")).toBe("/dashboard/main/field-planning");
   });
+  it.each(["loaded", "outside", "previous"])("opens a %s original in Review", async (location) => {
+    const transcript = location === "previous" ? previousId : sessionId;
+    const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const original = earlier[location === "loaded" ? 0 : 1]!;
+    const matched = {
+      ...hit(original),
+      sessionId: transcript,
+      snippet: original.content,
+    };
+    const anchor = { messageId: matched.messageId, sessionId: transcript };
+    const preview =
+      location !== "outside"
+        ? {
+            ...original,
+            content: "Travel …",
+            __openclaw: { ...original["__openclaw"], truncated: true, reason: "display-cap" },
+          }
+        : original;
+    const current = {
+      messages:
+        location === "loaded"
+          ? [preview, ...later]
+          : transcript === sessionId
+            ? later
+            : [entry(matched.messageId, 1, "New budget"), ...later],
+      sessionId,
+      hasMore: false,
+    };
+    await installMockGateway(page, {
+      ...scenario,
+      methodResponses: {
+        "sessions.search": { results: [matched] },
+        "chat.startup": current,
+        "chat.history": {
+          cases: [
+            {
+              match: anchor,
+              response: { messages: [preview], sessionId: transcript, sessionInfo: row },
+            },
+            { response: current },
+          ],
+        },
+        "chat.message.get": {
+          cases: [{ match: anchor, response: { ok: true, message: original } }],
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    await (await results(page, "sessions")).filter({ hasText: matched.snippet }).click();
+    await page
+      .locator(".sidebar-markdown-reader")
+      .getByText(original.content, { exact: true })
+      .waitFor();
+    expect(await page.locator(".chat-thread").getByText(original.content).count()).toBe(0);
+  });
   it.each(["missing", "denied", "replaced"])(
     "does not reveal a substitute when the result is %s",
     async (kind) => {
@@ -184,6 +443,11 @@ suite.define(() => {
       }
       if (kind === "replaced") {
         matched.sessionId = "old-transcript";
+        await gw.setMethodResponse("chat.history", {
+          sessionId: matched.sessionId,
+          messages: earlier,
+          sessionInfo: { ...row, sessionId: "replacement" },
+        });
       }
       await gw.setMethodResponse("sessions.search", { results: [matched] });
       if (kind === "denied") {

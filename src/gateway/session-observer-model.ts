@@ -35,7 +35,10 @@ import type {
 } from "./server-chat-state.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
-import type { resolveSessionUtilityPrimary } from "./session-utility-route.js";
+import type {
+  projectSessionUtilitySelection,
+  resolveSessionUtilityPrimary,
+} from "./session-utility-route.js";
 
 const HEADLINE_MAX_CHARS = 120;
 const ASSESSMENT_MAX_CHARS = 320;
@@ -77,6 +80,7 @@ export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
   /** Session selection at admission; streaming events never reload it to route model work. */
   sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
+  sessionSelection?: ReturnType<typeof projectSessionUtilitySelection>;
   sessionKey: string;
   sessionId?: string;
   lifecycleRevision?: string;

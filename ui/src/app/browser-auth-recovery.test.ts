@@ -7,7 +7,8 @@ import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/m
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "./browser-http.ts";
-import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
+import { dispatchPreloadError } from "./stale-chunk-reload.test-support.ts";
+import { installStaleChunkReloadListener, scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 function redirectResponse() {
   return Object.defineProperty(new Response(null, { status: 302 }), "type", {
@@ -146,6 +147,33 @@ describe("browser sign-in recovery", () => {
       await expect.poll(() => restored.mock.calls.length).toBe(1);
       expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
       expect(window.location.href).toBe(initialLocation);
+    },
+  );
+
+  it.each([200, 403])(
+    "settles a pending access check before a one-shot reload (health %i)",
+    async (status) => {
+      const access = createDeferred<Response>();
+      vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => {
+        if (init?.method === "HEAD") {
+          return access.promise;
+        }
+        const path = typeof input === "string" ? input : input.pathname;
+        if (path.endsWith("/healthz")) {
+          return Response.json({ ok: true, status: "live" }, { status });
+        }
+        return new Response(null, { status: path.endsWith("/index.html") ? 200 : 401 });
+      });
+      await fetchControlUiResource("/nested/avatar");
+      const reload = vi.fn();
+      const result = scheduleStaleChunkReload({
+        reloadOnce: true,
+        reload,
+        storage: { getItem: () => null, setItem: vi.fn() },
+      });
+      access.resolve(new Response(null, { status: 401 }));
+      await expect(result).resolves.toBe(status === 200);
+      expect(reload).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
     },
   );
 
@@ -389,5 +417,41 @@ describe("browser sign-in recovery", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+  });
+
+  it("triggers proxy sign-in recovery when a dynamic import hits a redirected document probe", async () => {
+    const initialLocation = window.location.href;
+    const uninstall = installStaleChunkReloadListener();
+    let authenticated = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/index.html")) {
+          expect(init?.redirect).toBe("manual");
+          return authenticated ? new Response(null, { status: 200 }) : redirectResponse();
+        }
+        if (init?.method === "HEAD") {
+          return authenticated
+            ? new Response(null, { headers: { "content-type": "application/json" } })
+            : redirectResponse();
+        }
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    try {
+      dispatchPreloadError(new TypeError("Failed to fetch dynamically imported module"));
+      await finishRenewal();
+      const { dialog } = await getRenderedModalDialog(document.body);
+      expect(dialog.getAttribute("aria-label")).toBe("Sign in to continue loading content");
+      expect(window.location.href).toBe(initialLocation);
+
+      authenticated = true;
+      window.dispatchEvent(new Event("focus"));
+      await expect.poll(() => restored.mock.calls.length).toBe(1);
+      expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+      expect(window.location.href).toBe(initialLocation);
+    } finally {
+      uninstall();
+    }
   });
 });

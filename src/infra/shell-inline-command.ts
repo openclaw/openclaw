@@ -91,6 +91,54 @@ const POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set([
 
 const POSIX_SHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set(["--init-file", "--rcfile"]);
 
+// Bash recognizes these words with one or two dashes, but only before its
+// first short option. In particular, a later -rcfile is a short-option cluster.
+const BASH_LONG_OPTIONS = new Set([
+  "debug",
+  "debugger",
+  "dump-po-strings",
+  "dump-strings",
+  "help",
+  "init-file",
+  "login",
+  "noediting",
+  "noprofile",
+  "norc",
+  "posix",
+  "pretty-print",
+  "protected",
+  "rcfile",
+  "restricted",
+  "verbose",
+  "version",
+  "wordexp",
+]);
+
+/** Preserve Bash's leading long-option phase when walking shell argv. */
+export function createPosixShellOptionNormalizer(
+  argv: readonly string[],
+): (token: string, index: number) => string {
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  let prefixEnd = 1;
+  // `sh` may be Bash; other sh implementations reject these long words.
+  if (shell === "bash" || shell === "sh") {
+    while (prefixEnd < argv.length) {
+      const token = argv[prefixEnd] ?? "";
+      const name = token.startsWith("--")
+        ? token.slice(2)
+        : token.startsWith("-")
+          ? token.slice(1)
+          : "";
+      if (!BASH_LONG_OPTIONS.has(name)) {
+        break;
+      }
+      prefixEnd += name === "init-file" || name === "rcfile" ? 2 : 1;
+    }
+  }
+  return (token, index) =>
+    index < prefixEnd && token.startsWith("-") && !token.startsWith("--") ? `-${token}` : token;
+}
+
 // zsh, ksh, mksh, and yash bind a -o/+o option name to the rest of the option word
 // (-obadpattern); only a trailing bare o (-o, -xo) reads the next argv token.
 const POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES = new Set(["ksh", "mksh", "yash", "zsh"]);
@@ -181,7 +229,7 @@ function isPowerShellOptionToken(token: string): boolean {
 
 /** Find the inline command payload for a shell wrapper argv. */
 export function resolveInlineCommandMatch(
-  argv: string[],
+  argv: readonly string[],
   flags: ReadonlySet<string>,
   options: {
     allowCombinedC?: boolean;
@@ -192,8 +240,16 @@ export function resolveInlineCommandMatch(
   } = {},
 ): { command: string | null; valueTokenIndex: number | null } {
   const shell = normalizeExecutableToken(argv[0] ?? "");
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length;) {
-    const token = argv[i]?.trim();
+    const rawToken = options.allowCombinedC ? argv[i] : argv[i]?.trim();
+    const token = rawToken && options.allowCombinedC ? normalizeOption(rawToken, i) : rawToken;
+    if (
+      options.allowCombinedC &&
+      (!token || token === "-" || token === "+" || (shell === "zsh" && token === "+-"))
+    ) {
+      break;
+    }
     if (!token) {
       i += 1;
       continue;
@@ -221,6 +277,10 @@ export function resolveInlineCommandMatch(
               .trim()
           : argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
+    }
+    // zsh -b/+b ends options after this word; an attached -o name is not flags.
+    if (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token)) {
+      break;
     }
     if (options.valueOptions?.has(lower)) {
       i += 2;
@@ -334,9 +394,10 @@ function hasPosixStartupModeBeforeInlineCommand(
   shortOption: string,
 ): boolean {
   const shell = normalizeExecutableToken(argv[0] ?? "");
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
   let sawStartupMode = false;
   for (let i = 1; i < argv.length;) {
-    const token = argv[i]?.trim();
+    const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       i += 1;
       continue;

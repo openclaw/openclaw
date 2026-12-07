@@ -219,7 +219,13 @@ export function createAgentsPageState(
       // In-flight cron loaders mutate their captured state; same-client
       // snapshots must retain it or loading never clears in the visible state.
       cron.retire();
-      state.cron = { ...state.cron, client: state.client, connected: state.connected };
+      state.cron = {
+        ...state.cron,
+        client: state.client,
+        connected: state.connected,
+        cronMutations: new Map(),
+        cronActionFeedback: new Map(),
+      };
     }
   }
 
@@ -279,7 +285,8 @@ export function createAgentsPageState(
       cronJobsReloadPending: false,
       cronJobsReloadPendingTableFilters: false,
       cronRunsLoadingMore: false,
-      cronBusy: false,
+      cronMutations: new Map(),
+      cronActionFeedback: new Map(),
     };
   }
 

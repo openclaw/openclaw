@@ -138,6 +138,30 @@ describe("transcript projection", () => {
     vi.useRealTimers();
   });
 
+  it("adds and clears the background wait on the same transcript without showing the working claw", async () => {
+    const props = threadProps("background-wait", undefined, [
+      { role: "user", content: "Wait for the command.", timestamp: 1 },
+    ]);
+    const thread = drawThread(props);
+    const selected = {
+      key: props.sessionKey,
+      kind: "direct" as const,
+      hasActiveRun: false,
+    };
+    const refresh = async (waitingForBackgroundProcess: boolean) => {
+      props.selectedSession = { ...selected, waitingForBackgroundProcess };
+      thread.draw();
+      await thread.settle();
+    };
+    await refresh(false);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    await refresh(true);
+    expect(thread.container.textContent).toContain("Waiting for a background command");
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh(false);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+  });
+
   it("parks hidden live text without projecting rows and catches up on return", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     onTestFinished(() => visibility.mockRestore());
@@ -592,7 +616,11 @@ describe("transcript projection", () => {
   it("opens the visible forwarded disclosure when replying across search after a prepend", async () => {
     const forwarded = (id: string, content: string, timestamp: number) => ({
       role: "assistant",
-      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSummary: `Preview for ${id}`,
+      },
       senderSession: { sessionKey: "agent:other:main", agentId: "other", label: "Other" },
       content,
       timestamp,
@@ -616,10 +644,12 @@ describe("transcript projection", () => {
     await view.settle();
 
     expect(state.search.snapshot.open).toBe(false);
-    expect(view.container.querySelector<HTMLDetailsElement>(".chat-session-activity")?.open).toBe(
-      true,
+    const opened = view.container.querySelector(
+      ".chat-message-disclosure--description.is-expanded",
     );
-    expect(view.container.textContent).toContain("Hidden original");
+    expect(opened?.querySelector(".chat-message-disclosure__original")?.textContent).toContain(
+      "Hidden original",
+    );
   });
 });
 

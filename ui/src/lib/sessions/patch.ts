@@ -25,6 +25,7 @@ export type SessionPatch = Pick<
   | "cyberAccessProgram"
   | "verboseLevel"
   | "reasoningLevel"
+  | "responseUsage"
   | "permissionMode"
   | "toolOverrides"
   | "communication"
