@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Check } from "typebox/value";
 import {
   datedMemoryNote,
@@ -10,14 +11,37 @@ import {
   type CheckedMemorySource,
 } from "./memory-import-progress-contract.js";
 
+/** Match the operator's source selection before reading a file or recording its checkpoint.
+ * Earlier file-only Scribes carry the string "memory" instead of source selections. */
+export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly string[]) {
+  const sources =
+    isRecord(scope) && scope.kind === "memory" && Array.isArray(scope.sources)
+      ? scope.sources
+      : undefined;
+  for (const path of paths) {
+    const source = path.startsWith("memory/")
+      ? "daily-notes"
+      : path === "DREAMS.md"
+        ? "dreams"
+        : "memory-md";
+    if (sources ? !sources.includes(source) : path.startsWith("lancedb:")) {
+      throw new Error("This source was not selected for the Memory import.");
+    }
+  }
+}
+
 /** A sandbox supplies its own workspace listing, just as it supplies its observed file hashes. */
 export async function listDailyMemoryPaths(
   tool: OpenClawPluginToolContext,
 ): Promise<string[] | undefined> {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
-  if (!workspace || tool.sandboxed || tool.sandbox) return undefined;
+  if (!workspace || tool.sandboxed || tool.sandbox) {
+    return undefined;
+  }
   const directory = await root(workspace);
-  if (!(await directory.exists("memory"))) return [];
+  if (!(await directory.exists("memory"))) {
+    return [];
+  }
   return (await directory.list("memory", { withFileTypes: true }))
     .filter((entry) => entry.isFile && datedMemoryNote.test(entry.name))
     .map((entry) => `memory/${entry.name}`);

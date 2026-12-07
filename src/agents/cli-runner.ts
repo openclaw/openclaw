@@ -424,8 +424,12 @@ async function runPreparedCliAgentOwned(
           };
     diagnosticLifecycle?.setPhase("send");
     // Control operations and isolated completions write no transcript, so they collect none.
-    const nativeReplies = collectCliNativeReplies(params, context.modelId);
-    const output = await executePreparedCliRun(
+    const nativeReplies = collectCliNativeReplies(
+      params,
+      context.modelId,
+      context.memoryScribe?.formatReport,
+    );
+    const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
@@ -452,6 +456,16 @@ async function runPreparedCliAgentOwned(
       await nativeReplies.persistFailed(error);
       throw error;
     });
+    const report = context.memoryScribe?.formatReport(
+      nativeOutput.rawFinalText ?? nativeOutput.rawText ?? nativeOutput.text,
+    );
+    const output = report
+      ? {
+          ...nativeOutput,
+          text: report,
+          ...(nativeOutput.pendingNativeText ? { pendingNativeText: report } : {}),
+        }
+      : nativeOutput;
     try {
       params.assertCurrent?.();
     } catch (error) {
@@ -460,7 +474,10 @@ async function runPreparedCliAgentOwned(
     }
     // Test facades and non-instrumented executors may not signal the boundary.
     diagnosticLifecycle?.setPhase("resolve");
-    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const preparedReply = prepareCliRunTerminalReply(
+      context,
+      report ? { ...output, rawFinalText: report } : output,
+    );
     const { sourceReplyMirror, completedFinalSource } = preparedReply;
     const assistantText = preparedReply.text;
     const replyExpectation = resolveReplyExpectation(params);

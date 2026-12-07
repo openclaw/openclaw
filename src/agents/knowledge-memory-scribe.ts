@@ -1,4 +1,4 @@
-import type { MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 
 type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
@@ -7,6 +7,13 @@ type ImportProgress = {
   nextCursor?: string;
   lanceDbStatus?: "unavailable" | "failed";
 };
+
+export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
+  if (isMemoryScribeSelection(scribe)) {
+    return new MemoryScribeWork(scribe.sources);
+  }
+  return scribe === "memory" ? new MemoryScribeWork() : undefined;
+}
 
 /** Projects this run's checkpoint results, not the model's recollection of earlier runs. */
 export class MemoryScribeWork {
@@ -23,9 +30,15 @@ export class MemoryScribeWork {
   private dailyInventory?: Promise<void>;
 
   constructor(private readonly sources?: readonly MemoryScribeSource[]) {
-    if (sources?.includes("memory-md")) this.missingWorkspace.add("MEMORY.md");
-    if (sources?.includes("dreams")) this.missingWorkspace.add("DREAMS.md");
-    if (sources?.includes("daily-notes")) this.missingWorkspace.add("memory/");
+    if (sources?.includes("memory-md")) {
+      this.missingWorkspace.add("MEMORY.md");
+    }
+    if (sources?.includes("dreams")) {
+      this.missingWorkspace.add("DREAMS.md");
+    }
+    if (sources?.includes("daily-notes")) {
+      this.missingWorkspace.add("memory/");
+    }
   }
 
   observe = async (
@@ -63,10 +76,12 @@ export class MemoryScribeWork {
             .then((names) => {
               if (names !== undefined) {
                 this.missingWorkspace.delete("memory/");
-                for (const name of names) this.missingWorkspace.add(name);
+                for (const name of names) {
+                  this.missingWorkspace.add(name);
+                }
               }
             })
-            .catch((error) => {
+            .catch((error: unknown) => {
               this.dailyInventory = undefined;
               throw error;
             });
@@ -76,10 +91,13 @@ export class MemoryScribeWork {
           requestedPaths === undefined ||
           paths.length > 0 ||
           this.sources?.includes("daily-notes") === true;
-        for (const path of paths) this.missingWorkspace.delete(path);
+        for (const path of paths) {
+          this.missingWorkspace.delete(path);
+        }
         // Only an isolated workspace still needs the caller's own directory listing.
-        if (!paths.length || paths.some((path) => path.startsWith("memory/")))
+        if (!paths.length || paths.some((path) => path.startsWith("memory/"))) {
           this.missingWorkspace.delete("memory/");
+        }
       }
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {

@@ -364,11 +364,26 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
     release = Promise.withResolvers<never>();
   const stop = () => release.reject(new Error("LanceDB unavailable"));
   f.tool.tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
     knowledge_memory_import_lancedb: () => {
       started.resolve();
       return release.promise;
     },
   };
+  const dailyOnly = {
+    ...f.tool,
+    tool: {
+      ...f.tool.tool,
+      toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+    },
+  };
+  const unselected = { path: "MEMORY.md", sha256: digest };
+  await expect(
+    f.service.memory_import_progress({ operation: "check", files: [unselected] }, dailyOnly),
+  ).rejects.toThrow(/not selected/);
+  await expect(
+    f.service.memory_import_progress({ operation: "complete", file: unselected }, dailyOnly),
+  ).rejects.toThrow(/not selected/);
   const input = { operation: "lancedb" } as const;
   const pending = f.service.memory_import_progress(input, f.tool);
   const sandbox = { ...f.tool, tool: { ...f.tool.tool, sandboxed: true } };

@@ -13,8 +13,9 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
     !("kind" in value) ||
     value.kind !== "memory" ||
     !("sources" in value)
-  )
+  ) {
     return false;
+  }
   const sources = value.sources;
   return (
     Object.keys(value).length === 2 &&

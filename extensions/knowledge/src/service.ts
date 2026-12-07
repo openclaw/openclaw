@@ -22,6 +22,7 @@ import {
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
+  assertMemoryImportPathsSelected,
   listDailyMemoryPaths,
   listLanceDbImportSources,
   resolveMemoryImportFile,
@@ -366,6 +367,12 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
+        const requestedPaths =
+          input.operation === "check" ? input.files.map((file) => file.path) : undefined;
+        assertMemoryImportPathsSelected(
+          tool.toolBindings?.knowledge_scribe,
+          requestedPaths ?? (input.operation === "complete" ? [input.file.path] : ["lancedb:"]),
+        );
         const result = await withStore(
           context,
           input.operation === "complete" ? "progress" : "read",
@@ -419,7 +426,7 @@ export function createKnowledgeService(
             result,
             input.operation === "complete" ? input.file : undefined,
             input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
-            input.operation === "check" ? input.files.map((file) => file.path) : undefined,
+            requestedPaths,
             () => listDailyMemoryPaths(tool),
           );
         }
