@@ -196,6 +196,8 @@ export const cronAddHandler: GatewayRequestHandler = async ({
         context,
         signal,
         hasCurrentClientAuthority,
+        captureNativeStreamSource:
+          jobCreate.schedule.kind === "stream" && !execPolicy?.sandboxContext ? true : undefined,
         onOperatorAuthority: (authority) => {
           namingAuthority = authority;
         },
@@ -314,11 +316,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
             beforeMutation = !streamExecApproval;
           },
           streamSandbox,
-          ...(jobCreate.schedule.kind === "stream" &&
-          !streamSandbox &&
-          creatorOptions?.operatorSource?.snapshot.openclawIdPrincipal
-            ? { streamOperatorSource: creatorOptions.operatorSource.snapshot }
-            : {}),
           execPolicy,
           sessionEntryCurrent: creator.sessionEntryCurrent,
 

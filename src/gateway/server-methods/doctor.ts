@@ -312,7 +312,7 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
     signal,
     hasCurrentClientAuthority,
   }) => {
-    const resolved = resolveDoctorMemoryAgent(context, params, respond);
+    const resolved = resolveDoctorMemoryAgent(context, params, respond, client);
     if (!resolved) {
       return;
     }
@@ -416,8 +416,8 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
       await manager.close?.().catch(() => {});
     }
   },
-  "doctor.memory.dreamDiary": async ({ respond, context, params }) => {
-    const target = resolveDoctorMemoryTarget(context, params, respond);
+  "doctor.memory.dreamDiary": async ({ respond, context, params, client }) => {
+    const target = resolveDoctorMemoryTarget(context, params, respond, client);
     if (!target) {
       return;
     }

@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "Hubungkan ke Gateway ini?",
     "native.android.cb4541d4534f81bd": "Diperbarui",
+    "native.android.cb5269bf70e96e9a": "Gateway yang tersimpan ini kini menyajikan sertifikat yang tidak dipercaya oleh perangkat ini. Koneksi mungkin disadap. Lanjutkan hanya setelah memverifikasi sidik jari baru pada host Gateway.\n\nSHA-256 baru:\n$fingerprint",
     "native.android.cb60664be55860e8": "Hubungkan ke Gateway untuk memuat saluran.",
     "native.android.cb6ea8a1a1bcc2f2": "Tidak ada utas yang diarsipkan",
     "native.android.cb98d7da9c3804fc": "OpenClaw Mendesak",

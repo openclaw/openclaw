@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
-import type { App } from "@slack/bolt";
+import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
+import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -204,6 +205,15 @@ describe("slack prepareSlackMessage inbound contract", () => {
     params: Partial<Parameters<typeof createInboundSlackTestContext>[0]> = {},
   ) {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
+  }
+
+  function createLookupApp(fetch: NonNullable<WebClientOptions["fetch"]>) {
+    return new App({
+      token: "synthetic-token",
+      signingSecret: "synthetic-signing-secret",
+      tokenVerificationEnabled: false,
+      clientOptions: { fetch, logLevel: LogLevel.ERROR },
+    });
   }
 
   function nameContext(ctx: SlackMonitorContext) {
@@ -915,18 +925,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     "checks bot membership in user-group mentions: %s",
     async (botIsMember) => {
       const usergroup = botIsMember ? "S0AGENTS" : "S123";
-      const usergroupsUsersList = vi
-        .fn()
-        .mockResolvedValue({ ok: true, users: botIsMember ? ["U_OTHER", "B1"] : ["U456"] });
+      const usergroupsUsersList = vi.fn(async (_url: string | URL, _init: unknown) =>
+        Response.json({ ok: true, users: botIsMember ? ["U_OTHER", "B1"] : ["U456"] }),
+      );
+      const app = createLookupApp(usergroupsUsersList);
       const ctx = createInboundSlackCtx({
         cfg: slackConfig(
           botIsMember
             ? { groupPolicy: "open", channels: { C0AGENTS: { requireMention: true } } }
             : {},
         ),
-        appClient: {
-          usergroups: { users: { list: usergroupsUsersList } },
-        } as unknown as App["client"],
+        app,
         defaultRequireMention: botIsMember,
         ...(botIsMember ? {} : { channelsConfig: { "*": { ignoreOtherMentions: true } } }),
       });
@@ -947,7 +956,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           : { channel: "C123", channel_type: "channel", text: "<!subteam^S123|team> hey" },
         botIsMember ? createSlackAccount() : defaultAccount,
       );
-      expect(usergroupsUsersList).toHaveBeenCalledWith({ usergroup, team_id: "T1" });
+      const membershipCalls = usergroupsUsersList.mock.calls.filter(([url]) =>
+        String(url).endsWith("usergroups.users.list"),
+      );
+      expect(membershipCalls).toHaveLength(1);
+      expect(membershipCalls[0]?.[1]).toMatchObject({
+        body: expect.stringContaining(`usergroup=${usergroup}`),
+      });
       if (!botIsMember) {
         expect(prepared).toBeNull();
         return;
@@ -961,6 +976,86 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(prepared.ctxPayload.MentionedSubteamIds).toEqual(["S0AGENTS"]);
     },
   );
+
+  it("rejects denied senders before expanding user-group mentions", async () => {
+    const fetch = vi.fn(async (_url: string | URL) => {
+      return Response.json({ ok: true, users: ["B1"], messages: [] });
+    });
+    const app = createLookupApp(fetch);
+    const channels = { C123: { users: ["UOWNER"], requireMention: true } };
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({ groupPolicy: "allowlist", channels }),
+      channelsConfig: channels,
+      groupPolicy: "allowlist",
+      app,
+    });
+    ctx.resolveChannelName = async () => ({ name: "release", type: "channel" });
+    ctx.resolveUserName = async () => ({ name: "owner" });
+    const mentions = Array.from({ length: 40 }, (_, index) => `<!subteam^S${index}>`).join("");
+    for (const text of ["plain text", mentions]) {
+      expect(
+        await prepareInbound(ctx, {
+          channel: "C123",
+          channel_type: "channel",
+          user: "UGUEST",
+          text,
+        }),
+      ).toBeNull();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    const allowed = await prepareInbound(ctx, {
+      channel: "C123",
+      channel_type: "channel",
+      user: "UOWNER",
+      text: "<!subteam^SOWNER> help",
+    });
+    expect(allowed?.ctxPayload).toMatchObject({
+      WasMentioned: true,
+      ExplicitlyMentionedBot: true,
+      MentionSource: "subteam",
+    });
+    expect(
+      fetch.mock.calls.filter(([url]) => String(url).endsWith("usergroups.users.list")),
+    ).toHaveLength(1);
+  });
+
+  it("keeps rate-limited subteam lookups off Bolt's event queue", async () => {
+    const calls: string[] = [];
+    let membershipCalls = 0;
+    const fetch = vi.fn(async (url: string | URL) => {
+      const method = new URL(url).pathname.split("/").at(-1)!;
+      calls.push(method);
+      if (method === "usergroups.users.list" && ++membershipCalls === 1) {
+        return new Response("", { status: 429, headers: { "retry-after": "60" } });
+      }
+      return Response.json({ ok: true, users: ["B1"] });
+    });
+    const app = createLookupApp(fetch);
+    const client = app.client;
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({ groupPolicy: "open" }),
+      app,
+    });
+    ctx.resolveChannelName = async () => ({ name: "release", type: "channel" });
+    const message = {
+      channel: "C123",
+      channel_type: "channel" as const,
+      text: "<!subteam^S1> <!subteam^S2>",
+    };
+    await expect(prepareInbound(ctx, message)).rejects.toBeInstanceOf(WebAPIRateLimitedError);
+    await expect(client.auth.test()).resolves.toMatchObject({ ok: true });
+    await expect(prepareInbound(ctx, message)).rejects.toBeInstanceOf(WebAPIRateLimitedError);
+    expect(calls).toEqual(["usergroups.users.list", "auth.test"]);
+    const directMention = await prepareInbound(ctx, {
+      ...message,
+      text: "<@B1> <!subteam^S1> help",
+    });
+    expect(directMention?.ctxPayload).toMatchObject({
+      ExplicitlyMentionedBot: true,
+      MentionSource: "explicit_bot",
+    });
+    expect(membershipCalls).toBe(1);
+  });
 
   it("keeps channel metadata out of GroupSystemPrompt", async () => {
     const slackCtx = createInboundSlackCtx({
