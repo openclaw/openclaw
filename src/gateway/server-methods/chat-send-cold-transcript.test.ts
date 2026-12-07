@@ -58,9 +58,7 @@ it.each(["current-leaf", "obsolete-leaf", "incomplete-navigation"])(
     if (expectedLeafEntryId === "incomplete-navigation") {
       // Older or partially rebuilt archives cannot establish the active path.
       database
-        .prepare(
-          "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
-        )
+        .prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
         .run(fixture.scope.sessionId);
     }
     fixture.params.expectedLeafEntryId =
