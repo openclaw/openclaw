@@ -71,6 +71,7 @@ export async function runSkillExperienceReview(
         propose: resolveSkillWorkshopConfig(config).autonomous.mode === "propose",
       }),
       tools: REVIEW_TOOLS,
+      trimHistory: true,
       runId,
       // A review runs as long as the agent's own run timeout allows.
       timeoutMs: runtime.agent.resolveAgentTimeoutMs({ cfg: config }),

@@ -95,6 +95,8 @@ export type SubagentForkedTurnParams<T> = {
   timeoutMs?: number;
   /** Output token limit; the session's own when omitted. */
   maxTokens?: number;
+  /** Keep a recent complete-turn tail when an embedded fork exceeds its resolved history budget. */
+  trimHistory?: boolean;
   signal?: AbortSignal;
   /**
    * Runs after the fork stops, inside the same Gateway work admission, so a graceful restart

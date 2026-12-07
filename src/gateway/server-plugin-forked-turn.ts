@@ -164,6 +164,7 @@ export async function runPluginForkedTurn<T>(
           runId,
           timeoutMs: resolveTimerTimeoutMs(params.timeoutMs, 120_000),
           ...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
+          trimHistory: params.trimHistory,
           abortSignal: AbortSignal.any(
             [params.signal, runtimeLifetime, execution.signal, sessionLifetime?.signal].filter(
               (candidate): candidate is AbortSignal => candidate !== undefined,
@@ -202,6 +203,7 @@ export async function forkPluginSession<T>(input: {
   runId: string;
   timeoutMs: number;
   maxTokens?: number;
+  trimHistory?: boolean;
   abortSignal: AbortSignal;
   assertCurrent: () => void;
   run: <R>(work: () => Promise<R>) => Promise<R>;
@@ -321,6 +323,7 @@ export async function forkPluginSession<T>(input: {
           ? { runtimePluginToolGrant: input.runtimePluginToolGrant }
           : {}),
         timeoutMs: input.timeoutMs,
+        trimHistory: input.trimHistory,
         ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
         abortSignal: input.abortSignal,
         assertCallerCurrent: assertCurrent,

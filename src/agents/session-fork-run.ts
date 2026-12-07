@@ -87,6 +87,8 @@ type SessionForkRunParams = {
   timeoutMs: number;
   /** Output token limit; the session's own when omitted. */
   maxTokens?: number;
+  /** Opt into a bounded recent history after the embedded model budget is resolved. */
+  trimHistory?: boolean;
   /**
    * Send one read-only prewarm of the session's cached prefix (`StreamOptions.cachePrewarm`):
    * no output, no tools, the session's own tool choice, never a CLI turn. Refused without the
@@ -676,6 +678,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
+        ...(!live && params.trimHistory ? { trimHistory: true } : {}),
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),

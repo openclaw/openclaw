@@ -268,6 +268,7 @@ const result = await api.runtime.subagent.runForkedTurn({
   runId: `my-plugin-review:${reviewId}`, // optional; unique per run
   timeoutMs: 120_000, // optional; defaults to 120 seconds, no upper bound
   maxTokens: 4_096, // optional; defaults to the session's output limit
+  trimHistory: true, // optional; bound oversized embedded fork history to recent complete turns
   signal, // optional cancellation
   onSettled: async (outcome) => {
     // Runs inside the fork's Gateway work admission: a graceful restart waits for it.
@@ -280,6 +281,12 @@ if (result.status === "refused") {
 }
 ```
 
+- `trimHistory` opts an embedded fork into recent-history trimming. Above 80% of
+  the resolved model context budget, it keeps complete user turns within half
+  that budget and adds an in-memory omission notice. The parent transcript is
+  unchanged. Trimming drops the old summary and prompt pin; a turn that cannot
+  be safely shortened keeps normal overflow handling. Live request replay and
+  cache prewarms are never trimmed. The default preserves existing fork history.
 - `tools` names the tools the fork may run: exact tools the calling plugin
   uniquely registered, plus `read`, `ls` and `exec`. Other core tools and tools
   another plugin registered are rejected, the same rule as

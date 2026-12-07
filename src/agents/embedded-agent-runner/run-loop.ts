@@ -13,6 +13,7 @@ import { isStrictAgenticExecutionContractActive } from "../execution-contract.js
 import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import { prepareSessionForkHistory } from "../session-fork-history.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
@@ -104,6 +105,13 @@ export async function runPreparedEmbeddedLoop(
   };
   const abortSignal = input.laneController.abortSignal;
   params = { ...params, admittedRunContext: preparedRuntime.admittedRunContext, abortSignal };
+  if (params.sessionPersistence === "detached" && params.sessionForkRequest?.trimHistory) {
+    params.sessionForkRequest = await prepareSessionForkHistory({
+      manager: params.sessionManager,
+      request: params.sessionForkRequest,
+      contextTokenBudget: preparedRuntime.snapshot().contextTokenBudget,
+    });
+  }
   const accountingAuthority = getAdmittedRunDelegatedAuthority(preparedRuntime.admittedRunContext);
   const assertAdmittedActive = resolveAdmittedRunActiveAssertion(
     preparedRuntime.admittedRunContext,

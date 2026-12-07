@@ -209,6 +209,8 @@ export type SessionForkRequest = {
   pin?: SessionForkPin;
   /** The caller set its own output limit; keep it over the parent's. */
   ownOutputLimit: boolean;
+  /** Opt into complete-turn history trimming using the resolved embedded model budget. */
+  trimHistory?: boolean;
   /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
   cachePrewarm?: true;
 };

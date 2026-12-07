@@ -65,13 +65,24 @@ starts them over.
 
 ## What a review does
 
-The review is a fork of the conversation through the finished turn. It sends
-the session's own request (system prompt, tool definitions, prompt-cache key,
-thinking setting and history) and appends one review instruction, so the
-provider serves the session's cached prefix. The initiating sender and model are
-looked up within 20,000 events and 8 MiB, omitting large tool-result bodies. If
-that window cannot retain the initiating input, the review reports that instead
-of guessing who requested the turn.
+The review is a fork of the conversation through the finished turn. It reuses
+the session's request prefix when available and appends one review instruction.
+A settled fork reads the stored model context, including local compaction
+summaries and retained turns. Provider-side compaction does not necessarily
+shorten that stored history.
+
+When the estimated history exceeds 80% of the resolved embedded model's context
+budget, the review keeps a recent tail of complete user turns within half that
+budget. An in-memory omission notice replaces the earlier history and its summary;
+the source transcript stays unchanged. A trimmed review rebuilds its prompt
+instead of reusing the source's pinned prefix. If the latest turn alone cannot
+fit, or a cut would split a tool call from its result, history stays intact and
+normal overflow handling applies. Small histories, live request replay and
+cache prewarms are unchanged.
+
+The initiating sender and model are looked up within 20,000 events and 8 MiB,
+omitting large tool-result bodies. If that window cannot retain the initiating
+input, the review reports that instead of guessing who requested the turn.
 
 It reuses the foreground provider, model, auth profile and output limit, and
 lasts as long as the agent's run timeout. Model fallbacks and transient provider
