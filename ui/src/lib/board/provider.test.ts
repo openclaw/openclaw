@@ -431,7 +431,7 @@ describe("board snapshots and refreshes", () => {
     f.p.restoreSnapshot(f.initial, Date.now());
     expect(f.p.snapshot$.value.tabs).toEqual([]);
   });
-  it.each(["UNAVAILABLE", "FORBIDDEN"] as const)(
+  it.each(["UNAVAILABLE", "FORBIDDEN", "INVALID_REQUEST"] as const)(
     "stops definitive %s polling until reconnect",
     async (code) => {
       vi.useFakeTimers();
@@ -449,7 +449,7 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
       expect(f.p.snapshot$.value).toEqual(
-        code === "FORBIDDEN" ? snapshot(0, { tabs: [] }) : f.initial,
+        code === "UNAVAILABLE" ? f.initial : snapshot(0, { tabs: [] }),
       );
       expect(f.p.loadError$.value).toBe(error.message);
       f.request.mockResolvedValue(recovered);

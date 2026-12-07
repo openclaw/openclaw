@@ -461,9 +461,10 @@ export class GatewayBoardProvider implements BoardProvider {
         if (
           error instanceof GatewayProtocolRequestError &&
           (error.gatewayCode === "FORBIDDEN" ||
-            (error.gatewayCode === "UNAVAILABLE" && !error.retryable))
+            (!error.retryable &&
+              (error.gatewayCode === "UNAVAILABLE" || error.gatewayCode === "INVALID_REQUEST")))
         ) {
-          if (!this.snapshotRevalidated || error.gatewayCode === "FORBIDDEN") {
+          if (!this.snapshotRevalidated || error.gatewayCode !== "UNAVAILABLE") {
             this.snapshotLoaded = false;
             this.snapshotSignal.set(emptyBoardSnapshot(this.sessionKey));
           }
