@@ -456,12 +456,10 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      // A late wake must not pay to write a cache that already expired; a regenerate follows
-      // a request that just renewed it. Checked here, not at every source fence, so a long
-      // generation is never cut off.
-      if (usage === undefined && Date.now() > params.expiresAt - EGRESS_MARGIN_MS) {
-        throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
-      }
+      // A late wake, or one that waited in the runner's queue past expiry, must not pay to
+      // write a cache that already expired; a regenerate follows a request that just renewed
+      // it. The check stops once the model call starts, so a long generation is never cut off.
+      let started = usage !== undefined;
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -476,6 +474,14 @@ async function summarizeIdleSession(params: {
           timeoutMs: resolveCompactionTimeoutMs(cfg),
           cachedReply: true,
           abortSignal: requestSignal,
+          assertCallerCurrent: () => {
+            if (!started && Date.now() > params.expiresAt - EGRESS_MARGIN_MS) {
+              throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
+            }
+          },
+          onExecutionPhase: ({ phase }) => {
+            started ||= phase === "model_call_started";
+          },
         },
         async (settled) => settled,
       );

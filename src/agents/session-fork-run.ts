@@ -40,6 +40,7 @@ import {
   prepareAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentDir } from "./agent-scope-config.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import {
   readLiveSessionForkRequest,
   type SessionForkPin,
@@ -102,6 +103,8 @@ type SessionForkRunParams = {
   abortSignal?: AbortSignal;
   /** The caller's own liveness, rechecked with the source fences (for example, a feature switch). */
   assertCallerCurrent?: () => void;
+  /** The run's execution phases, as the embedded runner reports them. */
+  onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
   /** The exact source generation the fork read, reported before the model runs. */
   onSourceAdmitted?: (entry: { sessionId: string; lifecycleRevision?: string | null }) => void;
 };
@@ -699,6 +702,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       terminalReplyExpectation: "optional",
       cleanupBundleMcpOnRunEnd: true,
       verboseLevel: "off",
+      ...(params.onExecutionPhase ? { onExecutionPhase: params.onExecutionPhase } : {}),
     });
     await emitInternalRunUsageDiagnostic(result, {
       config,

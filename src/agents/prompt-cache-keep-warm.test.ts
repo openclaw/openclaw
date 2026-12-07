@@ -413,6 +413,22 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    // The cache expires while the summary waits in the runner's queue: nothing is sent.
+    {
+      name: "a summary queued past expiry",
+      promptTokens: 160_000,
+      pings: 2,
+      late: "queued",
+      slot: "summary",
+    },
+    // A summary whose model call started warm finishes after the expiry margin.
+    {
+      name: "a summary still generating at expiry",
+      promptTokens: 160_000,
+      pings: 2,
+      late: "generating",
+      slot: "summary",
+    },
   ] as const)("gives $name its slot: $slot", async (row) => {
     await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
@@ -458,7 +474,8 @@ describe("keep-warm eligibility", () => {
           },
         });
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const lateAt = replyTs + 3 * 3_600_000;
         const modelResolver = await import("./embedded-agent-runner/model.js");
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
@@ -470,8 +487,20 @@ describe("keep-warm eligibility", () => {
         });
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
-          .mockImplementation(async (params, settle) =>
-            settle({
+          .mockImplementation(async (params, settle) => {
+            if ("late" in row && params.cachedReply) {
+              // The runner rechecks the caller at its source fences, including after its queue.
+              if (row.late === "generating") {
+                params.onExecutionPhase?.({ phase: "model_call_started" });
+              }
+              now.mockReturnValue(lateAt);
+              try {
+                params.assertCallerCurrent?.();
+              } catch (error) {
+                return settle({ ok: false, error, cancelled: false });
+              }
+            }
+            return settle({
               ok: true,
               result: {
                 meta: {
@@ -493,8 +522,8 @@ describe("keep-warm eligibility", () => {
                   },
                 },
               },
-            }),
-          );
+            });
+          });
 
         await runPromptCacheKeepWarm(new AbortController().signal);
         const sent = forkSpy.mock.calls.map(([params]) =>
@@ -506,9 +535,9 @@ describe("keep-warm eligibility", () => {
         );
         expect(sent).toEqual(row.slot === "none" ? [] : [row.slot]);
         const held = promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`);
-        if (row.slot === "summary") {
+        if (row.slot === "summary" && !("late" in row && row.late === "queued")) {
           expect(held?.result.summary).toContain("Answer the greeting.");
-          expect(held?.endedAt).toBe(replyTs + 28 * 60_000 + 1_000);
+          expect(held?.endedAt).toBe("late" in row ? lateAt : replyTs + 28 * 60_000 + 1_000);
         } else {
           expect(held).toBeUndefined();
         }
