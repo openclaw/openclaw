@@ -23,6 +23,8 @@ const enChatToolContent = {
       openDetails: "Open tool details in side panel",
       openDetailsTooltip: "Open details",
       noOutputFailed: "The tool failed without output.",
+      contextAdded: "Added {tokens} to the context",
+      contextAddedShared: "Added {tokens} to the context with actions run at the same time",
     },
   },
 } satisfies TranslationMap;
