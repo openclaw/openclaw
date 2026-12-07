@@ -5,6 +5,7 @@ import { ensureRepoBoundDirectory, resolveTimestampedQaOutputDir } from "../cli-
 import { toQaError } from "../errors.js";
 import { resolveLiveTransportQaScenarioIds } from "../live-transports/shared/scenario-selection.js";
 import { createPhaseTimer, type MantisPhaseTimings } from "../mantis-phase-timer.runtime.js";
+import { QA_PROVIDER_SECRET_ENV_VARS } from "../providers/env.js";
 import {
   copyCrabboxArtifacts,
   type CommandRunner,
@@ -858,7 +859,26 @@ if [ ! -s "$out/slack-desktop-smoke.png" ]; then
 fi
 exit 0
 `;
-      await session.runShell(remoteScript, ["--no-hydrate", ...freshPrArgs]);
+      await session.runShell(remoteScript, [
+        "--no-hydrate",
+        ...freshPrArgs,
+        ...[
+          ...QA_PROVIDER_SECRET_ENV_VARS.filter((key) => key.startsWith("OPENCLAW_LIVE_")),
+          "OPENCLAW_LIVE_SETUP_TOKEN",
+          "OPENCLAW_QA_LIVE_ANTHROPIC_SETUP_TOKEN",
+          credentialRole === "ci"
+            ? "OPENCLAW_QA_CONVEX_SECRET_CI"
+            : "OPENCLAW_QA_CONVEX_SECRET_MAINTAINER",
+          "OPENCLAW_MANTIS_SLACK_BROWSER_PROFILE_DIR",
+          "OPENCLAW_MANTIS_SLACK_BOT_TOKEN",
+          "OPENCLAW_MANTIS_SLACK_APP_TOKEN",
+          "OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN",
+          "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
+          "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
+        ]
+          .filter((key) => trimToValue(env[key]))
+          .flatMap((key) => ["--allow-env", key]),
+      ]);
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "pass");
     } catch (error) {
       timer.recordPhase("crabbox.remote_run", remoteRunStartedAt, "fail");
