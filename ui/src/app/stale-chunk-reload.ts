@@ -396,20 +396,27 @@ async function waitForReachableControlUiDocument(
 // Chromium keeps a cached asset error even across reloads; the serving Gateway can replace it.
 async function refreshFailedAssets(): Promise<void> {
   for (const entry of failedAssets?.takeRecords() ?? []) {
-    recordFailedAsset(entry as PerformanceResourceTiming);
+    recordFailedAsset(entry);
   }
   const urls = [...failedAssetUrls];
   failedAssetUrls.clear();
-  await Promise.allSettled(urls.map((url) => fetch(url, { cache: "reload" })));
+  // Bounded like the document probe: a stalled asset must not hold recovery.
+  await Promise.allSettled(
+    urls.map((url) =>
+      fetch(url, { cache: "reload", signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS) }),
+    ),
+  );
 }
 
-function recordFailedAsset(entry: PerformanceResourceTiming): void {
+function recordFailedAsset(entry: PerformanceEntry): void {
+  // SAFETY: the observer subscribes only to "resource" entries.
+  const resource = entry as PerformanceResourceTiming;
   if (
-    entry.responseStatus >= 400 &&
-    ["script", "link", "css"].includes(entry.initiatorType) &&
-    new URL(entry.name).origin === location.origin
+    resource.responseStatus >= 400 &&
+    ["script", "link", "css"].includes(resource.initiatorType) &&
+    new URL(resource.name).origin === location.origin
   ) {
-    failedAssetUrls.add(entry.name);
+    failedAssetUrls.add(resource.name);
   }
 }
 
@@ -495,7 +502,7 @@ export function installStaleChunkReloadListener(): () => void {
   try {
     failedAssets = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        recordFailedAsset(entry as PerformanceResourceTiming);
+        recordFailedAsset(entry);
       }
     });
     failedAssets.observe({ type: "resource", buffered: true });

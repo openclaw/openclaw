@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
+  type ControlUiMockGatewayScenario,
   createControlUiMockBootstrapConfig,
   createControlUiMockGatewayInitScript,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -11,7 +12,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Update dialog chunk recovery" });
 const config = { update: { auto: { enabled: false }, channel: "stable" } };
-const scenario = {
+const scenario: ControlUiMockGatewayScenario = {
   updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
   featureMethods: ["config.get", "config.set", "update.run", "update.status"],
   methodResponses: {
@@ -27,7 +28,7 @@ const scenario = {
       updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
     },
   },
-} as const;
+};
 
 // Playwright routing disables the browser HTTP cache, so a real proxy stands in for the edge.
 async function startReleaseSwitchProxy(upstream: URL) {
