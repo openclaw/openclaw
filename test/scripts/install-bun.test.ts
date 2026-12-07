@@ -485,7 +485,7 @@ describe("install.sh Bun runtime", () => {
     expect(result.status, output(result)).toBe(0);
     const effects = readFileSync(join(f.root, "effects"), "utf8");
     expect(effects).toContain(
-      `cli:gateway install --runtime bun --runtime-path ${f.home}/.openclaw/tools/bun-${tag}/bun --force --stage-only`,
+      `cli:gateway install --force --runtime bun --runtime-path ${f.home}/.openclaw/tools/bun-${tag}/bun --stage-only`,
     );
     expect(effects).not.toContain("cli:gateway start");
   });

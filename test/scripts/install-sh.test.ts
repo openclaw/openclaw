@@ -3325,6 +3325,7 @@ esac
     { initiallyRunning: false, manual: false },
     { initiallyRunning: false, manual: true },
     { initiallyRunning: true, manual: true, port: 28789 },
+    { initiallyRunning: true, unloaded: true, manual: false, port: 28789 },
     { initiallyRunning: true, manual: true, launcherDir: "npm-bin" },
     { initiallyRunning: true, manual: true, launcherDir: "npm-bin", staleShim: true },
     { initiallyRunning: true, manual: true, launcherDir: ".local/bin", method: "git" },
@@ -3381,9 +3382,11 @@ case "$*" in
     else
       echo '{"service":{"loaded":true,"runtime":{"status":"${initiallyRunning ? "running" : "stopped"}"}}}'
     fi ;;
+  'gateway start')
+    ${initiallyRunning && unloaded ? 'echo "$*" >> "$HOME/actions"; touch "$HOME/resumed"' : ":"} ;;
   'gateway install --force'|'gateway install --force --port 28789'|'gateway install --force --stage-only'|'daemon restart --preserve-definition'|'gateway status --deep --require-rpc')
     echo "$*" >> "$HOME/actions"
-    [ "$*" != 'gateway status --deep --require-rpc' ] ;;
+    [ "$*" != 'gateway status --deep --require-rpc' ] || [ -f "$HOME/resumed" ] ;;
   --version) echo '2026.10.35' ;;
 esac\n`,
         { mode: 0o755 },
@@ -3412,10 +3415,15 @@ esac\n`,
           : []),
         ...(drift && manual !== undefined ? ["gateway install --force --stage-only"] : []),
         ...(initiallyRunning
-          ? ["daemon restart --preserve-definition", "gateway status --deep --require-rpc"]
+          ? [
+              unloaded ? "gateway start" : "daemon restart --preserve-definition",
+              "gateway status --deep --require-rpc",
+            ]
           : []),
       ]);
-      expect(result.status, result.stdout + result.stderr).toBe(initiallyRunning ? 1 : 0);
+      expect(result.status, result.stdout + result.stderr).toBe(
+        initiallyRunning && !unloaded ? 1 : 0,
+      );
     },
   );
 
