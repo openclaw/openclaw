@@ -139,6 +139,17 @@ const enSettings = {
       inheritDefaultThinking: "Inherit default ({level})",
       fallbacks: "Fallbacks",
       addFallback: "Add fallback…",
+      chainProfile: "Auth profile",
+      chainProfileDefault: "Provider default",
+      chainThinking: "Thinking",
+      chainCustomRef: "Custom model…",
+      chainMoveUp: "Move entry up",
+      chainMoveDown: "Move entry down",
+      chainRemove: "Remove entry",
+      chainErrorDuplicate: "Duplicate model and auth profile",
+      chainErrorUnknownProfile: "Unknown auth profile",
+      chainErrorProfileWithoutModel: "Choose a model for this auth profile",
+      chainErrorThinkingWithoutModel: "Choose a model for this thinking level",
     },
     toolCatalog: {
       groups: {

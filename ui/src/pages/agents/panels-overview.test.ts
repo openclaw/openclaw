@@ -322,56 +322,59 @@ const catalog = [
   { id: "gemini-3-pro", name: "Gemini 3 Pro", provider: "google" },
 ] satisfies ReturnType<typeof createProps>["overview"]["modelCatalog"];
 
-function renderFallbacks(canUpdateConfig = true) {
-  const onModelFallbacksChange = vi.fn();
+function renderChain(canUpdateConfig = true) {
+  const onModelChainChange = vi.fn();
   const container = renderAgents({
-    configForm: agentConfig({
-      model: { primary: inheritedAgentModel, fallbacks: [existingFallback] },
-    }),
+    configForm: agentConfig(
+      {},
+      { model: { primary: inheritedAgentModel, fallbacks: [existingFallback] } },
+    ),
     access: { canUpdateConfig },
-    overview: { modelCatalog: catalog, onModelFallbacksChange },
+    overview: { modelCatalog: catalog, onModelChainChange },
   });
-  const field = container.querySelector<HTMLElement>("openclaw-multi-select.agent-fallbacks");
-  assert(field, "Missing fallback field");
-  return { field, input: field.querySelector<HTMLInputElement>("input"), onModelFallbacksChange };
+  const chain = container.querySelector<HTMLElement>(".model-chain:not(.model-chain--primary)");
+  assert(chain, "Missing fallback chain editor");
+  return { container, chain, onModelChainChange };
 }
 
-const values = (field: HTMLElement, selector = ".multi-select__option") =>
-  Array.from(field.querySelectorAll<HTMLElement>(selector), (row) => row.dataset.value);
-const typeSearch = (field: HTMLElement, text: string) => {
-  const input = field.querySelector<HTMLInputElement>("input")!;
-  input.value = text;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-};
-const open = async (field: HTMLElement) => {
-  field.querySelector<HTMLElement>(".multi-select")!.click();
-  await waitForSolid(() => expect(values(field).length).toBeGreaterThan(0));
-};
-
-it("shows, filters and extends the effective fallback chain for the selected agent", async () => {
-  const { field, onModelFallbacksChange } = renderFallbacks();
-  expect(values(field, ".multi-select__chip")).toEqual([existingFallback]);
-  await open(field);
-  expect(values(field)).toEqual([nextFallback]);
-  field.querySelector<HTMLElement>(".multi-select__option")!.click();
-  expect(onModelFallbacksChange).toHaveBeenCalledWith("beta", [existingFallback, nextFallback]);
-  typeSearch(field, "fixture/custom-fallback");
-  expect(field.querySelector("[data-custom]")?.getAttribute("data-value")).toBe(
-    "fixture/custom-fallback",
+it("edits the ordered fallback chain with model, auth profile and thinking per entry", async () => {
+  const { container, chain, onModelChainChange } = renderChain();
+  await updatePickers(container);
+  const rows = [...chain.querySelectorAll<HTMLElement>(".model-chain__row")];
+  expect(rows.length).toBe(1);
+  // The row's picker offers the remaining models; picking one stages the whole chain.
+  await choosePickerValue(
+    rows[0].querySelector<HTMLElement>("openclaw-select-picker")!,
+    nextFallback,
   );
+  expect(onModelChainChange).toHaveBeenLastCalledWith("beta", {
+    primary: { model: inheritedAgentModel, profile: "", thinking: "" },
+    fallbacks: [{ model: nextFallback, profile: "", thinking: "" }],
+  });
 });
 
-it("disables the field without config write access", () => {
-  const { input } = renderFallbacks(false);
-  expect(input).toMatchObject({ disabled: true });
+it("defers a new fallback until a model is chosen", async () => {
+  const { container, chain, onModelChainChange } = renderChain();
+  await updatePickers(container);
+  const add = chain.querySelector<HTMLButtonElement>(".model-chain__add");
+  assert(add, "Missing add button");
+  add.click();
+  flush();
+  expect(onModelChainChange).not.toHaveBeenCalled();
+  expect(chain.querySelector(".model-chain__row--pending")).not.toBeNull();
+});
+
+it("disables the chain editor without config write access", async () => {
+  const { container, chain } = renderChain(false);
+  await updatePickers(container);
+  expect(chain.querySelector<HTMLButtonElement>(".model-chain__add")?.disabled).toBe(true);
 });
 
 it("keeps the full model ids in title for truncated controls", async () => {
   const primary = "fixture/a-very-long-primary-model-id-that-truncates-on-one-line";
   const fallback = "fixture/a-very-long-fallback-model-id-that-truncates-on-one-line";
   const container = renderAgents({
-    configForm: agentConfig({ model: { primary, fallbacks: [fallback] } }),
+    configForm: agentConfig({}, { model: { primary, fallbacks: [fallback] } }),
   });
   await waitForSolid(() =>
     expect(
@@ -380,7 +383,8 @@ it("keeps the full model ids in title for truncated controls", async () => {
       ),
     ).toContain(primary),
   );
-  expect(container.querySelector(".multi-select__chip")?.getAttribute("title")).toBe(fallback);
+  const chain = container.querySelector(".model-chain:not(.model-chain--primary)");
+  expect(chain?.querySelector(".picker-select__trigger")?.getAttribute("title")).toBe(fallback);
 });
 
 it.each([

@@ -112,13 +112,13 @@ suite.define(() => {
       );
       await expectText(primaryTrigger).toContain(primaryModel);
 
-      const fallbacks = page.locator("openclaw-multi-select.agent-fallbacks");
-      await fallbacks.waitFor({ timeout: 10_000 });
+      const chain = page.locator(".model-chain:not(.model-chain--primary)");
+      await chain.waitFor({ timeout: 10_000 });
       await expect
         .poll(() =>
-          fallbacks
-            .locator(".multi-select__chip")
-            .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("data-value"))),
+          chain
+            .locator(".model-chain__row .picker-select__trigger")
+            .evaluateAll((triggers) => triggers.map((trigger) => trigger.getAttribute("title"))),
         )
         .toEqual(expectedFallbacks);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);

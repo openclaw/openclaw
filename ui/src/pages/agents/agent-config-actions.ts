@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { SkillStatusReport } from "../../api/types.ts";
 import { resolveAgentSkillsFilter } from "../../lib/agents/display.ts";
+import { buildModelChainSetting, type ModelChainEntry } from "../../lib/agents/model-chain.ts";
 import {
   currentConfigObject,
   type AgentConfigEntryTarget,
@@ -85,6 +86,19 @@ export function createAgentConfigActions(params: {
             ),
           );
         }),
+      onModelChainChange: (
+        agentId: string,
+        chain: { primary: ModelChainEntry; fallbacks: ModelChainEntry[] },
+      ) => {
+        const setting = buildModelChainSetting(chain.primary, chain.fallbacks);
+        if (
+          edit(agentId, setting !== undefined, (config, target) => {
+            stage(config, [...target.path, "model"], setting);
+          })
+        ) {
+          params.onPrimaryChanged();
+        }
+      },
     },
     tools: {
       onProfileChange: (agentId: string, profile: string | null, clearAllow: boolean) =>
