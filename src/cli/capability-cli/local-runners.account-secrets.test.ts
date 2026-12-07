@@ -1,11 +1,15 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as image from "../../image-generation/runtime.js";
+import * as imageRuntime from "../../media-understanding/image-runtime.js";
 import * as media from "../../media-understanding/runtime.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -110,6 +114,39 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await registerCapabilityCli(capability, ["node", "openclaw", ...args]);
   await capability.parseAsync(args, { from: "user" });
 }
+
+it("authenticates the default image model without requiring an unused model's secret", async () =>
+  withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+    vi.mocked(media.describeImageFile).mockRestore();
+    const describe = vi
+      .spyOn(imageRuntime, "describeImageWithModel")
+      .mockResolvedValue({ text: "image received", model: "vision" });
+    const model = (id: string, header: string) => ({
+      provider: "ollama",
+      model: id,
+      capabilities: ["image" as const],
+      baseUrl: "http://127.0.0.1:11434",
+      request: {
+        headers: { Authorization: { source: "env" as const, provider: "default", id: header } },
+      },
+    });
+    const cfg: OpenClawConfig = {
+      agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+      tools: {
+        media: { models: [model("vision", envKey), model("unused", "UNSET_IMAGE_TEST_HEADER")] },
+      },
+    };
+    setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+    const file = path.join(state.workspaceDir, "input.png");
+    await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
+    await runLocalCapability(["image", "describe", "--file", file]);
+    expect(describe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "vision",
+        requestEndpoint: { baseUrl: "http://127.0.0.1:11434", headers: { Authorization: apiKey } },
+      }),
+    );
+  }));
 
 it.each([
   ["image", "generate", "--prompt", "a red square"],

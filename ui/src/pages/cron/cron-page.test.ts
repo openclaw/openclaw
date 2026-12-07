@@ -234,12 +234,11 @@ it.each(["visible", "later page"])("opens linked history for a job on %s", async
       deliveryStatuses: undefined,
     }),
   );
+  updateCronRunsFilter(page.cron, previousFilters);
   getButtonByText(page, "Show all activity").click();
   await waitFor(() => expect(page.querySelectorAll(".cron-run-entry")).toHaveLength(50));
   expect(page.querySelector(".cron-run-entry--highlighted")).toBeNull();
-  updateCronRunsFilter(page.cron, previousFilters);
-  page.routeSearch = "?job=linked-job";
-  await page.settle();
+  expect(page.routeSearch).toBe("?job=linked-job");
   expect(dom.callsFor(request, "cron.runs").at(-1)).toEqual([
     "cron.runs",
     expect.objectContaining({

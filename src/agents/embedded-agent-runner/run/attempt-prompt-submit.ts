@@ -7,7 +7,6 @@ import type { ImageContent } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import { isOpenClawSystemUpdateMessage } from "../../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -17,7 +16,6 @@ import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import {
   declarePromptHistoryRewrite,
-  preserveRuntimeContextProjection,
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -26,11 +24,7 @@ import { updateActiveEmbeddedRunSnapshot } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
 import { snapshotRecentMessages } from "./attempt-context-summary.js";
-import {
-  installModelPromptProjection,
-  installRuntimeContextMessageForPrompt,
-  resolveModelPromptText,
-} from "./attempt-llm-boundary.js";
+import { installModelPromptProjection, resolveModelPromptText } from "./attempt-llm-boundary.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   isSessionsYieldAbortError,
@@ -38,7 +32,6 @@ import {
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { resolveCurrentUserTurnContextKey } from "./pre-persisted-user-turn.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
@@ -81,7 +74,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
   >;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
-  appendOnlyRuntimeContext?: boolean;
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
@@ -126,15 +118,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
     attempt.skipPreparedUserTurnMessage || input.runtimeOnly || userTurnRecorder?.isBlocked()
       ? undefined
       : userTurnRecorder;
-  const currentUserIdempotencyKey = resolveCurrentUserTurnContextKey(
-    activeSession.messages,
+  const currentUserIdempotencyKey =
     attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
       ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
-      : undefined,
-  );
-  // An in-place resend reuses the admitted turn from context. When context lost its key
-  // (a context engine returned its own copy), appending the prompt again under that key
-  // would re-admit the turn, so the attempt continues from the transcript instead.
+      : undefined;
+  // An in-place resend reuses the admitted turn from context. When context lost it (a
+  // compaction summarized it, or a context engine returned its own copy), appending the
+  // prompt again under that key would re-admit the turn and, after the turn's completed
+  // tool calls, read as a new request; the attempt continues from the transcript instead.
   const continueFromTranscript =
     attempt.replayCurrentTranscript === true &&
     currentUserIdempotencyKey !== undefined &&
@@ -250,10 +241,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
           recordAggregateTruncation(attempt);
         }
         // Bind measured pressure to the final ID-normalized provider context.
-        return preserveRuntimeContextProjection(
-          messages,
-          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages,
-        );
+        return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;
@@ -291,7 +279,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     ? () => {}
     : installModelPromptProjection({
         session: activeSession,
-        carrier: input.appendOnlyRuntimeContext ? input.runtimeContextMessage : undefined,
+        carrier: input.runtimeContextMessage,
         transcriptPrompt: input.transcriptPrompt,
         modelPrompt: input.modelPrompt,
         prependContext: input.prependContext,
@@ -320,15 +308,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
   try {
     // Persist after the user (or synthetic runtime prompt), retiring unconsumed
     // context when preflight handles or rejects the prompt before the loop starts.
-    const cleanupRuntimeContextMessage =
-      input.runtimeContextMessage &&
-      (input.appendOnlyRuntimeContext || isOpenClawSystemUpdateMessage(input.runtimeContextMessage))
-        ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
-        : installRuntimeContextMessageForPrompt({
-            session: activeSession,
-            message: input.runtimeContextMessage,
-            persistedUserIdempotencyKey,
-          });
+    const cleanupRuntimeContextMessage = input.runtimeContextMessage
+      ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
+      : () => {};
     try {
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {

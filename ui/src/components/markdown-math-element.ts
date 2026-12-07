@@ -14,6 +14,49 @@ export function getRenderedMarkdownMathSource(node: Node | null) {
   return node ? renderedSources.get(node) : undefined;
 }
 
+/** Read prose and original equation literals in alternating parts. */
+export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
+  const parts: string[] = [];
+  const part = range.cloneRange();
+  const ancestor = range.commonAncestorContainer;
+  const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const enclosing = root?.closest("openclaw-markdown-math");
+  const leaves = enclosing
+    ? [enclosing]
+    : (root ?? document).getElementsByTagName("openclaw-markdown-math");
+  for (const leaf of leaves) {
+    const math = getRenderedMarkdownMathSource(leaf);
+    if (math && range.intersectsNode(leaf)) {
+      part.setEndBefore(leaf);
+      parts.push(readText(part), math.literal);
+      part.setStartAfter(leaf);
+    }
+  }
+  if (parts.length) {
+    part.setEnd(range.endContainer, range.endOffset);
+    parts.push(readText(part));
+    return parts;
+  }
+  return undefined;
+}
+
+/** Read prose with the browser's rendered spacing and leave the selection in place. */
+export function selectedRenderedMathParts(selection: Selection) {
+  if (selection.rangeCount !== 1) {
+    return undefined;
+  }
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const parts = selectedMathParts(selection.getRangeAt(0), (part) => {
+    selection.removeAllRanges();
+    selection.addRange(part);
+    return selection.toString();
+  });
+  if (parts && anchorNode && focusNode) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
+  return parts;
+}
+
 export function rememberRenderedMarkdownMathSource(
   node: Node,
   source: { source: string; literal: string },

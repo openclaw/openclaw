@@ -60,7 +60,7 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
-  settingsInModelPicker?: boolean;
+  mobileComposer?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -689,12 +689,10 @@ export function ChatModelControls(props: ModelControlsViewProps) {
     >
       <ChatModelPicker
         {...controls().model}
-        preserveComposerFocus={props.settingsInModelPicker}
-        sessionPreferences={
-          props.settingsInModelPicker && showEffort() ? controls().effort : undefined
-        }
+        mobileSheet={props.mobileComposer}
+        sessionPreferences={props.mobileComposer && showEffort() ? controls().effort : undefined}
       />
-      {!props.settingsInModelPicker && showEffort() ? (
+      {!props.mobileComposer && showEffort() ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>

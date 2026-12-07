@@ -378,9 +378,8 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
-  // Remaining edge: the member's own main-session script still resolves the legacy owner grant.
   {
-    name: "member script main (legacy owner grant): accepted",
+    name: "member script main: patching another person's session is refused by the member's role",
     testCase: {
       creator: "member",
       sessionTarget: "main",
@@ -390,10 +389,31 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
     },
     expected: {
       authority: "true/legacy",
+      status: "error",
+      lastError: expect.stringContaining(DIRECT_REFUSED),
+      dispatched: ["sessions.patch"],
+      otherSession: "kept",
+      direct: expect.stringContaining(DIRECT_REFUSED),
+    },
+  },
+  {
+    name: "member script main: patching the member's own session is accepted",
+    testCase: {
+      creator: "member",
+      sessionTarget: "main",
+      session: "row",
+      script: [
+        `await sessions({ action: "patch", sessionKey: "${SESSION}", model: "openai/gpt-4.1" });`,
+        "return {};",
+      ].join("\n"),
+      tool: "sessions",
+    },
+    expected: {
+      authority: "true/legacy",
       status: "ok",
       lastError: undefined,
-      dispatched: ACCEPTED,
-      otherSession: "deleted",
+      dispatched: ["sessions.patch"],
+      otherSession: "kept",
       direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },

@@ -53,6 +53,7 @@ import type {
   GatewayServiceControlArgs,
   GatewayServiceEnv,
   GatewayServiceEnvArgs,
+  GatewayServiceInstallArgs,
   GatewayServiceReadOptions,
   GatewayServiceState,
 } from "./service-types.js";
@@ -405,6 +406,38 @@ export function formatLaunchAgentGuiSessionError(params: {
   ].join("\n");
 }
 
+type LaunchAgentReplacement = {
+  previousArguments: readonly string[];
+  install: Pick<GatewayServiceInstallArgs, "env" | "programArguments" | "workingDirectory">;
+};
+
+/** A concurrent launchd handoff can register the newly published command first. */
+async function isRunningLaunchAgentReplacement(
+  { install, previousArguments }: LaunchAgentReplacement,
+  serviceTarget: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  const until = performance.now() + timeoutMs;
+  const { launchAgent, runtime } = await readLoadedLaunchAgentState(install.env, { timeoutMs });
+  const remaining = Math.ceil(until - performance.now());
+  if (
+    remaining <= 0 ||
+    !launchAgent ||
+    launchAgent.target !== serviceTarget ||
+    runtime?.state !== "running" ||
+    (runtime.pid ?? 0) <= 1 ||
+    isDeepStrictEqual(launchAgent.programArguments, previousArguments)
+  ) {
+    return false;
+  }
+  const current = await readCorrespondingLaunchAgentCommand(install.env, launchAgent, remaining);
+  return (
+    current !== null &&
+    isDeepStrictEqual(current.programArguments, install.programArguments) &&
+    current.workingDirectory === install.workingDirectory
+  );
+}
+
 export async function bootstrapLaunchAgentOrThrow(params: {
   domain: string;
   serviceTarget: string;
@@ -421,6 +454,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
   // race a pending teardown, so start/install/recovery paths keep failing fast
   // on an unrelated EIO instead of waiting out the teardown deadline.
   retryPendingTeardown?: boolean;
+  replacement?: LaunchAgentReplacement;
 }): Promise<"bootstrapped" | "already-loaded"> {
   if (params.preserveAutoStart) {
     params.assertCurrent?.();
@@ -518,6 +552,23 @@ export async function bootstrapLaunchAgentOrThrow(params: {
       remainingMs <= 0
     ) {
       throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
+    }
+    // Duplicate registration also returns EIO. The retiring job can still be visible
+    // during bootout, so accept only the running replacement.
+    if (
+      params.replacement &&
+      (await isRunningLaunchAgentReplacement(
+        params.replacement,
+        params.serviceTarget,
+        Math.min(
+          remainingMs,
+          params.deadline?.remainingMs() ?? Infinity,
+          LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
+        ),
+      ).catch(ignoreNonCleanupCommandError))
+    ) {
+      params.deadline?.signal.throwIfAborted();
+      return "already-loaded";
     }
     await sleep(
       Math.min(
@@ -672,8 +723,8 @@ function isLaunchctlBootstrapPendingTeardown(res: LaunchctlResult): boolean {
   return normalized.includes("bootstrap failed: 5") || normalized.includes("input/output error");
 }
 type LaunchAgentProbeResult =
-  | { state: "running"; runtime: LaunchctlPrintInfo }
-  | { state: "stopped"; runtime: LaunchctlPrintInfo }
+  | { state: "running"; runtime: LaunchctlPrintInfo; programArguments?: readonly string[] }
+  | { state: "stopped"; runtime: LaunchctlPrintInfo; programArguments?: readonly string[] }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
 
@@ -695,11 +746,18 @@ export async function probeLaunchAgentState(
     };
   }
   try {
-    const { runtime } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
+    const { runtime, arguments: programArguments } = parseLaunchctlJob(
+      probe.stdout || probe.stderr || "",
+      serviceTarget,
+    );
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
-    return { state: running ? "running" : "stopped", runtime };
+    return {
+      state: running ? "running" : "stopped",
+      runtime,
+      ...(programArguments?.length ? { programArguments } : {}),
+    };
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };
   }

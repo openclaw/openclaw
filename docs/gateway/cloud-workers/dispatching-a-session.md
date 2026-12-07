@@ -19,6 +19,8 @@ See [Gateway calls](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
 Fresh workspaces can be created and dispatched concurrently. Creating another session's workspace does not invalidate a dispatch already in preparation; changes to the selected session's own workspace binding or archive status still prevent stale dispatch.
 
+Your queued first message and read-status updates can overlap cloud setup without canceling it.
+
 If the session already has an active turn, `sessions.dispatch` returns a busy error without interrupting the turn or starting worker provisioning. Wait for the turn to finish and retry dispatch.
 
 In the Control UI, open **New session** and choose a **Cloud** destination. A cloud destination is available when these eligibility gates pass:

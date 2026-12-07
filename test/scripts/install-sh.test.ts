@@ -3120,15 +3120,17 @@ esac
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep --require-rpc`);
   });
 
-  it.runIf(process.platform === "linux")(
-    "verifies a running disabled Gateway without activating it",
-    () => {
-      const result = runInstallShell(`
+  it.runIf(process.platform === "linux").each([
+    { loaded: false, runtime: { state: "active" } },
+    { loaded: true, runtime: { state: "activating", subState: "auto-restart" } },
+    { loaded: false, runtime: { state: "activating", subState: "auto-restart" } },
+  ])("verifies the Gateway without activating it: %j", (service) => {
+    const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       VERIFY_INSTALL=1 OPENCLAW_BIN=fixture_claw
       fixture_claw() {
         case "$*" in
-          'daemon status --no-probe --json') echo '{"service":{"loaded":false,"runtime":{"state":"active"}}}' ;;
+          'daemon status --no-probe --json') echo '${JSON.stringify({ service })}' ;;
           'gateway status --deep --require-rpc') return 1 ;;
           'gateway install '*) touch "$HOME/activated" ;;
         esac
@@ -3137,10 +3139,9 @@ esac
       if [[ -e "$HOME/activated" ]] || gateway_service_should_restart "$OPENCLAW_BIN"; then exit 2; fi
       verify_installation true
     `);
-      expect(result.status, result.stderr || result.stdout).toBe(1);
-      expect(result.stdout).toContain("gateway status --deep --require-rpc");
-    },
-  );
+    expect(result.status, result.stderr || result.stdout).toBe(1);
+    expect(result.stdout).toContain("gateway status --deep --require-rpc");
+  });
 
   it.runIf(process.platform === "linux").each([true, false])(
     "keeps an inactive service offline (CLI supports offline refresh: %s)",

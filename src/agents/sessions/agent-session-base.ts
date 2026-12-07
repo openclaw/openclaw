@@ -4,10 +4,7 @@ import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import {
-  getSteeringRuntimeContext,
-  shouldRetainSteeringRuntimeContext,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { getSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type {
   Agent,
   AgentEvent,
@@ -387,9 +384,7 @@ export abstract class AgentSessionBase {
           this.extensionModifiedToolResultIds.delete(event.message.toolCallId);
         try {
           const retainedSteeringContext =
-            event.message.role === "user" && shouldRetainSteeringRuntimeContext(this)
-              ? getSteeringRuntimeContext(event.message)
-              : undefined;
+            event.message.role === "user" ? getSteeringRuntimeContext(event.message) : undefined;
           if (retainedSteeringContext) {
             // Prefix-bound thinking replays this carrier before its owning user.
             // Persist that append-only prefix before the user can acquire a signed reply.

@@ -115,7 +115,9 @@ export function DetailView(
                             return undefined;
                           }
                           const runId = failedRunId(currentJob);
-                          return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
+                          return runId
+                            ? () => props.onRunsFiltersChange({ cronRunsRunId: runId })
+                            : undefined;
                         })()}
                       />
                     )}
@@ -151,7 +153,9 @@ function DetailHeader(
 ) {
   const title = () =>
     props.mode === "job"
-      ? (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
+      ? props.editing && props.canManage
+        ? t("cron.detail.editTitle")
+        : (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
       : t("cron.detail.newTitle");
   const reading = () => props.mode === "job" && !props.editing;
   const description = () => (reading() ? props.selectedJob?.description?.trim() : undefined);
@@ -314,7 +318,7 @@ function SavedPrompt(props: CronProps & { job: CronJob }) {
             type="button"
             class="btn btn--sm cron-prompt__edit"
             data-test-id="cron-edit"
-            onClick={() => props.onDetailTabChange("settings")}
+            onClick={() => props.onOpenJobSettings(props.job)}
           >
             <Icon name={props.canManage ? "pencil" : "settings"} />{" "}
             {t(props.canManage ? "cron.detail.edit" : "cron.detail.settingsTab")}

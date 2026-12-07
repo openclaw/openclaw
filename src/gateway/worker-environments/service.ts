@@ -61,6 +61,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   const scope = scheduler.scope();
   const warn = (message: string) => options.logger?.warn(message);
   const operations = new KeyedAsyncQueue();
+  const turnReceipts = new KeyedAsyncQueue();
   const activeOperations = new Set<Promise<unknown>>();
   const inferenceCancellations = new Set<Promise<unknown>>();
   const retainInferenceCancellation = (operation: Promise<unknown>) => {
@@ -168,6 +169,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     now,
     isStopping: () => stopping,
     cancelInferenceEnvironment: (environmentId) => inference.cancelEnvironment(environmentId),
+    onSessionAttached: (previous, attached) =>
+      providerLifecycle.noteLeaseAttachment(previous, attached),
     move,
     withLock,
   });
@@ -237,6 +240,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     },
     now,
     signal: scope.signal,
+    info: (message) => options.logger?.info?.(message),
     warn,
     resolveHumanPresenceDemand: options.resolveHumanPresenceDemand,
     presenceDemandStore: options.presenceDemandStore,
@@ -251,7 +255,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inference,
     isStopping: () => stopping,
     now,
-    withLock,
+    // Live/transcript settlement stays FIFO without joining provider network waits.
+    withTurnLock: (environmentId, task) =>
+      trackOperation(turnReceipts.enqueue(environmentId, task)),
   });
 
   const reconcileEnvironmentCore = async (
@@ -595,11 +601,11 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inspectTurnLease: (params: Parameters<typeof providerLifecycle.inspectTurnLease>[0]) => {
       const signal = params.signal ? AbortSignal.any([scope.signal, params.signal]) : scope.signal;
       const operation = trackOperation(
-        withLock(params.environmentId, async () => {
+        (async () => {
           signal.throwIfAborted();
           await store.ready();
           await providerLifecycle.inspectTurnLease({ ...params, signal });
-        }),
+        })(),
       );
       // A cancelled waiter cannot detach accepted cleanup from the service lifetime.
       return racePromiseWithAbortSignal(operation, signal);
@@ -624,7 +630,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     getPreparedCandidates: (intent: WorkerProviderPreparedIntent) =>
       preparedPool.candidates(intent).map(environmentAccess.project),
     schedulePreparedRefill,
-    setHumanPresence: preparedPool.setHumanPresence,
+    setHumanPresence: (present: boolean) => trackOperation(preparedPool.setHumanPresence(present)),
     inventoryVersion: store.inventoryVersion,
     machineShapeVersion: providerLifecycle.machineShapeVersion,
     machineShapeNotifications: providerLifecycle.machineShapeNotifications,

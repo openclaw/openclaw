@@ -115,6 +115,9 @@ is preserved and the restart is refused.
 `gateway start` checks readiness even when the service process is already running.
 It reports `already-running` only after the selected Gateway passes the health and
 readiness checks; it does not restart a process that is still warming up.
+On macOS, if moving the global install removed the saved Gateway script and the
+running Gateway exits because its install was replaced, the same `gateway start`
+can repair the stopped LaunchAgent and wait for the new Gateway to be ready.
 
 If `gateway start` reaches its readiness deadline while the managed Gateway is
 still starting, it reports `still-starting` and exits with code `2`. The service
@@ -231,9 +234,9 @@ when no runtime migration is needed, including an existing but unloaded service.
 On macOS, if you remove an nvm version and its global copy of OpenClaw while the
 Gateway is stopped, run `gateway start` or `gateway restart` from the new global
 npm installation. The Gateway uses the new installation's script and keeps its
-recorded Node if it still exists. If the recorded Node is missing, the Gateway
-uses a supported replacement. An existing script, runtime pin, or custom launcher
-is kept.
+recorded Node if it still exists, including a Node pinned with `--runtime-path`.
+If an unpinned Node is missing, the Gateway uses a supported replacement. An
+existing script or custom launcher is kept.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.

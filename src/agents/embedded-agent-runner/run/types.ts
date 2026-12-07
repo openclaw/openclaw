@@ -302,6 +302,8 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   toolAuthProfileStore?: AuthProfileStore;
   modelRegistry: ModelRegistry;
   thinkLevel: ThinkLevel;
+  /** On host-prepared plugin routes, the admitted effort before host defaults or retry adjustments. */
+  requestedThinkLevel?: ThinkLevel;
   fastMode?: EmbeddedRunFastModeParam;
   /** True when this attempt is running the auto fast-mode policy. */
   fastModeAuto?: boolean;
@@ -342,6 +344,8 @@ export type EmbeddedRunAttemptResult = {
   contextEngineTerminalAnchor?: import("../../../config/sessions/transcript-entry-anchor.js").TranscriptEntryAnchor;
   /** The request boundary committed a compaction and stopped the attempt to continue from it. */
   requestBoundaryCompacted?: true;
+  /** The context engine asked for a compaction at that boundary; recovery runs it before continuing. */
+  engineCompactionRequested?: true;
   sessionIdUsed: string;
   sessionFileUsed?: string;
   diagnosticTrace?: DiagnosticTraceContext;

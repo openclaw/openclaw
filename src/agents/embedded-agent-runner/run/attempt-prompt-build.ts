@@ -380,11 +380,7 @@ type PromptAssemblyContext = {
 export async function prepareEmbeddedAttemptPromptContext(input: {
   supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
-  appendOnlyRuntimeContext?: boolean;
   executionHost?: boolean;
-  inHistorySystemUpdates?: boolean;
-  /** The route drops turn-scoped system updates after the next user message. */
-  clearsTurnScopedSystemUpdates?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -455,23 +451,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   }
 
   const escapedProjection = !input.isRawModelRun && usesEscapedRuntimeContext(input.sessionVersion);
-  // Diff base: earlier carriers this request sends. Routes that do not retain carriers
-  // send none; routes that clear turn-scoped updates drop those.
-  const omitCarried = omitCarriedSnapshots(
-    input.appendOnlyRuntimeContext
-      ? sessionMessages.filter(
-          (message) =>
-            !input.clearsTurnScopedSystemUpdates ||
-            !(
-              "details" in message &&
-              typeof message.details === "object" &&
-              message.details !== null &&
-              "turnScoped" in message.details &&
-              message.details.turnScoped === true
-            ),
-        )
-      : [],
-  );
+  const omitCarried = omitCarriedSnapshots(sessionMessages);
   const eventFragments: RuntimeContextFragment[] = [
     ...buildAgentInternalEventContext(attempt.internalEvents),
     ...(attempt.runtimeContextFragments ?? []),
@@ -543,25 +523,18 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       ? buildSystemUpdateMessage(
           runtimeContextForHook,
           "runtime-context",
-          true,
+          false,
           "append",
-          escapedProjection || input.inHistorySystemUpdates ? contextFragments : undefined,
+          escapedProjection ? contextFragments : undefined,
         )
-      : buildRuntimeContextCustomMessage(
-          runtimeContextForHook,
-          contextFragments,
-          input.inHistorySystemUpdates,
-        );
+      : buildRuntimeContextCustomMessage(runtimeContextForHook, contextFragments);
   const messagesForCurrentPrompt = runtimeContextMessageForCurrentTurn
     ? [...sessionMessages, runtimeContextMessageForCurrentTurn]
     : sessionMessages;
   const boundaryInput = {
     supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
     sessionVersion: input.isRawModelRun ? undefined : input.sessionVersion,
-    appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-    inHistorySystemUpdates: input.inHistorySystemUpdates,
     prompt: promptForModel,
-    currentUserIdempotencyKey: attempt.userTurnTranscriptRecorder?.message?.idempotencyKey,
     ...(input.boundaryTimezone ? { timezone: input.boundaryTimezone } : {}),
     ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
     ...(typeof preparedUserTurnTimestamp === "number"
