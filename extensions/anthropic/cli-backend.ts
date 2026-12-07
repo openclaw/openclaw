@@ -225,6 +225,9 @@ export function buildAnthropicCliBackend(
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     nativeToolSearch: "ToolSearch",
     sideQuestionToolMode: "disabled",
+    // Isolated completions own their whole instruction; appended, Claude Code's
+    // coding-agent preset frames it and titles answer or execute the source message.
+    isolatedCompletionSystemPromptFileArg: "--system-prompt-file",
     ownsNativeCompaction: true,
     manualCompaction: {
       buildPrompt: (customInstructions) => {

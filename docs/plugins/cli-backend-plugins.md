@@ -247,24 +247,25 @@ only for behavior that really belongs to the backend.
 
 `CliBackendPlugin` can also define:
 
-| Hook                               | Use                                                                               |
-| ---------------------------------- | --------------------------------------------------------------------------------- |
-| `normalizeConfig(config, context)` | Normalize the registered static adapter with runtime context                      |
-| `resolveExecutionArgs(ctx)`        | Add request-scoped flags such as thinking effort or side-question isolation       |
-| `prepareExecution(ctx)`            | Create temporary auth, config, or environment bridges before launch               |
-| `transformSystemPrompt(ctx)`       | Apply a final CLI-specific system prompt transform                                |
-| `textTransforms`                   | Bidirectional prompt/output replacements                                          |
-| `defaultAuthProfileId`             | Prefer a specific OpenClaw auth profile                                           |
-| `authEpochMode`                    | Decide how auth changes invalidate stored CLI sessions                            |
-| `nativeToolMode`                   | Declare whether native tools are absent, always on, or host-selectable            |
-| `toolAvailabilityEnforcement`      | Declare whether exact tool caps are enforced in argv or execution staging         |
-| `projectNativeToolAuthority`       | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
-| `sideQuestionToolMode`             | Declare disabled native tools for `/btw` side questions                           |
-| `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
-| `ownsNativeCompaction`             | Backend owns its own automatic compaction - OpenClaw defers                       |
-| `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
-| `subscriptionAuthDispatch`         | Opted-in embedded runs on subscription credentials execute via this backend       |
-| `runtimeArtifact`                  | Bound a script launcher to its complete bundled package tree                      |
+| Hook                                    | Use                                                                               |
+| --------------------------------------- | --------------------------------------------------------------------------------- |
+| `normalizeConfig(config, context)`      | Normalize the registered static adapter with runtime context                      |
+| `resolveExecutionArgs(ctx)`             | Add request-scoped flags such as thinking effort or side-question isolation       |
+| `prepareExecution(ctx)`                 | Create temporary auth, config, or environment bridges before launch               |
+| `transformSystemPrompt(ctx)`            | Apply a final CLI-specific system prompt transform                                |
+| `textTransforms`                        | Bidirectional prompt/output replacements                                          |
+| `defaultAuthProfileId`                  | Prefer a specific OpenClaw auth profile                                           |
+| `authEpochMode`                         | Decide how auth changes invalidate stored CLI sessions                            |
+| `nativeToolMode`                        | Declare whether native tools are absent, always on, or host-selectable            |
+| `toolAvailabilityEnforcement`           | Declare whether exact tool caps are enforced in argv or execution staging         |
+| `projectNativeToolAuthority`            | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
+| `sideQuestionToolMode`                  | Declare disabled native tools for `/btw` side questions                           |
+| `isolatedCompletionSystemPromptFileArg` | Replace instead of append the system prompt for isolated utility completions      |
+| `bundleMcp` / `bundleMcpMode`           | Opt into OpenClaw's loopback MCP tool bridge                                      |
+| `ownsNativeCompaction`                  | Backend owns its own automatic compaction - OpenClaw defers                       |
+| `manualCompaction`                      | Atomic command, transport, and positive-acknowledgement contract                  |
+| `subscriptionAuthDispatch`              | Opted-in embedded runs on subscription credentials execute via this backend       |
+| `runtimeArtifact`                       | Bound a script launcher to its complete bundled package tree                      |
 
 Keep these hooks provider-owned. Do not add CLI-specific branches to core when
 a backend hook can express the behavior.

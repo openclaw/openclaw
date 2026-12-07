@@ -54,13 +54,23 @@ beforeEach(() => {
         config: { ...backend.config, command: process.execPath },
         // Only provider I/O is replaced; preparation and execution run their production paths.
         runtimeArtifact: undefined,
-        prepareExecution: async (context) => ({
-          ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
-            sent.push(input);
-            yield { type: "result", subtype: "success", result: "ok", session_id: nativeSessionId };
-          },
-        }),
+        prepareExecution: async (context) => {
+          const prepared = await backend.prepareExecution?.(context);
+          return {
+            ...prepared,
+            ...(prepared?.execute && {
+              async *execute(input: CliBackendExecuteContext) {
+                sent.push(input);
+                yield {
+                  type: "result",
+                  subtype: "success",
+                  result: "ok",
+                  session_id: nativeSessionId,
+                };
+              },
+            }),
+          };
+        },
       },
     ],
   });
@@ -166,3 +176,45 @@ it.each([
     expect(grantContexts.map((context) => context.toolExecutionAllow)).toEqual([undefined, []]);
   },
 );
+
+it("isolated completions replace Claude Code's prompt with their instruction", async () => {
+  const { dir } = fixture.session;
+  vi.stubEnv("HOME", dir);
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: dir } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  let launch: { argv: string[]; systemPrompt: string } | undefined;
+  supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
+    const argv = spawn.mode === "child" ? spawn.argv : [];
+    const file = argv.indexOf("--system-prompt-file") + 1;
+    launch = { argv, systemPrompt: file ? fs.readFileSync(argv[file] ?? "", "utf8") : "" };
+    return createManagedRun({
+      ...createSuccessfulProcessExit(),
+      stdout: JSON.stringify({ type: "result", result: "Fan noise at low load" }),
+    });
+  });
+  const context = await fixture.prepare({
+    config,
+    provider: "claude-cli",
+    model: "haiku",
+    prompt: JSON.stringify({ conversationLabelSource: "Why is the fan spinning up?" }),
+    extraSystemPrompt: "Return only a short title.",
+    executionMode: "side-question",
+    isolatedCompletion: true,
+    disableTools: true,
+    cliToolAvailability: { native: [], openClaw: [] },
+  });
+  try {
+    await executePreparedCliRun(context);
+  } finally {
+    await context.preparedBackend.cleanup?.();
+  }
+
+  // Appended, Claude Code's coding-agent prompt frames the title request and the
+  // model answers or executes the source message instead of naming it.
+  expect(launch?.systemPrompt).toBe("Return only a short title.");
+  expect(launch?.argv).not.toContain("--append-system-prompt-file");
+  expect(launch?.argv[(launch?.argv.indexOf("--tools") ?? 0) + 1]).toBe("");
+});

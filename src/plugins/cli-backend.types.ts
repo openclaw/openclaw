@@ -630,6 +630,12 @@ type CliBackendPluginBase = {
    * backend-owned tools.
    */
   sideQuestionToolMode?: CliBackendSideQuestionToolMode;
+  /**
+   * System-prompt file flag for isolated completions (titles, recaps, observers) when
+   * `systemPromptFileArg` only appends to a native preset prompt, so the one-shot
+   * instruction is the whole system prompt instead of a suffix to an agent persona.
+   */
+  isolatedCompletionSystemPromptFileArg?: string;
 };
 
 type CliBackendNativeCompactionContract =
