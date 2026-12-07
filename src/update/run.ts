@@ -26,7 +26,7 @@ import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js"
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -174,19 +174,21 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
+      if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
+      // No Gateway has started a pending trial; publishing this update supersedes it and its run.
+      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       serving = await captureServingRelease({
         runningRoot: params.runningRoot,
         runningVersion: params.runningVersion,
         prefix,
-        trial,
+        trial: superseded ? null : trial,
         env,
       });
       const runningRoot = serving.root;
@@ -211,7 +213,7 @@ export async function prepareUpdate(params: {
             {
               active: true,
               limit: 100,
-              excludeRunIds: [params.runId],
+              excludeRunIds: superseded ? [params.runId, superseded] : [params.runId],
             },
             { env },
             { current: true },
@@ -638,6 +640,14 @@ export async function prepareUpdate(params: {
         if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
           throw error;
         }
+      }
+      // An app-published trial has no ledger run to retire.
+      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
+        await finishUpdateRunAsync(
+          superseded,
+          { status: "failed", reason: "interrupted" },
+          { env },
+        );
       }
       // Return the pre-publication snapshot: a newly started target may already have
       // migrated the database beyond this CLI's reader floor.
