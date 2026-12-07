@@ -116,6 +116,43 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "recovers an indented post-tool answer from committed history (cumulative=%s)",
+  async (cumulative) => {
+    const narration = "Checking the sample.";
+    const partial = "    The sample";
+    const separator = "\n\n";
+    await h.chat(narration);
+    await h.round();
+    await h.chat(narration + separator + partial);
+    h.request.mockImplementation(async (method) => {
+      if (method === "agent.wait") {
+        return { status: "ok", terminalReply: { disposition: "visible" } };
+      }
+      return method === "chat.history"
+        ? {
+            messages: [
+              {
+                role: "assistant",
+                content: (cumulative ? narration + separator : "") + partial + " has two colors.",
+                __openclaw: { runId: h.runId },
+              },
+            ],
+          }
+        : {};
+    });
+    h.agent.handleGatewayDisconnect("closed");
+    h.agent.handleGatewayReconnect();
+    await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.updates()).toEqual([
+      narration,
+      ...readUpdates,
+      separator + partial,
+      " has two colors.",
+    ]);
+  },
+);
+
 it("delivers the complete answer after two tool rounds", async () => {
   const answer = "Verified.";
   const expected: string[] = [];

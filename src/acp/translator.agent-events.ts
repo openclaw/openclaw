@@ -111,6 +111,7 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
+        pending.sentTextBeforeTool = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
           replace: true,
@@ -160,6 +161,7 @@ export class AcpTranslatorAgentEvents {
         if (pending.toolCalls.has(toolCallId)) {
           return;
         }
+        pending.sentTextBeforeTool = pending.sentText;
         const args = data.args as Record<string, unknown> | undefined;
         const title = formatToolTitle(name, args);
         const kind = inferToolKind(name);

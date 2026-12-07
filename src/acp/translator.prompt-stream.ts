@@ -21,10 +21,11 @@ import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-map
 import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
-import type {
-  AcpAgentWaitResult,
-  AcpPendingApprovalRelay,
-  AcpPendingPrompt,
+import {
+  resolveCommittedReplyPrefix,
+  type AcpAgentWaitResult,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
@@ -631,7 +632,7 @@ export class AcpTranslatorPromptStream {
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
   private async emitCommittedReplyRemainder(pending: AcpPendingPrompt): Promise<void> {
     const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
-    const sent = pending.sentText ?? "";
+    const sent = resolveCommittedReplyPrefix(pending, fullText);
     if (
       fullText.length <= sent.length ||
       !fullText.startsWith(sent) ||
@@ -654,8 +655,8 @@ export class AcpTranslatorPromptStream {
     if (pending.disconnectContext !== disconnectContext || !this.claimPendingPrompt(pending)) {
       return;
     }
-    const sentText = pending.sentText ?? "";
     const outputText = reply.outputText;
+    const sentText = resolveCommittedReplyPrefix(pending, outputText);
     const unavailable =
       reply.unavailable ??
       (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);

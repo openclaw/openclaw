@@ -19,6 +19,7 @@ export type AcpPendingPrompt = {
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
+  sentTextBeforeTool?: string;
   sentPreambles?: Map<string, string>;
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };
@@ -26,6 +27,25 @@ export type AcpPendingPrompt = {
   streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
 };
+
+export function resolveCommittedReplyPrefix(
+  pending: AcpPendingPrompt,
+  fullText: string | undefined,
+) {
+  const sent = pending.sentText ?? "";
+  const beforeTool = pending.sentTextBeforeTool;
+  if (!fullText || fullText.startsWith(sent) || !beforeTool || !sent.startsWith(beforeTool)) {
+    return sent;
+  }
+  // Stable has no provider tool-boundary field. Only retire the displayed pre-tool
+  // paragraph when the observed post-tool text itself confirms the answer prefix.
+  const afterTool = sent.slice(beforeTool.length);
+  if (!afterTool.startsWith("\n")) {
+    return sent;
+  }
+  const answerPrefix = afterTool.replace(/^\n{1,2}/u, "");
+  return answerPrefix && fullText.startsWith(answerPrefix) ? answerPrefix : sent;
+}
 
 export type AcpPendingApprovalRelay = {
   approvalId: string;
