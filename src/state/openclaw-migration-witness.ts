@@ -30,12 +30,9 @@ import {
 import { AGENT_JSON_PREDICATE_COLUMNS } from "./openclaw-agent-json-predicate-schema.js";
 import { LEGACY_MEMORY_REVISION_TRIGGER_NAMES } from "./openclaw-agent-memory-revision-migration.js";
 import { withoutOutboxEnqueueSequence } from "./openclaw-agent-outbox-sequence-migration.js";
-import {
-  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
-  RECIPIENT_AUTHORITY_TABLE,
-} from "./openclaw-agent-recipient-authority-schema.js";
 import { AGENT_TOOL_USAGE_SCHEMA_VERSION } from "./openclaw-agent-tool-usage-schema.js";
 import { assertMigrationWitnessRegistryPreserved } from "./openclaw-migration-witness-registry.js";
+import { skipsAdditive, withAdditiveTables } from "./openclaw-migration-witness.continuation.js";
 import {
   type OpenClawMigrationWitness,
   agentSchemaVersions,
@@ -50,13 +47,11 @@ import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.
 
 type OpenClawMigrationWitnessOwner = { role: "agent"; agentId: string } | { role: "global" };
 
-const ADDITIVE_AGENT_TABLES = new Map([
+const ADDITIVE_AGENT_TABLES = withAdditiveTables([
   ["session_transcript_cold_archive_chunks", AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION],
   ["session_creation_operations", AGENT_CREATION_OPERATIONS_SCHEMA_VERSION],
   ["session_transcript_active_event_facts", AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION],
   ["agent_tool_usage", AGENT_TOOL_USAGE_SCHEMA_VERSION],
-  // Continuation's recipient-authority step (46) adds its table empty.
-  [RECIPIENT_AUTHORITY_TABLE, AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION],
 ]);
 
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
@@ -512,8 +507,8 @@ export function captureOpenClawMigrationWitness(
       schemaHash.update(JSON.stringify(object)).update("\n");
       // Additive migrations create empty companion tables. Admission validates their canonical
       // definitions; the crossing comparison below still rejects added rows.
-      const introducedAt = ADDITIVE_AGENT_TABLES.get(object.tbl_name);
-      if (role === "agent" && introducedAt !== undefined && schemaVersion >= introducedAt) {
+      // Continuation (karmaterminal): recipient authority is skipped here too, at every version.
+      if (role === "agent" && skipsAdditive(ADDITIVE_AGENT_TABLES, object, schemaVersion)) {
         continue;
       }
       // Admission validates canonical objects before migration-only normalization.
@@ -540,9 +535,7 @@ export function captureOpenClawMigrationWitness(
               (schemaVersion < AGENT_WRITE_LAYOUT_SCHEMA_VERSION &&
                 (indexKey === "transcript_event_identities.idx_agent_transcript_event_parent" ||
                   (indexKey === "memory_entry_origins.sqlite_autoindex_memory_entry_origins_1" &&
-                    object.sql === null))))) ||
-          // Recipient authority is compared by content; its continuation step adds the table.
-          object.tbl_name === RECIPIENT_AUTHORITY_TABLE)
+                    object.sql === null))))))
       ) {
         continue;
       }
