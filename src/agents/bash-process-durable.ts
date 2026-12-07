@@ -331,6 +331,9 @@ export async function initializeDurableProcesses(
       exited: false,
       truncated: false,
       backgrounded: true,
+      // Only `background: true` services launch durable, so an adopted unit still counts
+      // against the service limits.
+      independentService: true,
       cursorKeyMode: "normal",
     });
     // Prepare the wake at adoption so poll and process lists report it; exit prepares it again.

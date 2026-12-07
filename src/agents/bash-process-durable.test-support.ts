@@ -433,6 +433,8 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     const write = await tool.execute("write", { action: "write", sessionId: id, data: "input" });
     assert.match(JSON.stringify(write), /no interactive input/);
     const adopted = getSession(id)!;
+    // A surviving service still counts against the per-session and Gateway service limits.
+    assert.equal(adopted.independentService, true);
     // Adoption prepares the exit wake, so poll and the Processes rows report it.
     assert.equal(hasExitWake(adopted), true);
     const running = await runWithSpawnBroker(undefined, () =>
