@@ -461,6 +461,26 @@ describe("board snapshots and refreshes", () => {
       expect(f.p.loadError$.value).toBeNull();
     },
   );
+  it.each(["UNAVAILABLE", "INVALID_REQUEST"] as const)(
+    "keeps the last board and retries a retryable %s without another event",
+    async (code) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      await vi.advanceTimersByTimeAsync(0);
+      const recovered = snapshot(2);
+      f.request
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestError({ code, message: "Retry the read", retryable: true }),
+        )
+        .mockResolvedValue(recovered);
+      f.changed(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.p.snapshot$.value).toEqual(f.initial);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.p.snapshot$.value).toEqual(recovered);
+      expect(f.request).toHaveBeenCalledTimes(3);
+    },
+  );
   it.each([false, true])(
     "pauses outage retries and preserves a joining manual refresh (%s)",
     async (manual) => {
