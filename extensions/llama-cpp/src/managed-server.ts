@@ -22,7 +22,7 @@ import {
   LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
   LLAMA_CPP_DEFAULT_PORT,
   resolveCachedLlamaCppModelPath,
-  resolveHomePath,
+  resolveLocalLlamaCppModelPath,
   resolveLlamaCppModelCacheDir,
   resolveLlamaCppModelSource,
   resolveLlamaCppPresetPath,
@@ -309,15 +309,12 @@ export async function ensureLlamaCppModel(params: {
   onProgress?: LlamaDownloadProgress;
 }): Promise<string> {
   params.signal?.throwIfAborted();
-  const localSource = resolveHomePath(params.source);
-  if (!/^(?:hf|huggingface|https):/iu.test(localSource)) {
-    const localPath = path.isAbsolute(localSource)
-      ? localSource
-      : path.resolve(params.cacheDir, localSource);
+  const localPath = resolveLocalLlamaCppModelPath(params.source, params.cacheDir);
+  if (localPath !== undefined) {
     await assertGguf(localPath);
     return localPath;
   }
-  const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+  const artifact = await resolveCachedModelArtifact(params.source, params.cacheDir, params.signal);
   const destination = path.join(params.cacheDir, artifact.fileName);
   let load = modelPromises.get(destination);
   if (!load) {
@@ -342,7 +339,7 @@ export async function ensureLlamaCppModel(params: {
         return destination;
       }
       if (!params.download) {
-        const repair = resolveLlamaCppMediaArtifact(localSource)
+        const repair = resolveLlamaCppMediaArtifact(params.source)
           ? " Run openclaw models auth login --provider llama-cpp --method local-media to download and verify the missing or invalid artifact."
           : " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
         // An existing file reached here only after failing the size/hash checks above.

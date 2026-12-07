@@ -323,19 +323,19 @@ describe("llama.cpp provider plugin", () => {
     }
   });
 
-  it("refuses conflicting agent models before changing the shared embedding preset", async () => {
-    const local = { modelPath: "/models/a.gguf" };
+  it("distinguishes the managed download from an explicit legacy file of the same name", async () => {
+    const local = { modelPath: path.join(resolveLegacyLlamaCppModelCacheDir(), CACHE_FILE) };
+    const other = { modelPath: DEFAULT_MODEL };
     const config = {
       ...fixture.config,
       memory: { search: { provider: "local", local } },
-      agents: {
-        entries: { a: {}, b: { memory: { search: { local: { modelPath: "/models/b.gguf" } } } } },
-      },
+      agents: { entries: { a: {}, b: { memory: { search: { local: other } } } } },
     };
-    await expect(createEmbedding({ ...fixture.options, config, local })).rejects.toThrow(
-      "different local embedding models",
-    );
+    const create = () => createEmbedding({ ...fixture.options, config, local });
+    await expect(create()).rejects.toThrow("different local embedding models");
     expect(mocks.prepareServer).not.toHaveBeenCalled();
+    other.modelPath = `~/.node-llama-cpp/models/${CACHE_FILE}`;
+    expect((await create()).provider?.id).toBe("local");
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {

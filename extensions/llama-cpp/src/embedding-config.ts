@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
-  resolveHomePath,
+  resolveLocalLlamaCppModelPath,
   resolveLlamaCppEmbeddingModel,
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
@@ -20,11 +20,10 @@ function usesLocalEmbeddings(search?: MemorySearch, defaults?: MemorySearch): bo
 }
 
 function sharedModelSource(model: ReturnType<typeof resolveLlamaCppEmbeddingModel>): string {
-  // The model URI, its managed cache filename and an absolute path can select the same GGUF.
-  const source = model.cacheFile ?? model.source;
-  return /^(?:hf|huggingface|https?):/iu.test(source)
-    ? source
-    : path.resolve(model.cacheDir, resolveHomePath(source));
+  return (
+    resolveLocalLlamaCppModelPath(model.source, model.cacheDir) ??
+    (model.cacheFile ? path.resolve(model.cacheDir, model.cacheFile) : model.source)
+  );
 }
 
 export async function resolveSharedLlamaCppEmbeddingModel(
@@ -53,7 +52,7 @@ export async function resolveSharedLlamaCppEmbeddingModel(
     if (model && sharedModelSource(candidate) !== sharedModelSource(model)) {
       return {
         error:
-          "These agents use different local embedding models for memory search. Choose the same model for each agent that shares llama.cpp. Learn more at https://docs.openclaw.ai/plugins/llama-cpp#requests-and-local-embeddings",
+          "Requests for different local embedding models cannot share one llama.cpp server. Choose the same model for local memory search and embedding requests. Learn more at https://docs.openclaw.ai/plugins/llama-cpp#requests-and-local-embeddings",
       };
     }
     model ??= candidate;

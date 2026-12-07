@@ -659,9 +659,14 @@ default) and server runtime. It uses the same setup path as interactive
 embedding-only setup and preserves your chat model. It honors an enabled agent's
 configured embedding model. Agents that share the managed llama.cpp server must
 use the same model for local embeddings, including local fallback. If enabled agents
-select different models, local embeddings are unavailable. Run
-`openclaw memory status --deep --agent <id>` to see the conflict, then set
-`memory.search.local.modelPath` and any per-agent overrides to the same model.
+select different files, local embeddings are unavailable. When the agent uses local
+embeddings, `openclaw memory status --deep --agent <id>` shows the conflict. A
+working remote primary continues to serve searches. Set `memory.search.local.modelPath`
+and any per-agent overrides to the same model.
+
+For a standalone embedding with that agent's configured model, run
+`openclaw infer embedding create --agent <id> --text "example"`. Omit `--provider`
+and `--model` so the command uses the agent's memory settings.
 
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
