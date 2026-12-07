@@ -184,7 +184,7 @@ async function readCodexAppServerRolloutTokenSnapshot(
         const line =
           partialLineFragments.length === 0
             ? lineFragment
-            : Buffer.concat([lineFragment, ...partialLineFragments.reverse()]);
+            : Buffer.concat([lineFragment, ...partialLineFragments.toReversed()]);
         partialLineFragments.length = 0;
         if (applySnapshot(readCodexAppServerRolloutTokenSnapshotLine(line))) {
           break readTail;
@@ -198,7 +198,9 @@ async function readCodexAppServerRolloutTokenSnapshot(
     }
     if (partialLineFragments.length > 0) {
       applySnapshot(
-        readCodexAppServerRolloutTokenSnapshotLine(Buffer.concat(partialLineFragments.reverse())),
+        readCodexAppServerRolloutTokenSnapshotLine(
+          Buffer.concat(partialLineFragments.toReversed()),
+        ),
       );
     }
     applySnapshot(previous?.snapshot);

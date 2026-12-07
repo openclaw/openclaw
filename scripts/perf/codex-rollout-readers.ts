@@ -2,7 +2,7 @@
 // The optional directory holds git-show snapshots of startup-binding.ts and client-workspace-state.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import fs from "node:fs/promises";
+import fs, { type FileHandle } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg, tmpdir } from "node:os";
@@ -59,12 +59,13 @@ async function measure(reader: string, phase: string, run: () => Promise<void>, 
   const session = new Session();
   const handle = await fs.open(rollout, "r");
   const methods = Object.getPrototypeOf(handle) as {
-    read(
+    read: (
+      this: FileHandle,
       buffer: Uint8Array,
       offset: number,
       length: number,
       position: number,
-    ): Promise<{
+    ) => Promise<{
       bytesRead: number;
     }>;
   };
