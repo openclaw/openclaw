@@ -61,16 +61,18 @@ async function startReleaseSwitchProxy(upstream: URL) {
     forwarded.on("error", () => res.destroy());
     req.pipe(forwarded);
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
   const address = server.address();
   expect.assert(address && typeof address !== "string");
   return {
     baseUrl: `http://127.0.0.1:${address.port}/`,
     state,
     misses,
-    close: () => {
+    close: async () => {
       server.closeAllConnections();
-      return new Promise<void>((resolve) => server.close(() => resolve()));
+      await server[Symbol.asyncDispose]();
     },
   };
 }
@@ -110,7 +112,7 @@ suite.define(() => {
             path: path.join(suite.artifactDir, "update-chunk-missing.png"),
             animations: "disabled",
           });
-          const message = await alert.innerText();
+          const message = (await alert.textContent()) ?? "";
           expect(message).toContain("Some interface files could not be downloaded.");
           expect(message).not.toContain("/assets/");
           expect(proxy.misses.size).toBeGreaterThan(0);
