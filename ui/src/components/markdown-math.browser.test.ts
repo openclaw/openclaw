@@ -163,6 +163,23 @@ describe("Control UI lazy LaTeX rendering", () => {
     viewport.scrollLeft = viewport.scrollWidth;
     expect(fraction.getBoundingClientRect().right).toBeLessThanOrEqual(paneRight + 1);
   });
+  it("reveals the matching label in a wide inline fraction", async () => {
+    const host = mount(String.raw`Result: \(\frac{${"x+".repeat(35)}\text{Closing balance}}{2}\).`);
+    host.style.width = "180px";
+    await typeset(host);
+    const { range, clip } =
+      compileTranscriptSearch("Closing balance").highlightMatcher!.firstMatch(host)!;
+    expect(range.toString().replaceAll("\u00a0", " ")).toBe("Closing balance");
+    expect(range.getBoundingClientRect().left).toBeGreaterThan(host.getBoundingClientRect().right);
+    revealInlineInScrollRegion(clip!, range);
+    expect(range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      host.getBoundingClientRect().left - 1,
+    );
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      host.getBoundingClientRect().right + 1,
+    );
+  });
+
   it("fades only the clipped edges of overflowing display math", async () => {
     const wide = mount("$$" + Array.from({ length: 35 }, (_, i) => `x_{${i}}`).join("+") + "$$");
     const short = mount("$$x^2$$");

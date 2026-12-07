@@ -187,7 +187,7 @@ function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMat
           matches: [],
           clip:
             node.parentElement?.closest(
-              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport",
+              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport, .markdown-math-inline-group",
             ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
@@ -223,7 +223,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
   }
   return matches.flatMap((entry) => {
     const { node } = entry;
-    if (!(node instanceof HTMLElement) || node.dataset.display !== "true") {
+    if (!(node instanceof HTMLElement)) {
       return entry;
     }
     // Match visible text, not the duplicate accessibility MathML.
@@ -236,7 +236,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     const rendered = matchText(glyphs, pattern, reveal);
     if (rendered.length) {
       for (const part of rendered) {
-        part.clip = entry.clip;
+        part.clip = entry.clip ?? part.clip;
       }
       return rendered;
     }
