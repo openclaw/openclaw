@@ -127,7 +127,9 @@ export async function retireStandaloneGitWrapper(params: {
         !sameFileIdentity(currentFile.exactIdentity, current) ||
         currentFile.buffer.toString("utf8") !== contents
       ) {
-        throw new Error("The installer wrapper changed before retirement.");
+        throw new Error(
+          "The installer command was not changed because its file no longer matches the inspected file. Run `openclaw update` again to retry.",
+        );
       }
     } catch (error) {
       return { error: `Could not retire ${wrapperPath}: ${String(error)}` };

@@ -166,10 +166,7 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
 }
 
 /** Both trial formats attach only after the candidate has established core readiness. */
-async function attachInstallerGitWrapper(
-  previous: string,
-  prefix = resolvePrefix(),
-): Promise<void> {
+async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
   // Point at the resident launcher, not this release, so rollback keeps the CLI in sync.
   try {
     const { error } = await retireStandaloneGitWrapper({

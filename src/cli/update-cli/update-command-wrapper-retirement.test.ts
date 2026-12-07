@@ -56,7 +56,7 @@ it("keeps a historical Git update's installer command on the shared release laun
       progress: {},
       channel: "dev",
       beforeGitMutation: async () => {},
-      validateCandidate: undefined,
+      validateCandidate: async () => {},
       inspectGitTarget: async () => {},
     });
     expect(await fs.readFile(wrapper, "utf8")).toContain(
