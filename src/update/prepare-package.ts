@@ -11,6 +11,7 @@ import {
   resolveNpmGlobalPrefixLayoutFromPrefix,
 } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { withUpdateNodePath } from "./npm.js";
 import type { PrepareResult } from "./prepare-git.js";
 
 const PROJECT_ONLY_INSTALL_SCRIPTS = [
@@ -36,10 +37,7 @@ export async function preparePackage(params: {
   const bun =
     isBunRuntime(params.node) ||
     (params.node === process.execPath && Boolean(process.versions.bun));
-  const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
-  };
+  const env = withUpdateNodePath(params.node, baseEnv);
   // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   const run = async (argv: string[], cwd: string) => {

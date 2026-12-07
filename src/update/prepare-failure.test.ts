@@ -36,7 +36,7 @@ import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
-import { bin, node, repository, root } from "./prepare.test-support.js";
+import { bin, executable, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
@@ -44,7 +44,7 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
-it("refuses before staging when npm is on PATH but not beside the selected Node", async () => {
+it("refuses before staging when neither the selected Node nor PATH provides npm", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const runningRoot = path.join(root, "package");
   await fs.mkdir(runningRoot);
@@ -52,6 +52,7 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
     const npm = path.join("~", path.relative(root, npmBesideNode(node)));
+    vi.stubEnv("PATH", bin);
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
@@ -634,6 +635,8 @@ it.each([
     try {
       openOpenClawStateDatabase({ env: process.env });
       const run = await createUpdateRunAsync({ trigger: "cli" });
+      await executable("npm", "");
+      await executable("npm.cmd", "");
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args) =>
         createCommandResult({ code: args[0] === npmBesideNode(node) ? 0 : 1 }),
       );
