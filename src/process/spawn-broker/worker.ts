@@ -6,6 +6,7 @@ import type { ReadFilePage } from "../../agents/sessions/tools/read-file-page.js
 import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
+import { isProcessGroupGone } from "../child-process-tree.js";
 import { spawnInAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
 import { readLiveProcessGroups } from "../supervisor/service-child-group-ownership.js";
@@ -95,7 +96,8 @@ function report(
 
 function forget(id: number, entry: Owned): void {
   if (entry.announced && entry.exited && entry.resultSettled && entry.openPipes.size === 0) {
-    if (entry.groupIdentity && !entry.groupGone) {
+    // An ordinary command's group is usually already gone; release its slot now.
+    if (entry.groupIdentity && !entry.groupGone && !isProcessGroupGone(entry.groupIdentity.pid)) {
       // The command result is complete, but an inherited detached group can
       // still own descendants. Keep its original identity until group extinction.
       if (!retained.has(id)) {
