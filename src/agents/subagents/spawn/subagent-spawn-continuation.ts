@@ -13,7 +13,6 @@ import {
   type SpawnSubagentParams,
   type SpawnSubagentResult,
 } from "./subagent-spawn-contract.js";
-import type { resolveSubagentSpawnRequest } from "./subagent-spawn-request.js";
 
 /** Rejects invalid continuation params before spawn creates any child state. */
 export function validateSubagentContinuationSpawnParams(
@@ -127,11 +126,6 @@ export function applySubagentContinuationLaunchFields(
   }
 }
 
-type ResolvedSpawnAdmission = Extract<
-  Awaited<ReturnType<typeof resolveSubagentSpawnRequest>>,
-  { ok: true }
->["resolved"];
-
 export function buildSubagentContinuationRegistrationFields(
   params: Omit<
     ContinuationSpawnParams,
@@ -141,7 +135,7 @@ export function buildSubagentContinuationRegistrationFields(
     continuationTargetSessionKeys,
     continuationRecipientAuthorityBinding,
   }: Pick<
-    ResolvedSpawnAdmission,
+    ContinuationSpawnParams,
     "continuationTargetSessionKeys" | "continuationRecipientAuthorityBinding"
   >,
 ) {
