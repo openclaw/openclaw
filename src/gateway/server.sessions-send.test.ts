@@ -482,11 +482,11 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
     // Seed only lineage; sessions.create above owns the plugin marker under test.
     await patchSessionEntryCore(
       { agentId: "main", sessionKey: child, storePath: testState.sessionStorePath },
-      {
+      () => ({
         spawnedBy: requester,
         parentSessionId: "plugin-requester",
         spawnDepth: 1,
-      },
+      }),
     );
     const target = expectDefined(loadSession(child), "current child incarnation");
     expect(target.pluginOwnerId).toBe(targetOwner);
