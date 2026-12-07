@@ -133,6 +133,8 @@ export type ManagedServiceStopParams = {
   shouldRestart: boolean;
   jsonMode: boolean;
   phase?: "inspect" | "prepare" | "refresh";
+  /** Plugin finalization needs the registration parked even if the process has just exited. */
+  parkIfIdle?: true;
   /** Package/helper root can differ from the inspected service during a rebind. */
   handoffRoot?: string;
   handoffFromGateway?: (state: GatewayServiceState) => Promise<boolean>;

@@ -786,3 +786,24 @@ it.each(["respawning", "on-demand", "unloaded", "disabled"] as const)(
       expect(service.restart).not.toHaveBeenCalled();
     }),
 );
+
+it("parks a loaded idle Gateway when plugin finalization needs the registration offline", () =>
+  withServiceHome(async (home) => {
+    mockProcessPlatform("darwin");
+    let loaded = true;
+    mockMaintenanceService(home, {
+      isLoaded: async () => loaded,
+      isEnabled: async () => true,
+      readRuntime: async () => ({ status: "stopped", subState: "idle" }),
+      stop: vi.fn(async () => {
+        loaded = false;
+      }),
+    });
+    const result = await maybeStopManagedServiceBeforeMutableUpdate({
+      ...maintenanceDefaults,
+      phase: "prepare",
+      parkIfIdle: true,
+    });
+    expect(result.stopped).toBe(true);
+    expect(loaded).toBe(false);
+  }));

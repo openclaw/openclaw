@@ -156,22 +156,26 @@ export async function installDaemonServiceAndEmit(params: {
   emit: (payload: Omit<DaemonActionResponse, "action">) => void;
   fail: (message: string, hints?: string[]) => void;
   install: () => Promise<void>;
+  /** A staged LaunchAgent is installed on disk and intentionally unloaded until its next start. */
+  verifyStaged?: () => Promise<boolean>;
   /** Distinguishes successful registration from application readiness. */
   successMessage?: string;
   /**
-   * Runs only after the service has been written AND verified as loaded, but
+   * Runs only after the service has been written and verified, but
    * before the success payload is emitted. Use this for post-success
    * diagnostics (e.g. linger warnings) so they never accompany a failed
    * install or a verification failure. Throwing here surfaces as a failure.
    */
   onVerified?: () => Promise<void>;
 }) {
-  let installed: boolean;
+  let loaded: boolean;
+  let verified: boolean;
   let phase = "install";
   try {
     await params.install();
     phase = "install verification";
-    installed = await params.service.isLoaded({ env: process.env });
+    loaded = await params.service.isLoaded({ env: process.env });
+    verified = params.verifyStaged ? await params.verifyStaged() : loaded;
   } catch (err) {
     params.fail(
       `${params.serviceNoun} ${phase} failed: ${String(err)}`,
@@ -179,9 +183,11 @@ export async function installDaemonServiceAndEmit(params: {
     );
     return;
   }
-  if (!installed) {
+  if (!verified) {
     params.fail(
-      `${params.serviceNoun} install verification failed: service is not ${params.service.loadedText}.`,
+      params.verifyStaged
+        ? `${params.serviceNoun} install verification failed: the saved service command does not match.`
+        : `${params.serviceNoun} install verification failed: service is not ${params.service.loadedText}.`,
     );
     return;
   }
@@ -197,7 +203,7 @@ export async function installDaemonServiceAndEmit(params: {
     ok: true,
     result: "installed",
     ...(params.successMessage ? { message: params.successMessage } : {}),
-    service: buildDaemonServiceSnapshot(params.service, installed),
+    service: buildDaemonServiceSnapshot(params.service, loaded),
     warnings: params.warnings.length ? params.warnings : undefined,
   });
 }

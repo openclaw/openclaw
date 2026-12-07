@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -226,7 +227,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,
   ) => {
-    if (!loaded || !opts.force || opts.stageOnly) {
+    if (!loaded || !opts.force || (opts.stageOnly && !parkIdleLaunchAgent)) {
       return await read();
     }
     const { readServiceStartupState } = await import("./service-start-maintenance.js");
@@ -659,8 +660,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   const install =
     (beforeMutation?: () => Promise<void>, beforeRecovery?: () => Promise<void>) =>
     async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
-      const write = opts.stageOnly ? service.stage : service.install;
+      const write = opts.stageOnly && !parkIdleLaunchAgent ? service.stage : service.install;
       await write({
+        ...(parkIdleLaunchAgent ? { parkIdleLaunchAgent: true as const } : {}),
         beforeMutation,
         beforeRecovery,
         runtimePinUpdate: {
@@ -686,12 +688,22 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         definitionTransaction,
       });
     };
+  const verifyStaged = parkIdleLaunchAgent
+    ? async () => {
+        const saved = await service.readCommand(installEnv, { requireEffective: true });
+        return (
+          isDeepStrictEqual(saved?.programArguments, programArguments) &&
+          saved?.workingDirectory === workingDirectory
+        );
+      }
+    : undefined;
   const successMessage = opts.stageOnly
     ? "Gateway service files refreshed without starting the service."
     : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
   await installDaemonServiceAndEmit({
     serviceNoun: "Gateway",
     service,
+    verifyStaged,
     successMessage,
     onVerified: async () => {
       await installGatewayTerminalCli({
@@ -710,7 +722,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       installDurableServiceCli({
         env: installEnv,
         replacement: durableCliReplacement,
-        verify: () => service.isLoaded({ env: process.env }),
+        verify: verifyStaged ?? (() => service.isLoaded({ env: process.env })),
         warn,
         install: async (beforeMutation, beforeRecovery) => {
           if (

@@ -316,6 +316,34 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it.each([true, undefined])(
+    "stages an idle Gateway without replaying login (RunAtLoad=%s)",
+    async (runAtLoad) => {
+      setLegacyGatewayLaunchAgentPlist(PLIST, [
+        ...(runAtLoad ? ["<key>RunAtLoad</key><true/>"] : []),
+        "<key>KeepAlive</key><false/>",
+      ]);
+      Object.assign(state, {
+        serviceRunning: false,
+        printOutput: "state = not running\nproperties = inferred program",
+      });
+      await install({ parkIdleLaunchAgent: true });
+      const plist = await decodeLaunchdPlistMetadata(await fs.readFile(PLIST));
+      expect(plist?.ProgramArguments).toEqual(defaultProgramArguments);
+      expect(plist?.RunAtLoad).toBe(runAtLoad);
+      expect(plist?.KeepAlive).toBe(false);
+      expect(state.serviceLoaded).toBe(false);
+      expect(launchctlCommandNames()).not.toContain("bootstrap");
+    },
+  );
+
+  it("refuses to park a running Gateway for a file-only install", async () => {
+    setGatewayPlist(PREVIOUS_ARGS);
+    await expect(install({ parkIdleLaunchAgent: true })).rejects.toThrow("loaded, idle Gateway");
+    expect(launchctlCommandNames()).not.toContain("bootout");
+    expect(state.serviceRunning).toBe(true);
+  });
+
   it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
     const programArguments = ["/usr/bin/node", "/openclaw/dist/index.js", "gateway"];
     setLegacyGatewayLaunchAgentPlist(

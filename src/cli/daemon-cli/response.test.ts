@@ -78,6 +78,25 @@ describe("daemon install verification", () => {
     };
   }
 
+  it.each([true, false])(
+    "verifies the saved command for a staged, unloaded service (%s)",
+    async (matches) => {
+      const params = createInstallParams(async () => false);
+      await installDaemonServiceAndEmit({ ...params, verifyStaged: async () => matches });
+      if (matches) {
+        expect(params.emit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ok: true,
+            service: expect.objectContaining({ loaded: false }),
+          }),
+        );
+      } else {
+        expect(params.fail).toHaveBeenCalled();
+        expect(params.emit).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each([
     {
       failure: "manager",

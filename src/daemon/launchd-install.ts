@@ -160,6 +160,12 @@ export async function installLaunchAgent(
         }
         const wasLoaded = probe.state !== "not-loaded";
         const wasRestorable = wasLoaded && previous !== null;
+        if (
+          args.parkIdleLaunchAgent &&
+          !(wasRestorable && probe.state === "stopped" && probe.runtime.subState === "idle")
+        ) {
+          throw new Error("Only a loaded, idle Gateway can be staged for its next start.");
+        }
         let customRunAtLoad = false;
         if (
           wasRestorable &&
@@ -220,10 +226,20 @@ export async function installLaunchAgent(
   };
   let activationAttempted = false;
   const install = async () => {
+    if (args.parkIdleLaunchAgent) {
+      // kickstart would use the old registered command, and bootstrap would start a login job.
+      // Keep the on-disk login policy and let the next start load the replacement command.
+      await assertNoSystemLaunchDaemonOwnership(label);
+      await bootoutLaunchAgent(serviceTarget);
+      await waitForLaunchAgentUnloaded(serviceTarget, [], assertGatewayServiceUpdateCurrent);
+    }
     const published = await writeLaunchAgentPlist(
       args,
       publication.kind === "local" ? publication.files : undefined,
     );
+    if (args.parkIdleLaunchAgent) {
+      return published;
+    }
     await (publication.kind === "local"
       ? publication.files.assertCurrent()
       : publication.hooks.beforeWrite());
@@ -293,11 +309,18 @@ export async function installLaunchAgent(
           }
           return restored || activationAttempted;
         });
-  if (!args.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
+  if (
+    !args.parkIdleLaunchAgent &&
+    !args.preserveAutoStart &&
+    !isUpdateOwnedGatewayServiceCommand()
+  ) {
     await clearLaunchAgentOperatorDisable(args.env);
   }
   writeFormattedLines(args.stdout, [
-    { label: "Installed LaunchAgent", value: plistPath },
+    {
+      label: args.parkIdleLaunchAgent ? "Staged LaunchAgent" : "Installed LaunchAgent",
+      value: plistPath,
+    },
     { label: "Logs", value: stdoutPath },
   ]);
   return { plistPath };

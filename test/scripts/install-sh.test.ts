@@ -1437,9 +1437,11 @@ EOF
       export NPM_ROOT="$root"
       npm_command_path() { printf '%s\n' "$fake_npm"; }
       npm_global_bin_dir() { printf '/different/bin\n'; }
-      gateway_service_status_json() { printf '{"service":{"loaded":true,"command":{},"layout":{"packageRootReal":"%s"}}}\n' "${inUse ? "$root/openclaw" : "$HOME/checkout"}"; }
+      mkdir -p "$HOME/checkout/scripts/lib"
+      touch "$HOME/checkout/scripts/tsx.mjs"
+      echo 'process.exitCode = process.argv[2] === process.env.NPM_ROOT + "/openclaw" ? ${inUse ? 1 : 0} : 9;' > "$HOME/checkout/scripts/lib/macos-gateway-package-unused.mts"
       set +e
-      retire_npm_owner_after_git_install
+      retire_npm_owner_after_git_install "$HOME/checkout"
       status=$?
       set -e
       printf 'status=%s\n' "$status"
@@ -3326,9 +3328,16 @@ esac
     { initiallyRunning: true, manual: true, launcherDir: "npm-bin" },
     { initiallyRunning: true, manual: true, launcherDir: "npm-bin", staleShim: true },
     { initiallyRunning: true, manual: true, launcherDir: ".local/bin", method: "git" },
+    {
+      initiallyRunning: false,
+      manual: false,
+      launcherDir: ".local/bin",
+      method: "git",
+      drift: true,
+    },
   ])(
     "preserves the Gateway state across package replacement: %j",
-    ({ initiallyRunning, manual, launcherDir = "", staleShim, method = "npm" }) => {
+    ({ initiallyRunning, manual, launcherDir = "", staleShim, method = "npm", drift }) => {
       const home = tempDirs.make("install-gateway-state-");
       const bin = join(home, launcherDir);
       mkdirSync(bin, { recursive: true });
@@ -3347,11 +3356,11 @@ ${method === "git" ? '"$FIXTURE_NODE"' : "node"} --version >/dev/null || exit 12
 case "$*" in
   'daemon status --no-probe --json')
     if [ -f "$HOME/replaced" ]; then
-      echo '{"service":{"loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}}}'
+      echo '{"service":{"loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}${drift ? ',"installationDrift":"moved"' : ""}}}'
     else
       echo '{"service":{"loaded":true,"runtime":{"status":"${initiallyRunning ? "running" : "stopped"}"}}}'
     fi ;;
-  'gateway install --force'|'daemon restart'|'gateway status --deep --require-rpc')
+  'gateway install --force'|'gateway install --force --stage-only'|'daemon restart'|'gateway status --deep --require-rpc')
     echo "$*" >> "$HOME/actions"
     [ "$*" != 'gateway status --deep --require-rpc' ] ;;
   --version) echo '2026.10.35' ;;
@@ -3378,6 +3387,7 @@ esac\n`,
       );
       expect(readFileSync(actions, "utf8").trim().split("\n").filter(Boolean)).toEqual([
         ...(manual ? ["gateway install --force"] : []),
+        ...(drift ? ["gateway install --force --stage-only"] : []),
         ...(initiallyRunning ? ["daemon restart", "gateway status --deep --require-rpc"] : []),
       ]);
       expect(result.status, result.stdout + result.stderr).toBe(initiallyRunning ? 1 : 0);

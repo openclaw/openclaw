@@ -41,6 +41,8 @@ export type GatewayService = {
 };
 
 export type GatewayServiceInstallArgs = {
+  /** Rebind an idle LaunchAgent for its next start without triggering login startup now. */
+  parkIdleLaunchAgent?: true;
   /** Required by managed writers when explicit runtime intent is already stored. */
   runtimePinUpdate?: DaemonRuntimePinUpdate;
   /** Preserve the existing enable policy during an update-owned definition rebind. */

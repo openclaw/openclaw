@@ -287,15 +287,16 @@ async function prepareLaunchAgentPlist(
     // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
-  if (!params.preservePolicy?.length) {
+  if (!params.preservePolicy?.length && !params.parkIdleLaunchAgent) {
     return plist;
   }
   const { preserveServicePolicyXml } = await import("./service-policy-xml.js");
   return preserveServicePolicyXml(
     plist,
     await normalizeLaunchdPlistXml(await fs.readFile(params.plistPath)),
-    params.preservePolicy,
+    params.preservePolicy ?? [],
     "plist",
+    params.parkIdleLaunchAgent ? ["RunAtLoad", "KeepAlive"] : undefined,
   );
 }
 
@@ -540,6 +541,7 @@ export async function writeLaunchAgentPlist(
     label,
     plistPath,
     preservePolicy: definitionTransaction.preservePolicy,
+    parkIdleLaunchAgent: args.parkIdleLaunchAgent,
     programArguments,
     workingDirectory,
     description,

@@ -3448,7 +3448,10 @@ refresh_gateway_service_if_loaded() {
     read -r mode port < <(gateway_service_refresh_plan "$claw" "${gateway_before_install:-}") || mode=unknown
     case "$mode" in
         stage)
-            can_refresh_stopped_gateway "$claw" || return 0
+            if ! can_refresh_stopped_gateway "$claw"; then
+                if [[ "${OS:-}" == macos ]]; then return 1; fi
+                return 0
+            fi
             install_args+=(--stage-only)
             ;;
         restart) ;;
@@ -3471,6 +3474,7 @@ refresh_gateway_service_if_loaded() {
         else
             ui_warn "Gateway service refresh failed; continuing"
         fi
+        if [[ "$mode" == stage && "${OS:-}" == macos ]]; then return 1; fi
         return 0
     fi
     if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
@@ -3595,13 +3599,10 @@ retire_npm_owner_after_git_install() {
         ui_error "Could not retire the previous npm install: ${package_root} contains package '${package_name:-unknown}', not openclaw"
         return 1
     fi
-    if [[ "${OS:-}" == macos ]] && ! gateway_service_status_json "$wrapper" | node -e '
-        const fs = require("node:fs");
-        const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
-        if (service.loaded === false && !service.command) process.exit(0);
-        const root = service.layout?.packageRootReal;
-        process.exitCode = root && root !== fs.realpathSync(process.argv[1]) ? 0 : 1;
-    ' "$package_root" 2>/dev/null; then
+    if [[ "${OS:-}" == macos ]] && ! (
+        cd "$1" && node --import ./scripts/tsx.mjs \
+            scripts/lib/macos-gateway-package-unused.mts "$package_root"
+    ) >/dev/null 2>&1; then
         ui_info "Keeping the previous npm installation so the Gateway service can still start."
         return 0
     fi
@@ -4307,7 +4308,7 @@ main() {
     local config_present=false defer_success=false
     if has_openclaw_config; then
         config_present=true
-        refresh_gateway_service_if_loaded "$gateway_before_install"
+        refresh_gateway_service_if_loaded "$gateway_before_install" || return $?
     fi
 
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
@@ -4387,7 +4388,7 @@ main() {
     fi
 
     if [[ "$INSTALL_METHOD" == git ]] && npm list -g openclaw &>/dev/null; then
-        retire_npm_owner_after_git_install || return $?
+        retire_npm_owner_after_git_install "$final_git_dir" || return $?
     fi
 
     # Keep caller-shell setup separate from PATH changes in this child process.

@@ -6,6 +6,7 @@ export function preserveServicePolicyXml(
   previous: string,
   keys: readonly string[],
   format: "plist" | "Task",
+  optionalKeys: readonly string[] = [],
 ): string {
   const parser = new DOMParser();
   const candidate = parser.parseFromString(generated, "text/xml");
@@ -16,9 +17,20 @@ export function preserveServicePolicyXml(
           (node) => node.textContent === key,
         )?.nextElementSibling
       : document.querySelector(key.replaceAll(".", " > "));
-  for (const key of keys) {
+  for (const key of new Set([...keys, ...optionalKeys])) {
     const original = field(installed, key);
     const replacement = field(candidate, key);
+    if (
+      format === "plist" &&
+      !original &&
+      replacement &&
+      optionalKeys.includes(key) &&
+      !keys.includes(key)
+    ) {
+      replacement.previousElementSibling?.remove();
+      replacement.remove();
+      continue;
+    }
     if (!original || !replacement) {
       throw new Error(`Custom service policy ${key} disappeared before publication.`);
     }

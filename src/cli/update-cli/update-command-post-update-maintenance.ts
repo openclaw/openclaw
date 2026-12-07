@@ -185,6 +185,7 @@ export async function parkPostUpdateService(
     jsonMode: Boolean(params.opts.json),
     expectedService: before,
     phase: "prepare",
+    parkIfIdle: true,
     timeoutMs: params.updateStepTimeoutMs,
     onStopped: context.onStopped,
   });
