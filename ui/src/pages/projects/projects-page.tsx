@@ -174,7 +174,6 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
       triggerClass="btn primary"
       trigger={
         <>
-          <Icon name="plus" />
           {t("projectsPage.register")}
           <Icon name="chevronDown" />
         </>

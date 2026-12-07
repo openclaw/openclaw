@@ -20,6 +20,9 @@ export function createSessionsArchive(host: {
   refresh: (scope: SessionsPageRequestScope) => Promise<unknown>;
   agentId: (key: string, context: ApplicationContext) => string | undefined;
 }) {
+  // Archive confirmation and Undo load with the first archive from this page.
+  const loadOperations = () => import("../../components/session-organizer-archive.runtime.ts");
+
   function actionHost(scope: SessionsPageRequestScope) {
     return {
       sessionData: {
@@ -83,7 +86,7 @@ export function createSessionsArchive(host: {
     }
     host.clearError();
     try {
-      const operations = await import("../../components/session-organizer-archive.runtime.ts");
+      const operations = await loadOperations();
       if (!host.isCurrent(scope)) {
         return "stale";
       }
@@ -115,7 +118,7 @@ export function createSessionsArchive(host: {
     }
     host.clearError();
     try {
-      const operations = await import("../../components/session-organizer-archive.runtime.ts");
+      const operations = await loadOperations();
       if (!host.isCurrent(scope)) {
         return "stale";
       }
