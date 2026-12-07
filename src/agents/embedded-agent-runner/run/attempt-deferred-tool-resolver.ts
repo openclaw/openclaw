@@ -7,7 +7,7 @@ import type { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.j
 import { withEmbeddedAttemptToolActivity } from "./tool-activity-heartbeat.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-export function createAttemptDeferredToolResolver(input: {
+type AttemptDeferredToolInput = {
   attempt: Pick<EmbeddedRunAttemptParams, "config" | "sessionId" | "runId">;
   clientTools: Pick<
     Parameters<typeof prepareEmbeddedAttemptClientTools>[0],
@@ -21,8 +21,51 @@ export function createAttemptDeferredToolResolver(input: {
   customTools: readonly { name: string }[];
   runAbortSignal: AbortSignal;
   sessionAgentId: string;
-}): CreateAgentSessionOptions["resolveDeferredTool"] {
+};
+
+function resolveAttemptCatalogTool(input: AttemptDeferredToolInput, name: string) {
   const { attempt, clientTools } = input;
+  return resolveToolSearchCatalogTool(
+    {
+      config: attempt.config,
+      runtimeConfig: attempt.config,
+      agentId: input.sessionAgentId,
+      sessionKey: clientTools.sandboxSessionKey,
+      sessionId: attempt.sessionId,
+      runId: attempt.runId,
+      catalogRef: clientTools.toolSearchCatalogRef,
+      abortSignal: clientTools.getToolAbortSignal?.() ?? input.runAbortSignal,
+    },
+    name,
+  );
+}
+
+function hydrateAttemptCatalogTool(
+  input: AttemptDeferredToolInput,
+  tool: NonNullable<ReturnType<typeof resolveAttemptCatalogTool>>,
+) {
+  const { attempt, clientTools } = input;
+  const toolAbortSignal = clientTools.getToolAbortSignal?.() ?? input.runAbortSignal;
+  // Catalog entries own hooks; the adapter must carry the captured
+  // generation into them so approvals cannot outlive a permission change.
+  const definition = toToolDefinitions(
+    [tool],
+    clientTools.catalogToolHookContext,
+    toolAbortSignal,
+  )[0];
+  const hydratedTool = definition ? wrapToolDefinition(definition) : undefined;
+  if (hydratedTool) {
+    const originalExecute = hydratedTool.execute;
+    hydratedTool.execute = (...args: Parameters<typeof originalExecute>) =>
+      withEmbeddedAttemptToolActivity(attempt.runId, () => originalExecute(...args));
+  }
+  return hydratedTool;
+}
+
+export function createAttemptDeferredToolResolver(
+  input: AttemptDeferredToolInput,
+): CreateAgentSessionOptions["resolveDeferredTool"] {
+  const { clientTools } = input;
   const codeMode = clientTools.codeModeControlsEnabledForRun;
   if (
     !codeMode &&
@@ -32,7 +75,8 @@ export function createAttemptDeferredToolResolver(input: {
     return undefined;
   }
   return ({ toolCall }) => {
-    if (codeMode) {
+    const tool = resolveAttemptCatalogTool(input, toolCall.name);
+    if (codeMode && !tool) {
       const entries = clientTools.toolSearchCatalogRef?.current?.entries;
       if (entries?.some((entry) => entry.name === toolCall.name)) {
         throw new Error(
@@ -41,36 +85,9 @@ export function createAttemptDeferredToolResolver(input: {
       }
       return undefined;
     }
-    const toolAbortSignal = clientTools.getToolAbortSignal?.() ?? input.runAbortSignal;
-    const tool = resolveToolSearchCatalogTool(
-      {
-        config: attempt.config,
-        runtimeConfig: attempt.config,
-        agentId: input.sessionAgentId,
-        sessionKey: clientTools.sandboxSessionKey,
-        sessionId: attempt.sessionId,
-        runId: attempt.runId,
-        catalogRef: clientTools.toolSearchCatalogRef,
-        abortSignal: toolAbortSignal,
-      },
-      toolCall.name,
-    );
-    if (tool && !clientTools.deferredDirectoryToolsCallable) {
-      throw new Error(
-        `Tool ${toolCall.name} is deferred and not directly callable. Call ${TOOL_CALL_RAW_TOOL_NAME} with id ${JSON.stringify(tool.name)} and its parameters in args.`,
-      );
-    }
-    // Catalog entries own hooks; the adapter must carry the captured
-    // generation into them so approvals cannot outlive a permission change.
-    const definition = tool
-      ? toToolDefinitions([tool], clientTools.catalogToolHookContext, toolAbortSignal)[0]
-      : undefined;
-    const hydratedTool = definition ? wrapToolDefinition(definition) : undefined;
+    const hydratedTool = tool ? hydrateAttemptCatalogTool(input, tool) : undefined;
     if (hydratedTool) {
       log.info(`tool-search: hydrated deferred directory tool ${toolCall.name}`);
-      const originalExecute = hydratedTool.execute;
-      hydratedTool.execute = (...args: Parameters<typeof originalExecute>) =>
-        withEmbeddedAttemptToolActivity(attempt.runId, () => originalExecute(...args));
     }
     return hydratedTool;
   };

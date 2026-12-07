@@ -233,11 +233,34 @@ export abstract class MemoryManagerSyncBase {
   protected sessionAgentBusy = false;
   protected sessionBackgroundIndexing = false;
   protected syncIsBackground = false;
+  protected backgroundEmbeddingController?: AbortController;
+
+  protected setSyncBackground(background = false): void {
+    this.syncIsBackground = background;
+    this.backgroundEmbeddingController = background ? new AbortController() : undefined;
+  }
+
+  protected beginClosing(): void {
+    this.closing = true;
+    // Stop unclaimed background I/O before close joins its provider and database leases.
+    this.backgroundEmbeddingController?.abort(new Error("Memory index manager is closing"));
+  }
+
+  protected joinIndexSync(sync: Promise<void>, background = false): Promise<void> {
+    // A foreground caller adopts each publication it waits for, including a newer watch pass.
+    if (!background) {
+      this.backgroundEmbeddingController = undefined;
+    }
+    return sync;
+  }
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
+    // A busy turn can resume the shadow later. Close discards it, so an adopted sync must publish.
     const interrupted =
-      this.syncIsBackground && (this.sessionAgentBusy || this.closing || this.closed);
+      this.syncIsBackground &&
+      (this.closed ||
+        (this.closing ? this.backgroundEmbeddingController !== undefined : this.sessionAgentBusy));
     if (interrupted && this.database !== this.publishedDatabase) {
       if (!this.database.supportsReindexSuspension) {
         throw new MemoryBackgroundRebuildInterruptedError();
@@ -491,18 +514,21 @@ export abstract class MemoryManagerSyncBase {
     return resolveConfiguredScopeHash({
       workspaceDir: this.workspaceDir,
       extraPaths: this.settings.extraPaths,
+      excludePaths: this.settings.excludePaths,
       multimodal: this.settings.multimodal,
     });
   }
 
-  protected resolveConfiguredIndexIdentity() {
-    if (this.settings.provider === "none") {
+  protected resolveConfiguredIndexIdentity(
+    request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+  ) {
+    if (request.provider === "none") {
       return undefined;
     }
     return resolveEmbeddingProviderIndexIdentity({
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
-      ...resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+      ...request,
     });
   }
 

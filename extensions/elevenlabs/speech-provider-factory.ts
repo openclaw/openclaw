@@ -17,6 +17,7 @@ import {
 } from "openclaw/plugin-sdk/speech-provider";
 import {
   asBoolean,
+  asFiniteNumber,
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
@@ -180,15 +181,20 @@ function definedSettings<T extends Record<string, unknown>>(settings: T): Partia
   return settings;
 }
 
+function clampElevenLabsSpeed(speed: number): number {
+  return Math.min(1.2, Math.max(0.7, speed));
+}
+
 function normalizeVoiceSettings(
   raw: Record<string, unknown> | undefined,
 ): Partial<typeof DEFAULT_ELEVENLABS_VOICE_SETTINGS> {
+  const speed = asFiniteNumber(raw?.speed);
   return definedSettings({
     stability: asFiniteNumberInRange(raw?.stability, { min: 0, max: 1 }),
     similarityBoost: asFiniteNumberInRange(raw?.similarityBoost, { min: 0, max: 1 }),
     style: asFiniteNumberInRange(raw?.style, { min: 0, max: 1 }),
     useSpeakerBoost: asBoolean(raw?.useSpeakerBoost),
-    speed: asFiniteNumberInRange(raw?.speed, { min: 0.5, max: 2 }),
+    speed: speed === undefined ? undefined : clampElevenLabsSpeed(speed),
   });
 }
 
@@ -305,18 +311,15 @@ export function buildElevenLabsSpeechProvider({
               if (value == null) {
                 return { handled: true, warnings: [`invalid ${setting} value`] };
               }
-              requireInRange(
-                value,
-                setting === "speed" ? 0.5 : 0,
-                setting === "speed" ? 2 : 1,
-                setting,
-              );
+              if (setting !== "speed") {
+                requireInRange(value, 0, 1, setting);
+              }
               return {
                 handled: true,
                 overrides: {
                   voiceSettings: {
                     ...asOptionalRecord(ctx.currentOverrides?.voiceSettings),
-                    [setting]: value,
+                    [setting]: setting === "speed" ? clampElevenLabsSpeed(value) : value,
                   },
                 },
               };
@@ -380,6 +383,7 @@ export function buildElevenLabsSpeechProvider({
         ...definedSettings({
           voiceId: trimToUndefined(talkProviderConfig.voiceId),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
+          outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),
           applyTextNormalization: normalizeApplyTextNormalization(
             trimToUndefined(talkProviderConfig.applyTextNormalization),

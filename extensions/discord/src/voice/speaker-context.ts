@@ -1,4 +1,4 @@
-import type { Client } from "../internal/discord.js";
+import { DiscordError, RESTJSONErrorCodes, type Client } from "../internal/discord.js";
 import { resolveDiscordOwnerAccess } from "../monitor/allow-list.js";
 import { formatDiscordUserTag } from "../monitor/format.js";
 
@@ -31,6 +31,27 @@ export class DiscordVoiceSpeakerContextResolver {
         sender: identity,
         allowNameMatching: false,
       }).ownerAllowed,
+    };
+  }
+
+  async resolvePolicyIdentity(guildId: string | undefined, userId: string) {
+    const member = guildId
+      ? await this.params.client.fetchMember(guildId, userId).catch((error: unknown) => {
+          // A routed speaker need not belong to the destination guild. Other lookup failures
+          // cannot establish which nickname-based tool policy applies.
+          if (
+            error instanceof DiscordError &&
+            error.discordCode === RESTJSONErrorCodes.UnknownMember
+          ) {
+            return undefined;
+          }
+          throw error;
+        })
+      : undefined;
+    const user = member?.user ?? (await this.params.client.fetchUser(userId));
+    return {
+      senderName: member?.nickname ?? user.globalName ?? user.username,
+      senderUsername: user.username,
     };
   }
 

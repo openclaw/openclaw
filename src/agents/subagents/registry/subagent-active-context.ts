@@ -9,14 +9,14 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
+import { isSubagentDeliveryWithheld } from "./subagent-delivery-state.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
-import { buildSubagentRunReadIndexFromRuns } from "./subagent-registry-queries.js";
+import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
-import { recordLatestSubagentRun } from "./subagent-run-generation.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 // Prompt data is sanitized then JSON-quoted so active subagent state cannot add
 // executable prompt instructions through labels or task text.
@@ -30,13 +30,21 @@ const RECENT_PROMPT_MAX_ENTRIES = 8;
 const PENDING_RESULT_MAX_ENTRIES = 8;
 const PENDING_RESULT_MAX_CHARS = 2_000;
 
+/** Possible first lines of this snapshot; the runtime-facts change filter identifies it by them. */
+export const SUBAGENT_SNAPSHOT_HEADINGS = [
+  "## Active Subagents",
+  "## Recently Completed Subagents",
+  "## Child results awaiting delivery",
+  "## Recent Subagents",
+] as const;
+const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING, MIXED_RECENT_HEADING] =
+  SUBAGENT_SNAPSHOT_HEADINGS;
+
 function hasOutstandingCompletion(entry: SubagentRunRecord): boolean {
   if (
     entry.execution.status !== "terminal" ||
     !Number.isFinite(entry.execution.endedAt) ||
-    entry.suppressCompletionDelivery === true ||
-    entry.killReconciliation?.suppressTaskDelivery === true ||
-    entry.killIntent?.suppressTaskDelivery === true
+    isSubagentDeliveryWithheld(entry)
   ) {
     return false;
   }
@@ -59,7 +67,7 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     "-",
     `run_json=${quotePromptData(entry.runId)};`,
     `session_json=${quotePromptData(entry.childSessionKey)};`,
-    `outcome=${entry.execution.outcome?.status ?? "unknown"};`,
+    `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
     `delivery=${entry.delivery?.status ?? "pending"};`,
     `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
@@ -96,27 +104,19 @@ export async function buildActiveSubagentRuntimeContext(params: {
       entry.controllerStorePath === storePath) ||
       (entry.requesterSessionKey.trim() === controllerSessionKey &&
         entry.requesterStorePath === storePath));
-  return withSubagentRunReadSnapshot(
-    subagentRuns,
-    (snapshot) => {
-      const latest = new Map<string, SubagentRunReadRecord>();
-      for (const entry of snapshot.values()) {
-        const key = entry.childSessionKey.trim();
-        if (key) {
-          recordLatestSubagentRun(latest, key, entry);
-        }
-      }
+  return withSubagentSessionListRead(
+    [controllerSessionKey],
+    ({ latestRunsByChildSessionKey: latest }) => {
       const yielded = [...latest.values()].filter(
-        (entry) => isVisible(entry) && entry.pauseReason === "sessions_yield",
+        (entry) => isVisible(entry) && isSubagentPausedByYield(entry),
       );
       return {
-        snapshot,
         latest,
         runIds: [],
         sessionKeys: [controllerSessionKey, ...yielded.map((entry) => entry.childSessionKey)],
       };
     },
-    ({ snapshot: readSnapshot, latest }, snapshot) => {
+    ({ latest }, snapshot, readIndex) => {
       const visible = [...snapshot.values()].filter(isVisible);
       const runs = visible.filter(
         (entry) => latest.get(entry.childSessionKey.trim())?.runId === entry.runId,
@@ -154,17 +154,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
         params.includeSpawnContext === false
           ? undefined
           : buildSubagentList({
-              context: captureSubagentListReadContext(
-                runs,
-                buildSubagentRunReadIndexFromRuns({
-                  runs: readSnapshot,
-                  inMemoryRuns: [...readSnapshot.keys()].flatMap(
-                    (id) => subagentRuns.get(id) ?? [],
-                  ),
-                }),
-                snapshot,
-                recentMinutes,
-              ),
+              context: captureSubagentListReadContext(runs, readIndex(), snapshot, recentMinutes),
               // Prompt fields are registry-owned; enrichment belongs to visible lists.
               sessionEntries: new Map(),
               taskMaxChars: 96,
@@ -202,7 +192,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
       const sections: string[][] = [];
       if (list && list.active.length > 0) {
         sections.push([
-          "## Active Subagents",
+          ACTIVE_HEADING,
           ...list.active
             .toSorted((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
             .slice(0, 16)
@@ -211,15 +201,16 @@ export async function buildActiveSubagentRuntimeContext(params: {
         ]);
       }
       if (recentForPrompt.length > 0) {
+        const unconfirmed = recentForPrompt.some((entry) => entry.execution.state === "unknown");
         sections.push([
-          "## Recently Completed Subagents",
-          `Children that ended in the last ${recentMinutes}m, newest first:`,
+          unconfirmed ? MIXED_RECENT_HEADING : RECENT_HEADING,
+          `Last ${recentMinutes}m, newest first:`,
           ...recentForPrompt.map(formatEntry),
         ]);
       }
       if (pending.length > 0) {
         sections.push([
-          "## Child results awaiting delivery",
+          PENDING_HEADING,
           ...pending.slice(0, PENDING_RESULT_MAX_ENTRIES).map(formatPendingResult),
           ...(pending.length > PENDING_RESULT_MAX_ENTRIES
             ? [`- additional_results=${pending.length - PENDING_RESULT_MAX_ENTRIES}`]
@@ -228,6 +219,5 @@ export async function buildActiveSubagentRuntimeContext(params: {
       }
       return sections.map((lines) => lines.join("\n")).join("\n\n");
     },
-    { sessionKeys: [controllerSessionKey], descendants: true },
   );
 }

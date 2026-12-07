@@ -38,7 +38,7 @@ import {
   prepareApprovalSessionAccess,
   readOperatorApprovalRequestSource,
 } from "./approval-record-lookup.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import { approvalReviewer, createApprovalRequestAuthority } from "./approval-request-authority.js";
 import { respondApprovalStorageUnavailable } from "./approval-shared.js";
 import { loadVisibleApproval } from "./approval-visible-record.js";
 import { respondError } from "./response.js";
@@ -135,6 +135,7 @@ async function applyApprovalDecision<TPayload>(params: {
   forceMalformedDeny: boolean;
   resolver: OperatorApprovalResolver;
   localResolvedBy: string | null;
+  operatorReview: { reviewerId?: string };
   grantExpiresAtMs?: number;
   guard: OperatorApprovalStoreGuard;
 }): Promise<ApplyApprovalDecisionResult<TPayload>> {
@@ -158,6 +159,7 @@ async function applyApprovalDecision<TPayload>(params: {
         "operator",
         {
           guard: params.guard,
+          operatorReview: params.operatorReview,
           ...(params.grantExpiresAtMs !== undefined
             ? { grantExpiresAtMs: params.grantExpiresAtMs }
             : {}),
@@ -396,6 +398,7 @@ export function createApprovalHandlers(
           forceMalformedDeny,
           resolver,
           localResolvedBy,
+          operatorReview: approvalReviewer(client, Boolean(custody)),
           guard: { family: approvalGuard.family, assertCurrent },
           manager:
             record.kind === "exec"

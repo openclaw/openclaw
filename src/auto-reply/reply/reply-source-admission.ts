@@ -17,8 +17,8 @@ import {
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
-import { prepareCommandOwnerAuthority } from "../command-auth.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { prepareCommandOwnerAuthority } from "../command-owner-facts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -87,34 +87,6 @@ export async function prepareReplySourceAdmission(params: {
     admissionFailure = error;
     await release?.();
     throw error;
-  }
-}
-
-/** Required preflight can invoke models and tools before the reply runner exists. */
-export async function admitReplyMaintenance(
-  turn: {
-    readonly runId: string;
-    queued: FollowupRun;
-    operation: ReplyOperation;
-  },
-  sessionKey: string | undefined,
-  assertCurrent: () => void,
-): Promise<void> {
-  const execution = turn.queued.run.internalEventExecution;
-  await execution?.beforeScheduledStart?.(turn.runId);
-  assertCurrent();
-  // Maintenance owns the occurrence before effects, preventing pre-execution policy replay.
-  execution?.onStarted(turn.runId);
-  const automation = turn.queued.run.scheduledAutomation;
-  if (automation && sessionKey) {
-    automation.onExecutionStarted?.({
-      runId: turn.runId,
-      sessionId: turn.operation.sessionId,
-      sessionKey,
-      provider: turn.queued.run.provider,
-      model: turn.queued.run.model,
-    });
-    automation.onExecutionPhase?.({ jobId: automation.job.id, phase: "context_engine" });
   }
 }
 

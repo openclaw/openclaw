@@ -16,6 +16,7 @@ import {
   resetCompactHooksHarnessMocks,
   resolveContextEngineMock,
   resolveModelMock,
+  resolveRunModelFallbacksOverrideMock,
   sessionCompactImpl,
 } from "./compact.hooks.harness.js";
 
@@ -103,7 +104,7 @@ it.each(["lookup", "hook", "allowed"] as const)(
         model: "gpt-primary",
         trigger: "budget",
         abortSignal: controller.signal,
-        config: { agents: { defaults: { compaction: { model: "openai/gpt-primary" } } } },
+        config: {},
       }),
     );
     expect(getApiKeyForModelMock).toHaveBeenCalled();
@@ -195,16 +196,14 @@ it.each(["direct", "queued"] as const)(
     vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
     const params = {
       ...baseParams,
-      provider: "openai",
-      model: "gpt-primary",
+      provider: "summary",
+      model: "compact-model",
       trigger: "budget" as const,
       forcePreflight: true,
-      preflightRequired: true,
       config: {
         agents: {
           defaults: {
-            model: { primary: "openai/gpt-primary", fallbacks: ["openai/gpt-fallback"] },
-            compaction: { model: "summary/compact-model" },
+            model: { primary: "summary/compact-model", fallbacks: ["openai/gpt-fallback"] },
           },
         },
       },
@@ -266,9 +265,6 @@ it("compacts through the configured fallback when the primary profile is cooling
       provider: "primary",
       model: "model",
       trigger: "budget",
-      forcePreflight: true,
-      preflightRequired: true,
-      preflightCompactionTrigger: "transcript_bytes",
       config: {
         agents: {
           defaults: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
@@ -279,6 +275,84 @@ it("compacts through the configured fallback when the primary profile is cooling
 
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
   expect(sessionCompactImpl).toHaveBeenCalledOnce();
+  expect(getApiKeyForModelMock).toHaveBeenCalledWith(
+    expect.objectContaining({ profileId: "backup:default" }),
+  );
+});
+
+it("compacts a global session through the explicit agent's own fallbacks", async () => {
+  const baseParams = await prepareCompactionParams();
+  const agentDir = join(baseParams.workspaceDir, "agent");
+  const sessionTarget = {
+    ...baseParams.sessionTarget,
+    sessionId: "global-compaction-auth",
+    sessionKey: "global",
+  };
+  await upsertSessionEntryCore(sessionTarget, {
+    sessionId: sessionTarget.sessionId,
+    updatedAt: 1,
+  });
+  const authStore = {
+    version: 1 as const,
+    profiles: {
+      "primary:default": createApiKeyCredential("primary", "test-primary-key"),
+      "backup:default": createApiKeyCredential("backup", "test-backup-key"),
+    },
+    usageStats: {
+      "primary:default": {
+        cooldownUntil: Date.now() + 3_600_000,
+        cooldownReason: "rate_limit" as const,
+      },
+    },
+  };
+  prepareSharedAuthStoreOwnershipForNative();
+  setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
+  onTestFinished(() => {
+    clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+  });
+  vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
+  resolveContextEngineMock.mockResolvedValue({
+    info: { ownsCompaction: false },
+    compact: vi.fn(delegateCompactionToRuntime),
+  });
+  // Explicit ownership cannot resolve "global" from the key; only the caller's agent id can.
+  resolveRunModelFallbacksOverrideMock.mockImplementation(({ agentId }) =>
+    agentId === "main" ? ["backup/model"] : undefined,
+  );
+
+  const result = await runOwnedCompaction(() =>
+    compactEmbeddedAgentSession({
+      ...baseParams,
+      ...sessionTarget,
+      sessionTarget,
+      sessionFile: sessionTarget.sessionKey,
+      agentId: "main",
+      agentDir,
+      provider: "primary",
+      model: "model",
+      trigger: "budget",
+      config: {
+        agents: {
+          ownership: "explicit",
+          defaults: { model: { primary: "primary/model", fallbacks: ["default/model"] } },
+          entries: {
+            main: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
+            work: { model: { primary: "primary/model" } },
+          },
+        },
+        session: { scope: "global" },
+      },
+    }),
+  );
+
+  expect(resolveRunModelFallbacksOverrideMock).toHaveBeenCalledWith(
+    expect.objectContaining({ agentId: "main", sessionKey: "global" }),
+  );
+  const fallbackAgentIds = resolveRunModelFallbacksOverrideMock.mock.calls.map(
+    ([call]) => call.agentId,
+  );
+  expect(fallbackAgentIds).not.toContain(undefined);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
   expect(getApiKeyForModelMock).toHaveBeenCalledWith(
     expect.objectContaining({ profileId: "backup:default" }),
   );

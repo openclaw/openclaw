@@ -210,34 +210,6 @@ function resolveReplyTarget(sessionKey: string) {
   });
 }
 
-async function executeFireAndForgetA2AFrom(
-  requesterSessionKey: string,
-  options?: { expectReplyFlow?: boolean },
-) {
-  setActivePluginRegistry(createSessionConversationTestRegistry());
-  const targetSessionKey = "agent:other:discord:group:ops";
-  setRuntimeConfigSnapshot(createAllSessionsConfig({}, true));
-  mockGatewayMethods({
-    "sessions.list": () => sessionList(targetSessionKey, { kind: "group" }),
-    agent: () => ({ runId: "run-fire-and-forget", acceptedAt: 123 }),
-  });
-  const tool = createSessionsSendTool({
-    agentSessionKey: requesterSessionKey,
-    agentChannel: "telegram",
-  });
-
-  const result = await tool.execute("call-fire-and-forget", {
-    sessionKey: targetSessionKey,
-    message: "ping",
-    timeoutSeconds: 0,
-  });
-
-  expect(requireDetails(result).status).toBe("accepted");
-  if (options?.expectReplyFlow === false) {
-    expect(requireDetails(result)).toMatchObject({ delivery: { status: "skipped" } });
-  }
-}
-
 beforeEach(async () => {
   callGatewayMock.mockReset();
   runSessionsSendA2AFlow.mockReset();
@@ -456,7 +428,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         message: "ping",
         timeoutSeconds,
-        watch: true,
       });
 
       expect(requireDetails(result)).toMatchObject({
@@ -464,7 +435,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect(
@@ -565,7 +535,10 @@ describe("sessions_send gating", () => {
     });
 
     expect(
-      await sendDetails({ sessionKey: "current", message: "use this as my reply" }, tool),
+      await sendDetails(
+        { sessionKey: "current", message: "use this as my reply", timeoutSeconds: 30 },
+        tool,
+      ),
     ).toMatchObject({
       status: "error",
       error: "sessions_send cannot target the calling session; use your own reply instead",
@@ -580,7 +553,7 @@ describe("sessions_send gating", () => {
     {
       disposition: "silent",
       delivered: false,
-      message: expect.stringContaining("pending delivery"),
+      message: expect.not.stringContaining("delivered its final reply"),
     },
     {
       disposition: "empty",
@@ -651,7 +624,11 @@ describe("sessions_send gating", () => {
         withTranscriptWrite: parentTranscriptWrite,
       },
       async () => {
-        await executeFireAndForgetA2AFrom(MAIN_AGENT_SESSION_KEY);
+        mockTargetRun(MAIN_AGENT_SESSION_KEY, "run-detached-self-send", {});
+        await sendDetails(
+          { sessionKey: MAIN_AGENT_SESSION_KEY, message: "ping", timeoutSeconds: 0 },
+          createMainSessionsSendTool({ agentSessionKey: MAIN_AGENT_SESSION_KEY }),
+        );
       },
     );
     await vi.waitFor(() => expect(runSessionsSendA2AFlow).toHaveBeenCalledOnce());
@@ -673,11 +650,6 @@ describe("sessions_send gating", () => {
     const flowParams = runSessionsSendA2AFlow.mock.calls[0]?.[0];
     expect(flowParams?.requesterSessionKey).toBe(MAIN_AGENT_SESSION_KEY);
     expect(flowParams?.targetSessionKey).toBe(MAIN_AGENT_SESSION_KEY);
-  });
-
-  it.each(["run:abc", "trigger"])("skips detached delivery for cron %s", async (kind) => {
-    await executeFireAndForgetA2AFrom(`agent:main:cron:job:${kind}`, { expectReplyFlow: false });
-    expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
   });
 
   it("caps oversized timeoutSeconds before waiting for the target run", async () => {

@@ -678,6 +678,7 @@ describe("processEvent (functional inbound calls)", () => {
         processedEventIds: [],
         metadata: {
           requesterSessionKey: "agent:main:telegram:123",
+          sessionCreation: { sandbox: "required" },
           brief: { task: "Book plumber" },
         },
       });
@@ -689,6 +690,7 @@ describe("processEvent (functional inbound calls)", () => {
         expect(requireFirstActiveCall(ctx).metadata).toMatchObject({
           callbackOfCallId: "original",
           requesterSessionKey: "agent:main:telegram:123",
+          sessionCreation: { sandbox: "required" },
           initialMessage: "I can take a message.",
           brief: {},
         });

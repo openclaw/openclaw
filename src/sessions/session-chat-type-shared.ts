@@ -94,12 +94,14 @@ export function deriveSessionChatTypeFromKey(
   deriveLegacySessionChatTypes: Array<
     (scopedSessionKey: string) => SessionKeyChatType | undefined
   > = [],
+  agentKeyRest?: string | null,
 ): SessionKeyChatType {
-  const raw = normalizeLowercaseStringOrEmpty(sessionKey);
+  const raw = agentKeyRest?.toLowerCase() ?? normalizeLowercaseStringOrEmpty(sessionKey);
   if (!raw) {
     return "unknown";
   }
-  const scopedSessionKey = parseAgentSessionKey(raw)?.rest ?? raw;
+  const scopedSessionKey =
+    agentKeyRest === undefined ? (parseAgentSessionKey(raw)?.rest ?? raw) : raw;
   const canonical = parseCanonicalSessionPeerShape(scopedSessionKey)?.chatType;
   if (canonical) {
     return canonical;

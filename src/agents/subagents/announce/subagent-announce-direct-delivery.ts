@@ -1,5 +1,4 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
@@ -26,10 +25,6 @@ import {
   isEmbeddedAgentRunHandleActive,
   resolveEmbeddedRunAbandonment,
 } from "../../embedded-agent-runner/runs.js";
-import {
-  hasFailedSubagentNoOutputCompletion,
-  hasVisibleCompletionResult,
-} from "../../internal-event-contract.js";
 import { buildAgentInternalEventContext } from "../../internal-events.js";
 import {
   RUNTIME_EVENT_USER_PROMPT,
@@ -42,12 +37,10 @@ import {
 import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
 import {
   deliverCompletionDirect,
-  isDirectMessageDeliveryTarget,
   runAnnounceAgentCall,
 } from "./subagent-announce-completion-delivery.js";
 import {
   hasAnnounceSendEvidence,
-  isIncompleteAnnounceAgentResultError,
   resolveSubagentAnnounceTimeoutMs,
   SourceOwnerChangedError,
   summarizeDeliveryError,
@@ -57,12 +50,18 @@ import {
   loadRequesterSessionEntry,
   withSubagentRequesterDelivery,
 } from "./subagent-announce-delivery.runtime.js";
-import { createDirectAnnounceResponseClassifier } from "./subagent-announce-direct-response.js";
+import {
+  createDirectAnnounceResponseClassifier,
+  executeAnnounceResponseDecision,
+} from "./subagent-announce-direct-response.js";
 import type {
   SubagentAnnounceDeliveryResult,
   SubagentAnnounceDirectParams,
 } from "./subagent-announce-dispatch.js";
-import { resolveExactSubagentCompletionEvent } from "./subagent-announce-handoff.js";
+import {
+  planDirectAnnounceDelivery,
+  resolveFailedAnnounceResponse,
+} from "./subagent-announce-obligation.js";
 import { resolveCompletionDeliveryOrigins } from "./subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
 
@@ -105,6 +104,7 @@ async function sendSubagentAnnounceDirectlyBound(
     params.targetRequesterSessionKey,
     params.requesterAgentId,
   );
+  const requesterToolCaller = readRetainedRequesterToolCaller();
   try {
     // A partial completion origin must retain the target from the requester's
     // recorded delivery context or the generated reply becomes undeliverable.
@@ -139,44 +139,31 @@ async function sendSubagentAnnounceDirectlyBound(
       isGatewayMessageChannel(normalizedSessionOnlyOriginChannel)
         ? normalizedSessionOnlyOriginChannel
         : undefined;
-    const isSubagentCompletion = sourceToolId === "subagent_announce";
-    const trustedCompletionEvent = resolveExactSubagentCompletionEvent({
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: params.sourceSessionKey,
-        sourceTool: sourceToolId,
-      },
-      internalEvents: params.internalEvents,
+    const {
+      isSubagentCompletion,
+      trustedCompletionEvent,
+      hasRequiredSubagentNoOutputCompletion,
+      hasSuccessfulTrustedSubagentNoOutputCompletion,
+      subagentDirectMessageCompletionRequiresMessageTool,
+      requiresMessageToolDelivery,
+      completionSourceReplyDeliveryMode,
+      shouldDeliverAgentFinal,
+    } = planDirectAnnounceDelivery(params, {
+      cfg,
+      sourceToolId,
+      canonicalRequesterSessionKey,
+      requesterEntry,
+      requesterSessionOrigin,
+      effectiveDirectOrigin,
+      deliveryTarget,
+      participating,
     });
-    const hasRequiredSubagentNoOutputCompletion =
-      params.expectsCompletionMessage &&
-      isSubagentCompletion &&
-      ((trustedCompletionEvent !== undefined &&
-        !hasVisibleCompletionResult(trustedCompletionEvent)) ||
-        hasFailedSubagentNoOutputCompletion(params.internalEvents));
-    const hasSuccessfulTrustedSubagentNoOutputCompletion =
-      hasRequiredSubagentNoOutputCompletion && trustedCompletionEvent?.status === "ok";
     const agentMediatedCompletion =
       params.expectsCompletionMessage && isAgentMediatedCompletionSourceTool(sourceToolId);
-    const completionRouteRequiresMessageToolDelivery =
-      !parentOnly &&
+    const ordinaryCronCompletion =
       params.expectsCompletionMessage &&
-      completionRequiresMessageToolDelivery({
-        cfg,
-        requesterSessionKey: params.requesterSessionKey,
-        targetRequesterSessionKey: canonicalRequesterSessionKey,
-        requesterEntry,
-        directOrigin: effectiveDirectOrigin,
-        requesterSessionOrigin,
-      });
-    const subagentDirectMessageCompletionRequiresMessageTool =
-      params.expectsCompletionMessage &&
-      isSubagentCompletion &&
-      deliveryTarget.deliver &&
-      isDirectMessageDeliveryTarget(deliveryTarget, canonicalRequesterSessionKey);
-    const requiresMessageToolDelivery =
-      completionRouteRequiresMessageToolDelivery ||
-      subagentDirectMessageCompletionRequiresMessageTool;
+      !agentMediatedCompletion &&
+      isCronRunSessionKey(canonicalRequesterSessionKey);
     const requesterActivity = resolveRequesterSessionActivity(
       params.targetRequesterSessionKey,
       requester,
@@ -222,8 +209,13 @@ async function sendSubagentAnnounceDirectlyBound(
       return deliverCompletionDirect({
         cfg,
         requesterSessionKey: canonicalRequesterSessionKey,
+        runtimePolicySessionKey:
+          requesterToolCaller?.sessionKey === canonicalRequesterSessionKey
+            ? requesterToolCaller.runtimePolicySessionKey
+            : undefined,
+        sourceSessionKey: params.sourceSessionKey,
+        sourceAgentId: params.sourceAgentId,
         requesterSessionId,
-        requesterLifecycleRevision,
         requesterAgentId: params.requesterAgentId,
         directIdempotencyKey: params.directIdempotencyKey,
         deliveryTarget,
@@ -235,16 +227,6 @@ async function sendSubagentAnnounceDirectlyBound(
         isSourceSessionEffectsAllowed: isCompletionDeliveryAllowed,
       });
     };
-    // A private settle turn never delivers; automatic only keeps a tool-only mode from
-    // suppressing its internal final. A deliverable yielded turn omits the mode so the
-    // conversation's configured reply policy decides, as for any other requester turn.
-    const completionSourceReplyDeliveryMode = parentOnly
-      ? "automatic"
-      : requiresMessageToolDelivery
-        ? "message_tool_only"
-        : undefined;
-    const shouldDeliverAgentFinal =
-      !participating && deliveryTarget.deliver && !requiresMessageToolDelivery;
     const requesterQueueSettings = resolveQueueSettings({
       cfg,
       channel:
@@ -267,7 +249,13 @@ async function sendSubagentAnnounceDirectlyBound(
         // Recovery owns the turn before its backend is ready. Queuing behind it can
         // deadlock a parent waiting for this result; steering resolves its live owner below.
         const requesterOperation = params.controllerInput.mailbox.owner.active;
-        if (requesterOperation) {
+        // A finalizing cron turn waits for the settled child result, not another backend.
+        // Let the existing cron handoff run below once the embedded attempt has ended.
+        const cronAwaitingCompletionHandoff =
+          ordinaryCronCompletion &&
+          (!requesterActivity.sessionId ||
+            !isEmbeddedAgentRunHandleActive(requesterActivity.sessionId));
+        if (requesterOperation && !cronAwaitingCompletionHandoff) {
           await waitForReplyOperationBackend(
             requesterOperation,
             params.signal
@@ -337,11 +325,7 @@ async function sendSubagentAnnounceDirectlyBound(
     }
     // A cron run keeps its session turn through finalization, so a requester turn queued
     // after its agent attempt ended would wait out the run; the run reads this row itself.
-    if (
-      params.expectsCompletionMessage &&
-      isCronRunSessionKey(canonicalRequesterSessionKey) &&
-      !agentMediatedCompletion
-    ) {
+    if (ordinaryCronCompletion) {
       const { sessionId } = resolveRequesterSessionActivity(
         params.targetRequesterSessionKey,
         await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId),
@@ -410,16 +394,23 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
-    if (boundRequesterSessionId) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, {
-        sessionKey: canonicalRequesterSessionKey,
-        sessionId: boundRequesterSessionId,
-        lifecycleRevision: requesterLifecycleRevision ?? null,
-        runId: params.directIdempotencyKey,
-      });
+    const requesterRun = boundRequesterSessionId
+      ? {
+          sessionKey: canonicalRequesterSessionKey,
+          sessionId: boundRequesterSessionId,
+          lifecycleRevision: requesterLifecycleRevision ?? null,
+          runId: params.directIdempotencyKey,
+        }
+      : undefined;
+    if (requesterRun) {
+      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
+      boundReview:
+        params.requesterIsSubagent && trustedCompletionEvent?.status === "ok"
+          ? requesterRun
+          : undefined,
       parentOnly,
       requesterSessionBound,
       replyExpectation,
@@ -441,7 +432,7 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       directAnnounceResponse = await runAnnounceAgentCall({
-        agentToolCaller: readRetainedRequesterToolCaller(),
+        agentToolCaller: requesterToolCaller,
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,
@@ -469,8 +460,7 @@ async function sendSubagentAnnounceDirectlyBound(
               params.settleWakeSourceSessionKeys?.length &&
               params.isSourceSessionEffectsAllowed)) &&
           params.sourceSessionKey &&
-          requesterActivity.sessionId &&
-          params.isSourceSessionEffectsAllowed?.() !== false
+          requesterActivity.sessionId
             ? {
                 sourceSessionKey: params.sourceSessionKey,
                 ...(trustedCompletionEvent?.childSessionId
@@ -478,6 +468,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   : {}),
                 targetSessionKey: canonicalRequesterSessionKey,
                 targetSessionId: requesterActivity.sessionId,
+                oneShotSourceRevision: params.oneShotSourceRevision,
                 idempotencyKey: params.directIdempotencyKey,
                 ...(sourceToolId === "subagent_settle" && params.settleWakeSourceSessionKeys
                   ? {
@@ -520,23 +511,25 @@ async function sendSubagentAnnounceDirectlyBound(
       if (hasAnnounceSendEvidence(err)) {
         throw err;
       }
-      if (
-        params.expectsCompletionMessage &&
-        (shouldDeliverAgentFinal || subagentDirectMessageCompletionRequiresMessageTool) &&
-        isSubagentCompletion &&
-        isIncompleteAnnounceAgentResultError(err)
-      ) {
-        const textDelivery = await tryTextCompletionDirectDelivery();
-        if (textDelivery) {
-          return textDelivery;
-        }
+      const decision = resolveFailedAnnounceResponse(
+        {
+          params,
+          shouldDeliverAgentFinal,
+          subagentDirectMessageCompletionRequiresMessageTool,
+          isSubagentCompletion,
+        },
+        err,
+      );
+      directFailure = await executeAnnounceResponseDecision(
+        decision,
+        tryTextCompletionDirectDelivery,
+      );
+      if (!("action" in decision) || directFailure === decision.unavailable) {
+        params.onDeliveryError?.(err);
       }
-      params.onDeliveryError?.(err);
-      directFailure = { delivered: false, path: "direct", error: summarizeDeliveryError(err) };
     }
 
-    const classified = directFailure ?? classifyResponse(directAnnounceResponse);
-    return classified instanceof Promise ? await classified : classified;
+    return await (directFailure ?? classifyResponse(directAnnounceResponse));
   } catch (err) {
     // A failed dispatch receipt has not admitted any delivery; its owner retries preparation.
     if (!dispatchPrepared) {

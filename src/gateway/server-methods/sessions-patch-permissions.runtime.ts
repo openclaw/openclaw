@@ -8,7 +8,6 @@ import { prepareEmbeddedRunPermissionChange } from "../../agents/embedded-agent-
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { beginSessionPermissionChange } from "../session-permission-change.js";
-import { invalidSessionRequest } from "../session-request-error.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -26,7 +25,7 @@ export function prepareSessionPatchPermissionChange(params: {
   storePath: string;
   lifecycleIdentities: readonly (string | undefined)[];
   assertCurrent: () => ErrorShape | undefined;
-}): { ok: false; error: ErrorShape } | { ok: true; change?: ActiveSessionPermissionChange } {
+}): { ok: true; change?: ActiveSessionPermissionChange } {
   const change = prepareEmbeddedRunPermissionChange(
     captureSessionTarget({
       storeScope: params.storePath,
@@ -38,11 +37,6 @@ export function prepareSessionPatchPermissionChange(params: {
   );
   if (change.kind === "idle") {
     return { ok: true };
-  }
-  if (change.kind === "unsupported") {
-    return invalidSessionRequest(
-      "This run cannot apply permissions while active. Stop the run, then change permissions.",
-    );
   }
   const finish = beginSessionPermissionChange(params.sessionId);
   const publish = () =>

@@ -487,9 +487,11 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
                 window.setFrame(WindowPlacement.centeredFrame(size: DashboardWindowLayout.windowSize), display: false)
             }
         }
+        // Give the document keyboard input before AppKit shows the window. Otherwise its
+        // initial key-view traversal selects the first link in an already loaded page.
+        window?.makeFirstResponder(self.webView)
         AppActivation.shared.showWindow(controller: self)
         AppActivation.shared.makeKeyAndOrderFront(window: window)
-        window?.makeFirstResponder(self.webView)
         AppActivation.shared.orderFrontRegardless(window: window)
         AppActivation.shared.activate()
         self.requestBrowserProfileImportOfferIfNeeded()
@@ -540,7 +542,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.retiredDocumentURL = nil
         self.invalidateGatewayHealth()
         self.nativeCommandsReady = false
-        self.documentHost.load(url)
+        // Every document load of a private chat must enter the signed-in app shell.
+        self.documentHost.load(WebChatRoute.documentURL(for: url, baseURL: self.currentURL))
     }
 
     func reloadDashboard() {
@@ -548,7 +551,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         if self.isShowingFailurePage {
             DashboardManager.shared.recoverDashboard(self)
         } else if self.isTrustedDashboardDocument {
-            self.webView.reload()
+            // A WebKit reload of a private chat would request the public reader.
+            if let url = self.webView.url, WebChatRoute.documentURL(for: url, baseURL: self.currentURL) != url {
+                self.load(url)
+            } else {
+                self.webView.reload()
+            }
         }
     }
 
@@ -997,7 +1005,21 @@ extension DashboardWindowController {
 
     var pendingGatewaySwitch: DashboardGatewaySwitchIntent? {
         get { (window as? DashboardWindow)?.pendingGatewaySwitch }
-        set { (window as? DashboardWindow)?.pendingGatewaySwitch = newValue }
+        set {
+            guard let window = self.window as? DashboardWindow else { return }
+            let wasPending = window.pendingGatewaySwitch != nil
+            window.pendingGatewaySwitch = newValue
+            if wasPending != (newValue != nil) {
+                self.updateFailureReloadProgress()
+            }
+        }
+    }
+
+    private func updateFailureReloadProgress() {
+        guard self.isShowingFailurePage, self.signedOut == nil,
+              self.webView.url?.absoluteString == "about:blank" else { return }
+        self.webView.evaluateJavaScript(DashboardFailurePage.reloadProgressScript(
+            isReloading: self.pendingGatewaySwitch != nil))
     }
 
     func navigateBack() {
@@ -1499,7 +1521,13 @@ extension DashboardWindowController {
         if self.nativeBrowser.owns(webView) {
             self.nativeBrowser.navigationDidFinish(navigation, for: webView)
         } else if webView === self.webView {
-            guard !self.isShowingFailurePage else { return }
+            if self.isShowingFailurePage {
+                // A background endpoint update can redraw the error while the native retry is still pending.
+                if self.pendingGatewaySwitch != nil {
+                    self.updateFailureReloadProgress()
+                }
+                return
+            }
             // A superseded navigation, such as a failure page replaced by a restore,
             // can report completion after the newer load starts. Flushing native
             // actions into it would let their fallback cut the restore short, so defer

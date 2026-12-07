@@ -37,8 +37,8 @@ const externalAuthorityAdmission: ChatSendExternalAuthorityAdmission = {
           authority.managementEntitlement,
           authority.isCurrent,
           undefined,
-          authority.requesterOwner,
           authority.callerScopedCreation,
+          authority,
         )
       : undefined;
   },

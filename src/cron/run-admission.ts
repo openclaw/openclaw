@@ -30,6 +30,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
+import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
@@ -59,9 +60,14 @@ export function prepareCronRunAdmission(params: {
   scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
-  if (!params.scheduledExecution) {
-    // Every scheduled run belongs to exactly one occurrence admitted by `admitScheduledOccurrence`.
-    throw new Error("a scheduled run requires its admitted occurrence");
+  const { result } = params.scheduledExecution;
+  if (result.status !== "ready") {
+    // A scheduled run starts only with its admitted context; the run record and the
+    // job's failure notice carry this refusal.
+    const cause = result.status === "fail" ? result.error : `its conversation is ${result.reason}`;
+    throw new Error(
+      `This automation's access could not be admitted (${cause}), so the run did not start.${result.status === "fail" ? "" : " Recreate the automation from a chat that still has access."}`,
+    );
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =
@@ -137,6 +143,12 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
+                discordReadAccountFor: bindDashboardDiscordRead(
+                  params.cfg,
+                  params.agentId,
+                  scheduledToolPolicy,
+                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

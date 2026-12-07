@@ -530,6 +530,7 @@ describe("requester yield ownership", () => {
         childSessionKey: sessionKey,
       });
       const process = backgroundProcess(sessionKey, scopeKey);
+      process.agentId = "main";
       const onYield = vi.fn();
       const tools = createTestOpenClawTools({
         sessionKey: controllerKey,

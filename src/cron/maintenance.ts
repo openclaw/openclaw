@@ -5,8 +5,9 @@ import {
   promptCacheKeepWarmState,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
-import { isConstrainedProcessLowOnMemory } from "../infra/host-memory.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { normalizeDatabasePath } from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -18,7 +19,9 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../sessions/session-row-changes.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { isAgentDatabaseDeletionSnapshotChangedError } from "../state/agent-deletion-journal.read.js";
+import { isOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
 import { registerOpenClawStateDatabaseLifecycleListener } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -55,7 +58,7 @@ function startPromptCacheKeepWarm(signal: AbortSignal) {
     promptCacheKeepWarmState.candidates.clear();
     return;
   }
-  if (isConstrainedProcessLowOnMemory()) {
+  if (isMemoryPressureHigh()) {
     nextPromptCacheSweepAtMs = now + 60_000;
     return;
   }
@@ -84,7 +87,7 @@ function startPromptCacheKeepWarm(signal: AbortSignal) {
 
 async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
   startPromptCacheKeepWarm(signal);
-  if (isConstrainedProcessLowOnMemory()) {
+  if (isMemoryPressureHigh()) {
     // Retention is best effort; leave scarce memory to requests before opening its workers.
     const now = scope?.now() ?? Date.now();
     if (nextHistorySweepAtMs <= now) {
@@ -150,11 +153,17 @@ async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
               nextRegistrySweepAtMs,
               (scope?.now() ?? Date.now()) + 60_000,
             );
-            if (!isAgentDatabaseDeletionSnapshotChangedError(error)) {
+            const reason = isAgentDatabaseDeletionSnapshotChangedError(error)
+              ? "agent-database-snapshot-changed"
+              : error instanceof SessionTargetDiscoveryRevokedError ||
+                  error instanceof AgentDatabaseExecutionAdmissionClosedError
+                ? "agent-database-closing"
+                : undefined;
+            if (!reason) {
               throw error;
             }
             log.warn("Session registry maintenance deferred", {
-              reason: "agent-database-snapshot-changed",
+              reason,
               retryAtMs: nextRegistrySweepAtMs,
               lastSuccessAtMs: lastRegistrySuccessAtMs,
             });
@@ -251,7 +260,10 @@ export function startCronMaintenance(scheduler: GatewayScheduler, getCronStorePa
     }
     if (scope) {
       const agentReady =
-        "all" in change && typeof change.scope === "object" && change.scope.topology === true;
+        "all" in change &&
+        typeof change.scope === "object" &&
+        change.scope.topology === true &&
+        !isOpenClawAgentDatabaseRegistryChange(change);
       nextRegistrySweepAtMs = Math.min(
         nextRegistrySweepAtMs,
         scope.now() + (agentReady ? 0 : 60_000),

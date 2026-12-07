@@ -48,6 +48,8 @@ export type SubagentCompletionRequest = {
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;
+  /** Only restart settlement reports whether the previous process saved a final. */
+  restartResult?: "confirmed" | "unconfirmed";
   /** Explicitly settle a yielded run that no continuation can reach; kill is the only other exception. */
   settleYielded?: true;
 };
@@ -79,6 +81,8 @@ type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
 
 export type SubagentCompletionState = {
   required: boolean;
+  /** Restart recovery leaves this visible transcript for the requester and later inspection. */
+  preserveTranscript?: true;
   resultText?: string | null;
   capturedAt?: number;
   fallbackResultText?: string | null;
@@ -130,8 +134,6 @@ export type RequesterSettleWakeState = {
   /** Reference to the conversation receipt for this presentation, not completion credit. */
   progressOperationId?: string;
   lastError?: string | null;
-  /** Cleanup wanted to retire this row; defer deletion until the outbox resolves. */
-  retireAfterSettle?: boolean;
 };
 
 type SubagentKillReconciliationState = {
@@ -179,8 +181,11 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   requesterTurnYielded?: true;
   /** This yield waits for its requester, rather than owned child completions. */
   waitForMessage?: true;
-  /** Completion-producing row retirement deferred until requesterTurnRunId settles. */
-  retireAfterRequesterTurn?: boolean;
+  /**
+   * Cleanup wanted to retire this row. It retires once no requester obligation is
+   * outstanding: no settle wake and no open requester turn awaiting its completion.
+   */
+  retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
   /** Requester's source at spawn; restart re-admits it under current policy. Older rows lack it. */
   requesterOperatorSource?: QueuedOperatorRecoverySource;

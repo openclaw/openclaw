@@ -9,7 +9,6 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { getAgentScopedMediaLocalRoots } from "../media/local-roots.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
@@ -94,12 +93,12 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     };
 
     try {
-      const localRoots = getAgentScopedMediaLocalRoots(config, "arthur");
       const prepared = await prepareCliPromptImagePayload({
         backend: { command: "claude", input: "stdin" },
         prompt: "describe the attachment",
         workspaceDir,
-        localRoots,
+        config,
+        agentId: "arthur",
         media: [{ path: imagePath, contentType: "image/png" }],
       });
 
@@ -110,7 +109,8 @@ describe("prepareCliPromptImagePayload prompt references", () => {
           backend: { command: "claude", input: "stdin" },
           prompt: "describe the attachment",
           workspaceDir,
-          localRoots,
+          config,
+          agentId: "arthur",
           media: [{ path: siblingImagePath, contentType: "image/png" }],
         }),
       ).rejects.toThrow("failed to hydrate 1 structured image attachment");
@@ -132,6 +132,22 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     expect(result.imagePaths).toHaveLength(1);
   });
 
+  it("keeps images within the configured imageMaxDimensionPx", async () => {
+    const workspaceDir = imageWorkspace();
+    const imagePath = path.join(workspaceDir, "wide.png");
+    const image = createSolidPngBuffer(1600, 8, { r: 0, g: 0, b: 255 });
+    await fs.writeFile(imagePath, image);
+    const prepared = await prepareCliPromptImagePayload({
+      backend: codexImages,
+      prompt: "describe the attachment",
+      workspaceDir,
+      config: { agents: { defaults: { imageMaxDimensionPx: 2400 } } },
+      media: [{ path: imagePath, contentType: "image/png" }],
+    });
+
+    await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
+  });
+
   it("surfaces inline sanitization failure when a preceding image fact is suppressed", async () => {
     await expect(
       prepareCliPromptImagePayload({
@@ -149,7 +165,11 @@ describe("prepareCliPromptImagePayload prompt references", () => {
           { path: "/tmp/inline.png", contentType: "image/png" },
         ],
       }),
-    ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+    ).rejects.toThrow(
+      new Error(
+        "failed to hydrate 1 structured image attachment(s) for CLI input (invalid image payload)",
+      ),
+    );
   });
 });
 

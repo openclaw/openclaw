@@ -494,6 +494,7 @@ function buildChannelInboundEventContextValue(
     ChannelContext: params.channelContext,
     OriginatingChannel: params.channel,
     OriginatingTo: params.reply.originatingTo ?? params.reply.to,
+    ...(params.reply.deliveryTarget ? { ReplyDeliveryTo: params.reply.deliveryTarget } : {}),
     ThreadParentId: params.reply.threadParentId ?? params.conversation.parentId,
     // This builder is the post-admission boundary for channel events. Preserve
     // that fact so interceptors cannot bypass sender, route, or pairing gates.

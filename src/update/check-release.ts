@@ -1,5 +1,8 @@
 // Offline check: inspect candidate metadata without booting or migrating live state.
+import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
+import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
+import { createConfigIO } from "../config/io.factory.js";
 import {
   normalizeConfigIoDeps,
   parseConfigJson5,
@@ -8,15 +11,21 @@ import {
   resolveConfigIncludesForRead,
   resolveConfigPathForDeps,
 } from "../config/io.read-helpers.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { resolveStateDir } from "../config/paths.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
 export type CheckReleaseResult = {
@@ -32,6 +41,8 @@ export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;
     configPath?: string;
+    /** The whole check's budget; restoring bundled files may use half of it. */
+    timeoutMs?: number;
   } = {},
 ): Promise<CheckReleaseResult> {
   const env = { ...(options.env ?? process.env) };
@@ -43,6 +54,16 @@ export async function checkRelease(
     surfaces,
     warnings,
   });
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  if (root) {
+    try {
+      await restoreBundledFiles({ root, env, timeoutMs: (options.timeoutMs ?? 3 * 60_000) / 2 });
+    } catch (error) {
+      return refuse(
+        `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
   try {
     const deps = normalizeConfigIoDeps({ env, configPath: options.configPath, observe: false });
     const configPath = resolveConfigPathForDeps(deps);
@@ -53,12 +74,61 @@ export async function checkRelease(
     const included = resolveConfigIncludesForRead(parsed.parsed, configPath, deps);
     const { resolvedConfigRaw } = resolveConfigForRead(included, env);
     const validated = validateConfigObjectRaw(resolvedConfigRaw, { env });
-    if (!validated.ok) {
-      return refuse(
-        `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
-      );
+    let config: OpenClawConfig;
+    if (validated.ok) {
+      config = validated.config;
+    } else {
+      const { snapshot, writeOptions } = await createConfigIO({
+        env,
+        configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      }).readConfigFileSnapshotForWrite();
+      const projected = await withArtifactPreservingStateReads(async () => {
+        if (!snapshot.includedPaths?.length) {
+          const { projectLegacyConfigForUpdateAdmission } =
+            await import("../commands/doctor-automatic-heartbeat-repair.js");
+          return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
+        }
+        const plan = planLegacyConfigWithPluginContracts(
+          await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            env,
+            surface: "configRepair",
+          }),
+          snapshot,
+          writeOptions,
+        );
+        if (!plan?.changes.length) {
+          return undefined;
+        }
+        const boundary = resolveConfigIncludeWriteBoundary({
+          snapshot,
+          nextConfig: plan.nextConfig,
+        });
+        const includeTarget =
+          boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
+        if (
+          includeTarget &&
+          !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
+        ) {
+          throw new Error(
+            `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
+          );
+        }
+        return plan.config;
+      });
+      if (!projected) {
+        return refuse(
+          `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
+        );
+      }
+      const mountRefusal = configRepairMountRefusal(snapshot.path);
+      if (mountRefusal) {
+        return refuse(mountRefusal);
+      }
+      config = projected;
     }
-    const config = validated.config;
     const { metadataRows } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>

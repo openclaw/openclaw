@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -31,9 +32,28 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-it.each(["DELETE", "WAL"])(
-  "checks old-schema state without migrating or writing artifacts (%s)",
-  async (journalMode) => {
+it.each([
+  ["DELETE", false],
+  ["WAL", false],
+  ["WAL", true],
+] as const)(
+  "checks old-schema state without migrating or changing stored data (%s, legacy config: %s)",
+  async (journalMode, legacyConfig) => {
+    if (legacyConfig) {
+      const heartbeat = { every: "4h" };
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          agents: {
+            defaults: {
+              heartbeat,
+              compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+            },
+            entries: { main: { heartbeat } },
+          },
+        }),
+      );
+    }
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
     // An older store need not have any current tables for metadata discovery.
@@ -48,7 +68,36 @@ it.each(["DELETE", "WAL"])(
     expect(result.surfaces).toContainEqual({ plugin: "openai", surface: "manifest" });
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
-    expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+    const filesAfter = listDirectoryTreeStrictSync(root);
+    if (journalMode === "WAL") {
+      // Reading a stopped WAL database initializes SQLite's coordination sidecars.
+      expect((await fs.stat(`${file}-wal`)).size).toBe(0);
+      expect(
+        filesAfter.filter(
+          ({ relativePath }) =>
+            relativePath !== "state/openclaw.sqlite-wal" &&
+            relativePath !== "state/openclaw.sqlite-shm",
+        ),
+      ).toEqual(filesBefore);
+    } else {
+      expect(filesAfter).toEqual(filesBefore);
+    }
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "refuses a repair that would replace a mounted config",
+  async ({ onTestFinished }) => {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
+    );
+    const mount = mockLinuxMountInfo([await fs.realpath(configPath)]);
+    onTestFinished(() => mount.mockRestore());
+    expect(await checkRelease({ env, configPath })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("single-file mount"),
+    });
   },
 );
 
@@ -87,7 +136,11 @@ it.each(["state", "agent"] as const)(
     const before = await fs.readFile(file);
     expect(await checkRelease({ env, configPath })).toMatchObject({
       ok: false,
-      reason: expect.stringContaining(`${kind}-schema-newer`),
+      reason: expect.stringContaining(
+        kind === "state"
+          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`
+          : "agent-schema-newer",
+      ),
     });
     expect(await fs.readFile(file)).toEqual(before);
   },

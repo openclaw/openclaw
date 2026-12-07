@@ -203,7 +203,11 @@ describe("runCodexAppServerAttempt", () => {
       name: "exec_command",
       arguments: JSON.stringify({ cmd: "transcript", max_output_tokens: 24_000 }),
     });
-    await completed(commandExecution("long-command", "RAW STDOUT"));
+    await completed({
+      ...commandExecution("long-command", "RAW STDOUT"),
+      status: "failed",
+      exitCode: 1,
+    });
     expect((await readTranscriptMessagesByIdentity(params)).map((message) => message.role)).toEqual(
       ["user", "assistant"],
     );
@@ -213,6 +217,8 @@ describe("runCodexAppServerAttempt", () => {
     expect(checkpoint[2]).toMatchObject({
       role: "toolResult",
       toolCallId: "long-command",
+      isError: true,
+      details: { exitCode: 1 },
       content: [{ type: "text", text: output }],
       __openclaw: { toolOutput: { source: "provider-response", modelInput: "unverified" } },
     });
@@ -229,6 +235,7 @@ describe("runCodexAppServerAttempt", () => {
       expect.objectContaining({
         role: "toolResult",
         toolCallId: "nested-command",
+        details: expect.objectContaining({ exitCode: 0 }),
         __openclaw: expect.objectContaining({
           toolOutput: { source: "execution", modelInput: "unverified" },
         }),

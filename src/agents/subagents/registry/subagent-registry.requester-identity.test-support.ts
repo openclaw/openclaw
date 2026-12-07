@@ -45,7 +45,13 @@ export function registerRequesterIdentityTests({
         senderId: "original-owner",
         conversationId: "channel:fixture",
       };
-      const register = (runId: string, senderId = origin.senderId, senderName = "Alice") =>
+      const runtimePolicySessionKey = "agent:main:discord:default:direct:original-owner";
+      const register = (
+        runId: string,
+        senderId = origin.senderId,
+        senderName = "Alice",
+        policySessionKey = runtimePolicySessionKey,
+      ) =>
         withPluginRuntimeGatewayRequestScope(
           { client, context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
           () =>
@@ -53,6 +59,7 @@ export function registerRequesterIdentityTests({
               {
                 agentId: "main",
                 sessionKey: origin.sessionKey,
+                runtimePolicySessionKey: policySessionKey,
                 requesterOrigin: { ...origin, senderId, senderName },
                 operatorAuthority: source.authority,
                 gatewayContextResolver: () => context,
@@ -71,24 +78,36 @@ export function registerRequesterIdentityTests({
         await register("refresh-child");
         await register("renamed-child", origin.senderId, "Alice renamed");
         await register("foreign-child", "other-person");
+        await register("other-policy-child", origin.senderId, "Alice", "agent:main:main");
         source.release();
         const entry = expectDefined(subagentRuns.get("owner-child"), "registered owner child");
         const foreign = expectDefined(
           subagentRuns.get("foreign-child"),
           "registered foreign child",
         );
+        const otherPolicy = expectDefined(
+          subagentRuns.get("other-policy-child"),
+          "registered other policy child",
+        );
+        expect(subagentRuns.selectCompletionAuthorityBatch([entry, otherPolicy], entry)).toEqual([
+          entry,
+        ]);
         await subagentRuns.runWithCompletionBatchAuthority([entry], async (authority) => {
           expectDefined(authority, "retained source");
           await authority!.runWithRequester(async () => {
             expect(getGatewayToolCallerIdentity()?.requesterOrigin).toMatchObject(origin);
+            expect(getGatewayToolCallerIdentity()?.runtimePolicySessionKey).toBe(
+              runtimePolicySessionKey,
+            );
             expect(
               getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority?.source,
             ).toBe(source.authority.source);
           });
         });
-        for (const [child, expectedOwner] of [
-          [entry, true],
-          [foreign, false],
+        for (const [child, expectedOwner, targetSessionKey, expectedPolicySessionKey] of [
+          [entry, true, origin.sessionKey, runtimePolicySessionKey],
+          [foreign, false, origin.sessionKey, runtimePolicySessionKey],
+          [entry, true, "agent:main:other-target", undefined],
         ] as const) {
           await subagentRuns.runWithCompletionAuthority(child, async (authority) => {
             await authority!.runWithRequester(async () => {
@@ -101,10 +120,11 @@ export function registerRequesterIdentityTests({
                   agentToolCaller: caller,
                   operatorRunAuthority: authority!.operatorAuthority,
                 }),
+                senderIsOwner: authority!.operatorAuthority!.grant.owner,
                 request: { message: "continue", idempotencyKey: "retained-owner-test" },
                 runId: "retained-owner-test",
                 admittedSessionId: "requester",
-                resolvedSessionKey: origin.sessionKey,
+                resolvedSessionKey: targetSessionKey,
                 activeSessionAgentId: "main",
                 suppressVisibleSessionEffects: true,
                 requestedPromptPersistenceSuppression: true,
@@ -118,6 +138,7 @@ export function registerRequesterIdentityTests({
               });
               try {
                 expect(turn.senderIsOwner).toBe(expectedOwner);
+                expect(turn.runtimePolicySessionKey).toBe(expectedPolicySessionKey);
                 const effect = vi.fn(async () => ({
                   content: [{ type: "text" as const, text: "owner operation" }],
                   details: {},

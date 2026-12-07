@@ -1,11 +1,11 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { DEFAULT_MODEL_ALIASES } from "../../config/defaults.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import { normalizeAgentModelMapForConfig } from "../../config/model-input.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
 import { normalizeAlias } from "./alias-name.js";
-import { loadModelsConfig } from "./load-config.js";
 import {
   ensureFlagCompatibility,
   resolveModelTarget,
@@ -19,7 +19,7 @@ export async function modelsAliasesListCommand(
   runtime: RuntimeEnv,
 ) {
   ensureFlagCompatibility(opts);
-  const cfg = await loadModelsConfig({ commandName: "models aliases list", runtime });
+  const cfg = await captureRuntimeConfigAsyncReader()();
   const models = cfg.agents?.defaults?.models ?? {};
   const aliases = Object.fromEntries(
     Object.entries(models).flatMap(([modelKey, entry]) => {
@@ -136,6 +136,6 @@ export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: Runt
   if (
     Object.values(updated.agents?.defaults?.models ?? {}).every((entry) => !entry?.alias?.trim())
   ) {
-    runtime.log("No aliases configured.");
+    runtime.log("No explicit model aliases remain in your config.");
   }
 }

@@ -9,6 +9,7 @@ import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIImageGenerationProvider } from "./image-generation-provider.js";
 import {
+  codexImageFallbackConfig,
   createCodexApiKeyAuthStore,
   createCodexOAuthAuthStore,
   createCodexTokenAuthStore,
@@ -370,20 +371,26 @@ describe("openai image generation provider", () => {
     });
   });
   describe("when OpenAI chat models are configured", () => {
-    const configuredOpenAIFallback: OpenClawConfig = {
-      agents: {
-        defaults: {
-          model: {
-            primary: "anthropic/claude-sonnet-4-6",
-            fallbacks: ["openai/gpt-6-luna"],
-          },
-        },
-      },
-    };
+    const configuredOpenAIFallback = codexImageFallbackConfig();
     beforeEach(() => {
       mockCodexAuthOnly();
       mockCodexImageStream();
     });
+
+    async function rejectCodexHost(detail: string, header?: string) {
+      const { assertOkOrThrowHttpError } = await vi.importActual<ProviderHttp>(
+        "openclaw/plugin-sdk/provider-http",
+      );
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
+        assertOkOrThrowHttpError(
+          new Response(JSON.stringify({ detail }), {
+            status: 400,
+            headers: header ? { [header]: "req-image-proof" } : {},
+          }),
+          "OpenAI Codex image generation failed",
+        ),
+      );
+    }
 
     it("keeps the default Codex OAuth image model while the account accepts it", async () => {
       const result = await generateOpenAIImage("Draw with the default model", {
@@ -396,26 +403,41 @@ describe("openai image generation provider", () => {
       expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
     });
 
-    it.each(["", "x-request-id", "request-id"])("retries rejection (%s)", async (header) => {
-      const { assertOkOrThrowHttpError } = await vi.importActual<
-        typeof import("openclaw/plugin-sdk/provider-http")
-      >("openclaw/plugin-sdk/provider-http");
-      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
-        assertOkOrThrowHttpError(
-          new Response(
-            JSON.stringify({
-              detail:
-                "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
-            }),
-            { status: 400, headers: header ? { [header]: "req-image-proof" } : {} },
-          ),
-          "OpenAI Codex image generation failed",
-        ),
+    it("retries on the selected agent's chat model after a Codex host rejection", async () => {
+      await rejectCodexHost(
+        "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
+      );
+      const result = await generateImage(
+        {
+          cfg: { agents: { entries: { art: { model: "openai/gpt-6-luna" } } } },
+          agentId: "art",
+          modelOverride: "openai/gpt-image-2",
+          prompt: "Draw a cube",
+          authStore: createCodexOAuthAuthStore(),
+        },
+        { getProvider: () => provider, listProviders: () => [provider] },
+      );
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+      expect(jsonRequestCall(1).body).toMatchObject({ model: "gpt-6-luna" });
+      expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
+    });
+
+    it.each([
+      ["", "fast-image-host"],
+      ["", "gpt-6-luna"],
+      ["", "gpt-6-luna@openai:work"],
+      ["", "openai/gpt-6-luna@openai:work"],
+      ["x-request-id", "openai/gpt-6-luna"],
+      ["request-id", "openai/gpt-6-luna"],
+    ])("retries rejection (%s) with %s", async (header, fallback) => {
+      await rejectCodexHost(
+        "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
+        header,
       );
 
       const result = await generateOpenAIImage("Draw with the configured ChatGPT model", {
         authStore: { version: 1, profiles: {} },
-        cfg: configuredOpenAIFallback,
+        cfg: codexImageFallbackConfig(fallback),
         count: 2,
       });
 
@@ -438,11 +460,10 @@ describe("openai image generation provider", () => {
       "Unknown model",
       "The 'gpt-6-astra' model does not support image generation.",
     ])("does not retry an unrelated HTTP 400: %s", async (detail) => {
-      const error = new Error(`OpenAI Codex image generation failed (HTTP 400): ${detail}`);
-      assertOkOrThrowHttpErrorMock.mockRejectedValueOnce(error);
+      await rejectCodexHost(detail);
       await expect(
         generateOpenAIImage("Draw an image", { cfg: configuredOpenAIFallback }),
-      ).rejects.toThrow(error);
+      ).rejects.toThrow(detail);
       expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
     });
   });

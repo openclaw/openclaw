@@ -6,6 +6,7 @@ import {
   errorShape,
   validateTemplatesAddApplyParams,
   validateTemplatesAddPlanParams,
+  validateTemplatesAddStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   TemplateLifecyclePlanResult,
@@ -22,7 +23,7 @@ import {
 } from "../../config/runtime-write-application.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import { cronDeclarationOwnedBy } from "../../cron/declaration-owner.js";
-import { resolveTimezone } from "../../infra/format-time/format-datetime.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginInstallBatchReload } from "../../plugins/install-runtime-batch.js";
 import { reloadManagedPlugin } from "../../plugins/management-mutations.js";
@@ -65,20 +66,16 @@ import {
   startAgentOnboardingConversation,
   startTemplateDependencyConversation,
 } from "./agents-onboarding.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  prepareCronModelSelectionGuard,
+} from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
+import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
-import { assertValidParams } from "./validation.js";
+import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
-
-function templateDeviceTimeZone(
-  client: GatewayRequestHandlerOptions["client"],
-): string | undefined {
-  const zone = client?.connect.client?.timeZone;
-  // Intl also accepts numeric offsets; they aren't IANA zones and can't follow DST.
-  return zone && !/^[+-]/.test(zone) ? resolveTimezone(zone) : undefined;
-}
 
 /**
  * What this Gateway's inventory says about each ClawHub plugin the Template references.
@@ -218,7 +215,7 @@ export async function planTemplateAddForRequest(
   options.onStage?.("source_resolution_and_plan");
   const plan = await planTemplateAddForGateway({
     source: params.source,
-    deviceTimeZone: templateDeviceTimeZone(client),
+    deviceTimeZone: resolveReportedTimeZone(client?.connect.client?.timeZone),
     onStage: options.onStage,
     ...(params.agentId ? { agentId: params.agentId } : {}),
     config,
@@ -238,6 +235,7 @@ export async function planTemplateAddForRequest(
 export async function applyTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & {
     params: TemplatesAddApplyParams;
+    onAdmitted?: (agentId: string) => void;
     onStage?: TemplateAddStageHook;
   },
 ): Promise<GatewayTemplateAddApplyResult> {
@@ -245,7 +243,7 @@ export async function applyTemplateAddForRequest(
     options;
   // The handler option type also carries an open record; name the union so `mode` narrows.
   const params: TemplatesAddApplyParams = options.params;
-  const deviceTimeZone = templateDeviceTimeZone(client);
+  const deviceTimeZone = resolveReportedTimeZone(client?.connect.client?.timeZone);
   const configPath = resolveConfigPath();
   const configEnv = process.env;
   const assertCurrent = () => {
@@ -325,6 +323,7 @@ export async function applyTemplateAddForRequest(
           ? {
               mode: params.mode,
               source: params.source,
+              onSetupResumed: options.onAdmitted,
               ...(params.resume ? { resume: true as const } : {}),
               readSetupAutomationKeys: async ({ agentId, sessionKey }) => {
                 assertCurrent();
@@ -447,6 +446,7 @@ export async function applyTemplateAddForRequest(
         },
         onAgentAdmitted: async (agent) => {
           assertCurrent();
+          options.onAdmitted?.(agent.agentId);
           publishProgress("agent-admitted", agent);
         },
         waitForAgentRuntime: async (retainedAgent) => {
@@ -495,8 +495,12 @@ export async function applyTemplateAddForRequest(
           context.cron,
           context.getRuntimeConfig,
           assertCurrent,
-          (job, cfg) =>
-            captureCronCreatorSession(
+          async (job, cfg) => {
+            const assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
+              { client, context, signal },
+              job.payload,
+            );
+            const creator = await captureCronCreatorSession(
               job,
               undefined,
               {
@@ -507,7 +511,9 @@ export async function applyTemplateAddForRequest(
                 ...(client ? { captureIndependentOperatorSource: true as const } : {}),
               },
               cfg,
-            ),
+            );
+            return { ...creator, assertPersonalModelSelectionCurrent };
+          },
         ),
         rollbackNewAgent: async (
           agentId: string,
@@ -600,6 +606,11 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       );
     }
   },
+  "templates.add.status": defineValidatedGatewayMethod(
+    "templates.add.status",
+    validateTemplatesAddStatusParams,
+    (options) => options.respond(true, readTemplateAddReceipt(options)),
+  ),
   "templates.add.apply": async (options) => {
     const { params, respond } = options;
     const diagnostic = templateAddDiagnostic("apply");
@@ -610,10 +621,12 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       diagnostic("params", "invalid_params");
       return;
     }
+    using receipt = "mode" in params ? captureTemplateAddReceipt(options) : undefined;
     try {
       const result = await applyTemplateAddForRequest({
         ...options,
         params,
+        onAdmitted: receipt?.bind,
         onStage: (next) => {
           stage = next;
         },
@@ -623,6 +636,7 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         result.status === "complete" ? "success" : "partial",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
+      receipt?.settle({ status: "settled", result });
       respond(true, result);
     } catch (error) {
       const message = reportTemplateAddFailure(
@@ -648,31 +662,29 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         code === ErrorCodes.FORBIDDEN ? "forbidden" : "failed",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
-      respond(
-        false,
-        undefined,
-        errorShape(
-          code,
-          message,
-          error instanceof ClawHubSourceError &&
-            error.code === "clawhub_risk_acknowledgement_required"
+      const wireError = errorShape(
+        code,
+        message,
+        error instanceof ClawHubSourceError &&
+          error.code === "clawhub_risk_acknowledgement_required"
+          ? {
+              details: {
+                code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
+                warning: error.warning?.trim() || error.message,
+              },
+            }
+          : error instanceof TemplateGatewayConsentError ||
+              error instanceof TemplateSkillConsentError
             ? {
                 details: {
-                  code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
-                  warning: error.warning?.trim() || error.message,
+                  code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
+                  kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
                 },
               }
-            : error instanceof TemplateGatewayConsentError ||
-                error instanceof TemplateSkillConsentError
-              ? {
-                  details: {
-                    code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
-                    kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
-                  },
-                }
-              : undefined,
-        ),
+            : undefined,
       );
+      receipt?.settle({ status: "rejected", error: wireError });
+      respond(false, undefined, wireError);
     }
   },
 };

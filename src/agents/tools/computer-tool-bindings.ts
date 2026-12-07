@@ -12,12 +12,9 @@ import { isEligibleComputerNode } from "../computer-use-node-capabilities.js";
 import { loadGatewayComputerStatus, type GatewayComputerStatus } from "./computer-tool-gateway.js";
 import type { ComputerHost, ComputerToolTransport } from "./computer-tool-shared.js";
 import { COMPUTER_ACT_COMMAND, SCREEN_SNAPSHOT_COMMAND } from "./computer-tool-shared.js";
+import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
-import {
-  callGatewayTool,
-  shouldUseInProcessGatewayTool,
-  type GatewayCallOptions,
-} from "./gateway.js";
+import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import { invokeAgentNodeCommand, listNodes, type NodeListNode } from "./nodes-utils.js";
 
@@ -144,17 +141,16 @@ export async function resolveComputerBinding(params: {
       invoke: (request) => sessionTransport.invoke({ ...request, nodeId: node.nodeId }),
     };
   }
-  const gatewayOverride =
-    params.gatewayOpts.gatewayUrl !== undefined || params.gatewayOpts.gatewayToken !== undefined;
-  // Published remote Gateways select paired nodes without the newer computer RPCs.
+  // Only a hosted run can control the Gateway desktop; other callers select a paired node
+  // directly, which also keeps published Gateways without computer.status working.
   if (
     params.target !== "node" &&
     params.node === undefined &&
-    (params.target === "gateway" || !gatewayOverride)
+    (params.target === "gateway" || hasInProcessGatewayToolCaller())
   ) {
     const assertHostedCaller = () => {
       if (
-        !shouldUseInProcessGatewayTool(params.gatewayOpts) ||
+        !hasInProcessGatewayToolCaller() ||
         !getGatewayToolCallerIdentity()?.operationalRunInstance
       ) {
         throw new Error(
@@ -166,7 +162,7 @@ export async function resolveComputerBinding(params: {
     if (params.target === "gateway") {
       assertHostedCaller();
     }
-    const prepared = !gatewayOverride ? params.gatewayStatus : undefined;
+    const prepared = params.gatewayStatus;
     const usePrepared =
       prepared?.available === true ||
       (prepared?.configured === false && params.target !== "gateway");

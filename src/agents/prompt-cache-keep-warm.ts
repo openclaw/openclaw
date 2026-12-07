@@ -1,30 +1,30 @@
 import { randomUUID } from "node:crypto";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   isOpenAIResponsesApi,
   resolveOpenAIResponsesPromptCacheLifetimeMs,
 } from "@openclaw/ai/transports";
 import { getRuntimeConfig } from "../config/config.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import {
-  readSessionEntryReadOnlyInWorker,
-  readSessionEntrySummariesInWorker,
-} from "../config/sessions/session-entry-read-runtime.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { isConstrainedProcessLowOnMemory } from "../infra/host-memory.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
+import { resolveContextWindowInfo } from "./context-window-guard.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
-import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import {
-  isPromptCacheKeepWarmSessionKey as isWarmableSessionKey,
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
   promptCacheKeepWarmCandidateKey as candidateKey,
@@ -146,19 +146,8 @@ export function readObservedPromptCacheTtlMs(
 async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void> {
   const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
   for (const target of targets) {
-    const rows = await readSessionEntrySummariesInWorker({
-      agentId: target.agentId,
-      storePath: target.storePath,
-    });
-    for (const { sessionKey, entry } of rows) {
-      // Mid-series rows have an old activity time and a recent recorded prewarm.
-      const touchedAt = Math.max(
-        entry.lastActivityAt ?? 0,
-        entry.promptCacheKeepWarm?.lastPingAt ?? 0,
-      );
-      if (touchedAt < now - MAX_WARM_TTL_MS || !isWarmableSessionKey(sessionKey)) {
-        continue;
-      }
+    const keys = await readPromptCacheRecoveryKeysInWorker(target, now - MAX_WARM_TTL_MS);
+    for (const sessionKey of keys) {
       const key = candidateKey(target.agentId, sessionKey);
       if (!state.candidates.has(key)) {
         state.candidates.set(key, {
@@ -210,6 +199,12 @@ async function readPlan(
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
+  if (
+    (entry.agentHarnessId !== undefined && entry.agentHarnessId !== "openclaw") ||
+    (entry.agentRuntimeOverride !== undefined && entry.agentRuntimeOverride !== "openclaw")
+  ) {
+    return "non-embedded runtime";
+  }
   const scope = {
     agentId: candidate.agentId,
     sessionId: entry.sessionId,
@@ -248,6 +243,20 @@ async function readPlan(
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
+  // Auto mode picks the tier from a run's own clock; a fresh prewarm run cannot recover the
+  // tier the parent's last request used, so it could write a cold cache on the other tier.
+  if (
+    resolveFastModeState({
+      cfg,
+      provider: route.provider,
+      model: route.model,
+      agentId: candidate.agentId,
+      sessionEntry: entry,
+    }).requestMode === "auto"
+  ) {
+    return "fast mode auto";
+  }
+  const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
   const resolved = await resolveModelAsync(
     route.provider,
     route.model,
@@ -258,12 +267,28 @@ async function readPlan(
   if (!resolved.model) {
     return "model unavailable";
   }
+  const contextWindow = resolveContextWindowInfo({
+    cfg,
+    provider: route.provider,
+    modelId: route.model,
+    modelContextTokens:
+      typeof resolved.model.contextTokens === "number" ? resolved.model.contextTokens : undefined,
+    modelContextWindow: resolved.model.contextWindow,
+    defaultTokens: DEFAULT_CONTEXT_TOKENS,
+  }).tokens;
+  const maxPromptTokens = resolveCompactionThreshold({
+    contextWindowTokens: contextWindow,
+    reserveTokensFloor: 0,
+  });
+  if (promptTokens >= maxPromptTokens) {
+    return "near context limit";
+  }
   const api = resolved.model.api;
   let ttlMs: number | undefined;
   if (api === "anthropic-messages") {
     ttlMs = readObservedPromptCacheTtlMs(branch, route);
   } else if (isOpenAIResponsesApi(api) && api !== "openai-chatgpt-responses") {
-    // ChatGPT sign-in documents no cache lifetime, so it gets no pings (#204219).
+    // ChatGPT sign-in documents no cache lifetime, so it gets no pings.
     const extraParams = resolveExtraParams({
       cfg,
       provider: route.provider,
@@ -359,13 +384,15 @@ async function processCandidate(
   if (model?.provider !== series.route.provider || model.model !== series.route.model) {
     return undefined;
   }
+  // A prewarm has no caller and runs no tools, so it never holds owner authority.
+  const requester = { ...turn?.requester, senderIsOwner: false };
   const prepared = await prepareSessionFork({
     config: cfg,
     source,
     tools: [],
     model,
     workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
-    ...(turn?.requester ? { requester: turn.requester } : {}),
+    requester,
   });
   if (!prepared) {
     return undefined;
@@ -381,7 +408,7 @@ async function processCandidate(
       owner: "core:prompt-cache-keep-warm",
       model,
       workspaceDir: prepared.workspaceDir,
-      ...(turn?.requester ? { requester: turn.requester } : {}),
+      requester,
       timeoutMs: PING_TIMEOUT_MS,
       cachePrewarm: true,
       abortSignal: signal,
@@ -457,7 +484,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     state.candidates.clear();
     return Infinity;
   }
-  if (isConstrainedProcessLowOnMemory()) {
+  if (isMemoryPressureHigh()) {
     return Date.now() + 60_000;
   }
   if (!state.recovered) {

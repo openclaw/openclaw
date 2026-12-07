@@ -83,6 +83,14 @@ describe("portal protocol schemas", () => {
     expect(Value.Check(PortalSummarySchema, portal)).toBe(true);
     expect(Value.Check(PortalOpenResultSchema, portal)).toBe(true);
     expect(Value.Check(PortalListResultSchema, { portals: [portal] })).toBe(true);
+    const closedPermanent = [{ name: "docs", title: "Docs", port: 3000 }];
+    expect(Value.Check(PortalListResultSchema, { portals: [], closedPermanent })).toBe(true);
+    expect(
+      Value.Check(PortalListResultSchema, {
+        portals: [],
+        closedPermanent: [{ ...closedPermanent[0], url: "https://bearer.example.test/" }],
+      }),
+    ).toBe(false);
     const { tokenQuery: _tokenQuery, url: _url, ...redactedPortal } = portal;
     expect(Value.Check(PortalSummarySchema, redactedPortal)).toBe(true);
     expect(Value.Check(PortalOpenResultSchema, redactedPortal)).toBe(false);
