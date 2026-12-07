@@ -33,8 +33,7 @@ import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
 import { textAssistant } from "../../test-helpers/sparse-transcript.test-support.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { testing as deliveryTesting } from "./subagent-announce-delivery.test-support.js";
-import { testing as outputTesting } from "./subagent-announce-output.test-support.js";
-import { announceTesting } from "./subagent-announce-overrides.test-support.js";
+import { announceTesting, outputTesting } from "./subagent-announce-overrides.test-support.js";
 import {
   visibleAgentResponse,
   publishAnnounceRunFixture,

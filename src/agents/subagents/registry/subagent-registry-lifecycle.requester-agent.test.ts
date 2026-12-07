@@ -7,7 +7,7 @@ import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { SUBAGENT_ENDED_REASON_COMPLETE } from "./subagent-lifecycle-events.js";
-import { mockBlockedCompletionDeliveryOwner } from "./subagent-registry-lifecycle-completion.test-support.js";
+import { mockHistoryCompletionSettlementOwner } from "./subagent-registry-lifecycle-completion.test-support.js";
 import {
   createLifecycleControllerFixture,
   createRunEntry,
@@ -17,7 +17,7 @@ import type { SubagentLifecycleOptions } from "./subagent-registry-lifecycle.js"
 type AnnounceFlowOutcome = Awaited<ReturnType<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>>;
 
 const completionDeliveryMocks = vi.hoisted(() => ({
-  blockSubagentCompletionDelivery: vi.fn(),
+  settleSubagentCompletionInHistory: vi.fn(),
   mutateRequesterCompletionBatch: vi.fn(),
   ownersByEntry: new Map<object, Pick<SubagentLifecycleOptions, "runs">>(),
 }));
@@ -35,7 +35,7 @@ vi.mock("../completion/subagent-completion-admission.store.js", async (importOri
   ...(await importOriginal<
     typeof import("../completion/subagent-completion-admission.store.js")
   >()),
-  blockSubagentCompletionDelivery: completionDeliveryMocks.blockSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory: completionDeliveryMocks.settleSubagentCompletionInHistory,
   mutateRequesterCompletionBatch: completionDeliveryMocks.mutateRequesterCompletionBatch,
 }));
 vi.mock("../../../browser-lifecycle-cleanup.js", async (importOriginal) => ({
@@ -57,7 +57,7 @@ vi.mock("../../../runtime.js", async (importOriginal) => ({
 vi.mock("../announce/subagent-announce.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../announce/subagent-announce.js")>()),
   captureSubagentCompletionReply: vi.fn(async () => undefined),
-  runSubagentAnnounceFlow: vi.fn(async () => "retryable" as const),
+  runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
 }));
 
 describe("announce cleanup requester agent", () => {
@@ -77,7 +77,7 @@ describe("announce cleanup requester agent", () => {
     setRuntimeConfigSnapshot({});
     resetGatewayWorkAdmission();
     vi.clearAllMocks();
-    mockBlockedCompletionDeliveryOwner(completionDeliveryMocks);
+    mockHistoryCompletionSettlementOwner(completionDeliveryMocks);
   });
 
   afterEach(() => {
