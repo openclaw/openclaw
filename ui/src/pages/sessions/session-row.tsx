@@ -28,7 +28,6 @@ import {
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
-import type { JSX as SolidJSX } from "../../types/solid-elements.js";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
 
@@ -176,7 +175,7 @@ export function SessionRow(props: SessionRowProps) {
     categoryDropHandlers(props, normalizeOptionalString(row().category) ?? null),
   );
   const subagentCount = () => props.subagents.length;
-  const openMenu: SolidJSX.EventHandler<HTMLElement, MouseEvent | KeyboardEvent> = (event) =>
+  const openMenu = (event: MouseEvent | KeyboardEvent) =>
     handleContextMenuEvent(
       event,
       event instanceof KeyboardEvent ? menuTrigger : null,
