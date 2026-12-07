@@ -242,8 +242,8 @@ export function* listYieldWaitingSessions() {
   for (const entry of getSubagentActivationRuns(subagentRuns)) {
     if (isWaitingSubagentRun(entry)) {
       const childAgentId = resolveSubagentChildAgentId(entry);
-      // A subagent yielded on a live wake-armed background exec loses that process on shutdown;
-      // retain its own run identity and saved requester so startup can resume it cleanly.
+      // A subagent yielded on a wake-armed background exec keeps its run identity and saved
+      // requester: startup parks it on a surviving durable command or resumes it cleanly.
       const execWait =
         !entry.waitForMessage &&
         childAgentId !== undefined &&
