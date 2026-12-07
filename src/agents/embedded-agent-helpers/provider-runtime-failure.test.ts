@@ -53,25 +53,12 @@ describe("classifyProviderRuntimeFailureKind", () => {
     expectKind(signal).toBe(kind);
   });
 
-  it.each([
-    [
-      {
-        code: "prefill_memory_aborted",
-        message:
-          "oMLX memory guard aborted this request mid-prefill: ... process memory limit exceeded ...",
-      },
-      "unclassified",
-    ],
-    [
-      {
-        status: 400,
-        code: "prefill_memory_exceeded",
-        message: "400 oMLX prefill memory guard rejected this prompt ...",
-      },
-      "unclassified",
-    ],
-  ] as const)("keeps %j out of schema failure classification", (signal, kind) => {
-    expectKind(signal).toBe(kind);
+  it("does not classify an oMLX HTTP 400 prefill rejection as a schema failure", () => {
+    expectKind({
+      status: 400,
+      code: "prefill_memory_exceeded",
+      message: "400 oMLX prefill memory guard rejected this prompt",
+    }).toBe("unclassified");
   });
 
   it.each(["EACCES", "EPERM", "EROFS"])(

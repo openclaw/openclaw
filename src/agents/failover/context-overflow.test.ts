@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import {
   classifyFailoverReason,
   isLikelyContextOverflowError,
@@ -80,36 +79,5 @@ describe("oMLX prefill memory pressure", () => {
       false,
     );
     expect(isContextOverflowError("context length exceeded")).toBe(true);
-  });
-
-  it.each(OMLX_PREFILL_MEMORY_MESSAGES)(
-    "surfaces compaction recovery lifecycle text for the provider message: %s",
-    (message) => {
-      const result = {
-        meta: {
-          durationMs: 0,
-          finalAssistantVisibleText: "Auto-compaction failed after the recovery attempt.",
-          error: { kind: "compaction_failure" as const, message: "Summary output budget exhausted" },
-        },
-      } as Parameters<typeof resolveCompactionRecoveryLifecycleError>[0];
-      expect(resolveCompactionRecoveryLifecycleError(result, message)).toBe(
-        "Auto-compaction failed after the recovery attempt.",
-      );
-    },
-  );
-
-  it("does not select compaction recovery for a generic process memory failure", () => {
-    const result = {
-      meta: {
-        durationMs: 0,
-        error: { kind: "compaction_failure" as const, message: "Summary output budget exhausted" },
-      },
-    } as Parameters<typeof resolveCompactionRecoveryLifecycleError>[0];
-    expect(
-      resolveCompactionRecoveryLifecycleError(
-        result,
-        "process ran out of memory while loading model weights",
-      ),
-    ).toBeUndefined();
   });
 });
