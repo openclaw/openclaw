@@ -548,6 +548,17 @@ Outbound media URLs must be public HTTPS URLs of at most 2000 characters. OpenCl
 validates the target hostname before handing the URL to LINE and rejects loopback,
 link-local, and private-network targets.
 
+To send local images, video, or audio, set `gateway.publicOrigin` to the public HTTPS
+origin that reaches your Gateway. LINE publishes only the attachment selected for
+the send, using the same authorized file access as other channels. Its temporary,
+secret-bearing URL expires after 10 minutes; anyone with that URL can fetch it
+until then. The reverse proxy must forward `/line/media/` to the Gateway.
+Local video previews can also be supplied in `channelData.line.previewImageUrl`.
+`channels.line.mediaMaxMb` limits each local attachment (default 10 MB). The LINE
+plugin retains at most 64 attachments and 64 MiB of live attachment bytes; when
+full, a new send fails rather than invalidating an earlier attachment's URL.
+Without a public HTTPS origin, local sends fail with configuration guidance.
+
 ## Troubleshooting
 
 - **Webhook verification fails:** check that the webhook URL is HTTPS and the
