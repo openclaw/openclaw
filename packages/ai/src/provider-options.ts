@@ -92,6 +92,23 @@ function isStrictReasoningTagText(options: object | undefined): boolean {
   return options ? Reflect.get(options, STRICT_REASONING_TAG_TEXT) === true : false;
 }
 
+const PRIVATE_ANSWER_TOKEN_BUDGET = Symbol("privateAnswerTokenBudget");
+
+/** Marks maxTokens as an internal answer budget, not an explicit caller ceiling. */
+export const answerTokenBudgetPolicy = {
+  markPrivate(options: object): void {
+    Reflect.set(options, PRIVATE_ANSWER_TOKEN_BUDGET, true);
+  },
+  isPrivate(options: object | undefined): boolean {
+    return options ? Reflect.get(options, PRIVATE_ANSWER_TOKEN_BUDGET) === true : false;
+  },
+  copy(source: object | undefined, target: object): void {
+    if (answerTokenBudgetPolicy.isPrivate(source)) {
+      answerTokenBudgetPolicy.markPrivate(target);
+    }
+  },
+};
+
 export const codeModeToolSurfaceObserver = {
   set(
     options: object,

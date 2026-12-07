@@ -240,19 +240,20 @@ it("sends the isolated task schema to a structured-output model", async () => {
   }
 });
 
+const recap = { answerTokenBudget: 240 };
 it.each([
-  [undefined, {}, 240 + 1_024],
-  [
-    { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
-    { reasoning_effort: "none" },
-    240,
-  ],
-  [{ thinkingFormat: "qwen-chat-template" as const }, templateOff, 240],
+  { budget: recap, cap: 240 + 1_024 },
+  { compat: { maxTokensField: "max_tokens" as const }, budget: recap, cap: 240 + 1_024 },
+  { compat: { supportedReasoningEfforts: ["none", "low"] }, budget: recap, cap: 240 },
+  { compat: { thinkingFormat: "qwen-chat-template" as const }, budget: recap, cap: 240 },
   // A small context bounds the headroom without cutting the answer cap.
-  [undefined, {}, "context" as const, 600],
+  { budget: recap, cap: "context" as const, contextWindow: 600 },
+  // Explicit caller ceilings stay absolute (isolated and plugin-style requests).
+  { budget: { answerTokenBudget: 300, streamParams: { maxTokens: 150 } }, cap: 150 },
+  { budget: { streamParams: { maxTokens: 240 } }, cap: 240 },
 ])(
-  "reserves thinking room only when off cannot reach the server: %j",
-  async (compat, control, cap, contextWindow = 16_000) => {
+  "reserves thinking room only for private answer budgets when off cannot reach the server: %j",
+  async ({ compat, budget, cap, contextWindow = 16_000 }) => {
     const model = makeProviderModelFixture({
       id: "local-reasoner",
       provider: "custom",
@@ -273,7 +274,6 @@ it.each([
       },
     });
     try {
-      // Utility recap shape: thinking off with a fixed 240-token answer budget.
       await runHostPreparedIsolatedCompletion({
         provider: model.provider,
         modelId: model.id,
@@ -290,20 +290,17 @@ it.each([
         prompt: "Recap the run.",
         timeoutMs: 10_000,
         thinkLevel: "off",
-        streamParams: resolveIsolatedStreamParams(
-          { answerTokenBudget: 240, thinkLevel: "off" },
-          model,
-        ),
+        streamParams: resolveIsolatedStreamParams({ ...budget, thinkLevel: "off" }, model),
       });
       if (cap === "context") {
-        expect(payload.max_completion_tokens).toBeGreaterThan(240);
-        expect(payload.max_completion_tokens).toBeLessThan(contextWindow);
+        expect(payload.max_tokens ?? payload.max_completion_tokens).toBeGreaterThan(240);
+        expect(payload.max_tokens ?? payload.max_completion_tokens).toBeLessThan(contextWindow);
       } else {
-        expect(payload.max_completion_tokens).toBe(cap);
+        expect(payload.max_tokens ?? payload.max_completion_tokens).toBe(cap);
       }
-      expect(payload).toMatchObject(control);
-      if (!compat) {
-        expect(payload).not.toHaveProperty("reasoning_effort");
+      expect(payload.reasoning_effort).toBe(compat?.supportedReasoningEfforts ? "none" : undefined);
+      if (compat?.thinkingFormat) {
+        expect(payload).toMatchObject(templateOff);
       }
     } finally {
       configureAiTransportHost(host);

@@ -5,7 +5,11 @@ import {
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { convertMessages } from "../openai-completions-messages.js";
-import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
+import {
+  answerTokenBudgetPolicy,
+  measuredRequestPressure,
+  type OpenAICompletionsOptions,
+} from "../provider-options.js";
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
@@ -201,6 +205,62 @@ const THINKING_CONTROL_FIELDS = [
   "enable_thinking",
   "chat_template_kwargs",
 ] as const;
+
+const unsentOffHeadroom = new WeakMap<
+  object,
+  { field: "max_tokens" | "max_completion_tokens"; answerCap: number; cap: number }
+>();
+
+/**
+ * Configured payload hooks run after the builder and may add the off control it could not
+ * emit; then the private answer budget no longer needs thinking room. Any cap a hook writes
+ * is configured and stays, whatever its value. Returns the step to run on the final payload.
+ */
+export function trackUnsentOffThinkingHeadroom(
+  request: Record<string, unknown>,
+): (payload: Record<string, unknown>) => void {
+  const entry = unsentOffHeadroom.get(request);
+  if (!entry) {
+    return () => {};
+  }
+  let value = request[entry.field];
+  let written = false;
+  Object.defineProperty(request, entry.field, {
+    configurable: true,
+    enumerable: true,
+    get: () => value,
+    set: (next: unknown) => {
+      value = next;
+      written = true;
+    },
+  });
+  return (payload) => {
+    if (Object.getOwnPropertyDescriptor(request, entry.field)?.get) {
+      Object.defineProperty(request, entry.field, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value,
+      });
+    }
+    if (payload === request && !written && sendsThinkingOff(payload)) {
+      payload[entry.field] = entry.answerCap;
+    }
+  };
+}
+
+/** Hook-added fields only count when they actually switch thinking off. */
+function sendsThinkingOff(payload: Record<string, unknown>): boolean {
+  const off = (value: unknown, key: string, disabled: unknown) =>
+    typeof value === "object" && value !== null && Reflect.get(value, key) === disabled;
+  return (
+    payload.reasoning_effort === "none" ||
+    payload.enable_thinking === false ||
+    off(payload.chat_template_kwargs, "enable_thinking", false) ||
+    off(payload.thinking, "type", "disabled") ||
+    off(payload.reasoning, "enabled", false)
+  );
+}
 
 type CompletionsRequest = Record<string, unknown> & {
   model: string;
@@ -576,18 +636,18 @@ export function buildOpenAICompletionsRequest(
   if (
     model.reasoning &&
     thinkingEnabled === false &&
-    options?.maxTokens &&
     typeof answerCap === "number" &&
+    answerTokenBudgetPolicy.isPrivate(options) &&
     !THINKING_CONTROL_FIELDS.some((field) => params[field] !== undefined)
   ) {
-    // Off never reaches this server, so it thinks at its own default inside the answer cap.
-    // Headroom only uses free output room; it never clamps below the caller's cap.
+    // Only private answer budgets may grow; explicit caller limits stay absolute.
     const room =
       contextOutputRoom ??
       (contextWindowTokens === undefined
         ? Number.POSITIVE_INFINITY
         : contextWindowTokens - estimateOpenAICompletionsInputTokens(params) - 1);
-    params[maxTokensField] = Math.max(
+    // Off never reaches this server, so it thinks at its own default inside the answer cap.
+    const cap = Math.max(
       answerCap,
       Math.min(
         answerCap + UNSENT_OFF_THINKING_TOKENS,
@@ -595,6 +655,8 @@ export function buildOpenAICompletionsRequest(
         room,
       ),
     );
+    params[maxTokensField] = cap;
+    unsentOffHeadroom.set(params, { field: maxTokensField, answerCap, cap });
   }
   if (direct) {
     if (compat.openRouterRouting) {

@@ -2,6 +2,7 @@ import type {
   AgentHarnessIsolatedCompletionParamsV2,
   AgentHarnessIsolatedCompletionResult,
 } from "./harness/types.js";
+import { isPrivateAnswerBudget } from "./isolated-completion-model-authority.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 
 /** Executes one zero-tool completion using the exact host-prepared model and credential. */
@@ -30,6 +31,7 @@ export async function runHostPreparedIsolatedCompletion(
       },
       options: {
         maxTokens: params.streamParams?.maxTokens,
+        privateAnswerBudget: isPrivateAnswerBudget(params.streamParams),
         temperature: params.streamParams?.temperature,
         reasoning: params.thinkLevel,
         responseFormat: params.outputSchema,

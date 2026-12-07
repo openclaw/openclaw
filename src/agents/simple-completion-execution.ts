@@ -1,6 +1,6 @@
 /** Executes an already-prepared model without importing model/auth preparation. */
 import { randomUUID } from "node:crypto";
-import { reasoningTagTextPolicy } from "@openclaw/ai/internal/openai";
+import { answerTokenBudgetPolicy, reasoningTagTextPolicy } from "@openclaw/ai/internal/openai";
 import { defaultApiRegistry } from "@openclaw/ai/internal/runtime";
 import {
   prepareHeadersForSimpleCompletion,
@@ -59,6 +59,8 @@ type SimpleCompletionModelOptions = {
   serviceTier?: SimpleStreamOptions["serviceTier"];
   reasoning?: ThinkLevel;
   strictReasoningTags?: boolean;
+  /** maxTokens is an internal answer budget the transport may extend for unsent thinking-off. */
+  privateAnswerBudget?: boolean;
   signal?: AbortSignal;
 };
 
@@ -114,7 +116,12 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   if (runtime) {
     completionModel = bindModelLlmRuntime(completionModel, runtime);
   }
-  const { reasoning: rawReasoning, strictReasoningTags, ...options } = params.options ?? {};
+  const {
+    reasoning: rawReasoning,
+    strictReasoningTags,
+    privateAnswerBudget,
+    ...options
+  } = params.options ?? {};
   const providerReasoning = resolveProviderThinkingLevel({
     provider: params.model.provider,
     model: params.model.id,
@@ -133,6 +140,9 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   };
   if (strictReasoningTags) {
     reasoningTagTextPolicy.markStrict(completionOptions);
+  }
+  if (privateAnswerBudget) {
+    answerTokenBudgetPolicy.markPrivate(completionOptions);
   }
   if (
     !isDiagnosticsTimelineEnabled({ config: params.cfg }) &&
@@ -182,6 +192,9 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   try {
     if (strictReasoningTags) {
       reasoningTagTextPolicy.markStrict(lifecycle.propagatedOptions);
+    }
+    if (privateAnswerBudget) {
+      answerTokenBudgetPolicy.markPrivate(lifecycle.propagatedOptions);
     }
     const result = await lifecycle.runInTransportContext(() =>
       completeSimple(

@@ -22,6 +22,13 @@ export type AgentHarnessIsolatedCompletionParams = Parameters<
   NonNullable<AgentHarness["runIsolatedCompletion"]>
 >[0];
 
+const privateAnswerBudgets = new WeakSet<object>();
+
+/** Whether these stream params carry an internal answer budget rather than a caller ceiling. */
+export function isPrivateAnswerBudget(streamParams: object | undefined): boolean {
+  return streamParams ? privateAnswerBudgets.has(streamParams) : false;
+}
+
 export function resolveIsolatedStreamParams(
   {
     answerTokenBudget,
@@ -47,10 +54,19 @@ export function resolveIsolatedStreamParams(
   if (answerTokenBudget !== undefined && model?.reasoning && thinkLevel !== "off") {
     maxTokens = adjustMaxTokensForThinking(answerTokenBudget, modelMaxTokens, "medium").maxTokens;
   }
-  return {
+  const resolved = {
     ...supported,
     maxTokens: Math.min(maxTokens, modelMaxTokens, supported?.maxTokens ?? maxTokens),
   };
+  if (
+    answerTokenBudget !== undefined &&
+    thinkLevel === "off" &&
+    supported?.maxTokens === undefined
+  ) {
+    // The transport may add thinking room only to a private answer budget, never to a caller ceiling.
+    privateAnswerBudgets.add(resolved);
+  }
+  return resolved;
 }
 
 export function prepareIsolatedHostAuthorization<

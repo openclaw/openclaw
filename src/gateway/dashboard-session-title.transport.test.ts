@@ -247,26 +247,52 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     { efforts: ["none", "low"], cap: 4_096 },
     // Without an off control the server thinks at its default, so it keeps answer room.
     { efforts: undefined, cap: 4_096 + 1_024 },
-  ])("disables reasoning and sizes the title budget: %j", async ({ efforts, cap }) => {
-    await withTitleProvider("Utility budget verified", async ({ cfg, requests }) => {
-      for (const definition of cfg.models!.providers![provider]!.models) {
-        definition.reasoning = true;
-        definition.maxTokens = 16_384;
-        definition.compat = efforts ? { supportedReasoningEfforts: efforts } : undefined;
-      }
-      await expect(
-        prepareDashboardSessionTitle({
-          cfg,
-          agentId: "main",
-          userMessage: "Check the utility model's reasoning budget.",
-        }),
-      ).resolves.toBe("Utility budget verified");
-      expect(requests).toHaveLength(1);
-      const body = requests[0]!.body;
-      expect(body.max_tokens ?? body.max_completion_tokens).toBe(cap);
-      expect(body.reasoning_effort).toBe(efforts ? "none" : undefined);
-      expect(body.tools ?? []).toEqual([]);
-    });
+    // A configured template switch already turns thinking off, so the cap stays exact.
+    {
+      efforts: undefined,
+      cap: 4_096,
+      params: { chat_template_kwargs: { enable_thinking: false } },
+    },
+    // Template arguments that do not switch thinking off keep the room.
+    {
+      efforts: undefined,
+      cap: 4_096 + 1_024,
+      params: { chat_template_kwargs: { preserve_thinking: true } },
+    },
+    // A configured output cap is explicit, even when it equals the answer budget.
+    { efforts: undefined, cap: 4_096, params: { extra_body: { max_completion_tokens: 4_096 } } },
+    {
+      efforts: undefined,
+      cap: 5_120,
+      params: {
+        chat_template_kwargs: { enable_thinking: false },
+        extra_body: { max_completion_tokens: 5_120 },
+      },
+    },
+  ])("disables reasoning and sizes the title budget: %j", async ({ efforts, cap, params }) => {
+    await withTitleProvider(
+      "Utility budget verified",
+      async ({ cfg, requests }) => {
+        for (const definition of cfg.models!.providers![provider]!.models) {
+          definition.reasoning = true;
+          definition.maxTokens = 16_384;
+          definition.compat = efforts ? { supportedReasoningEfforts: efforts } : undefined;
+        }
+        await expect(
+          prepareDashboardSessionTitle({
+            cfg,
+            agentId: "main",
+            userMessage: "Check the utility model's reasoning budget.",
+          }),
+        ).resolves.toBe("Utility budget verified");
+        expect(requests).toHaveLength(1);
+        const body = requests[0]!.body;
+        expect(body.max_tokens ?? body.max_completion_tokens).toBe(cap);
+        expect(body.reasoning_effort).toBe(efforts ? "none" : undefined);
+        expect(body.tools ?? []).toEqual([]);
+      },
+      params,
+    );
   });
 
   it.each([
