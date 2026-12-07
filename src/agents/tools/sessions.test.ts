@@ -380,6 +380,7 @@ describe("plugin-owned child followup", () => {
       await seedMainSession(MAIN_AGENT_SESSION_KEY, "requester-incarnation", storePath);
       await seedMainSession(child, "child-incarnation", storePath, {
         spawnedBy: MAIN_AGENT_SESSION_KEY,
+        pluginOwnerId: "fixture-owner",
       });
       let completion: SessionFollowupCompletion | undefined;
       const notices: string[] = [];

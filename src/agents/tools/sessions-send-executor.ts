@@ -666,6 +666,7 @@ export async function executeSessionsSend(
             Boolean(
               ownChild &&
               pluginOwner &&
+              targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
               pluginOwner.pluginId ===
                 (pluginScope?.pluginId ?? pluginScope?.client?.internal?.pluginRuntimeOwnerId) &&
               pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&

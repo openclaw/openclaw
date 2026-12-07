@@ -174,7 +174,12 @@ pass `{ completionOwner: "caller" }` to
 the canonical child `params.args.sessionKey`.
 
 The declaration belongs only to that plugin's matching own-child invocation;
-nested requests do not inherit it and the existing request lifetime still applies. The host reuses caller-owned completion, not
+nested requests do not inherit it and the existing request lifetime still applies.
+The current child row must carry this plugin's host-recorded ownership. Send
+permission, a trusted installation, or provider/model selection is not ownership.
+An absent or different owner keeps native delivery, including after a session is
+recreated at the same key. Historical native-collector provenance does not grant
+ownership of a later follow-up; registry-owned completions keep their existing path. The host reuses caller-owned completion, not
 a routing hook or new result access. Nonmatching sends keep native delivery.
 Inline, self-send, steering and registry-owned paths are unchanged; inspect the
 returned delivery status. Retain the plugin's obligation across restart and
