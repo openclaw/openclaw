@@ -1,4 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { AgentToolResult } from "./runtime/index.js";
+import { testing as controllerTesting } from "../sessions/session-controller.test-support.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import {
   resetDiagnosticEventsForTest,
   waitForDiagnosticEventsDrained,
@@ -96,5 +100,54 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
       eventType: "session.stalled",
       reason: "repeated_model_requests_without_progress",
     });
+  },
+);
+
+it.each(["completed", "killed", "error-result", "thrown", "aborted"])(
+  "restarts the session watchdog horizon only when a long tool settles without abort: %s",
+  async (outcome) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const sessionId = `long-tool-${outcome}`;
+    const ref = { sessionId, sessionKey: `agent:main:${sessionId}`, runId: sessionId };
+    const operation = createReplyOperation({ ...ref, resetTriggered: false });
+    operation.setPhase("running");
+    operation.attachBackend({ kind: "embedded", runId: sessionId, cancel: () => {} });
+    const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+    const controller = new AbortController();
+    const settle = createDeferred<AgentToolResult<unknown>>();
+    const tool = wrapToolWithBeforeToolCallHook(
+      { ...createStubTool("exec"), execute: async () => await settle.promise },
+      { ...ref, watchdogAttempt },
+    );
+    try {
+      const execution = tool.execute("exec-call", {}, controller.signal).catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      // Past the six-minute semantic horizon, inside the open tool's quiet allowance.
+      vi.setSystemTime(10 * 60_000);
+      expect(operation.watchdog.snapshot().tools).toHaveLength(1);
+      expect(operation.watchdog.decide().action).toBe("observe");
+
+      const details = {
+        completed: { status: "completed", exitCode: 0 },
+        killed: { status: "failed", exitCode: 137 },
+        "error-result": { status: "error", error: "killed by exec memory budget" },
+      }[outcome];
+      if (outcome === "aborted") {
+        controller.abort(new Error("stopped"));
+        settle.reject(controller.signal.reason);
+      } else if (outcome === "thrown") {
+        settle.reject(new Error("tool crashed"));
+      } else {
+        settle.resolve({ content: [], details });
+      }
+      await execution;
+
+      expect(operation.watchdog.snapshot().tools).toEqual([]);
+      expect(operation.watchdog.decide().action).toBe(outcome === "aborted" ? "stop" : "observe");
+    } finally {
+      operation.complete();
+      controllerTesting.resetSessionControllerForTest();
+    }
   },
 );
