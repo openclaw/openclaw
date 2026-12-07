@@ -7,6 +7,7 @@ import {
 } from "../../worker/launch-descriptor.js";
 import { roundTripWorkerLaunchDescriptor } from "../../worker/launch-descriptor.test-support.js";
 import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
+import { registerWorkerTurnConsumingRunTests } from "./worker-turn-execution.consuming-run.test-support.js";
 import {
   SESSION_ID,
   SESSION_KEY,
@@ -191,4 +192,6 @@ export function registerWorkerTurnInferenceTests(): void {
       expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
     },
   );
+  // Continuation (karmaterminal): openclaw#1504's consuming-run rows share this registration.
+  registerWorkerTurnConsumingRunTests();
 }

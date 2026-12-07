@@ -54,7 +54,6 @@ import { makeContextParams } from "../server-request-context.test-support.js";
 import { projectWorkerSessionTurnClaim } from "./placement-record.js";
 import { getWorkerTurnToolSurface } from "./placement-turn-claim-events.js";
 import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
-import { registerWorkerTurnConsumingRunTests } from "./worker-turn-execution.consuming-run.test-support.js";
 import { registerWorkerTurnInferenceTests } from "./worker-turn-execution.inference.suite.js";
 import {
   acknowledgeCompletedWorkerTurn,
@@ -933,8 +932,6 @@ describe("worker turn execution", () => {
       input.preparedRunAdmission.close();
     }
   });
-
-  registerWorkerTurnConsumingRunTests({ unusedTunnel, turnProvider, execute });
 
   it.each(["current", "cancel", "claim", "session"] as const)(
     "revalidates %s authority after node context preparation before measuring a launch",

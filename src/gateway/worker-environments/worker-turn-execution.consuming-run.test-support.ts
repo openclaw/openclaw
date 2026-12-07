@@ -1,5 +1,6 @@
-// Continuation (karmaterminal): openclaw#1504's consuming-run stamp at the worker launch boundary,
-// registered from worker-turn-execution.test.ts with its tunnel, provider and execute helpers.
+// Continuation (karmaterminal): openclaw#1504's consuming-run stamp at the worker launch boundary.
+// worker-turn-execution.test.ts registers these rows through its inference suite, under its hooks;
+// the tunnel, provider and execute helpers below mirror that file's own.
 import assert from "node:assert/strict";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -16,9 +17,12 @@ import {
   createWorkerTurnTunnel,
   credential,
   openSessionManager,
+  placements,
+  reconcileUnchangedLocalWorkspace,
   seedActivePlacement,
   sessionTarget,
   turn,
+  unusedEnvironments,
   type WorkerTurnEnvironmentService,
 } from "./worker-turn-launcher.test-support.js";
 
@@ -26,18 +30,29 @@ type TurnProvider = ReturnType<typeof createWorkerSessionTurnPlacementProvider>;
 
 const captureFailure = (error: unknown) => error;
 
-export function registerWorkerTurnConsumingRunTests(helpers: {
-  unusedTunnel: (
-    overrides: Partial<WorkerTunnelHandle>,
-  ) => ReturnType<typeof createWorkerTurnTunnel>;
-  turnProvider: (environments: Partial<WorkerTurnEnvironmentService>) => TurnProvider;
-  execute: (
-    provider: TurnProvider,
-    input: Parameters<TurnProvider["executeTurn"]>[1],
-  ) => ReturnType<TurnProvider["executeTurn"]>;
-}): void {
-  const { unusedTunnel, turnProvider, execute } = helpers;
+function unusedTunnel(overrides: Partial<WorkerTunnelHandle>) {
+  return createWorkerTurnTunnel({
+    runWorkspaceCommand: vi.fn(),
+    syncWorkspace: vi.fn(),
+    reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
+    stop: vi.fn(),
+    launchTurn: vi.fn(),
+    ...overrides,
+  });
+}
 
+function turnProvider(environments: Partial<WorkerTurnEnvironmentService>): TurnProvider {
+  return createWorkerSessionTurnPlacementProvider({
+    placements,
+    environments: { ...unusedEnvironments(), get: attachedEnvironment, ...environments },
+  });
+}
+
+function execute(provider: TurnProvider, input: Parameters<TurnProvider["executeTurn"]>[1]) {
+  return provider.executeTurn({ ...sessionTarget, runId: input.runId }, input, vi.fn());
+}
+
+export function registerWorkerTurnConsumingRunTests(): void {
   // openclaw#1504: a woken event's input names its consuming run only once the worker takes it: a
   // dispatched launch, or the launched worker's admission. A launch that fails first leaves it unknown.
   it.each([
