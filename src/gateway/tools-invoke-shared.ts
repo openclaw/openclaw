@@ -285,7 +285,6 @@ async function invokeGatewayToolWithSignal(
   }
 
   const knownCoreTool = isKnownCoreToolId(toolName);
-  const gatewayRequestedTools = knownCoreTool ? [] : [toolName];
 
   const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
@@ -526,7 +525,6 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent,
         assertInputCommitAllowed,
         disablePluginTools,
-        gatewayRequestedTools,
         ...overrides,
       }),
     mcp: {

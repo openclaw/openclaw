@@ -2826,19 +2826,11 @@ openclaw-chat-ci-details {
   }
 }
 
-/* Keep the menu beside Stop instead of overlaying the Stop target. */
-.agent-chat__input--chat .chat-talk-control--abort {
-  --chat-microphone-picker-width: var(--chat-composer-send-size);
-
-  flex-direction: row;
-  gap: var(--chat-composer-group-gap);
-
-  .chat-talk-input-picker {
-    position: static;
-  }
+.chat-send-btn[data-microphone-hold] {
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
-.agent-chat__input--chat .chat-talk-control--abort .chat-talk-input-picker,
 .agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
   display: inline-flex;
 }

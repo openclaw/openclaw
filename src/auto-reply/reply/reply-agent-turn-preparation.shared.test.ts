@@ -6,7 +6,6 @@ import { createPreparationRun as createRun } from "./reply-agent-turn-preparatio
 
 const state = vi.hoisted(() => ({
   admit: vi.fn(),
-  preflight: vi.fn(),
   resolveConfig: vi.fn(async (config: unknown) => config),
 }));
 
@@ -24,10 +23,6 @@ vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
 vi.mock("./reply-turn-admission.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-turn-admission.js")>()),
   admitReplyTurn: state.admit,
-}));
-vi.mock("./agent-runner-memory.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./agent-runner-memory.js")>()),
-  runSessionCompactionIfNeeded: state.preflight,
 }));
 
 const { prepareReplyAgentTurn } = await import("./reply-agent-turn-preparation.js");
@@ -51,7 +46,6 @@ beforeEach(() => {
     status: "owned",
     operation: createOperation().operation,
   }));
-  state.preflight.mockResolvedValue(undefined);
 });
 
 type Turn = Parameters<typeof prepareReplyAgentTurn>[0];
@@ -81,7 +75,6 @@ it("gives consecutive unbound queued turns distinct execution identities", async
     expect(result.turn.runId).not.toBe(opts.runId);
   }
   expect(runIds[0]).not.toBe(runIds[1]);
-  expect(state.preflight.mock.calls.map(([params]) => params.opts.runId)).toEqual(runIds);
 });
 
 it("captures the queued candidate at the admission writer fence", async () => {
@@ -121,7 +114,6 @@ it.each(["visible", "queued_followup"] as const)(
       const result = await prepare({ queued, opts: { runId: "immediate" }, kind, signalRunStart });
       expect(result).toMatchObject({ kind: "admitted", turn: { runId: "protocol-turn" } });
       expect(signalRunStart).toHaveBeenCalledOnce();
-      expect(state.preflight.mock.calls[0]?.[0].opts.runId).toBe("protocol-turn");
     } finally {
       retireSessionControllerInput(input);
     }
@@ -154,6 +146,5 @@ it.each([null, "aborted_by_user", "aborted_for_restart"] as const)(
     } else {
       expect(spies.fail).toHaveBeenCalledExactlyOnceWith("run_failed", failure);
     }
-    expect(state.preflight).not.toHaveBeenCalled();
   },
 );

@@ -149,6 +149,7 @@ type RunFacts = {
   choice: "alert" | "quiet";
   reading?: CronScriptReading;
   summary?: string;
+  result?: CronRunLogEntry["result"];
   tokens?: number;
 };
 
@@ -311,7 +312,13 @@ function observedAlertTemplate(runs: RunFacts[]): AlertText | undefined {
   return undefined;
 }
 
-function buildScript(rule: Rule, alert: AlertText): string {
+function buildScript(
+  rule: Rule,
+  alert: AlertText,
+  branches: ReadonlyMap<RunFacts["choice"], CronRunLogEntry["result"]>,
+): string {
+  const outcome = branches.get("alert")?.outcome;
+  const quiet = branches.get("quiet");
   const notify =
     alert[1] === undefined
       ? JSON.stringify(alert[0])
@@ -327,7 +334,11 @@ function buildScript(rule: Rule, alert: AlertText): string {
     `  throw new Error("The check command didn’t print the number this automation compares.");`,
     `}`,
     `const value = Number(match[1]);`,
-    `return value ${rule.limit.operator} ${rule.limit.value} ? { notify: ${notify} } : {};`,
+    `if (!(value ${rule.limit.operator} ${rule.limit.value})) return ${quiet ? JSON.stringify({ result: quiet }) : "{}"};`,
+    `const notify = ${notify};`,
+    outcome
+      ? `return { notify, result: { outcome: ${JSON.stringify(outcome)}, summary: notify } };`
+      : `return { notify };`,
   ].join("\n");
 }
 
@@ -361,6 +372,7 @@ export function compareCronJobWithScript(
             choice,
             reading: evidence.reading,
             summary: entry.result?.summary ?? entry.summary,
+            result: entry.result,
             tokens: runTokens(entry),
           },
         ]
@@ -379,7 +391,7 @@ export function compareCronJobWithScript(
   }
   const replayArgs = JSON.stringify(rule.args);
   const alertValues = new Set<number>();
-  const earlierChoices = new Set<RunFacts["choice"]>();
+  const branches = new Map<RunFacts["choice"], CronRunLogEntry["result"]>();
   const checked: RunFacts[] = [];
   for (const run of runs.toReversed()) {
     const reading = run.reading;
@@ -391,6 +403,14 @@ export function compareCronJobWithScript(
       return undefined;
     }
     const { value } = reading;
+    const previous = branches.get(run.choice);
+    if (
+      branches.has(run.choice) &&
+      (previous?.outcome !== run.result?.outcome ||
+        (run.choice === "quiet" && previous?.summary !== run.result?.summary))
+    ) {
+      return undefined;
+    }
     if (run.choice === "alert") {
       if (run.summary !== (alert[1] === undefined ? alert[0] : alert[0] + value + alert[1])) {
         return undefined;
@@ -398,17 +418,17 @@ export function compareCronJobWithScript(
       alertValues.add(value);
     }
     // Only count a run as held out once earlier readings demonstrated both outcomes.
-    if (earlierChoices.size === 2) {
+    if (branches.size === 2) {
       checked.push(run);
     }
-    earlierChoices.add(run.choice);
+    branches.set(run.choice, run.result);
   }
   if (checked.length < MIN_CHECKED_RUNS || ((rule.unit || !rule.alert) && alertValues.size < 2)) {
     return undefined;
   }
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
   return {
-    script: buildScript(rule, alert),
+    script: buildScript(rule, alert, branches),
     configRevision: job.configRevision,
     checkedRuns: checked.length,
     ...(tokens.length > 0

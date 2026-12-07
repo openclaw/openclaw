@@ -6,6 +6,7 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isGatewayRestartUnavailableError } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { sourceDeliveryTargetsMatch } from "../../../infra/outbound/source-delivery-plan.js";
@@ -53,6 +54,7 @@ export type DirectAnnounceResponseContext = {
   };
   parentOnly: boolean;
   requesterSessionBound: boolean;
+  boundReview?: SubagentAnnounceDeliveryResult["requesterReview"];
   replyExpectation: ReplyExpectation | undefined;
   deliveryTarget: Parameters<typeof hasMessagingToolDeliveryToSource>[1];
   shouldDeliverAgentFinal: boolean;
@@ -94,10 +96,17 @@ export function resolveDirectAnnounceResponse(
   }
 
   if (parentOnly) {
-    return resolvePrivateCompletionDeliveryResult(
+    const delivery = resolvePrivateCompletionDeliveryResult(
       asOptionalRecord(directAnnounceResponse),
       params.requesterIsSubagent ? undefined : effectiveDirectOrigin,
     );
+    if (delivery.delivered && context.boundReview) {
+      delivery.requesterReview = readAnnounceResponseFacts(
+        context,
+        directAnnounceResponse,
+      ).requesterReview;
+    }
+    return delivery;
   }
   const facts = readAnnounceResponseFacts(context, directAnnounceResponse);
   const {
@@ -548,6 +557,14 @@ function readAnnounceResponseFacts(
     hasVisibleNonSilentGatewayPayload,
     requesterCompletedSuccessfully,
     requesterFinished,
+    requesterReview:
+      requesterFinished &&
+      hasVisibleNonSilentGatewayPayload &&
+      context.boundReview &&
+      typeof directAnnounceRecord?.runId === "string" &&
+      matchesPersistedClientRunId(directAnnounceRecord.runId, context.boundReview.runId)
+        ? context.boundReview
+        : undefined,
     automaticEvidence,
     hasCompletionSideEffect,
     missingVisibleReplyResult,
@@ -643,10 +660,14 @@ function resolveVisibleAnnounceResponse(
         directAnnounceRecord?.status === "ok" &&
         hasVisibleNonSilentGatewayPayload &&
         hasVisibleCompletionReply));
-  return buildRequesterCompletionDeliveryResult(
+  const delivered = buildRequesterCompletionDeliveryResult(
     requesterVisibleFinalCommitted,
     directAnnounceResult?.meta?.finalAssistantVisibleText,
   );
+  if (hasVisibleCompletionReply && facts.requesterReview) {
+    delivered.requesterReview = facts.requesterReview;
+  }
+  return delivered;
 }
 
 export function isDirectMessageDeliveryTarget(

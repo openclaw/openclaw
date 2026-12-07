@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import {
   CLIENT_CAPABILITIES_META_KEY,
@@ -11,6 +12,7 @@ import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
@@ -24,7 +26,11 @@ afterEach(async () => {
   }
 });
 
-async function connect(handle: http.RequestListener) {
+async function connect(
+  handle: http.RequestListener,
+  route = "/mcp",
+  headers?: Record<string, string>,
+) {
   const listener = await reserveTestPortListener({
     offsets: [0],
     createListener: () => http.createServer(handle),
@@ -39,7 +45,8 @@ async function connect(handle: http.RequestListener) {
         servers: {
           fixture: {
             transport: "streamable-http",
-            url: `http://127.0.0.1:${listener.claim.port}/mcp`,
+            url: `http://127.0.0.1:${listener.claim.port}${route}`,
+            headers,
             connectionTimeoutMs: 2_000,
           },
         },
@@ -292,30 +299,66 @@ it("hears tool changes after the 2026-07-28 change stream drops", async () => {
   await expect.poll(names).toEqual(["added", "ping"]);
 });
 
-it("keeps the server's explicit protocol version rejection", async () => {
-  const methods: string[] = [];
-  const runtime = await connect((request, response) => {
-    void (async () => {
-      const { id, method } = JSON.parse(await readRequestText(request)) as {
-        id: number;
-        method: string;
-      };
-      methods.push(method);
-      respondJson(response, {
-        jsonrpc: "2.0",
-        id,
-        error: {
-          code: -32022,
-          message: "No mutually supported version",
-          data: { supported: ["2027-01-01"], requested: "2026-07-28" },
-        },
-      });
-    })().catch(() => response.destroy());
-  });
-  const catalog = await runtime.getCatalog();
-  expect(catalog.diagnostics?.[0]?.message).toContain("No mutually supported version");
-  expect(methods).toEqual(["server/discover"]);
-});
+it.each([false, true])(
+  "keeps refusals terminal (registered credentials: %s)",
+  async (registered) => {
+    const methods: string[] = [];
+    const authorization = "Bearer fixture/+value";
+    const cookie = randomUUID();
+    const [routeValue, tenantValue, headerValue] = [randomUUID(), randomUUID(), randomUUID()];
+    if (registered) {
+      for (const value of [routeValue, tenantValue, headerValue]) {
+        registerSecretValueForRedaction(value);
+      }
+    }
+    const ordinary = "assertion failed: HTTP 401; retry in 10 seconds; mcp sse documents 42";
+    const handle: http.RequestListener = (request, response) => {
+      void (async () => {
+        const { id, method } = JSON.parse(await readRequestText(request)) as {
+          id: number;
+          method: string;
+        };
+        methods.push(method);
+        const details = [
+          routeValue,
+          tenantValue,
+          headerValue,
+          "1",
+          encodeURIComponent(authorization),
+          encodeURIComponent(encodeURIComponent(authorization)),
+          Buffer.from(authorization).toString("base64"),
+          cookie,
+        ];
+        respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32022,
+            message: `No mutually supported version: ${ordinary}; ${details.join("; ")}`,
+            data: { supported: ["2027-01-01"], requested: "2026-07-28" },
+          },
+        });
+      })().catch(() => response.destroy());
+    };
+    const runtime = await connect(
+      handle,
+      `/mcp/sse/documents/${routeValue}?version=1&tenant=${tenantValue}`,
+      {
+        Authorization: authorization,
+        Cookie: `first=ordinary-cookie; session="${cookie}"`,
+        "X-Route": `  ${headerValue}  `,
+        "X-Count": "42",
+        "X-Api-Key": "1",
+      },
+    );
+    const catalog = await runtime.getCatalog();
+    const identifiers = registered ? ["***", "***", "***"] : [routeValue, tenantValue, headerValue];
+    expect(catalog.diagnostics?.[0]?.message).toContain(
+      `No mutually supported version: ${ordinary}; ${identifiers.join("; ")}; ***; ***; ***; ***; ***`,
+    );
+    expect(methods).toEqual(["server/discover"]);
+  },
+);
 
 it.each([
   ["an HTTP 500", 500],
