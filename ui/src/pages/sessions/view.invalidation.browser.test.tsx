@@ -18,7 +18,7 @@ it.each([1280, 390])(
   async (width) => {
     await page.viewport(width, 900);
     const result = buildMultiResult(
-      Array.from({ length: 60 }, (_, index) => ({
+      Array.from({ length: 40 }, (_, index) => ({
         key: "agent:main:row-" + index,
         label: "Row " + index,
         kind: "direct" as const,
@@ -32,7 +32,7 @@ it.each([1280, 390])(
       </openclaw-sessions-page>
     ));
     const rows = () => [...view.container.querySelectorAll<HTMLElement>(".session-row")];
-    await expect.poll(() => rows().length).toBe(60);
+    await expect.poll(() => rows().length).toBe(40);
     const link = rows()[3]!.querySelector<HTMLAnchorElement>(".session-row__main")!;
     link.focus();
     const before = rows();

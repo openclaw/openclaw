@@ -266,7 +266,8 @@
 }
 
 .session-row--selected::before,
-.session-row--selected:hover::before {
+.session-row--selected:hover::before,
+.session-row--selected:focus-within::before {
   background: var(--accent-subtle);
 }
 
