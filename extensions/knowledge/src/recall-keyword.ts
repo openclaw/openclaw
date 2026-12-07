@@ -8,6 +8,8 @@ export type KeywordExcerptPolicy = {
   excerptChars: number;
   /** Characters per page across its passages. */
   pageChars: number;
+  /** Explicit file queries can name a single digit or letter. */
+  singleCharacterTerms?: true;
 };
 
 /** One page the keyword shortlist may offer: its gate entry plus the text it is matched on. */
@@ -22,10 +24,10 @@ const K1 = 1.2;
 const B = 0.75;
 const TITLE_BOOST = 4;
 
-/** Normalized word token with light stemming, or undefined for stopwords and one-letter words. */
+/** Normalized word token with light stemming, or undefined for stopwords. */
 function keywordToken(word: string): string | undefined {
   const token = word.normalize("NFKC").toLowerCase();
-  if (/^.?$/su.test(token) || KEYWORD_STOPWORDS.has(token)) {
+  if (KEYWORD_STOPWORDS.has(token)) {
     return undefined;
   }
   return stem(token);
@@ -69,11 +71,11 @@ function stem(token: string): string {
 const WORD = /[\p{L}\p{M}\p{N}]+/gu;
 
 /** Lowercased, NFKC-normalized word tokens in any script, without stopwords. */
-function keywordTokens(text: string): string[] {
+function keywordTokens(text: string, singleCharacterTerms = false): string[] {
   const tokens: string[] = [];
   for (const [word] of text.normalize("NFKC").matchAll(WORD)) {
     const token = keywordToken(word);
-    if (token !== undefined) {
+    if (token !== undefined && (singleCharacterTerms || !/^.$/su.test(token))) {
       tokens.push(token);
     }
   }
@@ -101,13 +103,20 @@ function matchWindow(
     }
   }
   let best = { start: 0, score: -1 };
+  let first = 0;
   for (const hit of hits) {
     const start = Math.max(0, Math.min(hit.at - Math.floor(size / 8), text.length - size));
     const seen = new Set<string>();
-    for (const other of hits) {
-      if (other.at >= start && other.end <= start + size) {
-        seen.add(other.token);
+    // Word positions and window starts are ordered. Inspect only hits inside this excerpt.
+    while (hits[first]!.at < start) {
+      first++;
+    }
+    for (let i = first; i < hits.length; i++) {
+      const other = hits[i]!;
+      if (other.end > start + size) {
+        break;
       }
+      seen.add(other.token);
     }
     const score = [...seen].reduce((sum, token) => sum + idf(token), 0);
     if (score > best.score) {
@@ -136,16 +145,17 @@ export function keywordCandidates(
   pages: readonly KeywordPage[],
   limit: number,
   policy: KeywordExcerptPolicy,
-): GateEntry[] {
-  const query = [...new Set(keywordTokens(message))];
+): (GateEntry & { text: string })[] {
+  const query = [...new Set(keywordTokens(message, policy.singleCharacterTerms))];
   if (query.length === 0 || pages.length === 0 || limit < 1) {
     return [];
   }
+  const singles = policy.singleCharacterTerms && query.some((token) => /^.$/su.test(token));
   const df = new Map<string, number>();
   let total = 0;
   const docs = pages.map((page) => {
     const parts = passages(page.body);
-    const tokens = keywordTokens(`${page.entry.label} ${parts.join(" ")}`);
+    const tokens = keywordTokens(`${page.entry.label} ${parts.join(" ")}`, singles);
     const tf = new Map<string, number>();
     for (const token of tokens) {
       tf.set(token, (tf.get(token) ?? 0) + 1);
@@ -159,7 +169,7 @@ export function keywordCandidates(
       parts,
       tf,
       length: tokens.length,
-      title: new Set(keywordTokens(page.entry.label)),
+      title: new Set(keywordTokens(page.entry.label, singles)),
     };
   });
   const average = total / docs.length || 1;
@@ -208,7 +218,7 @@ function excerpt(
 ): string {
   const wanted = new Set(query);
   const scored = parts.map((text, index) => {
-    const tokens = new Set(keywordTokens(text));
+    const tokens = new Set(keywordTokens(text, policy.singleCharacterTerms));
     const score = query.reduce((sum, token) => sum + (tokens.has(token) ? idf(token) : 0), 0);
     return { text, index, score };
   });

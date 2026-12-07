@@ -174,6 +174,20 @@ export type LeanHit = Static<typeof LeanHit>;
 export const LeanSearchOutput = Type.Object(
   {
     queryMode: Type.Optional(Type.Literal("any")),
+    fileMatches: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            path: Type.String(),
+            line: Type.Integer({ minimum: 1 }),
+            text: text(300),
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: 3 },
+      ),
+    ),
+    fileSearchIncomplete: Type.Optional(Type.Literal(true)),
     hits: Type.Array(LeanHit, { maxItems: 50 }),
     resultCount: Type.Integer(),
     total: Type.Union([Type.Integer(), Type.Null()]),

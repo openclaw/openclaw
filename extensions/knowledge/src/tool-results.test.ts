@@ -470,6 +470,13 @@ it("maxChars bounds the whole record response and continues by offset", async ()
 
 it("search, lookup, timeline, records, ontology, verify and passages default to lean shapes", async () => {
   const s = await seeded();
+  let fileReads = 0;
+  s.context.toolBindings = {
+    knowledge_read_supplied_files(visit: (path: string, text: string) => void) {
+      fileReads++;
+      visit("minutes.md", "Meeting notes\nThe survey boat leaves from gate 9.");
+    },
+  };
   const grep = await s.tool("knowledge_grep", { query: "option" });
   expect(grep.hits).toContainEqual({
     id: s.person.id,
@@ -484,6 +491,11 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
   expect(claimHit.title).toBeUndefined();
   expect(claimHit.snippet).not.toContain("<!--");
   expect(Object.keys(grep).toSorted()).toEqual(["hits", "resultCount", "total"]);
+  expect((await s.tool("knowledge_grep", { query: "9" })).fileMatches).toEqual([
+    { path: "minutes.md", line: 2, text: "The survey boat leaves from gate 9." },
+  ]);
+  await s.tool("knowledge_grep", { query: "9", kind: "claim" });
+  expect(fileReads).toBe(1);
   const fullGrep = await s.ui("grep", { query: "option" });
   expect(fullGrep.hits[0]).toMatchObject({
     citation: expect.any(Object),

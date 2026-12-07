@@ -3,10 +3,12 @@
  *
  * Extracts text result blocks and asserts common read/write/edit tool bundles.
  */
+import path from "node:path";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { createSandboxedReadTool, wrapReadToolWithSkillContent } from "../agent-tools.read.js";
 import type { AgentToolResult } from "../runtime/index.js";
+import { exactTextRead } from "../sessions/tools/read-page.js";
 import type { ReadToolDetails } from "../sessions/tools/tool-contracts.js";
 import type { createHostSandboxFsBridge } from "./host-sandbox-fs-bridge.js";
 
@@ -126,6 +128,35 @@ export function registerSandboxReadTests(
 
     expect(getTextContent(result)).toContain("Read image file [image/avif]");
     expect(readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads bounded sandbox excerpts without consuming the full skill delivery", async () => {
+    const opening =
+      "Opening" + "\n".repeat(1999) + "[1 more line in file. Use offset=2001 to continue.]";
+    const contents = opening + "\nPond instructions";
+    const { root } = await fileFixture("SKILL.md", contents);
+    const bridge = makeBridge(root);
+    const readFile = vi.fn(bridge.readFile.bind(bridge));
+    const tool = wrapReadToolWithSkillContent(
+      createSandboxedReadTool({ root, bridge: { ...bridge, readFile } }),
+      [{ filePath: path.join(root, "SKILL.md") }],
+      { cwd: root, instructionDeliveryCache: new Map() },
+    );
+    const file = { maxBytes: Buffer.byteLength(contents) };
+    const scan = (offset: number) => {
+      const toolCallId = `scan-${offset}`;
+      return exactTextRead.run({ toolCallId, file, returnedFileText: false }, () =>
+        tool.execute(toolCallId, { path: "SKILL.md", offset }),
+      );
+    };
+    const first = await scan(1);
+    expect(getTextContent(first)).toBe(opening);
+    expect(first.details).toMatchObject({ kind: "truncated", continuation: { offset: 2001 } });
+    expect(getTextContent(await scan(2001))).toBe("Pond instructions");
+    expect(readFile.mock.calls.map(([args]) => args.maxBytes)).toEqual([file.maxBytes]);
+    expect(getTextContent(await tool.execute("explicit", { path: "SKILL.md" }))).toContain(
+      "Pond instructions",
+    );
   });
 
   it("ignores a trailing newline when describing offsets beyond EOF", async () => {

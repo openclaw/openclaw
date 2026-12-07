@@ -8,6 +8,7 @@ import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
+import { keywordCandidates, type KeywordPage } from "./recall-keyword.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
 import { splitsPair } from "./text-window.js";
@@ -570,7 +571,52 @@ export function leanToolResults(
     },
     records: async (input, context) =>
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
-    grep: agentLimit(project(h.grep, leanSearch)),
+    grep: agentLimit(async (input, context) => {
+      const vault = await h.grep(input, context);
+      if (context.source !== "tool") {
+        return vault;
+      }
+      const result = leanSearch(vault);
+      const read = context.tool.toolBindings?.knowledge_read_supplied_files;
+      if (
+        typeof read !== "function" ||
+        vault.total !== 0 ||
+        vault.index.state !== "ready" ||
+        result.coverage ||
+        Object.keys(input).some((key) => key !== "query" && key !== "limit")
+      ) {
+        return result;
+      }
+      const lines: KeywordPage[] = [];
+      const complete: unknown = await read(
+        (path: string, text: string) => {
+          for (const [i, body] of text.split(/\r?\n/u).entries()) {
+            if (body.trim()) {
+              lines.push({ entry: { id: path, line: String(i + 1), label: "" }, body });
+            }
+          }
+        },
+        context.toolCallId,
+        context.signal,
+      );
+      if (complete === false) {
+        result.fileSearchIncomplete = true;
+      }
+      const matches = keywordCandidates(input.query, lines, Math.min(input.limit ?? 3, 3), {
+        singleCharacterTerms: true,
+        excerpts: 1,
+        excerptChars: 300,
+        pageChars: 300,
+      });
+      if (matches.length) {
+        result.fileMatches = matches.map(({ id: path, line, text }) => ({
+          path,
+          line: Number(line),
+          text,
+        }));
+      }
+      return result;
+    }),
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),
