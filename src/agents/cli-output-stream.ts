@@ -484,7 +484,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               onVisibleText: emitClaudeVisibleText,
             });
           }
-          result.text = taggedResult.visibleText.trim();
+          result.text = taggedResult.visibleText.trimEnd();
         }
       }
       // Empty terminal result can follow already-streamed text; keep that text.
@@ -493,7 +493,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const keepStreamed = preferStreamedClaudeTextOverResult({
         streamedText: preservedCandidate,
         finalMessageText: assistantText.slice(currentMessageStart).trim(),
-        resultText: result.text,
+        resultText: result.text.trim(),
       });
       const nextText = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
@@ -532,7 +532,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       // The result envelope carries the final message when present.
-      output = withCliRawFinalText(output, result.text?.trim() || finalStreamedMessageText());
+      output = withCliRawFinalText(output, result.text || finalStreamedMessageText());
       if (
         parsed.openclaw_interim_result === true &&
         completedText &&
