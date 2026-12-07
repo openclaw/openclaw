@@ -24,16 +24,14 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import {
-  modelTransportRoutesMatch,
-  resolveCatalogOwnedModelCompat,
-} from "../model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
+import { resolveCatalogOwnedModelCompat } from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";

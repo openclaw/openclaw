@@ -81,19 +81,19 @@ export function projectOmlxModelDefaults<
     ) {
       return row;
     }
-    const sparse = { ...row };
+    const sparse: Omit<ModelDefinitionConfig, keyof Fields> & DefaultFields = { ...row };
     if (values.reasoning !== undefined && values.reasoning === row.reasoning) {
-      delete (sparse as DefaultFields).reasoning;
+      delete sparse.reasoning;
     }
     if (values.maxTokens !== undefined && values.maxTokens === row.maxTokens) {
-      delete (sparse as DefaultFields).maxTokens;
+      delete sparse.maxTokens;
     }
     if (
       values.input &&
       values.input.length === row.input?.length &&
       values.input.every((v, i) => v === row.input[i])
     ) {
-      delete (sparse as DefaultFields).input;
+      delete sparse.input;
     }
     return sparse;
   });

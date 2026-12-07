@@ -20,6 +20,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/simple-completion-runtime.postgres.test.ts",
   "src/agents/embedded-agent-runner/compact.watched-sessions.postgres.test.ts",
   "src/agents/embedded-agent-runner/model.static-catalog.profile-defaults.test.ts",
+  "src/agents/model-catalog.omlx-healthy-setup.test.ts",
   "src/agents/embedded-agent-runner/run/attempt-system-prompt.watched-sessions.postgres.test.ts",
   "src/agents/prepared-model-catalog-worker.directory.integration.test.ts",
   "src/agents/prepared-model-runtime.scoped-refresh.test.ts",
