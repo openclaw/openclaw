@@ -216,7 +216,8 @@ describe("sessions page lifecycle", () => {
     const context = { ...createContext(connection.gateway, managed.sessions), agentIdentity };
     const row = sessionRow("webchat:identity");
     const page = await createRenderedPage(context, sessionsResult([row], 1), "all");
-    const label = () => page.querySelector(".session-link")?.textContent;
+    // The agent's name labels the row's avatar.
+    const label = () => page.querySelector(".session-row__agent")?.getAttribute("aria-label");
     await waitForFast(() => expect(label()).toContain("Before"));
 
     connection.emit({ phase: "reconnecting" });
@@ -319,7 +320,7 @@ describe("sessions page lifecycle", () => {
   it("disables refresh during transport loss and restores it after reconnect", async () => {
     const { page, connection, sessions } = await mountMutation();
     const refreshList = vi.mocked(sessions.refreshList);
-    const refresh = () => page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!;
+    const refresh = () => page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!;
     await waitForFast(() => expect(refresh().disabled).toBe(false));
     for (const phase of ["reconnecting", "offline"] as const) {
       connection.emit({ phase });

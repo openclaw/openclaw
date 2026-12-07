@@ -2,13 +2,13 @@ import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   createDeferred,
-  createEffect,
   createMemo,
   createSignal,
   Errored,
   For,
   isPending,
   Loading,
+  onSettled,
   Repeat,
   Show,
 } from "solid-js";
@@ -40,8 +40,6 @@ import type { SessionsProps } from "./view-types.ts";
 registerSessionMenuEnglish();
 
 const SKELETON_ROW_COUNT = 4;
-// Rows render in steps of the default server page, so a large limit never floods the DOM.
-const LIST_STEP = 50;
 // Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
@@ -107,42 +105,26 @@ export function SessionsView(props: SessionsProps) {
     }
     return null;
   });
-  const [shown, setShown] = createSignal(LIST_STEP);
-  // A new query starts from the first step again.
-  createEffect(
-    () => props.result === null,
-    (cleared) => {
-      if (cleared) {
-        setShown(LIST_STEP);
-      }
-    },
-  );
   const projection = createSessionsProjection(props);
-  const visible = createMemo(() => limitSessionList(projection(), shown()));
+  const visible = createMemo(() => limitSessionList(projection(), props.visibleRows));
   const stopSelecting = () => {
     setSelecting(false);
     props.onDeselectAll();
   };
   // Esc leaves Select mode unless a dialog or menu owns the key.
-  createEffect(
-    () => selecting(),
-    (active) => {
-      if (!active) {
-        return undefined;
+  onSettled(() =>
+    listen(document, "keydown", (event) => {
+      if (
+        selecting() &&
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !hasModalSurface(document) &&
+        !hasMenuSurface(document)
+      ) {
+        event.preventDefault();
+        stopSelecting();
       }
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (
-          event.key === "Escape" &&
-          !event.defaultPrevented &&
-          !hasModalSurface(document) &&
-          !hasMenuSurface(document)
-        ) {
-          event.preventDefault();
-          stopSelecting();
-        }
-      };
-      return listen(document, "keydown", onKeyDown);
-    },
+    }),
   );
   return (
     <SettingsPage wide>
@@ -201,13 +183,7 @@ export function SessionsView(props: SessionsProps) {
           readRoster={roster}
           projection={visible()}
           selecting={selecting()}
-          onShowMore={() => {
-            const loadedAll = visible().hiddenCount === 0;
-            setShown((count) => count + LIST_STEP);
-            if (loadedAll) {
-              props.onLoadMore();
-            }
-          }}
+          onRevealMore={() => props.onShowMore(visible().hiddenCount === 0)}
         />
       </section>
     </SettingsPage>
@@ -438,7 +414,7 @@ function SessionsListArea(
     readRoster: () => RosterOutcome;
     projection: ReturnType<typeof limitSessionList>;
     selecting: boolean;
-    onShowMore: () => void;
+    onRevealMore: () => void;
   },
 ) {
   const empty = () => props.projection.groups.every((group) => group.rows.length === 0);
@@ -497,7 +473,7 @@ function SessionsListArea(
             type="button"
             class="btn btn--ghost"
             disabled={props.loading}
-            onClick={() => props.onShowMore()}
+            onClick={() => props.onRevealMore()}
           >
             {t("sessionsView.loadMore")}
           </button>
