@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Value } from "typebox/value";
 import {
   checkWorkerProtocolJson,
@@ -37,7 +38,7 @@ function prepareAdmissionParams(
   raw: unknown,
 ): { ok: true; params: Record<string, unknown> } | { ok: false; reason: string } {
   if (!isPlainObject(raw)) {
-    return { ok: true, params: {} };
+    return { ok: false, reason: "Tool call parameters must be an object for Gateway admission" };
   }
   if (checkWorkerProtocolJson(raw)) {
     return { ok: false, reason: "Tool call parameters exceed worker admission structure limits" };
@@ -54,7 +55,11 @@ function prepareAdmissionParams(
   ) {
     return { ok: false, reason: "Tool call parameters exceed worker admission payload limit" };
   }
-  return { ok: true, params: raw };
+  const snapshot: unknown = JSON.parse(encoded);
+  if (!isPlainObject(snapshot) || !isDeepStrictEqual(raw, snapshot)) {
+    return { ok: false, reason: "Tool call parameters change during JSON serialization" };
+  }
+  return { ok: true, params: snapshot };
 }
 
 export function createWorkerToolAdmission(
@@ -117,6 +122,18 @@ export function createWorkerToolAdmission(
       }
       if (payload.outcome === "failure") {
         return fail(payload.reason, payload.disposition, request.params, payload.deniedReason);
+      }
+      // Only reuse the prepared object if it still matches what the Gateway received.
+      if (
+        !payload.params &&
+        (!isDeepStrictEqual(request.params, prepared.params) ||
+          JSON.stringify(request.params) !== JSON.stringify(prepared.params))
+      ) {
+        return fail(
+          "Tool call parameters changed during Gateway admission",
+          "blocked",
+          request.params,
+        );
       }
       return {
         blocked: false,

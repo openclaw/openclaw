@@ -312,9 +312,10 @@ does not change the narrower native-relay contracts described above.
 When a trusted policy or a `before_tool_call` hook matches a tool that runs
 on a worker, the worker asks the Gateway for a decision before starting that
 call. The Gateway runs the policy and approval flow for the originating turn.
-If the policy changes the arguments, the worker must use the approved arguments.
-A cancelled call or a lost connection invalidates its pending admission. The
-worker cannot reuse that decision after reconnecting.
+For an allowed call, the worker uses the arguments the Gateway returns. It
+reuses its prepared input only when the arguments stay unchanged. A cancelled
+call or a lost connection invalidates its pending admission. The worker cannot
+reuse that decision after reconnecting.
 
 Use an updated worker with `worker-tool-admission-v1` for these turns. The
 Gateway checks compatibility before running prompt hooks so a worker refresh

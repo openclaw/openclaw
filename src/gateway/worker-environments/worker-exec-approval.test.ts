@@ -713,6 +713,12 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
           description: "Edit the command before approval",
           matcher: ["exec"],
           evaluate(event) {
+            if (event.toolCallId === "ordered") {
+              return {
+                params: { ...event.params, env: { " WORKER_MODE": "first", WORKER_MODE: "last" } },
+                requireApproval: { title: "Select mode", description: "Use the last mode" },
+              };
+            }
             if (event.toolCallId === "nested") {
               assert(event.params.env && typeof event.params.env === "object");
               Object.assign(event.params.env, { MODE: "safe" });
@@ -837,6 +843,17 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         outcome: "failure",
         disposition: "blocked",
       });
+      // Exec trims environment names, so the last entry determines the child value.
+      const ordered = await tool.execute("ordered", {
+        command: "/usr/bin/printenv WORKER_MODE",
+        env: { WORKER_MODE: "last", " WORKER_MODE": "first" },
+      });
+      expect(routed.at(-1)).toMatchObject({
+        toolCallId: "ordered",
+        description: "Use the last mode",
+      });
+      expect(ordered.details).toMatchObject({ exitCode: 0, aggregated: "last\n" });
+
       const cancel = new AbortController();
       const call = tool.execute("cancel", { command: "/bin/echo original" }, cancel.signal);
       const id = await Promise.race([
@@ -850,7 +867,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       await rejected;
       expect(await Promise.all(cancellations)).toContain(1);
       expect(await approvals.manager.resolve(id, "allow-once", "operator")).toBe(false);
-      expect(spawn).toHaveBeenCalledOnce();
+      expect(spawn).toHaveBeenCalledTimes(2);
     } finally {
       resetGlobalHookRunner();
     }

@@ -637,6 +637,9 @@ it("enforces fail-closed worker tool admission, matcher skipping, payload bounds
   for (const req of [
     { toolName: "write", params: { big }, toolCallId: "b" },
     { toolName: "write", params: { deep }, toolCallId: "d" },
+    { toolName: "exec", params: { env: new Map([["MODE", "value"]]) }, toolCallId: "map" },
+    { toolName: "exec", params: { timeoutSeconds: -0 }, toolCallId: "number" },
+    { toolName: "exec", params: [], toolCallId: "array" },
     { toolName: "exec", params: {}, toolCallId: "" },
   ]) {
     expect(await admit(req)).toMatchObject(fail("blocked"));
@@ -651,6 +654,18 @@ it("enforces fail-closed worker tool admission, matcher skipping, payload bounds
     reason: "audit down",
   });
   expect(admitToolCall.mock.calls[0]?.[0].toolCallId).toBe(providerId);
+  const prepared = { command: "echo ok", env: { A: "a", B: "b" } };
+  const request = { toolName: "exec", params: prepared, toolCallId: "prepared" };
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "allow" }));
+  const allowed = await admit(request);
+  expect(allowed.blocked).toBe(false);
+  expect(allowed.params).toBe(prepared);
+  admitToolCall.mockImplementationOnce(async () => {
+    prepared.env = { B: "b", A: "a" };
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await admit(request)).toMatchObject(fail("blocked"));
+
   admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
   expect(await call("c2")).toMatchObject(fail("timed_out"));
   const aborted = new AbortController();

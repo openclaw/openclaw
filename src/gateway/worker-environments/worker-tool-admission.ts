@@ -205,9 +205,6 @@ function prepareWorkerToolAdmission(params: {
               ...deniedReason,
             };
           }
-          if (isDeepStrictEqual(inputParams, outcome.params)) {
-            return { outcome: "allow" };
-          }
           if (!isPlainObject(outcome.params) || checkWorkerProtocolJson(outcome.params)) {
             return blockedFailure(
               "Rewritten tool parameters are not representable over the worker protocol",
@@ -226,6 +223,10 @@ function prepareWorkerToolAdmission(params: {
             !isDeepStrictEqual(outcome.params, rewritten.params)
           ) {
             return blockedFailure("Rewritten tool parameters change during JSON serialization");
+          }
+          // A bare allow tells the worker to reuse its original prepared object.
+          if (encoded === JSON.stringify({ outcome: "allow", params: inputParams })) {
+            return { outcome: "allow" };
           }
           return { outcome: "allow", params: rewritten.params };
         }),
