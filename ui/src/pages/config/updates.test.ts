@@ -420,7 +420,7 @@ describe("renderUpdates", () => {
 
   it.each([false, true])(
     "explains a shared installation blocker in the timeline (full: %s)",
-    (full) => {
+    async (full) => {
       const run = createUpdateRunFixture({
         status: "failed",
         phase: "finished",
@@ -442,16 +442,27 @@ describe("renderUpdates", () => {
           },
         ],
       });
-      mountUpdates({ ...createProps({ update: { updateRun: run } }), full });
+      mountUpdates({
+        ...createProps({
+          update: { updateRun: run },
+          historyClient: { request: async () => ({ runs: [run] }) } as never,
+        }),
+        full,
+      });
+      await waitForSolid(() =>
+        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+      );
       const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
       const explanation = entry.querySelector(".updates-event__body")!;
       expect(explanation.textContent).toContain('Gateway "rescue" still uses this installation');
       expect(explanation.textContent).toMatch(/Stop that Gateway.*retry the update.*start it/);
       expect(explanation.closest("details")).toBeNull();
       expect(explanation.textContent).not.toContain("runtime-artifact-publication");
-      expect(entry.querySelector(".updates-card")?.textContent ?? "").not.toContain(
-        "openclaw triage",
-      );
+      const primaryText = [...entry.querySelectorAll("p")]
+        .filter((paragraph) => !paragraph.closest("details"))
+        .map((paragraph) => paragraph.textContent)
+        .join(" ");
+      expect(primaryText).not.toContain("openclaw triage");
       const details = entry.querySelector("details")!;
       expect(details.textContent).toContain("runtime-artifact-publication");
       expect(details.open).toBe(false);
