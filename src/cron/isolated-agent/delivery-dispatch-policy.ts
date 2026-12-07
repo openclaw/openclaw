@@ -19,6 +19,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { resolveCronDeliveryStartBaselineMs } from "../active-hours.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
@@ -207,10 +208,21 @@ export async function logCronDeliveryWarn(message: string): Promise<void> {
 export function resolveStaleCronDeliveryError(params: {
   job: CronJob;
   runStartedAt: number;
+  cfg?: OpenClawConfig;
+  cfgWithAgentDefaults?: OpenClawConfig;
 }): string | undefined {
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
-  const startDelayMs = params.runStartedAt - scheduledAtMs;
+  const eligibleAtMs = resolveCronDeliveryStartBaselineMs({
+    scheduleKind: params.job.schedule?.kind,
+    activeHours: params.job.activeHours,
+    scheduledAtMs,
+    runStartedAt: params.runStartedAt,
+    userTimezone:
+      params.cfgWithAgentDefaults?.agents?.defaults?.userTimezone ??
+      params.cfg?.agents?.defaults?.userTimezone,
+  });
+  const startDelayMs = params.runStartedAt - eligibleAtMs;
   if (startDelayMs > STALE_CRON_DELIVERY_MAX_START_DELAY_MS) {
     const nowMs = Date.now();
     return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()}, started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;

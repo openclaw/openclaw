@@ -135,3 +135,37 @@ export function firstCronActiveTimeInRange(
   }
   return undefined;
 }
+
+const MAX_ACTIVE_HOURS_QUIET_SPAN_MS = 48 * 60 * 60_000;
+
+/**
+ * Effective earliest start timestamp for stale-delivery checks.
+ * A one-shot (`at`) job held by `activeHours` cannot run during quiet hours, so
+ * intentional quiet time before the window first opens does not count as late-start delay.
+ */
+export function resolveCronDeliveryStartBaselineMs(params: {
+  scheduleKind?: string;
+  activeHours?: CronActiveHours;
+  scheduledAtMs: number;
+  runStartedAt: number;
+  userTimezone?: string;
+}): number {
+  if (
+    params.scheduleKind !== "at" ||
+    !params.activeHours ||
+    params.runStartedAt <= params.scheduledAtMs
+  ) {
+    return params.scheduledAtMs;
+  }
+  const searchThroughMs = Math.min(
+    params.runStartedAt,
+    params.scheduledAtMs + MAX_ACTIVE_HOURS_QUIET_SPAN_MS,
+  );
+  const firstActiveAtMs = firstCronActiveTimeInRange(
+    params.activeHours,
+    params.scheduledAtMs,
+    searchThroughMs,
+    params.userTimezone,
+  );
+  return firstActiveAtMs ?? params.scheduledAtMs;
+}

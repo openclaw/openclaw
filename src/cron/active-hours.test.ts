@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { assertCronActiveHours, isCronWithinActiveHours } from "./active-hours.js";
+import {
+  assertCronActiveHours,
+  isCronWithinActiveHours,
+  resolveCronDeliveryStartBaselineMs,
+} from "./active-hours.js";
 
 describe("automation execution windows", () => {
   it.each([
@@ -45,5 +49,57 @@ describe("automation execution windows", () => {
     { start: "09:00", end: "17:00", timezone: "not/a-timezone" },
   ])("refuses invalid authored windows", (window) => {
     expect(() => assertCronActiveHours(window)).toThrow();
+  });
+
+  it("anchors one-shot stale-delivery baseline to the first active-hours opening after quiet hours", () => {
+    const activeHours = { start: "08:00", end: "22:00", timezone: "UTC" };
+    const scheduledAtMs = Date.parse("2026-12-08T02:00:00Z");
+
+    // Started right when the active window opens at 08:00 UTC -> 0ms late delay (not stale)
+    const openedAtMs = Date.parse("2026-12-08T08:00:00Z");
+    expect(
+      resolveCronDeliveryStartBaselineMs({
+        scheduleKind: "at",
+        activeHours,
+        scheduledAtMs,
+        runStartedAt: openedAtMs,
+      }),
+    ).toBe(openedAtMs);
+
+    // Started 3.5h after the window opened -> baseline stays 08:00 UTC (210m late -> stale)
+    const lateStartMs = Date.parse("2026-12-08T11:30:00Z");
+    expect(
+      resolveCronDeliveryStartBaselineMs({
+        scheduleKind: "at",
+        activeHours,
+        scheduledAtMs,
+        runStartedAt: lateStartMs,
+      }),
+    ).toBe(openedAtMs);
+  });
+
+  it("keeps scheduledAtMs as baseline when already inside active hours or for recurring schedules", () => {
+    const activeHours = { start: "08:00", end: "22:00", timezone: "UTC" };
+    const insideWindowMs = Date.parse("2026-12-08T09:00:00Z");
+    const fourHoursLaterMs = Date.parse("2026-12-08T13:00:00Z");
+
+    expect(
+      resolveCronDeliveryStartBaselineMs({
+        scheduleKind: "at",
+        activeHours,
+        scheduledAtMs: insideWindowMs,
+        runStartedAt: fourHoursLaterMs,
+      }),
+    ).toBe(insideWindowMs);
+
+    const quietScheduledMs = Date.parse("2026-12-08T02:00:00Z");
+    expect(
+      resolveCronDeliveryStartBaselineMs({
+        scheduleKind: "cron",
+        activeHours,
+        scheduledAtMs: quietScheduledMs,
+        runStartedAt: Date.parse("2026-12-08T08:00:00Z"),
+      }),
+    ).toBe(quietScheduledMs);
   });
 });
