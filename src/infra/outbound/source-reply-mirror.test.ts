@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { SessionTranscriptAppendResult } from "../../config/sessions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   isDeliveredCurrentSourceReply,
@@ -12,10 +13,15 @@ const channelPluginMocks = vi.hoisted(() => ({
   getChannelPlugin: vi.fn(),
   getLoadedChannelPlugin: vi.fn(),
 }));
+type TranscriptAppendMockResult =
+  | { ok: true }
+  | Extract<SessionTranscriptAppendResult, { ok: false }>;
 const transcriptMocks = vi.hoisted(() => ({
-  append: vi.fn(async (_params?: { prepareDisplayContent?: () => Promise<unknown> }) => ({
-    ok: true,
-  })),
+  append: vi.fn(
+    async (
+      _params?: { prepareDisplayContent?: () => Promise<unknown> },
+    ): Promise<TranscriptAppendMockResult> => ({ ok: true }),
+  ),
 }));
 vi.mock("../../config/sessions.js", () => ({
   appendAssistantMessageToSessionTranscript: transcriptMocks.append,
