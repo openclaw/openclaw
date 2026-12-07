@@ -52,10 +52,10 @@ public enum GatewayHTTPAuthorization {
     }
 }
 
-public enum GatewayHTTPAuthorizationError: LocalizedError, Sendable {
+private enum GatewayHTTPAuthorizationError: LocalizedError, Sendable {
     case upgradeRequired
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         "Update the Gateway to use HTTP resources through this proxy login."
     }
 }
