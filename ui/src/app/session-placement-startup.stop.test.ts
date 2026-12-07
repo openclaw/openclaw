@@ -478,7 +478,13 @@ describe("placement startup Retry", () => {
         startup.retry(key);
         startup.retry(key);
         await vi.waitFor(() => {
-          if (released) {
+          if (state === "missing") {
+            expect(startup.get(key)).toMatchObject({
+              phase: "failed",
+              action: "retry",
+              initialTurn: { text: "fix the cloud task" },
+            });
+          } else if (released) {
             expect(startup.get(key)).toBeNull();
           } else {
             expect(startup.get(key)).toMatchObject({
@@ -495,7 +501,7 @@ describe("placement startup Retry", () => {
             : ["sessions.dispatch", "sessions.describe", ...(released ? ["chat.send"] : [])]),
         ]);
         if (state === "missing") {
-          expect(sessionStorage.length).toBe(0);
+          expect(sessionStorage.length).toBe(1);
         }
       },
     );

@@ -14,8 +14,8 @@ import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
 /** Retry a refused state read after the managed Gateway releases its startup maintenance. */
-export async function readServiceStartupState<T extends object>(
-  read: () => Promise<T>,
+export async function readServiceStartupState<T>(
+  read: () => T | Promise<T>,
   action: "start" | "repair",
   snapshotOf?: (value: T) => ConfigFileSnapshot,
   json?: boolean,
@@ -37,9 +37,15 @@ export async function readServiceStartupState<T extends object>(
     return await readState();
   } catch (error) {
     if (error instanceof StateDatabaseOfflineMaintenanceError) {
-      const result = await waitForServiceStartupMaintenance(error, action, readState, json);
+      // An admitted read may itself return undefined (no Gateway owner).
+      const result = await waitForServiceStartupMaintenance(
+        error,
+        action,
+        async () => ({ value: await readState() }),
+        json,
+      );
       if (result !== undefined) {
-        return result;
+        return result.value;
       }
     }
     throw error;

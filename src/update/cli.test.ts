@@ -568,6 +568,8 @@ it.each(
 )(
   "persists the correct channel after $outcome (previous=$storedChannel)",
   async ({ storedChannel, outcome }) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const configPath = path.join(home.home, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(
@@ -646,6 +648,8 @@ it.each(
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
     mutateConfig
       .mockImplementationOnce(actual.mutateConfigFileWithRetry)

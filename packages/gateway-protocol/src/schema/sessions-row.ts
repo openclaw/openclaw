@@ -241,6 +241,7 @@ export const SessionRowSchema = Type.Object(
         Type.Literal("ready"),
         Type.Literal("removed-snapshot"),
         Type.Literal("removed-fresh"),
+        Type.Literal("unavailable"),
       ]),
     ),
     repositoryWorkspaceId: Type.Optional(NonEmptyString),

@@ -1,9 +1,13 @@
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
+import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
-import { deferBoundaryMaintenanceOnce } from "../../context-pressure.js";
+import {
+  deferBoundaryMaintenanceOnce,
+  isEngineCompactionDeclined,
+} from "../../context-pressure.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { agentSessionRunWarmCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
@@ -19,6 +23,35 @@ import {
   shouldPreemptivelyCompactBeforePrompt,
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+
+/**
+ * An engine that owns compaction compacts its own history. When its latest tool-loop
+ * assembly asked for that, the boundary stops at a settled tool batch before sending the
+ * request; run recovery then calls the engine's `compact()` and continues the turn.
+ */
+export function createEngineRequestedCompactionBoundary(params: {
+  session: AgentSession;
+  runId: string;
+  isToolBoundarySafe: () => boolean;
+  compactionRequested: () => boolean;
+  onRequested: () => void;
+}) {
+  // The request context is the engine's assembled view, which may fold tool results away;
+  // settlement is read from the host-owned execution history.
+  return async (_streamFn: unknown, _model: Model, _context: Context): Promise<void> => {
+    if (
+      params.compactionRequested() &&
+      !isEngineCompactionDeclined(params.runId) &&
+      params.session.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
+        ?.role === "toolResult" &&
+      params.session.agent.state.pendingToolCalls.size === 0 &&
+      params.isToolBoundarySafe()
+    ) {
+      params.onRequested();
+      throw new RequestBoundaryCompactedSignal();
+    }
+  };
+}
 
 /**
  * The boundary compacts with a warm text summary: the session's next request plus one
@@ -211,6 +244,16 @@ export function createRequestBoundaryCompaction(params: {
       overWindow
         ? undefined
         : async (instructions, signal, onProgress) => {
+            // The provider admits input plus the requested output. A warm request that
+            // cannot carry both fails here, and the cold variant serves the summary.
+            if (
+              outgoing.estimatedPromptTokens +
+                Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
+                maxOutputTokens >
+              (model.contextWindow ?? params.contextTokenBudget)
+            ) {
+              throw new Error("the request, instruction and output exceed the context window");
+            }
             // The unchanged request plus one instruction reads the warm prompt cache;
             // the instruction is never replayed, so it takes no cache checkpoint. It
             // appends to this request, so this request's measured anchor prices it.

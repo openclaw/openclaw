@@ -1,4 +1,5 @@
 /** Owns captured destinations and cancellation for background exec completion notifications. */
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
@@ -33,8 +34,9 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
-  listFinishedSessions,
-  listRunningSessions,
+  hasExecYieldWake,
+  listChatRunningSessions,
+  listYieldAwaitableExecs,
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
@@ -42,12 +44,13 @@ import {
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
-  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+
+export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
 
 /** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
@@ -113,36 +116,6 @@ const processChat = (session: ProcessSession) =>
   session.sessionKey && session.agentId
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
-
-/** Running commands this chat started, from any of its runs. */
-export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
-  const key = execChatKey(chat);
-  return listRunningSessions().filter((session) => processChat(session) === key);
-}
-
-/**
- * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
- * owns its commands, so a later run awaits commands an earlier run started.
- */
-export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
-  if (!chat?.sessionKey) {
-    return [];
-  }
-  return listChatRunningSessions(chat).filter(
-    (session) => !session.cancellationRequested && hasExitWake(session),
-  );
-}
-
-/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
-export function hasExecYieldWake(chat: ExecChat): boolean {
-  if (listYieldAwaitableExecs(chat).length > 0) {
-    return true;
-  }
-  const key = execChatKey(chat);
-  return listFinishedSessions().some(
-    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
-  );
-}
 
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
 export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
@@ -244,11 +217,11 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   if (!agentId || !target) {
     return;
   }
-  const lastLine = session.tail.trim().split("\n").at(-1)?.slice(0, 200);
+  const lastLine = truncateUtf16Safe(session.tail.trim().split("\n").at(-1) ?? "", 200);
   const text = [
     `Exec still running with no output for ${formatDurationCompact(quietMs) ?? "15m"} (${session.id}, running ${
       formatDurationCompact(Date.now() - session.startedAt) ?? "15m"
-    }): ${session.title ?? session.command.slice(0, 140)}`,
+    }): ${session.title ?? truncateUtf16Safe(session.command, 140)}`,
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");

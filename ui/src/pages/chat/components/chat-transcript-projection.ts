@@ -9,6 +9,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
@@ -84,6 +85,7 @@ export function projectChatTranscript(
   const actionProps = merge(props, actions);
   const recordedStopNames = indexRecordedSubagentStopNames(props.messages);
   const recordedStopNamesKey = JSON.stringify([...recordedStopNames]);
+  const contextGrowth = indexContextGrowth(props.messages);
   const subagentActions = merge(actionProps, {
     recordedStopNames,
     onOpenSession: actions.onOpenSessionLink
@@ -331,6 +333,7 @@ export function projectChatTranscript(
       mediaPolicyKey,
       showAssistantAvatar: avatarPlacement === "gutter",
       bubbleMode: props.chatBubbleMode === true && !searchFiltering,
+      contextGrowth,
     },
   );
   // Actionable waits take precedence over the active tool bubble.
@@ -594,6 +597,17 @@ export function projectChatTranscript(
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
+        hasTools
+          ? groups
+              .flatMap((group) =>
+                group.messages.flatMap(({ message }) =>
+                  extractToolCardsCached(message).map(
+                    (card) => contextGrowth.get(card.callId ?? "")?.tokens,
+                  ),
+                ),
+              )
+              .join(",")
+          : undefined,
       ];
     },
   );
@@ -693,7 +707,9 @@ export function projectChatTranscript(
     if (searchFiltering) {
       state.search.close();
     }
-    if (loaded) {
+    if (props.replyMessageAccess) {
+      props.replyMessageAccess.open(replyToId);
+    } else if (loaded) {
       // Closing search must commit the original's row before reveal can find it.
       // Loaded originals also navigate in archived/read-only views.
       if (searchFiltering) {
@@ -701,9 +717,7 @@ export function projectChatTranscript(
       } else {
         transcript.revealMessage(replyToId);
       }
-      return;
     }
-    props.replyMessageAccess?.open(replyToId);
   };
   // Range-only renders reuse this projection; a new projection refreshes the
   // renderer for changed permissions, locale, content, or other presentation.

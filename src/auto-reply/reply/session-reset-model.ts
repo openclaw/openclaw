@@ -14,7 +14,14 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { applyModelOverrideWithAuthProfileCompatibility } from "../../sessions/auth-profile-preservation.js";
 import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
+import {
+  projectChannelCommandText,
+  readChannelCommandSource,
+  sliceChannelCommandSource,
+  trimChannelCommandSource,
+} from "../command-source.js";
 import type { TemplateContext } from "../templating.js";
+import { createCommandSourceCleanup } from "./directive-parsing.js";
 import { isKnownModelSelectionProvider } from "./model-runtime-normalization.js";
 import {
   modelKey,
@@ -41,7 +48,14 @@ export async function applyResetModelOverride(params: {
   aliasIndex: ModelAliasIndex;
   modelCatalog?: ModelCatalogEntry[];
 }): Promise<void> {
-  const rawBody = normalizeOptionalString(params.bodyStripped);
+  const renderedBody = normalizeOptionalString(params.bodyStripped);
+  const source = readChannelCommandSource(params.sessionCtx);
+  const payloadSource =
+    renderedBody && source?.text.endsWith(renderedBody)
+      ? sliceChannelCommandSource(source, source.text.length - renderedBody.length)
+      : undefined;
+  const projectedPayload = payloadSource ? projectChannelCommandText(payloadSource) : undefined;
+  const rawBody = projectedPayload?.trim() ?? renderedBody;
   if (!rawBody) {
     return;
   }
@@ -148,11 +162,33 @@ export async function applyResetModelOverride(params: {
     return;
   }
 
-  const cleanedBody = rawBody.replace(consumed === 2 ? /^\S+\s+\S+/ : /^\S+/, "").trim();
-  params.sessionCtx.commandText = cleanedBody;
+  const consumedPattern = consumed === 2 ? /^\S+\s+\S+/ : /^\S+/;
+  let cleanedBody = rawBody.replace(consumedPattern, "").trim();
+  let commandBody = cleanedBody;
+  if (payloadSource && projectedPayload !== undefined) {
+    const cleanup = createCommandSourceCleanup(payloadSource);
+    cleanup.remove(
+      0,
+      projectedPayload.length -
+        projectedPayload.trimStart().length +
+        consumedPattern.exec(rawBody)![0].length,
+    );
+    const cleanedSource = trimChannelCommandSource(cleanup.finishSource());
+    cleanedBody = cleanedSource.text;
+    commandBody = projectChannelCommandText(cleanedSource).trimStart();
+    params.sessionCtx.ChannelContext = {
+      ...params.sessionCtx.ChannelContext,
+      chat: {
+        ...params.sessionCtx.ChannelContext?.chat,
+        commandSource: cleanedSource,
+        commandInvocationText: cleanedBody,
+      },
+    };
+  }
+  params.sessionCtx.commandText = commandBody;
   params.sessionCtx.agentText = cleanedBody;
   params.sessionCtx.BodyStripped = cleanedBody;
-  params.sessionCtx.BodyForCommands = cleanedBody;
+  params.sessionCtx.BodyForCommands = commandBody;
 
   const agentDir =
     params.agentDir ??

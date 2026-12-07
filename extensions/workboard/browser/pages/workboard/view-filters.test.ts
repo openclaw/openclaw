@@ -10,6 +10,7 @@ import {
 import { waitForFast } from "../../test/wait-for.ts";
 import {
   type AgentPicker,
+  openTestPopover,
   createWorkboardView,
   buttonByLabel,
   requireButton,
@@ -31,6 +32,9 @@ describe("WorkboardView", () => {
       renderView({ client });
       const loading = loadWorkboard({ host, client });
       renderView({ client });
+      // Unknown and zero are different even when the user actually opens the menus.
+      openTestPopover(requireButton(container, "Filters"));
+      openTestPopover(requireButton(container, "Status: All work"));
       const resultContent =
         ".workboard-empty-state, .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
       expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);

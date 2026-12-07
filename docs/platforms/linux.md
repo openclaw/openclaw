@@ -521,8 +521,9 @@ Quick Chat cannot confirm the complete reply, the interruption notice stays visi
 If the Gateway confirms that the turn finished silently, Quick Chat clears the
 warning without adding a reply.
 If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
-instead of the connection warning. If the Gateway reports that the reply failed,
-Quick Chat shows the error in place of that warning and keeps your next draft.
+instead of the connection warning. If another window stopped the reply while
+you were offline, the saved partial replaces the text you last saw. If the Gateway
+reports that the reply failed, Quick Chat shows the error and keeps your next draft.
 
 ## CLI and SSH alternative
 

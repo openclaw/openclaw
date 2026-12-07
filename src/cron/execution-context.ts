@@ -242,7 +242,10 @@ export function resolveScheduledPrincipal(
     try {
       source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
     } catch {
-      return { error: "stored operator source is invalid" };
+      return {
+        error:
+          "stored operator source is invalid. Recreate the automation from a chat that still has access.",
+      };
     }
     const parent = source.kind === "gateway" ? job.sourceConversation : source;
     if (!parent) {

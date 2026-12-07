@@ -27,6 +27,7 @@ import {
   ProcessOutput,
   renderPendingOutput,
 } from "./bash-process-output.js";
+import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 
@@ -211,12 +212,56 @@ export function setDurableProcessObserver(observer: (() => Promise<void>) | unde
 type ExitWakeRecorder = {
   backgrounded: (session: ProcessSession) => void;
   exited: (session: ProcessSession) => void;
+  hasPendingWake?: (chat: { agentId: string; sessionKey: string }) => boolean;
 };
 let exitWakeRecorder: ExitWakeRecorder | undefined;
 
 /** The Gateway's durable store records wake-armed ordinary processes so a restart can report them. */
 export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
   exitWakeRecorder = recorder;
+}
+
+/** True while a restored durable or lost ordinary background exec still owes this chat a wake. */
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+  return exitWakeRecorder?.hasPendingWake?.(chat) === true;
+}
+
+/** A chat is its agent plus session key; a raw key such as `global` is shared across agents. */
+type ExecChat = { agentId: string; sessionKey: string };
+const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
+const processChat = (session: ProcessSession) =>
+  session.sessionKey && session.agentId
+    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
+    : undefined;
+
+/** Running commands this chat started, from any of its runs. */
+export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
+  const key = execChatKey(chat);
+  return listRunningSessions().filter((session) => processChat(session) === key);
+}
+
+/**
+ * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
+ * owns its commands, so a later run awaits commands an earlier run started.
+ */
+export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
+  if (!chat?.sessionKey) {
+    return [];
+  }
+  return listChatRunningSessions(chat).filter(
+    (session) => !session.cancellationRequested && hasExitWake(session),
+  );
+}
+
+/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
+export function hasExecYieldWake(chat: ExecChat): boolean {
+  if (hasPendingExitWake(chat) || listYieldAwaitableExecs(chat).length > 0) {
+    return true;
+  }
+  const key = execChatKey(chat);
+  return listFinishedSessions().some(
+    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
+  );
 }
 type ProcessChange = { sessionKey: string; agentId?: string };
 const changeListeners = new Set<(target: ProcessChange) => void>();

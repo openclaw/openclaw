@@ -157,7 +157,7 @@ Pages are a live view, not a frozen snapshot. Concurrent updates, pinning, reass
 
 Transcript-derived fields are opt-in: `includeDerivedTitles`, `includeLastMessage`, or `messageLimit` (at most 20 messages per selected row). Metadata-only calls do not read transcripts or start sessions. Previews are hydrated only after session visibility filtering. If a row becomes inaccessible or its session is replaced while enrichment is in progress, it is omitted from the completed inventory. If the first enriched row cannot fit the result budget, the call returns metadata without inline messages or transcript-derived previews and sets `enrichmentOmitted: true`; use `sessions_history` for the full conversation. A metadata row that still exceeds 64 KiB fails explicitly rather than silently losing identity or associations.
 
-Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool archives, restores, or deletes a session, so a stale key cannot target a replacement. Delivery routing, detailed runtime settings, cost estimates, and transcript paths remain omitted. Restricted inventories include `visibility` metadata explaining the effective session-tool scope.
+Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool archives or restores a session, so a stale key cannot target a replacement. Delete accepts it too. A worker the calling session spawned can be deleted by its `sessionKey` alone, even when `sessions_list` does not show it: delete uses the incarnation recorded when it was spawned, so a worker that was reset or replaced since is not deleted. Delivery routing, detailed runtime settings, cost estimates, and transcript paths remain omitted. Restricted inventories include `visibility` metadata explaining the effective session-tool scope.
 
 For conservative cleanup, combine explicit `hasBoard: false` with `updatedAt`, pin/archive state, visible parent/child links, and current run status. Confirm the session actually completed the associated work through permitted history/search and verify any PR is merged at its source; a title or PR mention alone is not proof. Preserve running or queued sessions, active descendants, pending inputs, and ambiguous work. Inventory rows and `activeOnly` are observations, not atomic archival preconditions: refresh candidates and active work immediately before archiving with the listed `sessionId` as `expectedSessionId`. This metadata does not grant archival permission or change existing session access checks.
 
@@ -417,15 +417,19 @@ work retain their delivery and completion obligations. Use Stop to cancel runnin
 
 Supply the message body in the required `message` argument. Hidden aliases such as `SendMessage`, `content`, and `text` are not accepted.
 
-`sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply reaches the requester once, either inline or as a later inter-session input. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
+`sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
 Pass an optional `description` for a sender-written preview up to 280 characters.
 Write one short paragraph without line breaks; any line breaks are replaced by
 spaces. The description cannot be blank. Control UI shows the linked source above
-the message. **Show more** reveals the original `message` inline, and **Show less**
-appears at the bottom of the open message.
-Without a description, it shows the original directly. Adjacent messages keep
-their own descriptions, original content, order, and actions. Passive
+the message in the same bubble as other participants' messages, collapsed the
+same way as a long message of yours: a few lines that fade out above **Show more**.
+Its time appears on hover or tap. With a description, the preview shows the
+description, and **Show more** always reveals the original `message` inline.
+Without one, the preview shows the start of the original `message`, and
+**Show more** appears only when it runs past the preview. **Show less** appears at
+the bottom of the open message. Adjacent messages keep their own descriptions,
+original content, order, and actions. Passive
 `mode: "notify"` keeps preview metadata in its ephemeral queued event; it does not
 create a chat bubble.
 
@@ -465,13 +469,13 @@ are unchanged. See [send-only configuration](/gateway/config-tools/sessions-and-
 
 The current send policy is checked again before target input is accepted, including
 when configuration changes during session resolution or dispatch preparation.
-Withdrawing access does not cancel input the target already accepted or remove
-its obligation to deliver the corresponding result.
+Withdrawing access does not cancel input the target already accepted.
 
-A send-only caller can receive the authorized sent turn's reply, inline or through
-normal delayed delivery. This is the run-owned result, not permission to retrieve
-arbitrary target history. The target can still disclose data or act on the
-request; send-only access is not isolation from a privileged target's behavior.
+A send-only caller receives the authorized sent turn's reply only inline, within the
+reply wait. A later reply is not delivered, and send-only access grants no history to
+read it, so set `timeoutSeconds` long enough for the answer. The target can still
+disclose data or act on the request; send-only access is not isolation from a
+privileged target's behavior.
 
 During healthy worker provisioning or workspace preparation, accepted input stays queued until the intended worker is ready. It starts once after OpenClaw rechecks the session and placement. Cancellation, failed setup, or a replaced destination does not silently run that input locally or on another worker. Check the retained input and setup error before submitting another message.
 
@@ -507,13 +511,11 @@ only the exact unconsumed pending input can be re-admitted.
 
 - **Fire-and-forget:** set `timeoutSeconds: 0` to return after input admission without waiting for a reply.
 - **Wait for reply:** set a timeout and get the response inline.
-- **Message a busy session:** ordinary peer sends and `mode: "followup"` start separately admitted turns with their existing correlated completion. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run, whatever `timeoutSeconds` is, so new instructions reach the current work instead of starting a second turn after it ends; the result reports `targetDisposition: "steered"` without an inline reply. A zero-wait send to an eligible run-scoped target retains the existing active-delivery exception; explicit `mode: "steer"` joins the active run when that run accepts it under the existing access checks, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
+- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so several messages that arrive during one turn are read in that turn instead of each starting its own turn after it ends. The message is labelled with its sender and carries no authority of its own: the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"` without an inline reply. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A send that waits for a reply (`timeoutSeconds` above 0) and `mode: "followup"` start separately admitted turns with their existing correlated completion. Explicit `mode: "steer"` joins the active run when that run accepts it, and otherwise starts a new turn. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
 - **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn and leaves the paused task intact.
 
 A new turn for your native child starts only after Gateway admission
 and input preparation. If admission rejects the turn, the send returns an error
-and the turn does not start. A requested state watch is installed only after
-successful admission.
 
 For native-child followups with in-process one-way result delivery, yielding to
 accepted children keeps the same logical result obligation. Its exact admitted continuation returns
@@ -535,10 +537,7 @@ receipts before admitting another execution.
 Task resume returns `status: "accepted"`, `mode: "resume"`, the successor `runId`,
 the original `taskRunId`, and `completion: "task"`. The existing task owner delivers
 the eventual result once; the tool does not wait for the answer or start a separate
-reply delivery. Automatic resume accepts ordinary `watch` and `timeoutSeconds`
-arguments but leaves all result delivery with the existing task instead of adding
-an inline wait or a second watcher. Explicit `mode: "resume"` rejects `watch: true`
-and positive waits. Resume requires trusted in-process
+reply delivery. Automatic resume accepts ordinary `timeoutSeconds` arguments but leaves all result delivery with the existing task instead of adding an inline wait. Explicit `mode: "resume"` rejects positive waits. Resume requires trusted in-process
 Gateway admission. Unrelated callers, completed tasks, and changed child sessions
 are rejected rather than falling back to ordinary messaging.
 Controller ownership remains bound to the originally recorded session store.
@@ -553,9 +552,9 @@ admission for every send. The sending tool declares
 an upper deadline of its start time plus the admission ceiling plus the reply wait
 to the turn watchdog. An admission timeout can follow accepted input; inspect the
 target before retrying.
-When that wait expires, eligible pending reply delivery continues observing the accepted
-run until it finishes; a wait interval does not discard a late reply. Nested
-inter-session replies use the same completion observation.
+When that wait expires, a send to your own child keeps observing the accepted run
+until it finishes and returns its result once. A send to a peer session does not: its
+late reply stays in the peer's transcript.
 On a Gateway, an eligible same-session follow-up retains its own accepted result;
 the guest does not need global `operator.write` permission to observe completion.
 An actual failed or cancelled run remains a failure, and any returned failure notice
@@ -569,7 +568,8 @@ to keep the receiver's configured budget; bound the CLI wait separately with
 An accepted result keeps target admission separate from reply delivery.
 `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
 `delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-An inline reply has `delivery.status: "skipped"` and starts no additional requester turn.
+Only a send to your own child, or a self-send, can be `pending`. An inline reply has
+`delivery.status: "skipped"` and starts no additional requester turn.
 Neither field is a target-completion receipt.
 If the target accepts the message but the caller's role cannot observe the target's run
 (for example a session-scoped role without `operator.write`), the result is still
@@ -587,7 +587,7 @@ it waits behind active work instead of joining that execution.
 
 If a retry with the same request ID finds that the original admission is still pending, the
 tool returns an error with `sentBeforeError: true` and the existing run ID, without
-installing a watch. Inspect that run before retrying.
+starting a replacement turn. Inspect that run before retrying.
 
 Delegated turns write to the target session's transcript, including replies and workspace
 conflict reports from device-hosted workers. The requesting session keeps its own transcript.
@@ -639,22 +639,18 @@ Isolated scheduled jobs can wait for an inline reply, but receive no detached re
 
 Sends to an isolated job's `cron:<jobId>` session address only its latest run; see [What 'fresh session' means for isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 
-These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. `mode: "steer"` returns after transcript persistence for guidance added to an active run and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. Steering also requires the same authenticated requester and compatible permissions under the current destination configuration. If either check fails, or the target has no active run, the message starts a separately admitted turn under the sender's own authority, as a zero-wait `mode: "followup"` would, and reports `targetDisposition: "queued"`. A missing target session is created first. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms transcript persistence, not model consumption. The receiving run retains source authority until the input settles or that exact run ends or aborts; a missing backend settlement callback cannot retain it past the run. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
+These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. A message that joins an active run returns once that run accepts it and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. The message carries no authority of its own: the active run reads it as labelled data under that run's owner and permissions. If the access check fails, or the target has no active run, the message starts a separately admitted turn under the sender's own authority, as a zero-wait `mode: "followup"` would, and reports `targetDisposition: "queued"`. A missing target session is created first. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms that the run accepted the message, not model consumption. The sender is checked only until acceptance; after that the message belongs to the receiving run, even if the sender's turn ends first. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
 
 An operator with `operator.sessions.write` can use `mode: "steer"` or `mode: "notify"` for an authorized session they created, including an owned child. Shared visibility and membership do not grant this creator-bound access. Both modes retain the requester's current authority and target-session checks before queueing. Notifications remain in memory and do not start a run.
 
 Child coordination stays in agent context and raw transcripts. The receiving chat hides child reports and automatic coordination replies, while normal task-completion summaries and direct human answers remain visible. Historical messages without source provenance cannot be classified as child traffic.
 
-Pass `watch: true` to also register the sender as a state-change watcher of the target. Watching additionally requires normal status visibility; a send-only rule does not authorize a subscription to otherwise hidden session state. Once registered, when another actor later sends the target a direct human message or changes its goal, the sender receives a system notice pointing at `session_status` `changesSince`. Registration happens after successful dispatch, targets the session that actually received the message, and starts at its current state version, so only later changes produce notices. The result reports `watched: true` when registration succeeded. See [Session state awareness](/concepts/session-state).
-
 Every nonblocking send that starts a new turn for your existing native child gives the current
-requester turn a completion claim before the tool returns; `watch` is not required.
+requester turn a completion claim before the tool returns.
 Call `sessions_yield` after acceptance to wait for that completion, including
 when the follow-up is queued behind the child's active run. The normal child
 settlement path delivers the result once. Sends without a requester turn keep
-the ordinary reply-delivery behavior. A watched steer can claim an existing child's
-pending announcing completion for the current turn without creating another
-completion or changing the child's task identity.
+the ordinary reply-delivery behavior.
 If steering was admitted but its completion can no longer be claimed, the tool
 returns an error with `sentBeforeError: true`. Inspect the target before retrying;
 the guidance was already admitted.
@@ -677,7 +673,7 @@ When route metadata is available, `session_status` also includes a visible `Rout
 
 ## Session state changes
 
-OpenClaw keeps a durable signal log of material session state changes (direct human messages to watched sessions, child-run outcomes, goal changes, compaction). `sessions_list` rows and `session_status` expose the session's `stateVersion`, and `session_status` accepts `changesSince: <version>` to return the typed events after that version, with exact `historyGap` signaling when the requested version predates retained history. Watchers — spawn parents automatically, `sessions_send watch: true` explicitly — receive one coalesced stale-state notice when another actor changes a watched session.
+OpenClaw keeps a durable signal log of material session state changes (direct human messages to watched sessions, child-run outcomes, goal changes, compaction). `sessions_list` rows and `session_status` expose the session's `stateVersion`, and `session_status` accepts `changesSince: <version>` to return the typed events after that version, with exact `historyGap` signaling when the requested version predates retained history. Eligible watchers receive one coalesced stale-state notice when another actor changes a watched session.
 
 State-change events omit repeated session/agent IDs and expose only model-useful payload fields (`outcome`, `channel`, or `turns`). The event summary and actor/run identifiers remain available for reconciliation.
 
@@ -741,7 +737,7 @@ explicit parent lineage remains readable during that work; a legacy
 `spawnedBy`-only link yields to the verified active controller. When that work
 ends, the retained parent can continue the child under its current authority.
 Incognito, sharing revocation, sandbox, agent-policy, and exact-session identity
-checks still apply. Watching requires status visibility independently of send access.
+checks still apply.
 
 These scopes remain the read and control boundary. An explicit per-agent
 `tools.agentToAgent.send` match can permit only cross-agent sends under `self`,

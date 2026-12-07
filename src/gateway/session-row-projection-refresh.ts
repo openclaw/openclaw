@@ -5,7 +5,6 @@ import {
   DEFAULT_WORKER_PENDING_TASKS,
 } from "../infra/worker-task-capacity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { yieldSessionListWork } from "./session-projection-work.js";
 import { withSessionRowDatabaseFacts } from "./session-row-database-facts.js";
@@ -40,13 +39,7 @@ export function createSessionRowRefresh(
     lookup: (query: records.Lookup) => records.Row | undefined;
     prepareRegistryFacts: () => Promise<void> | undefined;
     topology: () => Promise<void>;
-    catalog: {
-      needsInitialRead: boolean;
-      needsCurrentRead: boolean;
-      isRefreshing: boolean;
-      refresh: () => Promise<unknown>;
-      prepareCurrent: (signal?: AbortSignal) => Promise<void>;
-    };
+    catalog: { needsInitialRead: boolean; isRefreshing: boolean; refresh: () => Promise<unknown> };
     placementFacts: { prepare: () => Promise<void>; needsPreparation: boolean };
     membership: { prepare: () => Promise<void>; needsPreparation: boolean };
     metadataReady: () => boolean;
@@ -144,6 +137,7 @@ export function createSessionRowRefresh(
     queries: readonly records.Lookup[],
     fromSelection: boolean,
     selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: ReadonlyMap<string, number>,
   ) {
     const { cfg } = owner.state();
     const selected = new Set<string>();
@@ -167,7 +161,16 @@ export function createSessionRowRefresh(
         continue;
       }
       const id = records.identity(row);
-      if ((!owner.dirty.has(id) && records.ready(row)) || selected.has(id)) {
+      if (
+        (!owner.dirty.has(id) && records.ready(row)) ||
+        selected.has(id) ||
+        // A ready row republished after this request's worker read reaches the next request;
+        // retained facts still install without another read.
+        (records.ready(row) &&
+          prepared?.has(id) &&
+          prepared.get(id) !== row.databaseFactsRevision &&
+          rowNeedsDatabaseRead(id))
+      ) {
         continue;
       }
       const bytes = exactRowInputBytes(id);
@@ -185,19 +188,30 @@ export function createSessionRowRefresh(
     }
     return selected;
   }
+  /**
+   * `prepared` holds one request's read rows by facts revision. Unfinished reads continue;
+   * a row republished since its read is served as published.
+   */
   function prepareExactRows(
     queries: readonly records.Lookup[],
     fromSelection = false,
     selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: Map<string, number>,
   ): Promise<void> | undefined {
     if (owner.state().disposed) {
       return undefined;
     }
-    const selected = pendingExactRows(queries, fromSelection, selectedRows);
+    const selected = pendingExactRows(queries, fromSelection, selectedRows, prepared);
     if (selected.size === 0) {
       return undefined;
     }
     const joined = new Set([...selected].flatMap((id) => bulkReads.get(id) ?? []));
+    // A joined bulk read skips materialization; its rows get their one exact read after it.
+    for (const id of selected) {
+      if (!bulkReads.has(id)) {
+        prepared?.set(id, owner.rows.get(id)!.databaseFactsRevision);
+      }
+    }
     const missing = [...selected].filter((id) => !exactReads.has(id) && !bulkReads.has(id));
     const bytes = missing.reduce((total, id) => total + exactRowInputBytes(id), 0);
     if (
@@ -234,7 +248,7 @@ export function createSessionRowRefresh(
     }
     // A list reselects after this wait. Exact callers still need to recheck a bulk read's facts.
     return Promise.all([exact, ...joined]).then(() =>
-      fromSelection ? undefined : prepareExactRows(queries),
+      fromSelection ? undefined : prepareExactRows(queries, false, undefined, prepared),
     );
   }
   function readRows(
@@ -272,7 +286,6 @@ export function createSessionRowRefresh(
       state.topologyDirty ||
       !state.registryPrepared ||
       (includeCatalog && owner.catalog.needsInitialRead) ||
-      (options.requireCurrentCatalog && owner.catalog.needsCurrentRead) ||
       owner.membership.needsPreparation
     ) {
       return true;
@@ -325,16 +338,6 @@ export function createSessionRowRefresh(
   ): Promise<void> | undefined {
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
-    if (options.requireCurrentCatalog && owner.catalog.needsCurrentRead) {
-      const scopeSignal = getAsyncWorkSignal();
-      const signal =
-        scopeSignal && options.catalogSignal
-          ? AbortSignal.any([scopeSignal, options.catalogSignal])
-          : (scopeSignal ?? options.catalogSignal);
-      return owner
-        .runAsOwner(() => owner.catalog.prepareCurrent(signal))
-        .then(() => prepareSelection(options, candidateIds));
-    }
     if (includeCatalog && !owner.state().disposed && !owner.catalog.needsInitialRead) {
       void owner.runAsOwner(() => owner.catalog.refresh());
     }

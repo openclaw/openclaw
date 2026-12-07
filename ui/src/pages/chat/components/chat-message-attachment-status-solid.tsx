@@ -85,8 +85,10 @@ export function AssistantAttachmentStatusCard(
               ]}
               aria-hidden={unavailable() ? undefined : "true"}
             >
-              <span class="chat-assistant-attachment-card__status-badge">{props.badge}</span>
-              <Show when={props.reason}>
+              <span class="chat-assistant-attachment-card__status-badge">
+                {props.badge || props.reason}
+              </span>
+              <Show when={props.badge && props.reason}>
                 {" "}
                 <span class="chat-assistant-attachment-card__status-separator" aria-hidden="true">
                   ·

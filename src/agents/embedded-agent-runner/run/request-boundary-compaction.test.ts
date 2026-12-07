@@ -6,7 +6,7 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
-import { clearBoundaryMaintenanceDeferral } from "../../context-pressure.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
   createAssistant,
   createTestSession,
@@ -16,6 +16,7 @@ import {
   agentSessionRunWarmCompaction,
   type AgentSessionEvent,
 } from "../../sessions/agent-session-types.js";
+import type { AgentSession } from "../../sessions/agent-session.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -24,7 +25,10 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
-import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+import {
+  createEngineRequestedCompactionBoundary,
+  createRequestBoundaryCompaction,
+} from "./request-boundary-compaction.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 
 // mock-isolation: records the boundary's lifecycle calls; the real hooks need a Gateway.
@@ -238,8 +242,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   configureAiTransportHost(initialHost);
-  for (const runId of ["warm-run", "pr205959-check-false", "pr205959-check-true"]) {
-    clearBoundaryMaintenanceDeferral(runId);
+  for (const runId of ["warm-run", "pr205959-check-false", "pr205959-check-true", "engine-run"]) {
+    clearBoundaryMaintenance(runId);
   }
 });
 
@@ -251,6 +255,9 @@ const isSummaryRequest = (payload: Payload) =>
 async function fixture(
   options: {
     boundary?: boolean;
+    compactBeforeRequest?: (
+      session: AgentSession,
+    ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
     history?: SessionManager;
     model?: Model;
     systemPrompt?: string;
@@ -310,8 +317,9 @@ async function fixture(
     vi.fn<NonNullable<Parameters<typeof submitEmbeddedAttemptPrompt>[0]["onModelRequest"]>>();
   const withTranscriptWrite = <T>(write: () => Promise<T>) =>
     withSessionManagerWrite(sessionManager, write);
-  const boundary =
-    options.boundary === false
+  const boundary = options.compactBeforeRequest
+    ? options.compactBeforeRequest(session)
+    : options.boundary === false
       ? undefined
       : createRequestBoundaryCompaction({
           session,
@@ -450,6 +458,17 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("summarizes cold when the warm request cannot carry its output in the window", async () => {
+    // The next request (~10.6k) fits the 12k window on its own, but not with 4k of output.
+    replies = ["summary"];
+    const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    // The cold summary asks for its own output ceiling (80% of the 2k reserve).
+    expect(requests[0]?.max_tokens).toBe(1_600);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
   it("forbids a tool call in the summary where tool_choice is outside the cache key", async () => {
@@ -665,6 +684,71 @@ describe("warm text compaction at the request boundary", () => {
 // Sessions written while provider server compaction existed keep its opaque checkpoints on
 // assistant messages. Nothing replays them now: the next request is the visible transcript,
 // and history over the window compacts through the single client path first.
+describe("engine-requested compaction at the request boundary", () => {
+  it.each([
+    ["stops after the settled tool round", { declined: false, safe: true, folded: false }, 1],
+    [
+      "stops after the settled tool round when the engine folds it into a summary",
+      { declined: false, safe: true, folded: true },
+      1,
+    ],
+    [
+      "sends the request once requests are declined",
+      { declined: true, safe: false, folded: false },
+      2,
+    ],
+    [
+      "sends the request while a tool batch is unsettled",
+      { declined: false, safe: false, folded: false },
+      2,
+    ],
+  ] as const)("%s", async (_name, { declined, safe, folded }, sent) => {
+    const manager = SessionManager.inMemory();
+    manager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
+    manager.appendMessage(createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10));
+    const onRequested = vi.fn();
+    const f = await fixture({
+      history: manager,
+      compactBeforeRequest: (session) => {
+        const boundary = createEngineRequestedCompactionBoundary({
+          session,
+          runId: "engine-run",
+          isToolBoundarySafe: () => safe || declined,
+          compactionRequested: () => true,
+          onRequested,
+        });
+        // A non-deferred engine view can replace the settled tool exchange with a summary.
+        return folded
+          ? (streamFn, activeModel, context) =>
+              boundary(streamFn, activeModel, {
+                ...context,
+                messages: [{ role: "user", content: "folded summary", timestamp: 2 }],
+              })
+          : boundary;
+      },
+    });
+    if (declined) {
+      declineEngineCompaction("engine-run");
+    }
+    replies = ["tool", "done"];
+    await f.submit();
+    // The first request has no settled tool round yet; no summary or inflated request is sent.
+    expect(requests).toHaveLength(sent);
+    expect(requests.some(isSummaryRequest)).toBe(false);
+    expect(onRequested).toHaveBeenCalledTimes(sent === 1 ? 1 : 0);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+    const messages = manager.buildSessionContext().messages;
+    expect(
+      messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some((block) => block.type === "toolCall"),
+      ),
+    ).toHaveLength(1);
+    expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+  });
+});
+
 describe("stored provider compaction checkpoints", () => {
   const ciphertext =
     "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
