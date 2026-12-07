@@ -1064,7 +1064,9 @@
 
   /* Native app embeds keep the hub tabs, so their row cannot also hold the
    * learning state; the full-width control gets the row below the tabs. */
-  .content-header.hub-page-header--stacked.plugins-hub-header.sw-hub-header:not(.hub-page-header--untabbed) {
+  .content-header.hub-page-header--stacked.plugins-hub-header.sw-hub-header:not(
+      .hub-page-header--untabbed
+    ) {
     grid-template-areas:
       "title title"
       "tabs tabs"
