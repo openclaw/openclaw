@@ -367,8 +367,8 @@ Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 ### Idle summary
 
 Idle summaries are off by default. Turn them on in the Control UI under
-**Settings → Agent defaults → Agents → Compaction → Idle Compaction**, or in
-config:
+**Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**
+(or search Settings for "idle compaction"), or in config:
 
 ```json5
 {
