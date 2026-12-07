@@ -1165,3 +1165,31 @@ it("16: reads an error answer saved as plain text as a Notion error, not as a ba
   // An empty file is a copy that went wrong, not an answer from Notion.
   expect(empty.json).toMatchObject({ ok: false, problem: "bad-result", file: "empty.json" });
 });
+
+it("17: stops on a dropped filter named in the search warnings, and goes on past other warnings", async () => {
+  const droppedDir = tempDirs.make("notion-warnings-dropped-");
+  const otherDir = tempDirs.make("notion-warnings-other-");
+  const window = ["2026-03-14", "2026-03-14"] as const;
+  await saveSearch(droppedDir, ...window, {
+    results: [],
+    type: "workspace_search",
+    warnings: [OMITTED],
+  });
+  // The warning Notion adds on Business searches (live proof, row 15) names no filter.
+  await saveSearch(otherDir, ...window, {
+    results: [],
+    type: "workspace_search",
+    warnings: [
+      "Connected sources such as Slack and Google Drive were not searched. To search them, call connector_search.",
+    ],
+  });
+  const [dropped, other] = await Promise.all([
+    candidates("edited", ...window, droppedDir),
+    candidates("edited", ...window, otherDir),
+  ]);
+  expect(dropped.json).toMatchObject({ ok: false, problem: "plan-unsupported" });
+  expect(dropped.stdout).not.toContain("https://");
+  expect(other.code).toBe(0);
+  expect(other.json).toMatchObject({ complete: true, candidates: [] });
+  expect(other.json.counts.notices_ignored).toBe(1);
+});

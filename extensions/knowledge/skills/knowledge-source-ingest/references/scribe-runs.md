@@ -411,8 +411,8 @@ that is cut short.
    file names record neither. Then loop:
    - Take the entries of `pending` in the order given. For each, call
      `notion-search` with its `args` unchanged and save the result as its
-     `file` in the folder. Read each result's `notices` yourself as it comes
-     back.
+     `file` in the folder. Read each result's `notices` and `warnings`
+     yourself as it comes back.
    - As soon as a result has 50 or more hits, stop searching and run
      `candidates` again: it splits that window and puts the halves first.
      Searching on instead would spend the budget on windows that are not

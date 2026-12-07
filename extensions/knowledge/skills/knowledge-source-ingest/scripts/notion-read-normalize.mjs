@@ -454,11 +454,14 @@ async function candidates(argv) {
     const { result } = saved;
     // A notice that is not a string is read as its JSON text, so a filter it names still counts.
     const noticeText = (notice) => (typeof notice === "string" ? notice : JSON.stringify(notice));
-    const notices = Array.isArray(result.notices)
-      ? result.notices.map(noticeText)
-      : result.notices === undefined || result.notices === null
-        ? []
-        : [noticeText(result.notices)];
+    // Notion also sends `warnings` (seen on Business searches); a dropped filter there counts too.
+    const listOf = (value) =>
+      Array.isArray(value)
+        ? value.map(noticeText)
+        : value === undefined || value === null
+          ? []
+          : [noticeText(value)];
+    const notices = [...listOf(result.notices), ...listOf(result.warnings)];
     const fatal = notices.filter((notice) => FILTER_NAMES.test(notice) || NO_SEARCH.test(notice));
     if (fatal.length) {
       throw new ReadProblem(
