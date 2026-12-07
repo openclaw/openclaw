@@ -401,6 +401,7 @@ it.each([
       : { offline: true }),
   });
   expect(query("textarea")).toMatchObject({ disabled: true });
+  expect(query(`button[aria-label="${t("chat.composer.dismissVoiceInputError")}"]`)).toBeNull();
   if (busy) {
     expect(query(".agent-chat__input")?.getAttribute("aria-busy")).toBe("true");
     const status = query('.agent-chat__composer-status[data-tone="info"]');
@@ -494,6 +495,32 @@ it("shows an actionable error status and returns the microphone to idle on start
   expect(status?.textContent).toContain(t("chat.composer.dictationStartRecovery"));
   expect(query(".chat-send-btn--dictating")).toBeNull();
   expect(query(".chat-send-btn--voice")).not.toBeNull();
+});
+
+it("dismisses only the current dictation failure without changing the draft", async () => {
+  openMicrophoneMock.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
+  const draft = "Keep this draft";
+  const { container, query, textarea } = await mountTalk(
+    { transcription: { ready: true } },
+    { draft },
+    true,
+  );
+  const alert = () => query('.agent-chat__composer-status [role="alert"]');
+  const failDictation = async () => {
+    voiceButton(container).click();
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.waitFor(() =>
+      expect(alert()?.textContent).toContain(t("chat.composer.dictationStartRecovery")),
+    );
+  };
+
+  await failDictation();
+  button(alert()!, t("chat.composer.dismissVoiceInputError")).click();
+  await vi.waitFor(() => expect(alert()).toBeNull());
+  expect(textarea.value).toBe(draft);
+
+  await failDictation();
+  expect(openMicrophoneMock).toHaveBeenCalledTimes(2);
 });
 
 it("keeps every concurrent gateway question reachable", async () => {
