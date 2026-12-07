@@ -1,10 +1,11 @@
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
   isPathStrictlyInside,
   readFileWindowFully,
@@ -14,6 +15,7 @@ import { floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { resolveCodexAppServerHomeDir } from "./auth-bridge.js";
 import { resolveProjectionPromptBudgetTokens } from "./context-engine-projection.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { canResumeCodexRollout } from "./rollout-file-version.js";
 import {
   assertCodexBindingMayBeReplaced,
   type CodexBindingAuthority,
@@ -27,6 +29,7 @@ import {
 const CODEX_APP_SERVER_NATIVE_THREAD_FALLBACK_MAX_TOKENS = 300_000;
 const CODEX_APP_SERVER_NATIVE_THREAD_DEFAULT_RESERVE_TOKENS = 20_000;
 const CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES = 64 * 1024;
+const MAX_CACHED_ROLLOUT_TOKEN_SNAPSHOTS = 256;
 type CodexAppServerRolloutFile = {
   path: string;
   handle?: Awaited<ReturnType<typeof fs.open>>;
@@ -111,6 +114,11 @@ type CodexAppServerRolloutTokenSnapshot = {
   windowSupersededByNewerTurn?: boolean;
 };
 
+const rolloutTokenSnapshots = new Map<
+  string,
+  { stat: Stats; snapshot: CodexAppServerRolloutTokenSnapshot | undefined }
+>();
+
 async function readCodexAppServerRolloutTokenSnapshot(
   file: string,
   openedHandle?: Awaited<ReturnType<typeof fs.open>>,
@@ -123,10 +131,22 @@ async function readCodexAppServerRolloutTokenSnapshot(
   }
   let snapshot: CodexAppServerRolloutTokenSnapshot | undefined;
   try {
-    let position = (await handle.stat()).size;
+    const stat = await handle.stat();
+    let previous = rolloutTokenSnapshots.get(file);
+    if (previous && !canResumeCodexRollout(previous.stat, stat)) {
+      rolloutTokenSnapshots.delete(file);
+      previous = undefined;
+    }
+    const start = previous?.stat.size ?? 0;
+    if (start === stat.size) {
+      return previous?.snapshot;
+    }
+    let position = stat.size;
+    let terminated = false;
     const partialLineFragments: Buffer[] = [];
-    const applySnapshotLine = (line: string): boolean => {
-      const lineSnapshot = readCodexAppServerRolloutTokenSnapshotLine(line);
+    const applySnapshot = (
+      lineSnapshot: CodexAppServerRolloutTokenSnapshot | undefined,
+    ): boolean => {
       if (lineSnapshot === undefined) {
         return false;
       }
@@ -142,13 +162,16 @@ async function readCodexAppServerRolloutTokenSnapshot(
 
     // Codex appends token snapshots to its rollout. Walk backward so a growing
     // thread does not reparse its entire conversation before every new turn.
-    while (position > 0) {
-      const bytesToRead = Math.min(position, CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES);
+    readTail: while (position > start) {
+      const bytesToRead = Math.min(position - start, CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES);
       const nextPosition = position - bytesToRead;
       const chunk = Buffer.allocUnsafe(bytesToRead);
       const bytesRead = await readFileWindowFully(handle, chunk, nextPosition);
       if (bytesRead < bytesToRead) {
         return snapshot;
+      }
+      if (position === stat.size) {
+        terminated = chunk[bytesRead - 1] === 0x0a;
       }
       let lineEnd = bytesRead;
       // Negative Buffer offsets wrap from the end, so stop when byte zero is consumed.
@@ -160,11 +183,11 @@ async function readCodexAppServerRolloutTokenSnapshot(
         const lineFragment = chunk.subarray(index + 1, lineEnd);
         const line =
           partialLineFragments.length === 0
-            ? lineFragment.toString("utf8")
-            : Buffer.concat([lineFragment, ...partialLineFragments.toReversed()]).toString("utf8");
+            ? lineFragment
+            : Buffer.concat([lineFragment, ...partialLineFragments.reverse()]);
         partialLineFragments.length = 0;
-        if (applySnapshotLine(line)) {
-          return snapshot;
+        if (applySnapshot(readCodexAppServerRolloutTokenSnapshotLine(line))) {
+          break readTail;
         }
         lineEnd = index;
       }
@@ -174,7 +197,16 @@ async function readCodexAppServerRolloutTokenSnapshot(
       position = nextPosition;
     }
     if (partialLineFragments.length > 0) {
-      applySnapshotLine(Buffer.concat(partialLineFragments.toReversed()).toString("utf8"));
+      applySnapshot(
+        readCodexAppServerRolloutTokenSnapshotLine(Buffer.concat(partialLineFragments.reverse())),
+      );
+    }
+    applySnapshot(previous?.snapshot);
+    // Preserve reads of a valid unterminated line, but revisit it on the next append.
+    if (terminated && rolloutTokenSnapshots.get(file) === previous) {
+      rolloutTokenSnapshots.delete(file);
+      rolloutTokenSnapshots.set(file, { stat, snapshot });
+      pruneMapToMaxSize(rolloutTokenSnapshots, MAX_CACHED_ROLLOUT_TOKEN_SNAPSHOTS);
     }
   } finally {
     await handle.close();
@@ -183,13 +215,21 @@ async function readCodexAppServerRolloutTokenSnapshot(
 }
 
 function readCodexAppServerRolloutTokenSnapshotLine(
-  line: string,
+  line: Buffer,
 ): CodexAppServerRolloutTokenSnapshot | undefined {
-  if (!line.trim()) {
+  // Escaping any tag character uses U+005F or a lowercase ASCII letter. A
+  // control escape (such as U+001B in command output) alone cannot hide a tag.
+  if (
+    !line.includes('"token_count"') &&
+    !line.includes('"turn_context"') &&
+    !line.includes("\\u005") &&
+    !line.includes("\\u006") &&
+    !line.includes("\\u007")
+  ) {
     return undefined;
   }
   try {
-    const parsed = JSON.parse(line) as JsonValue;
+    const parsed = JSON.parse(line.toString("utf8")) as JsonValue;
     if (isJsonObject(parsed) && parsed.type === "turn_context") {
       return { windowSupersededByNewerTurn: true };
     }
