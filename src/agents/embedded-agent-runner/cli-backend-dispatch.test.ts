@@ -36,6 +36,7 @@ const resolveCliRuntimeExecutionProvider = vi.hoisted(() => vi.fn());
 const runCliAgent = vi.hoisted(() => vi.fn());
 const retireSessionMcpRuntime = vi.hoisted(() => vi.fn());
 const readSessionEntryReadOnlyInWorker = vi.hoisted(() => vi.fn());
+const claudeCliSessionTranscriptHasContent = vi.hoisted(() => vi.fn());
 const tempDirs = useSessionStoreTempDirs(afterAll, "cli-dispatch-history-");
 
 // mock-isolation: Dispatch eligibility uses fixture auth modes without host credential discovery.
@@ -57,6 +58,10 @@ vi.mock("../cli-runner.runtime.js", () => ({
 vi.mock("../agent-bundle-mcp-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-bundle-mcp-tools.js")>()),
   retireSessionMcpRuntime,
+}));
+vi.mock("../command/attempt-execution.helpers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../command/attempt-execution.helpers.js")>()),
+  claudeCliSessionTranscriptHasContent,
 }));
 vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
@@ -469,12 +474,14 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
   // The fork branches the source's native session at the reply it reads through, with the
   // source's tool list for its cache, and runs only its own tools.
   it.each([
-    ["ends on a native reply", "native-reply", true],
-    ["ends on a reply of another native session", "native-reply", false],
-    ["ends on a user message", undefined, false],
+    ["ends on a native reply", "native-reply", true, true],
+    ["ends on a reply of another native session", "native-reply", false, true],
+    ["ends on a user message", undefined, false, true],
+    ["ends on a native reply whose session file is gone", "native-reply", true, false],
   ] as const)(
     "forks the source's native CLI session when the conversation %s",
-    async (_label, finalReply, sameNativeSession) => {
+    async (_label, finalReply, sameNativeSession, nativeFileExists) => {
+      claudeCliSessionTranscriptHasContent.mockResolvedValue(nativeFileExists);
       readSessionEntryReadOnlyInWorker.mockResolvedValue({
         sessionId: "source-session",
         updatedAt: 1,
@@ -518,7 +525,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         toolExecutionAllow: ["read"],
       });
       const cliParams = runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
-      if (!sameNativeSession) {
+      if (!sameNativeSession || !nativeFileExists) {
         expect(cliParams.controlOperation).toBeUndefined();
         expect(cliParams.cliSessionId).toBeUndefined();
         expect(cliParams.cliToolAvailability).toEqual({ native: [], openClaw: ["read"] });

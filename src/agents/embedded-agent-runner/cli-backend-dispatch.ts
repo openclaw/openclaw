@@ -11,6 +11,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
 import { cliBackendSupportsSessionFork } from "../cli-backends.js";
+import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
@@ -93,7 +94,8 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     : undefined;
   // A session fork whose conversation ends on a reply of the source's native CLI session
   // branches that session there, so it reads the session's prompt cache; the source session is
-  // never written. Otherwise it starts a fresh CLI session with the conversation as context.
+  // never written. Otherwise, or when the native session file is gone, it starts a fresh CLI
+  // session with the conversation as context.
   const sourceBinding =
     params.toolExecutionAllow &&
     params.sessionManager &&
@@ -103,7 +105,19 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   const resumeAt =
     sourceBinding &&
     resolveCliTranscriptEndCheckpoint(params.sessionManager!.getBranch(), sourceBinding);
-  const nativeFork = sourceBinding && resumeAt ? { binding: sourceBinding, resumeAt } : undefined;
+  // The source's native session lives in its turns' cwd.
+  const sourceCwd =
+    policySessionEntry?.spawnedCwd?.trim() ||
+    (config && params.agentId ? resolveAgentRunCwd(config, params.agentId) : undefined);
+  const nativeFork =
+    sourceBinding &&
+    resumeAt &&
+    (await claudeCliSessionTranscriptHasContent({
+      sessionId: sourceBinding.sessionId,
+      workspaceDir: sourceCwd ?? params.workspaceDir,
+    }))
+      ? { binding: sourceBinding, resumeAt }
+      : undefined;
   // The CLI uses the account order the session's own turns use: a native fork keeps its source's
   // account, and a fresh session takes the account new CLI sessions select.
   const authProfileId =
@@ -141,10 +155,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         forkCliSessionOnResume: true,
         cliSessionResumeAt: nativeFork.resumeAt,
         toolExecutionAllow: toolsAllow,
-        // The source's native session lives in its turns' cwd.
-        cwd:
-          policySessionEntry?.spawnedCwd?.trim() ||
-          (config && params.agentId ? resolveAgentRunCwd(config, params.agentId) : undefined),
+        cwd: sourceCwd,
       }
     : {
         cliToolAvailability: { native: [], openClaw: toolsAllow },
