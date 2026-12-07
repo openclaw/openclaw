@@ -63,7 +63,7 @@ const SessionsToolSchema = Type.Object(
     expectedSessionId: Type.Optional(
       Type.String({
         description:
-          "Durable identity returned by sessions_list; rejects a replaced session. Required to archive, restore, snooze or wake another session, and for non-owner rename of another session. Optional for delete, which otherwise uses the session's current identity.",
+          "Durable identity returned by sessions_list; rejects a replaced session. Required to archive, restore, snooze or wake another session, and for non-owner rename of another session. Optional when deleting a worker this session spawned.",
       }),
     ),
     runId: Type.Optional(
