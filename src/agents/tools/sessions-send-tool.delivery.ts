@@ -195,7 +195,13 @@ export type SessionsSendStart =
 /** Rejections that leave a Cron run-scoped target to its durable parent session. */
 const FALLBACK_STEER_REJECTIONS = new Set<
   Extract<SessionControllerSteerResult, { status: "rejected" }>["reason"]
->(["no_active_run", "not_running", "stale_run", "injection_unavailable"]);
+>([
+  "no_active_run",
+  "not_running",
+  "stale_run",
+  "injection_unavailable",
+  "guarded_injection_unsupported",
+]);
 
 /** Decide steering before preparing custody for a new turn. */
 export async function trySessionsSendActiveRunDelivery(
