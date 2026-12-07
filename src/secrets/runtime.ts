@@ -1,4 +1,3 @@
-/** Prepares secrets runtime snapshots from config, auth stores, plugins, and env. */
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -33,6 +32,8 @@ import { isRecord, resolveUserPath } from "../utils.js";
 import { secretRefKey } from "./ref-contract.js";
 import { listAuthProfileSecretOwnerIds } from "./runtime-auth-profile-owner.js";
 import { loadAdmittedAuthStores } from "./runtime-auth-store-admission.js";
+/** Prepares secrets runtime snapshots from config, auth stores, plugins, and env. */
+import type { ChannelContractInspection } from "./runtime-config-collectors-channels.js";
 import type { DegradedSecretOwner } from "./runtime-degraded-state.js";
 import {
   canUseSecretsRuntimeFastPath,
@@ -118,7 +119,7 @@ function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
 type PrepareSecretsRuntimeSnapshotParams = {
   config: OpenClawConfig;
   /** Restart preflight inspects channel contracts independently of the running plugins. */
-  inspectChannelContracts?: boolean;
+  inspectChannelContracts?: ChannelContractInspection;
   /** Optional assignment projection; resolver/plugin policy still uses the full config. */
   assignmentConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -259,7 +260,7 @@ async function prepareSnapshot(
     manifestRegistry = (
       await resolveConfigWidePluginMetadataSnapshotAsync({
         config: sourceConfig,
-        env: params.inspectChannelContracts ? process.env : runtimeEnv,
+        env: runtimeEnv,
         ...(params.inspectChannelContracts ? { allowCurrent: false } : {}),
       })
     ).manifestRegistry;

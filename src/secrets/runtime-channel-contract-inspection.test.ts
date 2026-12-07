@@ -25,7 +25,9 @@ it("resolves a local channel's secret on reload and during restart after its ins
     path.join(stock, channelId, "secret-contract-api.js"),
     "exports.secretTargetRegistryEntries = [];",
   );
-  const { record, registry, instance } = createOwnedInstance(channelId, "config");
+  const overrideId = "local-channel";
+  const { record, registry, instance } = createOwnedInstance(overrideId, "config");
+  record.channelIds = [channelId];
   record.rootDir = tempDirs.make("local-channel-");
   record.source = writeArtifact(path.join(record.rootDir, "index.js"));
   const fields = {
@@ -45,8 +47,16 @@ it("resolves a local channel's secret on reload and during restart after its ins
     await instance.dispose();
   });
   instance.bindModuleLoader(() => createSimpleChannelSecretContract(fields));
-  const selected = createPluginManifestRecordFixture({
+  const bundled = createPluginManifestRecordFixture({
     id: channelId,
+    origin: "bundled",
+    enabledByDefault: true,
+    channels: [channelId],
+    rootDir: path.join(stock, channelId),
+  });
+  const selected = createPluginManifestRecordFixture({
+    id: overrideId,
+    channelConfigs: { [channelId]: { schema: {}, preferOver: [channelId] } },
     channels: [channelId],
     origin: "config",
     rootDir: record.rootDir,
@@ -55,14 +65,17 @@ it("resolves a local channel's secret on reload and during restart after its ins
   const prepare = (inspectChannelContracts: boolean) =>
     prepareSecretsRuntimeSnapshot({
       config: {
+        plugins: { load: { paths: [selected.rootDir] } },
         channels: {
           [channelId]: { localKey: { source: "env", provider: "default", id: "LOCAL_KEY" } },
         },
       },
       env: { ...process.env, LOCAL_KEY: "resolved" },
-      inspectChannelContracts,
+      ...(inspectChannelContracts
+        ? { inspectChannelContracts: { ambientEnvTriggers: "suppress" } }
+        : {}),
       includeAuthStoreRefs: false,
-      manifestRegistry: { plugins: [selected] },
+      manifestRegistry: { plugins: [bundled, selected] },
     });
   await withPluginRuntimeRegistryScope(registry, async () => {
     expect((await prepare(false)).config.channels?.[channelId]).toMatchObject({

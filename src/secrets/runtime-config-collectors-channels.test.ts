@@ -80,7 +80,7 @@ describe("runtime channel config collectors", () => {
       env: undefined,
       loadablePluginOrigins: undefined,
     });
-    expect(getBootstrapChannelSecrets).toHaveBeenCalledWith("legacy");
+    expect(getBootstrapChannelSecrets).toHaveBeenCalledWith("legacy", undefined);
     expect(collectRuntimeConfigAssignments).toHaveBeenCalledOnce();
   });
 });

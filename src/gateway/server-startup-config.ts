@@ -4,6 +4,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { hasLegacyAuthProfileSourcesForStartup } from "../agents/auth-profiles/legacy-source-diagnostic.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { getRuntimeAuthProfileStoreSnapshotsRevision } from "../agents/auth-profiles/runtime-snapshots.js";
+import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -119,6 +120,7 @@ type DeferredSecretsStateTransition = {
 
 /** Create the serialized secrets activation function used by startup and reload paths. */
 export function createRuntimeSecretsActivator(params: {
+  ambientEnvTriggers?: AmbientEnvTriggerPolicy;
   logSecrets: GatewayStartupLog;
   emitStateEvent: (
     code: GatewaySecretsStateEventCode,
@@ -506,7 +508,11 @@ export function createRuntimeSecretsActivator(params: {
               includeAuthStoreRefs: activationParams.includeAuthStoreRefs,
               forceColdRefKeys: activationParams.forceColdRefKeys,
               ...(activationParams.reason === "restart-check"
-                ? { inspectChannelContracts: true }
+                ? {
+                    inspectChannelContracts: {
+                      ambientEnvTriggers: params.ambientEnvTriggers ?? "suppress",
+                    },
+                  }
                 : {
                     manifestRegistry: startupManifestRegistry,
                     pluginMetadataSnapshot: params.pluginMetadataSnapshot,

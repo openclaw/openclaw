@@ -7,7 +7,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
-import { isManifestOwnerTrustedForInspection } from "../plugins/manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  isManifestOwnerTrustedForInspection,
+} from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { pluginCacheExistsSync } from "../plugins/plugin-cache-files.js";
 import { getPluginCacheRoot } from "../plugins/plugin-cache.js";
@@ -83,7 +86,10 @@ function resolvePluginContractApiPath(record: PluginManifestRecord): string | nu
   return null;
 }
 
-type InspectChannelContract = (record: PluginManifestRecord, modulePath: string) => unknown;
+type InspectChannelContract = {
+  load: (record: PluginManifestRecord, modulePath: string) => unknown;
+  needsPreparation: (error: unknown) => boolean;
+};
 
 function loadChannelSecretContractFromRecord(
   record: PluginManifestRecord,
@@ -91,7 +97,7 @@ function loadChannelSecretContractFromRecord(
   options?: { throwOnLoadError?: boolean; inspect?: InspectChannelContract },
 ): BundledChannelSecretContractApi | undefined {
   const inspect = options?.inspect;
-  const throwOnLoadError = options?.throwOnLoadError || inspect !== undefined;
+  const throwOnLoadError = options?.throwOnLoadError;
   const contractPath = resolvePluginContractApiPath(record);
   if (!contractPath) {
     return undefined;
@@ -129,7 +135,7 @@ function loadChannelSecretContractFromRecord(
   try {
     const mod = (
       inspect
-        ? inspect(record, validated.modulePath)
+        ? inspect.load(record, validated.modulePath)
         : getCachedPluginModuleLoader({
             modulePath: validated.modulePath,
             importerUrl: import.meta.url,
@@ -139,7 +145,7 @@ function loadChannelSecretContractFromRecord(
       return mod;
     }
   } catch (error) {
-    if (throwOnLoadError) {
+    if (throwOnLoadError || inspect?.needsPreparation(error)) {
       throw error;
     }
   }
@@ -176,14 +182,20 @@ export function loadChannelSecretContractApi(
 export async function inspectChannelSecretContractApi(
   params: Omit<ChannelSecretContractParams, "bundledOnly">,
 ) {
-  const { getPluginSetupModuleLoader, withPreparedPluginSetupRead } =
-    await import("../plugins/plugin-setup-module.js");
+  const {
+    getPluginSetupModuleLoader,
+    PluginSetupPreparationRequiredError,
+    withPreparedPluginSetupRead,
+  } = await import("../plugins/plugin-setup-module.js");
   return withPreparedPluginSetupRead(() =>
-    loadChannelSecretContractFromManifest(params, (record, source) => {
-      const load = getPluginSetupModuleLoader(record, source, record.rootDir, {
-        stateOperations: false,
-      });
-      return load.initialize(() => load(source));
+    loadChannelSecretContractFromManifest(params, {
+      load(record, source) {
+        const load = getPluginSetupModuleLoader(record, source, record.rootDir, {
+          stateOperations: false,
+        });
+        return load.initialize(() => load(source));
+      },
+      needsPreparation: (error) => error instanceof PluginSetupPreparationRequiredError,
     }),
   );
 }
@@ -192,7 +204,7 @@ function loadChannelSecretContractFromManifest(
   params: ChannelSecretContractParams,
   inspect?: InspectChannelContract,
 ): BundledChannelSecretContractApi | undefined {
-  const env = inspect ? process.env : (params.env ?? process.env);
+  const env = params.env ?? process.env;
   const officialFallback = loadOfficialExternalChannelSecretContractApi(params.channelId);
   let records: PluginManifestRecord[];
   try {
@@ -202,12 +214,11 @@ function loadChannelSecretContractFromManifest(
     const loadablePluginOrigins = params.loadablePluginOrigins;
     const manifestRegistry =
       params.manifestRegistry ?? resolveConfigWidePluginManifestRegistry({ config, env });
+    const eligible = inspect ? isActivatedManifestOwner : isManifestOwnerTrustedForInspection;
     records = manifestRegistry.plugins
       .filter((record) => inspect !== undefined || record.origin !== "bundled")
       .filter((record) => recordOwnsChannel(record, channelId))
-      .filter((plugin) =>
-        isManifestOwnerTrustedForInspection({ plugin, normalizedConfig, rootConfig: config }),
-      )
+      .filter((plugin) => eligible({ plugin, normalizedConfig, rootConfig: config }))
       .filter((record) => !loadablePluginOrigins || loadablePluginOrigins.has(record.id))
       .toSorted((left, right) => {
         if (left.id === channelId && right.id !== channelId) {
