@@ -164,6 +164,27 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
   process.channel?.unref();
 }
 
+/** Both trial formats attach only after the candidate has established core readiness. */
+async function attachInstallerGitWrapper(
+  previous: string,
+  prefix = resolvePrefix(),
+): Promise<void> {
+  // Point at the resident launcher, not this release, so rollback keeps the CLI in sync.
+  try {
+    const { error } = await retireStandaloneGitWrapper({
+      previousRoot: path.resolve(prefix, previous),
+      replacementRoot: path.join(prefix, "openclaw"),
+    });
+    if (error) {
+      log.warn(error);
+    }
+  } catch (error) {
+    log.warn(
+      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
+    );
+  }
+}
+
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   // Ready releases prune by owned path; stale updater records do not gate preparation.
   void collectReleases(prefix).catch(() => undefined);
@@ -181,21 +202,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       return;
     }
     if (outcome.status === "succeeded") {
-      // This runs in the candidate, including a first hop driven by a shipped updater.
-      // Point at the resident launcher, not this release, so rollback keeps the CLI in sync.
-      try {
-        const { error } = await retireStandaloneGitWrapper({
-          previousRoot: path.resolve(prefix, trial.previous),
-          replacementRoot: path.join(prefix, "openclaw"),
-        });
-        if (error) {
-          log.warn(error);
-        }
-      } catch (error) {
-        log.warn(
-          `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
-        );
-      }
+      await attachInstallerGitWrapper(trial.previous, prefix);
     }
     if (!trial.reported) {
       trial.reported = true;
@@ -245,8 +252,16 @@ export async function observeLegacyTrialReadiness(
   runningRoot: string | null,
   captured?: LegacyTrial,
 ): Promise<(() => Promise<boolean>) | undefined> {
-  const { disarmLegacyTrial, recoverLegacyTrialRun } = await import("./legacy-trial.js");
-  const receipt = await disarmLegacyTrial(runningRoot, buildId, captured);
+  const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
+    await import("./legacy-trial.js");
+  const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
+  if (!trial) {
+    return undefined;
+  }
+  const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
+  if (receipt) {
+    await attachInstallerGitWrapper(trial.previous);
+  }
   return receipt && (() => recoverLegacyTrialRun(receipt));
 }
 
