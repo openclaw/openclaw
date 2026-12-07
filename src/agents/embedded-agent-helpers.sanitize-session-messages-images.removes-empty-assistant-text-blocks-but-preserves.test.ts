@@ -124,6 +124,33 @@ it("keeps encrypted tool reasoning in history under the OpenRouter Gemini policy
     buildPassthroughGeminiSanitizingReplayPolicy("google/gemini-fixture");
   await check(history, structuredClone(history), { sanitizeThoughtSignatures });
 });
+it("keeps owned-content cleanup separate for strict and encrypted-reasoning replay policies", async () => {
+  const encrypted = JSON.stringify({
+    type: "reasoning.encrypted",
+    data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",
+    format: "google-gemini-v1",
+    id: "call1",
+    index: 0,
+  });
+  const message = assistant([{ ...call("call1"), thoughtSignature: encrypted }]);
+  normalizeTranscriptJsonValue({ message }, "entry");
+  const sanitize = async (options: Options) =>
+    (await sanitizeSessionMessagesImages([{ ...message }], "test", options)).find(
+      (entry) => entry.role === "assistant",
+    )?.content;
+  const strict = { sanitizeThoughtSignatures: { allowBase64Only: true, includeCamelCase: true } };
+  const keep = {
+    sanitizeThoughtSignatures:
+      buildPassthroughGeminiSanitizingReplayPolicy("google/gemini-fixture")
+        .sanitizeThoughtSignatures,
+  };
+  const stripped = await sanitize(strict);
+  expect(stripped?.[0]).not.toHaveProperty("thoughtSignature");
+  const kept = await sanitize(keep);
+  expect(kept?.[0]).toHaveProperty("thoughtSignature", encrypted);
+  expect(await sanitize(strict)).toBe(stripped);
+  expect(await sanitize(keep)).toBe(kept);
+});
 it("keeps corrupt history images omitted after error and a recovered reply", async () => {
   const png = createNoisyPngBuffer(64, 64);
   const truncated = png.subarray(0, Math.floor(png.length / 2)).toString("base64");
