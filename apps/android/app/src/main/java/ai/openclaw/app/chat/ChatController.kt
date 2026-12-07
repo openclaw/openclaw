@@ -3988,20 +3988,25 @@ class ChatController internal constructor(
     requestOutboxFlush()
   }
 
-  /** Stops the captured selection's pending runs, even if navigation happens during a request. */
+  /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        snapshot to synchronized(pendingRuns) { pendingRuns.toList() }
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds()
+        snapshot to
+          when {
+            knownRunIds.isNotEmpty() -> knownRunIds.toList()
+            selectedActiveRunPresentationState.value.count > 0 -> listOf(null)
+            else -> return
+          }
       }
-    if (runIds.isEmpty()) return
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
           val params =
             sessionRequestParams(snapshot.sessionKey, snapshot.ownerAgentId) {
-              put("runId", JsonPrimitive(runId))
+              if (runId != null) put("runId", JsonPrimitive(runId))
             }
           requestGatewayBound(snapshot.gatewayScope?.gatewayId, "chat.abort", params.toString())
         }.onFailure { err ->
