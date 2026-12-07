@@ -432,9 +432,9 @@ describe("renderUpdates", () => {
     await waitForSolid(() =>
       expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
     );
-    const text = container.querySelector(`[data-run-id="${run.runId}"]`)!.textContent!;
-    expect(text.split("Run `openclaw plugins update linear` to retry.")).toHaveLength(2);
-    expect(text).not.toContain("plugin-maintenance-retry");
+    const shown = container.querySelector(`[data-run-id="${run.runId}"]`)!.textContent!;
+    expect(shown.split("Run `openclaw plugins update linear` to retry.")).toHaveLength(2);
+    expect(shown).not.toContain("plugin-maintenance-retry");
   });
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
