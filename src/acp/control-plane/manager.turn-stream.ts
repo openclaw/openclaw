@@ -23,15 +23,11 @@ export function createAcpTurnProgressReporter(
   const completedTools = new Set<string>();
   // A running tool gets the watchdog's quiet-tool allowance, as tools in
   // native and CLI runs do. Its start is not progress by itself. Pending
-  // tools wait for approval or input, so only in_progress counts.
-  const runningTools = new Set<string>();
+  // tools wait for approval or input, so only in_progress counts. Like a
+  // CLI run's, the attempt stays open until the turn ends.
   let attempt: SessionControllerWatchdogAttempt | undefined;
   // A failed attempt's stream can outlive its close; it must not attach.
   let closed = false;
-  const closeAttempt = () => {
-    attempt?.close();
-    attempt = undefined;
-  };
   const report = (event: AcpTurnOutputEvent) => {
     if (closed || !watchdog || signal.aborted) {
       return;
@@ -51,7 +47,7 @@ export function createAcpTurnProgressReporter(
     // Titles can carry command text; diagnostics get the tool kind only.
     const tool = { toolCallId, toolName: event.kind ?? "acp" };
     if (!resolveAcpToolTerminalOutcome(event.status)) {
-      if (event.status?.trim().toLowerCase() !== "in_progress" || runningTools.has(toolCallId)) {
+      if (event.status?.trim().toLowerCase() !== "in_progress") {
         return;
       }
       try {
@@ -61,24 +57,19 @@ export function createAcpTurnProgressReporter(
         // stop wins and the event still reaches the reply.
         return;
       }
-      runningTools.add(toolCallId);
+      // The watchdog keeps a repeated start's first deadline.
       attempt.toolEvent({ phase: "start", ...tool });
       return;
     }
     completedTools.add(toolCallId);
-    if (runningTools.delete(toolCallId)) {
-      attempt?.toolEvent({ phase: "end", ...tool });
-      if (runningTools.size === 0) {
-        closeAttempt();
-      }
-    }
+    attempt?.toolEvent({ phase: "end", ...tool });
     watchdog.progress("semantic", "acp:tool_completed");
   };
   return {
     report,
     close: () => {
       closed = true;
-      closeAttempt();
+      attempt?.close();
     },
   };
 }
