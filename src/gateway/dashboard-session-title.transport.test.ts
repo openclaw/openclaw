@@ -243,11 +243,16 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     );
   });
 
-  it("disables reasoning without expanding the title answer budget", async () => {
+  it.each([
+    { efforts: ["none", "low"], cap: 4_096 },
+    // Without an off control the server thinks at its default, so it keeps answer room.
+    { efforts: undefined, cap: 4_096 + 1_024 },
+  ])("disables reasoning and sizes the title budget: %j", async ({ efforts, cap }) => {
     await withTitleProvider("Utility budget verified", async ({ cfg, requests }) => {
       for (const definition of cfg.models!.providers![provider]!.models) {
         definition.reasoning = true;
         definition.maxTokens = 16_384;
+        definition.compat = efforts ? { supportedReasoningEfforts: efforts } : undefined;
       }
       await expect(
         prepareDashboardSessionTitle({
@@ -258,7 +263,8 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       ).resolves.toBe("Utility budget verified");
       expect(requests).toHaveLength(1);
       const body = requests[0]!.body;
-      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096);
+      expect(body.max_tokens ?? body.max_completion_tokens).toBe(cap);
+      expect(body.reasoning_effort).toBe(efforts ? "none" : undefined);
       expect(body.tools ?? []).toEqual([]);
     });
   });

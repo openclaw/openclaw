@@ -11,6 +11,7 @@ import {
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import "./ai-transport-runtime-host.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
+import { resolveIsolatedStreamParams } from "./isolated-completion-model-authority.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -238,3 +239,74 @@ it("sends the isolated task schema to a structured-output model", async () => {
     configureAiTransportHost(host);
   }
 });
+
+it.each([
+  [undefined, {}, 240 + 1_024],
+  [
+    { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
+    { reasoning_effort: "none" },
+    240,
+  ],
+  [{ thinkingFormat: "qwen-chat-template" as const }, templateOff, 240],
+  // A small context bounds the headroom without cutting the answer cap.
+  [undefined, {}, "context" as const, 600],
+])(
+  "reserves thinking room only when off cannot reach the server: %j",
+  async (compat, control, cap, contextWindow = 16_000) => {
+    const model = makeProviderModelFixture({
+      id: "local-reasoner",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8080/v1",
+      reasoning: true,
+      maxTokens: 8_192,
+      contextWindow,
+      ...(compat ? { compat } : {}),
+    });
+    const host = getAiTransportHost();
+    let payload: Record<string, unknown> = {};
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        payload = (await new Request(input, init).json()) as Record<string, unknown>;
+        return new Response(successResponse, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    try {
+      // Utility recap shape: thinking off with a fixed 240-token answer budget.
+      await runHostPreparedIsolatedCompletion({
+        provider: model.provider,
+        modelId: model.id,
+        authorization: {
+          owner: "host",
+          model,
+          auth: { apiKey: "test", source: "test", mode: "api-key" },
+        },
+        config: { plugins: { enabled: false } },
+        agentId: "main",
+        agentDir: "/tmp/agent",
+        workspaceDir: "/tmp/workspace",
+        systemPrompt: "Summarize.",
+        prompt: "Recap the run.",
+        timeoutMs: 10_000,
+        thinkLevel: "off",
+        streamParams: resolveIsolatedStreamParams(
+          { answerTokenBudget: 240, thinkLevel: "off" },
+          model,
+        ),
+      });
+      if (cap === "context") {
+        expect(payload.max_completion_tokens).toBeGreaterThan(240);
+        expect(payload.max_completion_tokens).toBeLessThan(contextWindow);
+      } else {
+        expect(payload.max_completion_tokens).toBe(cap);
+      }
+      expect(payload).toMatchObject(control);
+      if (!compat) {
+        expect(payload).not.toHaveProperty("reasoning_effort");
+      }
+    } finally {
+      configureAiTransportHost(host);
+    }
+  },
+);

@@ -192,6 +192,16 @@ export function buildOpenAICompletionsParams(
   return buildOpenAICompletionsRequest(model, context, options, { mode: "managed" });
 }
 
+// Headroom for servers that keep thinking because off has no wire control (minimal budget).
+const UNSENT_OFF_THINKING_TOKENS = 1_024;
+const THINKING_CONTROL_FIELDS = [
+  "reasoning_effort",
+  "reasoning",
+  "thinking",
+  "enable_thinking",
+  "chat_template_kwargs",
+] as const;
+
 type CompletionsRequest = Record<string, unknown> & {
   model: string;
   messages: unknown[];
@@ -245,6 +255,8 @@ export function buildOpenAICompletionsRequest(
     | { mode: "direct"; compat: ResolvedOpenAICompletionsCompat; cacheRetention: CacheRetention },
 ): CompletionsRequest {
   let contextOutputCap: number | undefined;
+  let contextOutputRoom: number | undefined;
+  let contextWindowTokens: number | undefined;
   const resolvedPolicy =
     policy.mode === "direct" ? policy : { ...policy, compat: getCompat(model) };
   const compat = resolvedPolicy.compat;
@@ -432,6 +444,7 @@ export function buildOpenAICompletionsRequest(
     const effectiveContextTokens =
       asPositiveFiniteNumber((model as { contextTokens?: number }).contextTokens) ??
       asPositiveFiniteNumber(model.contextWindow);
+    contextWindowTokens = effectiveContextTokens;
     let clampedMaxTokens = effectiveMaxTokens;
     const modelOutputLimit = asPositiveFiniteNumber(model.maxTokens);
     const modelMaxTokens =
@@ -466,6 +479,7 @@ export function buildOpenAICompletionsRequest(
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
       const remainingBudget = Math.max(0, effectiveContextTokens - estimatedInputTokens - 1);
+      contextOutputRoom = remainingBudget;
       if (clampedMaxTokens > remainingBudget) {
         // Tool arguments need useful headroom even when the provider accepts a smaller cap.
         const minimumOutputTokens =
@@ -555,6 +569,32 @@ export function buildOpenAICompletionsRequest(
     ) {
       params.reasoning_effort = nativeEffort;
     }
+  }
+  const maxTokensField =
+    compat.maxTokensField === "max_tokens" ? "max_tokens" : "max_completion_tokens";
+  const answerCap = params[maxTokensField];
+  if (
+    model.reasoning &&
+    thinkingEnabled === false &&
+    options?.maxTokens &&
+    typeof answerCap === "number" &&
+    !THINKING_CONTROL_FIELDS.some((field) => params[field] !== undefined)
+  ) {
+    // Off never reaches this server, so it thinks at its own default inside the answer cap.
+    // Headroom only uses free output room; it never clamps below the caller's cap.
+    const room =
+      contextOutputRoom ??
+      (contextWindowTokens === undefined
+        ? Number.POSITIVE_INFINITY
+        : contextWindowTokens - estimateOpenAICompletionsInputTokens(params) - 1);
+    params[maxTokensField] = Math.max(
+      answerCap,
+      Math.min(
+        answerCap + UNSENT_OFF_THINKING_TOKENS,
+        asPositiveFiniteNumber(model.maxTokens) ?? Number.POSITIVE_INFINITY,
+        room,
+      ),
+    );
   }
   if (direct) {
     if (compat.openRouterRouting) {
