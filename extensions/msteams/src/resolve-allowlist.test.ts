@@ -302,6 +302,29 @@ it("drops unresolved mutable keys while retaining wildcard and stable policy", a
   expect(result.unresolved).toEqual(["*/Mutable", "Missing/Roadmap"]);
 });
 
+it("retains configured Graph 1:1 chats under the wildcard team", async () => {
+  const chatId =
+    "19:11111111-1111-4111-8111-111111111111_AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA@unq.gbl.spaces";
+  const malformedId = "19:11111111-1111-4111-8111-111111111111_a@unq.gbl.spaces";
+  const teams = {
+    "*": team({
+      [`msteams:conversation:${chatId}`]: { requireMention: true },
+      [malformedId]: {},
+    }),
+    [chatId]: {},
+  };
+  const expected = { "*": team({ [chatId]: { requireMention: true } }) };
+
+  expect(projectStableMSTeamsTeamsConfig(teams)).toEqual(expected);
+  const resolved = await resolveMSTeamsTeamsConfig({
+    cfg: {},
+    teamIdMode: "bot-framework",
+    teams: { "*": teams["*"] },
+  });
+  expect(resolved.teams).toEqual(expected);
+  expect(resolved.unresolved).toEqual([`*/${malformedId}`]);
+});
+
 it.each(["8:orgid:user-object-id"])("accepts explicit target %s", (raw) => {
   expect(looksLikeMSTeamsTargetId(raw)).toBe(true);
 });

@@ -29,6 +29,11 @@ type MSTeamsChannelResolution = {
 type StableMSTeamsTeamIdMode = "bot-framework" | "graph";
 
 const MSTEAMS_GROUP_CONVERSATION_ID = /^19:.+@thread\.(?:tacv2|skype|v2)$/i;
+const GUID_SHAPE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const MSTEAMS_GRAPH_ONE_TO_ONE_CHAT_ID = new RegExp(
+  `^19:${GUID_SHAPE}_${GUID_SHAPE}@unq\\.gbl\\.spaces$`,
+  "i",
+);
 
 // A configured allowlist whose entries cannot be turned into stable IDs must stay configured and
 // match nothing. Projecting it to an empty list or map would read as "no allowlist" and admit
@@ -216,13 +221,17 @@ function looksLikeMSTeamsThreadConversationId(raw: string): boolean {
   return /^19:.+@thread\./i.test(normalized);
 }
 
+function isMSTeamsGraphOneToOneChatId(raw: string): boolean {
+  return MSTEAMS_GRAPH_ONE_TO_ONE_CHAT_ID.test(normalizeMSTeamsConversationTargetId(raw));
+}
+
 function isStableMSTeamsTeamKey(raw: string): boolean {
   return /^[0-9a-fA-F-]{16,}$/.test(raw.trim()) || looksLikeMSTeamsThreadConversationId(raw);
 }
 
 function projectStableMSTeamsChannels(
   channels: NonNullable<MSTeamsConfig["teams"]>[string]["channels"],
-  options: { keepConfigured?: boolean } = {},
+  options: { keepConfigured?: boolean; allowGraphChatIds?: boolean } = {},
 ) {
   const projected: NonNullable<typeof channels> = {};
   for (const [channelKey, channelConfig] of Object.entries(channels ?? {})) {
@@ -230,7 +239,10 @@ function projectStableMSTeamsChannels(
       projected[channelKey] = channelConfig;
       continue;
     }
-    if (looksLikeMSTeamsThreadConversationId(channelKey)) {
+    if (
+      looksLikeMSTeamsThreadConversationId(channelKey) ||
+      (options.allowGraphChatIds && isMSTeamsGraphOneToOneChatId(channelKey))
+    ) {
       projected[normalizeMSTeamsConversationTargetId(channelKey)] = channelConfig;
     }
   }
@@ -275,7 +287,10 @@ function projectStableMSTeamsTeams(
     const stableKey = teamKey === "*" ? teamKey : normalizeMSTeamsConversationTargetId(teamKey);
     projected[stableKey] = {
       ...teamConfig,
-      channels: projectStableMSTeamsChannels(teamConfig.channels, { keepConfigured: true }),
+      channels: projectStableMSTeamsChannels(teamConfig.channels, {
+        keepConfigured: true,
+        allowGraphChatIds: teamKey === "*",
+      }),
     };
   }
   return projected;
@@ -478,7 +493,11 @@ export async function resolveMSTeamsTeamsConfig(params: {
   for (const [teamKey, teamCfg] of Object.entries(params.teams)) {
     if (teamKey === "*") {
       for (const channelKey of Object.keys(teamCfg?.channels ?? {})) {
-        if (channelKey !== "*" && !looksLikeMSTeamsThreadConversationId(channelKey)) {
+        if (
+          channelKey !== "*" &&
+          !looksLikeMSTeamsThreadConversationId(channelKey) &&
+          !isMSTeamsGraphOneToOneChatId(channelKey)
+        ) {
           unresolved.push(`${teamKey}/${channelKey}`);
         }
       }

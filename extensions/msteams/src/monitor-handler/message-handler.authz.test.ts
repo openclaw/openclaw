@@ -352,6 +352,41 @@ describe("msteams message authorization and supplemental context", () => {
     },
   );
 
+  it.each([
+    ["allows a mentioned chat from an allowed sender", true, true, true, true],
+    ["blocks an unconfigured chat", false, true, true, false],
+    ["blocks an unauthorized sender", true, false, true, false],
+    ["requires the chat's bot mention", true, true, false, false],
+  ] as const)(
+    "%s for Graph 1:1 chats",
+    async (_name, listed, allowedSender, mentioned, admitted) => {
+      const chatId =
+        "19:11111111-1111-4111-8111-111111111111_22222222-2222-4222-8222-222222222222@unq.gbl.spaces";
+      const otherChatId =
+        "19:11111111-1111-4111-8111-111111111111_33333333-3333-4333-8333-333333333333@unq.gbl.spaces";
+      const { handle } = setup({
+        ...dmAccount,
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["alice-aad"],
+        requireMention: false,
+        teams: projectStableMSTeamsTeamsConfig({
+          "*": { channels: { [chatId]: { requireMention: true } } },
+        }),
+      });
+      await handle(
+        buildChannelActivity({
+          conversation: { id: listed ? chatId : otherChatId, conversationType: "groupChat" },
+          channelData: {},
+          ...(allowedSender
+            ? { from: sender }
+            : { from: { id: "other", aadObjectId: "other-aad" } }),
+          ...(mentioned ? {} : { entities: [] }),
+        }),
+      );
+      expect(dispatch).toHaveBeenCalledTimes(admitted ? 1 : 0);
+    },
+  );
+
   it("does not widen an empty group sender allowlist through pairing or route entries", async () => {
     const { handle, conversationStore, readAllowFromStore } = setup({
       dmPolicy: "pairing",
