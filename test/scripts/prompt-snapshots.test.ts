@@ -316,8 +316,8 @@ describe("happy path prompt snapshots", () => {
       expect(turn.collaborationMode.settings.developer_instructions).toBeNull();
       const parentLocal = renderedPromptSection(
         snapshot,
-        "### Request Instructions: OpenClaw Parent-Local Context",
-        "### Developer: Codex Permission Instructions",
+        "### Developer (request-only): OpenClaw Parent-Local Context",
+        "### Tools: Dynamic Tool Catalog",
       );
       expect(parentLocal).not.toContain("## OpenClaw Agent Soul");
       const shared = renderedPromptSection(
@@ -341,7 +341,7 @@ describe("happy path prompt snapshots", () => {
       const input = renderedPromptSection(
         snapshot,
         "### User: Turn Input Text",
-        "### Tools: Dynamic Tool Catalog",
+        "### Developer (request-only): OpenClaw Parent-Local Context",
       );
       for (const nativeHistory of [collaboration, input]) {
         expect(nativeHistory).not.toContain("<SOUL.md contents will be here>");

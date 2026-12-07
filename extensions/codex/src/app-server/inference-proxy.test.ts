@@ -183,6 +183,12 @@ async function fixture(
   return { proxy, controller, registration, body };
 }
 
+const personaMessage = {
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text: "synthetic persona" }],
+};
+
 const providerDnsCases = [
   { address: "198.18.0.42", family: 4, allowed: true },
   { address: "fc00::42", family: 6, allowed: true },
@@ -362,7 +368,10 @@ describe("private inference HTTP relay", () => {
     transport.fetch.mockImplementation(async (args) => {
       args.beforeRequest();
       const bytes = await new Response(args.init.body).text();
-      expect(JSON.parse(bytes).instructions).toBe("native base\n\nsynthetic persona");
+      expect(JSON.parse(bytes)).toMatchObject({
+        instructions: "native base",
+        input: [...body.input, personaMessage],
+      });
       const first = args.init.headers.authorization === "Bearer synthetic-access";
       expect(args.init.headers).not.toHaveProperty("chatgpt-account-id");
       expect(args.init.headers).not.toHaveProperty("openai-organization");
@@ -656,13 +665,12 @@ describe("private inference WebSocket relay", () => {
           compose.mockRestore();
         }
       }
-      const expected = {
-        ...body,
-        instructions: withInstructions ? "native base\n\nsynthetic persona" : "synthetic persona",
-        type: "response.create",
-        previous_response_id: "previous",
-      };
-      expect(received).toEqual([expected, { ...expected, input: [] }]);
+      const expected = { ...body, type: "response.create", previous_response_id: "previous" };
+      // The first continuation carries the context once; the next one already chains from it.
+      expect(received).toEqual([
+        { ...expected, input: [personaMessage, ...body.input] },
+        { ...expected, input: [] },
+      ]);
       expect(transport.dials).toEqual(["wss://api.openai.com/v1/responses"]);
       expect(transport.resolve).toHaveBeenCalledTimes(proxied ? 0 : 1);
       if (proxied) {

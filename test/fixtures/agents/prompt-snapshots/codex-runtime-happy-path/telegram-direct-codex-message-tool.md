@@ -196,7 +196,7 @@
 
 ## Reconstructed Model-Bound Prompt Layers
 
-This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses OpenClaw's thread/start base instructions in place of Codex's model prompt, appends any parent-local context (a selected personal profile overlay or cron policy) to the model request instructions, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including managed collaboration policy and workspace persona, any supplied per-turn collaboration text, supplied additional context with its native role, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as native workspace `AGENTS.md`, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.
+This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses OpenClaw's thread/start base instructions in place of Codex's model prompt, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including managed collaboration policy and workspace persona, any supplied per-turn collaboration text, supplied additional context with its native role, turn input with OpenClaw runtime context, any parent-local context (a selected personal profile overlay or cron policy) as a request-only developer message after that input, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as native workspace `AGENTS.md`, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.
 
 ### Layer Metadata
 
@@ -219,7 +219,7 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "configInstructionsFrom": "extensions/codex app-server thread/start config.instructions",
     "developerInstructionsFrom": "extensions/codex app-server thread/start developerInstructions",
     "dynamicToolsFrom": "codex-dynamic-tools.telegram-direct.json",
-    "parentLocalInstructionsFrom": "extensions/codex inference relay Responses.instructions",
+    "parentLocalInstructionsFrom": "extensions/codex inference relay request-only developer input message",
     "userInputFrom": "extensions/codex app-server turn/start input",
     "workspaceBootstrapContextFrom": "extensions/codex app-server turn/start input OpenClaw runtime context"
   }
@@ -335,14 +335,6 @@ Search with `rg` or `rg --files` when available. Batch independent reads in one 
 Shell command text is code: `JSON.stringify()` is not shell escaping, and backticks or `$()` in `cmd` still execute. Never repurpose `$HOME` or `$CODEX_HOME`.
 If automatic approval review rejects an action you cannot complete more safely, name the action and the stated reason.
 Connected app tools are exposed directly or load through `tool_search`; app mentions look like `[$app-name](app://connector_id)`. Plugins are not invoked directly: use their skills, apps, and `mcp__server__tool` tools.
-```
-
-### Request Instructions: OpenClaw Parent-Local Context
-
-Appended to the same top-level model request instructions, not to native conversation history.
-
-```text
-
 ```
 
 ### Developer: Codex Permission Instructions
@@ -475,6 +467,14 @@ Conversation info: ⟦openclaw:ctx⟧
 
 Can you check whether the nightly build finished and tell me what happened?
 ````
+
+### Developer (request-only): OpenClaw Parent-Local Context
+
+Added by the inference relay as one developer input message after the turn input, kept at that position while unchanged, and never written to native conversation history.
+
+```text
+
+```
 
 ### Tools: Dynamic Tool Catalog
 

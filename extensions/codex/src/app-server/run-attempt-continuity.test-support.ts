@@ -48,8 +48,12 @@ export function readManagedInstructions(client: CodexAppServerClient, request: u
   const metadata = { requestKind: "turn", threadId: "thread-1", generation };
   const parent = route.context.prepare(nativeBody, metadata);
   parent.assertCurrent();
-  const instructions = parent.body.instructions;
-  assert(typeof instructions === "string");
+  // The relay leaves native instructions alone and adds its text as one developer message.
+  const [message] = Array.isArray(parent.body.input) ? parent.body.input : [];
+  const content = isJsonObject(message) && Array.isArray(message.content) ? message.content : [];
+  const text = isJsonObject(content[0]) ? content[0].text : undefined;
+  assert(parent.body.instructions === nativeBody.instructions && typeof text === "string");
+  const instructions = `${nativeBody.instructions}\n\n${text}`;
   expect(route.context.prepare(nativeBody, metadata).body).toEqual(parent.body);
   expect(route.context.prepare(nativeBody, { ...metadata, requestKind: "compaction" }).body).toBe(
     nativeBody,

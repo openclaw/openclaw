@@ -110,7 +110,13 @@ export function registerSharedClientInferenceTests(
     };
     expect(prepared.route.context.prepare(request).body).toEqual({
       ...request,
-      instructions: "private workspace instructions",
+      input: [
+        {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: "private workspace instructions" }],
+        },
+      ],
     });
     await client.closeAndWait();
     expect(() => prepared.route.context.prepare(request)).toThrow("closed");

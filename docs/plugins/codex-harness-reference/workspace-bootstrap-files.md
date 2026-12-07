@@ -54,7 +54,7 @@ the intended base. When Codex configuration authors `model_instructions_file` or
 
 Ordinary incognito turns can reuse unchanged generic policy, but changed or emptied
 policy is rejected without sending another native turn or discarding the live
-conversation. Parent-local model-request instructions remain a separate surface.
+conversation. Parent-local model-request context remains a separate surface.
 See [Hook boundaries](/plugins/codex-harness-runtime#hook-boundaries) for recovery.
 
 Codex normally handles `AGENTS.md` itself through native project-doc discovery.
@@ -80,10 +80,13 @@ Codex harness forwards the other bootstrap files as developer instructions:
   tool set, including deferred plugin tools. Its guidance uses the same
   thread section independently of `MEMORY.md` file routing.
 - On managed connections, the private relay adds only parent-only text to each
-  model request's instructions: a selected personal `users/<profile-id>/USER.md`
-  overlay, cron policy, plugin system context, and per-turn conversation context.
-  The relay leaves native base/catalog instructions and history intact, so this
-  text is not inherited by native Codex subagents.
+  model request, as one developer input message: a selected personal
+  `users/<profile-id>/USER.md` overlay, cron policy, plugin system context, and
+  per-turn conversation context. While that text is unchanged, the relay keeps the
+  message at the same input position, so it stays in the provider's cached prompt
+  prefix; changed text replaces the earlier copy. The relay leaves native
+  base/catalog instructions and history intact, so this text is not inherited by
+  native Codex subagents.
 - Heartbeat turns receive generic initiative guidance through collaboration
   mode. Monitor cron scratch is appended to the heartbeat prompt instead of
   injected as workspace context.
@@ -112,9 +115,9 @@ prepared context instead of truncating it (256 KiB maximum); model request bodie
 and WebSocket frames are bounded at 32 MiB. Reduce bootstrap/skills budgets or
 attached context when those limits are exceeded. The relay validates each native request
 and its current parent registration before forwarding. Requests that need no
-parent-local instructions keep their native JSON bytes, including existing zstd
-compression on HTTP. Requests with parent-local instructions still receive the
-same bounded instruction injection.
+parent-local context keep their native JSON bytes, including existing zstd
+compression on HTTP. Requests with parent-local context still receive the
+same bounded context message.
 
 Desktop executable selection and Computer Use permissions stay unchanged. The
 relay belongs to the direct stdio process OpenClaw starts, not to the Desktop
@@ -144,8 +147,8 @@ turn, after the Gateway restart that installs it, through the cold resume below.
 Selected personal `users/<profile-id>/USER.md` overlays are excluded from this
 section. Thread configuration and history can both be inherited by native
 children, so neither is a parent-only carrier. Managed relay connections deliver
-the selected personal overlay to the parent only, in request instructions; that
-overlay is not cached on models that never cache `instructions`. Connections without
+the selected personal overlay to the parent only, in the request-only developer
+message described above. Connections without
 a relay use shared user preferences only, log a warning when a personal overlay is
 omitted, and report zero injected characters for it.
 
