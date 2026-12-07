@@ -11,6 +11,7 @@ import {
   waitForReplyRunEndBySessionId,
 } from "./session-controller.settlement.js";
 import {
+  getOperationBackendRunIds,
   getSessionControllerEntryForOperation,
   resolveReplyRunForCurrentSessionId,
 } from "./session-controller.state.js";
@@ -18,7 +19,7 @@ import {
 /** True when the session's one active operation was claimed for a different gateway run. */
 function sessionClaimedByOtherRun(sessionId: string, runId: string): boolean {
   const resolution = resolveReplyRunForCurrentSessionId(sessionId);
-  if (resolution.kind !== "one") {
+  if (resolution.kind !== "one" || getOperationBackendRunIds(resolution.operation)?.has(runId)) {
     return false;
   }
   const claim = getSessionControllerEntryForOperation(resolution.operation).mailbox?.claim;

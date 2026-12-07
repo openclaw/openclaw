@@ -197,17 +197,19 @@ async function runSubagentAnnounceFlowBound(
     // A later run in the child session, such as a queued follow-up that started when this run
     // ended. This completion is delivered without waiting it out and without reading its output.
     let followUpActive = false;
+    const runScoped = params.cleanup !== "delete" && params.wakeOnDescendantSettle !== true;
     if (
       childSessionId &&
       (await prepareChildSessionEffects()) &&
       childSessionEffectsAllowed() &&
       isSessionRunActive(childSessionId)
     ) {
-      // Wait for this run, not for the session: a descendant wake still needs the session idle.
+      // Wait for this run, not for the session. Deleting the session and a descendant wake
+      // still need the session idle.
       const settled = await waitForSessionRunEnd(
         childSessionId,
         settleTimeoutMs,
-        params.wakeOnDescendantSettle === true ? undefined : params.childRunId,
+        runScoped ? params.childRunId : undefined,
       );
       if (settled && isSessionRunActive(childSessionId)) {
         followUpActive = true;
@@ -272,7 +274,14 @@ async function runSubagentAnnounceFlowBound(
           assertChildSessionCurrent,
           { excludeSettledDelivery: true },
         );
-        if (unsettledDescendantRuns > 0) {
+        // Descendants started by a later run in the session (a queued follow-up) don't hold
+        // this completion; only this run's own children do.
+        const ownChildren =
+          !runScoped ||
+          listSubagentRunsForRequester(params.childSessionKey, {
+            requesterRunId: params.childRunId,
+          }).length > 0;
+        if (unsettledDescendantRuns > 0 && ownChildren) {
           return "undelivered";
         }
       }
@@ -570,8 +579,7 @@ async function runSubagentAnnounceFlowBound(
       (await prepareChildSessionEffects()) &&
       childSessionEffectsAllowed() &&
       ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
-      childSessionEffectsAllowed() &&
-      !(childSessionId && isSessionRunActive(childSessionId))
+      childSessionEffectsAllowed()
     ) {
       await deleteSubagentSessionForCleanup({
         callGateway: callSubagentLifecycleGateway,

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const ownOperation = vi.fn((_runId: string): unknown => undefined);
 const sessionRun = vi.fn((_sessionId: string): unknown => ({ kind: "none" }));
 const claimFor = vi.fn((_operation: unknown): unknown => undefined);
+const backendRunIds = vi.fn((_operation: unknown): ReadonlySet<string> | undefined => undefined);
 const waitOwner = vi.fn(async (_operation: unknown, _timeoutMs: number) => false);
 const waitSession = vi.fn(async (_sessionId: string, _timeoutMs: number | null) => false);
 
@@ -13,6 +14,7 @@ vi.mock("./session-controller.queries.js", () => ({
 // mock-isolation: only the run-scoped branch logic is under test, not controller state
 vi.mock("./session-controller.state.js", () => ({
   resolveReplyRunForCurrentSessionId: (sessionId: string) => sessionRun(sessionId),
+  getOperationBackendRunIds: (operation: unknown) => backendRunIds(operation),
   getSessionControllerEntryForOperation: (operation: unknown) => ({
     mailbox: { claim: claimFor(operation) },
   }),
@@ -43,6 +45,7 @@ describe("waitForSessionRunEnd for one run", () => {
     vi.clearAllMocks();
     sessionRun.mockReturnValue({ kind: "none" });
     claimFor.mockReturnValue(undefined);
+    backendRunIds.mockReturnValue(undefined);
   });
 
   it("waits for the run's own operation, not the session", async () => {
@@ -60,12 +63,15 @@ describe("waitForSessionRunEnd for one run", () => {
     expect(waitSession).not.toHaveBeenCalled();
   });
 
-  it("waits for the session when the active run is this run or unidentified", async () => {
+  it("waits for the session when the active run is this run (by claim or backend id) or unidentified", async () => {
     for (const holder of ["run-a", undefined]) {
       busyWith(holder);
       await expect(waitForSessionRunEnd("s", 1000, "run-a")).resolves.toBe(false);
     }
+    busyWith("run-b");
+    backendRunIds.mockReturnValue(new Set(["run-a"]));
+    await expect(waitForSessionRunEnd("s", 1000, "run-a")).resolves.toBe(false);
     await expect(waitForSessionRunEnd("s", 1000)).resolves.toBe(false);
-    expect(waitSession).toHaveBeenCalledTimes(3);
+    expect(waitSession).toHaveBeenCalledTimes(4);
   });
 });

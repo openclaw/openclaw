@@ -5,6 +5,8 @@ let sessionStore: Record<string, Record<string, unknown>> = {};
 const configOverride = { session: { mainKey: "main", scope: "per-sender" } } as const;
 const isActive = vi.fn((_sessionId: string) => false);
 const waitForEnd = vi.fn(async (_sessionId: string, _timeoutMs?: number, _runId?: string) => true);
+const pendingDescendants = vi.fn(async () => 0);
+const ownChildren = vi.fn((): unknown[] => []);
 let chatHistoryMessages: Array<Record<string, unknown>> = [];
 
 const callGateway = vi.fn(async (request: unknown) =>
@@ -87,9 +89,9 @@ vi.mock("./subagent-announce.runtime.js", async (importOriginal) => ({
 }));
 // mock-isolation: Timeout scenarios use synthetic requester state instead of the live subagent registry.
 vi.mock("../registry/subagent-registry-read.js", () => ({
-  countPendingDescendantRuns: () => 0,
+  countPendingDescendantRuns: () => pendingDescendants(),
   getLatestSubagentRunByChildSessionKey: () => undefined,
-  listSubagentRunsForRequester: () => [],
+  listSubagentRunsForRequester: () => ownChildren(),
   isSubagentSessionRunActive: () => true,
   shouldIgnorePostCompletionAnnounceForSession: () => false,
   resolveRequesterForChildSession: () => null,
@@ -136,6 +138,8 @@ describe("subagent announce timeout config", () => {
     sessionStore = {};
     isActive.mockReset().mockReturnValue(false);
     waitForEnd.mockReset().mockResolvedValue(true);
+    pendingDescendants.mockReset().mockResolvedValue(0);
+    ownChildren.mockReset().mockReturnValue([]);
   });
 
   it("regression, keeps child announce internal when requester is a cron run session", async () => {
@@ -191,18 +195,32 @@ describe("subagent announce timeout config", () => {
     waitForEnd.mockResolvedValue(true);
 
     const didAnnounce = await announce("followup-busy", {
-      cleanup: "delete",
       terminalReply: { disposition: "visible", text: "first task done" },
     });
 
     expect(didAnnounce).toBe("delivered");
     expect(waitForEnd).toHaveBeenCalledWith("child-session", expect.any(Number), "followup-busy");
     expect(completionEvent()).toMatchObject({ result: "first task done" });
-    expect(
-      callGateway.mock.calls.filter(
-        ([request]) => (request as { method?: string }).method === "sessions.delete",
-      ),
-    ).toHaveLength(0);
+  });
+
+  it("still waits for the whole session before a delete-mode announce", async () => {
+    sessionStore["agent:main:subagent:worker"] = { sessionId: "child-session" };
+    isActive.mockReturnValue(true);
+    waitForEnd.mockResolvedValue(false);
+
+    await announce("followup-delete", { cleanup: "delete" });
+
+    expect(waitForEnd).toHaveBeenCalledWith("child-session", expect.any(Number), undefined);
+  });
+
+  it("does not hold the completion for helpers started by a later run in the session", async () => {
+    sessionStore["agent:main:subagent:worker"] = { sessionId: "child-session" };
+    pendingDescendants.mockResolvedValue(1);
+
+    await expect(announce("followup-descendant")).resolves.toBe("delivered");
+
+    ownChildren.mockReturnValue([{ runId: "own-child" }]);
+    await expect(announce("own-descendant")).resolves.toBe("undelivered");
   });
 
   it("does not announce cached reply text when the child run terminally failed", async () => {
