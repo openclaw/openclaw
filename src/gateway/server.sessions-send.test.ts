@@ -526,7 +526,12 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
               "tools.invoke",
               {
                 ...options.input,
-                args: { ...options.input.args, message: "nested unclaimed send" },
+                args: {
+                  sessionKey: child,
+                  message: "nested unclaimed send",
+                  timeoutSeconds: 0,
+                  mode: "followup",
+                },
               },
               { scopes: ["operator.admin"] },
             ),
