@@ -123,7 +123,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
   const upperBound = now - GRACE_MS;
   const createdSince = lowerBound - CREATION_MARGIN_MS;
   const runsById = new Map();
-  async function readRange(start, end) {
+  async function readRange(start, end, retryIncomplete = true) {
     const created = encodeURIComponent(
       `${new Date(start).toISOString()}..${new Date(end).toISOString()}`,
     );
@@ -144,7 +144,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
       await readRange(midpoint + 1000, end);
       return;
     }
-    const rangeRunIds = new Set();
+    const rangeRuns = new Map();
     for (let page = 1; ; page += 1) {
       const response = page === 1 ? first : await api.request(`${path}&page=${page}`);
       if (!Array.isArray(response.workflow_runs)) {
@@ -161,8 +161,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
         ) {
           throw new Error("CI completion does not match the repository's CI workflow.");
         }
-        runsById.set(run.id, run);
-        rangeRunIds.add(run.id);
+        rangeRuns.set(run.id, run);
       }
       if (response.workflow_runs.length < PAGE_SIZE) {
         break;
@@ -173,10 +172,19 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
         );
       }
     }
-    if (rangeRunIds.size < first.total_count) {
+    if (rangeRuns.size < first.total_count) {
+      if (retryIncomplete) {
+        console.warn(
+          "CI reconciliation listing is incomplete; retrying this creation range with a fresh listing.",
+        );
+        return readRange(start, end, false);
+      }
       throw new Error(
         "CI reconciliation listing contains fewer distinct runs than its reported total; the covered window does not advance.",
       );
+    }
+    for (const [id, run] of rangeRuns) {
+      runsById.set(id, run);
     }
   }
   await readRange(createdSince, now);
