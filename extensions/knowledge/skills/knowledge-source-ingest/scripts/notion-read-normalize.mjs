@@ -39,8 +39,9 @@ const USAGE =
   "--now replaces the clock.\n\n" +
   "Exit codes: 0 with one JSON object on stdout; 1 for a usage error, with a message on stderr; 2 for a\n" +
   'read problem, printing {"ok": false, "problem", "detail", "file"?, "retry_after_seconds"?}. problem is\n' +
-  "temporary (Notion asked to retry later, or an error answer saved as text names a rate limit or a\n" +
-  "server error), gone (page only: the page was deleted or access was lost),\n" +
+  "temporary (Notion asked to retry later, or an error answer that is only text, saved as text or as\n" +
+  "an MCP error result's text content, names a rate limit or a server error), gone (page only: the\n" +
+  "page was deleted or access was lost),\n" +
   "notion-error (another Notion error), bad-result (a file this script can't read as a result),\n" +
   "incomplete-copy (page only: the text does not end with its closing </page> line), plan-unsupported\n" +
   "(edited only: Notion dropped a filter or ran no search, because the workspace's plan can't filter by\n" +
@@ -269,10 +270,29 @@ async function readResult(file, { missingOk = false } = {}) {
     if (!isJsonObject(value.structuredContent)) {
       throw bad("structuredContent is not an object");
     }
-    return { result: value.structuredContent, isError: value.isError === true };
+    return {
+      result: value.structuredContent,
+      isError: value.isError === true,
+      errorText: mcpErrorText(value),
+    };
   }
   // An MCP error result carries only text content: it is an error whatever the text says.
-  return { result: value, isError: Array.isArray(value.content) && value.isError === true };
+  return {
+    result: value,
+    isError: Array.isArray(value.content) && value.isError === true,
+    errorText: mcpErrorText(value),
+  };
+}
+
+/** The text content of an MCP error result (Code Mode saves it as it came), or "" for any other. */
+function mcpErrorText(value) {
+  if (value.isError !== true || !Array.isArray(value.content)) {
+    return "";
+  }
+  return value.content
+    .filter((item) => isJsonObject(item) && item.type === "text" && typeof item.text === "string")
+    .map((item) => item.text)
+    .join("\n");
 }
 
 // Without Code Mode a failed call is saved as the text the model saw: a short message that is
@@ -308,7 +328,7 @@ const TEMPORARY_CODES = new Set([
 const GONE_CODES = new Set(["object_not_found", "restricted_resource"]);
 
 /** Throws the problem a Notion error result stands for; returns when the result is no error. */
-function checkNotionError({ result, isError }, file, { goneAllowed }) {
+function checkNotionError({ result, isError, errorText = "" }, file, { goneAllowed }) {
   const nested = isJsonObject(result.error) && typeof result.error.code === "string";
   const api =
     result.name === "APIResponseError" ||
@@ -335,6 +355,13 @@ function checkNotionError({ result, isError }, file, { goneAllowed }) {
   }
   if (goneAllowed && GONE_CODES.has(code)) {
     throw new ReadProblem("gone", detail, { file: name });
+  }
+  // An MCP error result with neither code nor status answers only in its text: read that text the
+  // way an answer saved as plain text is read, so a rate limit is retried there too.
+  if (!code && !status && TEMPORARY_TEXT.test(errorText)) {
+    throw new ReadProblem("temporary", "Notion answered with a temporary error, as text", {
+      file: name,
+    });
   }
   throw new ReadProblem("notion-error", detail, { file: name });
 }

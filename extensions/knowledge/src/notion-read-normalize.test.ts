@@ -1193,3 +1193,68 @@ it("17: stops on a dropped filter named in the search warnings, and goes on past
   expect(other.json).toMatchObject({ complete: true, candidates: [] });
   expect(other.json.counts.notices_ignored).toBe(1);
 });
+
+it("18: reads a rate limit in an MCP error result's text as temporary, as the same text saved alone", async () => {
+  const dir = tempDirs.make("notion-mcp-text-errors-");
+  const limitedDir = tempDirs.make("notion-mcp-text-errors-limited-");
+  const plainDir = tempDirs.make("notion-mcp-text-errors-plain-");
+  const text = "Rate limit exceeded (429); retry later. Fixture secret title";
+  // With Code Mode a failed call is saved as the MCP result: no code or status, only its text.
+  await writeFile(
+    searchFile(limitedDir, "2026-03-14", "2026-03-14"),
+    JSON.stringify({ isError: true, content: [{ type: "text", text }] }),
+  );
+  await writeFile(searchFile(plainDir, "2026-03-14", "2026-03-14"), text);
+  const [limited, plain, down, failed, coded] = await Promise.all([
+    candidates("created", "2026-03-14", "2026-03-14", limitedDir),
+    candidates("created", "2026-03-14", "2026-03-14", plainDir),
+    readPage(
+      dir,
+      "down",
+      JSON.stringify({
+        structuredContent: {},
+        isError: true,
+        content: [
+          { type: "image", data: "" },
+          { type: "text", text: "Request failed with status 503 Service Unavailable" },
+        ],
+      }),
+    ),
+    readPage(
+      dir,
+      "failed",
+      JSON.stringify({ isError: true, content: [{ type: "text", text: "Could not fetch 4290" }] }),
+    ),
+    // A code or status decides: the text is read only when the error has neither.
+    readPage(
+      dir,
+      "coded",
+      JSON.stringify({
+        structuredContent: { error: { code: "validation_error", status: 400 } },
+        isError: true,
+        content: [{ type: "text", text }],
+      }),
+    ),
+  ]);
+  const file = "search-2026-03-14_2026-03-14.json";
+  expect(plain.json).toMatchObject({ ok: false, problem: "temporary", file });
+  expect(limited.code).toBe(2);
+  expect(limited.json).toStrictEqual({
+    ok: false,
+    problem: "temporary",
+    detail: "Notion answered with a temporary error, as text",
+    file,
+  });
+  expect(down.json).toMatchObject({ ok: false, problem: "temporary", file: "down.json" });
+  // Text without a rate limit or server error stays a Notion error.
+  expect(failed.json).toMatchObject({ ok: false, problem: "notion-error", file: "failed.json" });
+  expect(coded.json).toStrictEqual({
+    ok: false,
+    problem: "notion-error",
+    detail: "Notion answered validation_error (400)",
+    file: "coded.json",
+  });
+  for (const answer of [limited, down, failed, coded]) {
+    expect(answer.stdout).not.toContain("Fixture secret title");
+  }
+});
