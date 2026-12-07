@@ -361,6 +361,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           }
         : load,
       hasSource,
+      (source) => (artifact.hasSource(source) ? artifact.resolve(source) : undefined),
     );
   const aliases = preparePluginLoaderAliases({
     modulePath: params.source,

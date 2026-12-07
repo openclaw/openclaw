@@ -59,6 +59,7 @@ export class PluginInstance {
   controlPlaneInitialized = false;
   setupPreparationFailure?: Error;
   sourceDigest?: string;
+  resolveModuleSource?: (source: string) => string | undefined;
   private moduleLoader?: (source: string) => unknown;
   private setupCache?: PluginCache;
   private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
@@ -534,12 +535,14 @@ export class PluginInstance {
   bindModuleLoader(
     load: (source: string) => unknown,
     hasSource?: (source: string) => boolean,
+    resolveSource?: (source: string) => string | undefined,
   ): void {
     if (this.moduleLoader) {
       throw new Error(`Plugin ${this.pluginId} already owns its module loader`);
     }
     this.moduleLoader = load;
     this.moduleSourceExists = hasSource;
+    this.resolveModuleSource = resolveSource;
   }
 
   loadModule(source: string): unknown {
@@ -710,6 +713,7 @@ export class PluginInstance {
           await this.waitForCalls(() => false, new AbortController().signal);
           // Retire captured membership before module cleanup can wait on its source worker.
           this.moduleSourceExists &&= false;
+          this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
             try {
               await this.invoke(cleanup, this.lease({ cleanup: true }));
