@@ -886,6 +886,10 @@ export function extractNativeI18nCandidates(
       if (resourceName?.startsWith("native_")) {
         continue;
       }
+      // Untranslatable resource strings (permission labels, format names) are never translated.
+      if (/\btranslatable\s*=\s*"false"/u.test(match[1] ?? "")) {
+        continue;
+      }
       if (match[2]) {
         addCandidate(context, match[2], "resource-string", match.index ?? 0);
       }
