@@ -12,6 +12,8 @@ import * as transcriptAnchors from "../../config/sessions/session-transcript-anc
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { installContextEngineLoopHook } from "../embedded-agent-runner/tool-result-context-guard.js";
+import { makeGuardableAgent } from "../embedded-agent-runner/tool-result-context-guard.test-support.js";
 import { bootstrapHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngine as createEngine } from "./context-engine-lifecycle.test-support.js";
 import {
@@ -85,6 +87,7 @@ describe("context engine transcript cursor contract", () => {
       sessionEntry: { sessionId: "context-engine-cursor", updatedAt: 10 },
     };
     const projectedMessages: AgentMessage[] = [];
+    let visibleOnRetry: unknown[] | undefined;
     let cursor: string | undefined;
     let resetCount = 0;
 
@@ -121,11 +124,18 @@ describe("context engine transcript cursor contract", () => {
       info: {
         id: "cursor-proof",
         name: "Cursor proof",
+        ownsCompaction: true,
+        activeTurnProjection: "tool-results",
         transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1" },
       },
       bootstrap: async (params) => {
         await consumeVisibleTranscript(params);
         return { bootstrapped: true, importedMessages: projectedMessages.length };
+      },
+      assemble: async ({ messages }) => {
+        await consumeVisibleTranscript({ sessionId: target.sessionId, sessionTarget: target });
+        visibleOnRetry = projectedMessages.map(readMessageContent);
+        return { messages, estimatedTokens: 0 };
       },
       afterTurn: consumeVisibleTranscript,
     });
@@ -153,7 +163,7 @@ describe("context engine transcript cursor contract", () => {
       const first = await appendTurnMessage(target, "user", "first", 1_000);
       await appendTurnMessage(target, "assistant", "second", 2_000, first?.messageId);
       const admitted = await createUserTurnTranscriptRecorder({
-        message: { role: "user", content: "third", timestamp: 3_000 },
+        message: { role: "user", content: "third", timestamp: 3_000, idempotencyKey: "third:user" },
         target,
         updateMode: "none",
       }).persistApproved();
@@ -171,6 +181,19 @@ describe("context engine transcript cursor contract", () => {
       expect(projectedMessages.map(readMessageContent)).toEqual(["first", "second"]);
 
       await appendTurnMessage(target, "assistant", "fourth", 4_000, admitted.messageId);
+      const agent = makeGuardableAgent();
+      installContextEngineLoopHook({
+        ...lifecycle,
+        agent,
+        sessionId: target.sessionId,
+        modelId: "test",
+        deferredTurn: { prompt: "third", availableTools: new Set() },
+        transcriptReadFence: admission,
+        getCurrentUserIdempotencyKey: () => admitted.message.idempotencyKey,
+        getPrePromptMessageCount: () => 1,
+      });
+      await agent.transformContext?.([admitted.message], new AbortController().signal);
+      expect(visibleOnRetry).toEqual(["first", "second"]);
       await finish();
       const history = ["first", "second", "third", "fourth"];
       expect(projectedMessages.map(readMessageContent)).toEqual(history);

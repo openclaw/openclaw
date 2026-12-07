@@ -363,6 +363,9 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
+      get transcriptReadFence() {
+        return attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
+      },
       getCurrentUserIdempotencyKey: () =>
         (
           attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
