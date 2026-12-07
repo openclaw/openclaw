@@ -25,7 +25,8 @@ export function pickFallbackThinkingLevel(params: {
   if (requiresReasoning && !params.attempted.has("minimal")) {
     return "minimal";
   }
-  const fragment = raw.match(/supported values(?: are)?:\s*([^\n.]+)/i)?.[1] ?? "";
+  // llama-server reports "supported levels: low, high, xhigh; recent stderr: ...".
+  const fragment = raw.match(/supported (?:values|levels)(?: are)?:\s*([^\n.;]+)/i)?.[1] ?? "";
   const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
   const supported = normalizeStringEntries(
     quoted.length > 0

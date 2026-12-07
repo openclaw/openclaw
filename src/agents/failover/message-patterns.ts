@@ -359,7 +359,7 @@ export function matchesFormatErrorPattern(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.format);
 }
 export function isUnsupportedReasoningEffortParameterError(raw: string): boolean {
-  if (/supported values(?: are)?:/i.test(raw)) {
+  if (/supported (?:values|levels)(?: are)?:/i.test(raw)) {
     return false;
   }
   return (

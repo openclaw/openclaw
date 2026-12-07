@@ -102,6 +102,19 @@ function buildCompat(
   };
 }
 
+// Newer llama-server builds list the efforts the chat template accepts. Without the list,
+// a level the template rejects (often "medium") fails the request with HTTP 400.
+function resolveReasoningEffortLevels(props: LlamaServerPropsWire | undefined): string[] {
+  const advertised = props?.chat_template_caps?.reasoning_effort_levels;
+  if (!Array.isArray(advertised)) {
+    return [];
+  }
+  const levels = advertised.flatMap((level) =>
+    typeof level === "string" && level.trim() ? [level.trim().toLowerCase()] : [],
+  );
+  return [...new Set(levels)];
+}
+
 // Only infer a binary switch from a direct branch that emits a thinking marker. A variable
 // mentioned in a comment, namespace or prompt isn't evidence of a request control.
 function hasThinkingSwitch(template: unknown): boolean {
@@ -183,6 +196,14 @@ export function mapLlamaServerModel(
     hasThinkingSwitch(props?.chat_template) &&
     (props?.chat_template_tool_use === undefined ||
       hasThinkingSwitch(props.chat_template_tool_use));
+  const effortLevels =
+    compat.supportsReasoningEffort && !configuredModelIds?.has(id)
+      ? resolveReasoningEffortLevels(props)
+      : [];
+  if (effortLevels.length > 0) {
+    compat.supportedReasoningEfforts = effortLevels;
+    compat.thinkingLevels = ["off", ...effortLevels.filter((level) => level !== "off")];
+  }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];
     compat.defaultThinkingLevel = "off";
