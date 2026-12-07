@@ -242,6 +242,82 @@ describe("runGuidedOnboarding quick start", () => {
     },
   );
 
+  it("custom setup asks before installing the background Gateway service and declines", async () => {
+    const prompter = createWizardPrompter(
+      {
+        text: vi.fn(async () => "helper"),
+        // Accept the risk acknowledgement, decline the keep-running question.
+        confirm: vi.fn(async ({ message }) => !String(message).includes("Keep OpenClaw")),
+      },
+      { selectValues: ["custom", "one", "full"] },
+    );
+    const deps = setupDeps({
+      prompter,
+      applySetup: vi.fn(async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped" as const, reason: "explicit" as const },
+      })),
+    });
+    const runtime = makeRuntime();
+
+    await runGuidedOnboardingImpl({}, runtime, deps);
+
+    expect(prompter.confirm).toHaveBeenCalledWith({
+      message: "Keep OpenClaw running in the background?",
+      initialValue: true,
+    });
+    expect(deps.applySetup).toHaveBeenCalledWith(
+      expect.objectContaining({ installDaemon: false, firstAgent: { name: "helper" } }),
+      { beforePersistentApply: expect.any(Function) },
+    );
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
+    expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+    expect(deps.launchHatchTui).not.toHaveBeenCalled();
+  });
+
+  it("custom setup installs the background service only when accepted", async () => {
+    const prompter = createWizardPrompter(
+      { text: vi.fn(async () => "helper"), confirm: vi.fn(async () => true) },
+      { selectValues: ["custom", "one", "full"] },
+    );
+    const deps = setupDeps({ prompter });
+
+    await runGuidedOnboardingImpl({}, makeRuntime(), deps);
+
+    expect(deps.applySetup).toHaveBeenCalledWith(expect.objectContaining({ installDaemon: true }), {
+      beforePersistentApply: expect.any(Function),
+    });
+  });
+
+  it("custom setup stays in the foreground without asking on hosts that cannot run the service", async () => {
+    canOfferGatewayService.mockResolvedValue(false);
+    const prompter = createWizardPrompter(
+      { text: vi.fn(async () => "helper"), confirm: vi.fn(async () => true) },
+      { selectValues: ["custom", "one", "full"] },
+    );
+    const runtime = makeRuntime();
+    const deps = setupDeps({
+      prompter,
+      applySetup: vi.fn(async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped" as const, reason: "systemd-unavailable" as const },
+      })),
+    });
+
+    await runGuidedOnboardingImpl({}, runtime, deps);
+
+    expect(prompter.confirm).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Keep OpenClaw running in the background?" }),
+    );
+    expect(deps.applySetup).toHaveBeenCalledWith(
+      expect.objectContaining({ installDaemon: false }),
+      { beforePersistentApply: expect.any(Function) },
+    );
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
+    expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+    expect(deps.launchHatchTui).not.toHaveBeenCalled();
+  });
+
   it("custom setup keeps telemetry, first-agent, access, and provider choices in order", async () => {
     const prompter = createWizardPrompter(
       { text: vi.fn(async () => "helper"), confirm: vi.fn(async () => true) },
@@ -266,7 +342,8 @@ describe("runGuidedOnboarding quick start", () => {
     expect(promptAuthChoiceGrouped.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.activate).mock.invocationCallOrder[0]!,
     );
-    expect(prompter.confirm).toHaveBeenCalledOnce();
+    // Risk acknowledgement plus the guided keep-running service question.
+    expect(prompter.confirm).toHaveBeenCalledTimes(2);
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("Recommended safer setup"),
       "Security disclaimer",

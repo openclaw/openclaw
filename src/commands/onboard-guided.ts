@@ -464,6 +464,10 @@ async function runGuidedOnboardingFlow(
     localSetup?.status !== "pending" && Boolean(detection?.setupComplete || existingConfig.gateway);
   // Something other than this terminal keeps the Gateway alive after onboarding exits.
   let gatewayRunsWithoutTerminal = false;
+  // True when this run applied a fresh setup whose finalizer left no persistent
+  // Gateway service running (declined or unavailable) — the handoff then starts a
+  // foreground Gateway, because the browser/hatch lanes expect a live Gateway.
+  let freshSetupWithoutService = false;
   const { resolveSetupWorkspaceSelection } = await import("../wizard/setup.workspace.js");
   const workspaceSelection = await resolveSetupWorkspaceSelection({
     baseConfig: existingConfig,
@@ -508,10 +512,14 @@ async function runGuidedOnboardingFlow(
   } else {
     const { canOfferGatewayServiceForOnboarding } =
       await import("../wizard/setup.gateway-service-offer.js");
+    // Every interactive guided lane must ask before installing the persistent
+    // Gateway service. Previously only Quick start collected this choice, so
+    // Custom setup reached the shared finalizer with an undefined installDaemon
+    // and installed the background service unasked (#215158).
+    const canKeepGatewayRunning =
+      !skippedInference && (await canOfferGatewayServiceForOnboarding());
     const keepGatewayRunning =
-      quickstart &&
-      !skippedInference &&
-      (await canOfferGatewayServiceForOnboarding()) &&
+      canKeepGatewayRunning &&
       (await prompter.confirm({
         message: t("wizard.guided.quickstartKeepRunningQuestion"),
         initialValue: true,
@@ -552,9 +560,13 @@ async function runGuidedOnboardingFlow(
               ? { finalizeConfig: enableDefaultOnboardingInternalHooks }
               : {}),
             surface: "cli",
-            ...((quickstart && !keepGatewayRunning) || skippedInference
+            ...(skippedInference || (quickstart && !keepGatewayRunning)
               ? { installDaemon: false }
-              : {}),
+              : quickstart
+                ? {}
+                : // Custom guided setup hands the finalizer its explicit service
+                  // choice so the shared quickstart default never installs unasked.
+                  { installDaemon: keepGatewayRunning }),
             runtime,
           },
           localSetup?.status === "pending"
@@ -579,6 +591,7 @@ async function runGuidedOnboardingFlow(
       }
       gatewayRunsWithoutTerminal =
         gateway.status === "skipped" ? gateway.reason === "external" : keepGatewayRunning;
+      freshSetupWithoutService = gateway.status === "skipped" && gateway.reason !== "external";
       // Accepted one-shot setup exception: record completion after Gateway startup.
       const appliedSnapshot =
         localSetup?.status === "pending"
@@ -689,7 +702,11 @@ async function runGuidedOnboardingFlow(
           existingConfig.agents?.defaults?.workspace?.trim() || onboardHelpers.DEFAULT_WORKSPACE,
         )
       : appliedWorkspace;
-  if (quickstart && !gatewayRunsWithoutTerminal) {
+  if (!gatewayRunsWithoutTerminal && (quickstart || freshSetupWithoutService)) {
+    // Fresh guided setups that ended without a persistent Gateway service (service
+    // declined or unavailable) need the foreground Gateway handoff — the
+    // browser/hatch lanes expect a live Gateway. Configured reruns and externally
+    // supervised installs keep their existing browser/hatch handoff.
     await prompter.outro(t("wizard.guided.setupDone"));
     return {
       next: "foreground-gateway",
