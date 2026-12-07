@@ -80,6 +80,7 @@ let config: OpenClawConfig;
 const receipts: sessionEvents.SessionEventReceipt[] = [];
 const cronInvocation = () => new Map([["nightly", { nextCheckEnabled: false }]]);
 const enqueue = sessionEvents.enqueueSessionEventForHost;
+const WAKE_WAIT = { timeout: 5_000 };
 
 beforeAll(async () => {
   const { default: autoreview } = await loadBundledPluginFacade<{
@@ -124,6 +125,7 @@ afterEach(async () => {
   }
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
+  checkedReceipts = 0;
   vi.restoreAllMocks();
   resetProcessRegistryForTests();
   resetSystemEventsForTest();
@@ -145,7 +147,12 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
   );
 }
 
+let checkedReceipts = 0;
+
 async function completion(signal: AbortSignal) {
+  // A completion waits about a second for others to share its turn.
+  await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(checkedReceipts), WAKE_WAIT);
+  checkedReceipts = receipts.length;
   const receipt = expectDefined(receipts.at(-1), "ordinary completion receipt");
   expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
   const outcome = await withinTest(receipt.settled, signal);
@@ -758,7 +765,7 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   const calls = wakes.mock.calls.length;
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
 test("does not promise a hidden subagent without sessions_yield an exit wake", async ({
@@ -815,9 +822,13 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
     // A run that ended without yielding gets a passive notice; a yielded run gets a wake turn.
-    expect(
-      wakes.mock.calls.filter(([, options]) => options.sessionKey === sessionKey),
-    ).toHaveLength(yielded ? 1 : 0);
+    await vi.waitFor(
+      () =>
+        expect(
+          wakes.mock.calls.filter(([, options]) => options.sessionKey === sessionKey),
+        ).toHaveLength(yielded ? 1 : 0),
+      WAKE_WAIT,
+    );
   }
   expect(wakes.mock.calls.at(-1)?.[1]).toMatchObject({ source: "exec", sourceRunId: "hidden-run" });
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
