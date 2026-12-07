@@ -286,7 +286,8 @@ the run is told, not a tool restriction: a scribe's automation can use every
 tool the agent has. A run matches the server name
 exactly, so `notion-2__…` is another server. A runtime can show the tools behind
 its own prefix (the `claude-cli` runtime lists `mcp__openclaw__notion__notion-search`);
-the run accepts that.
+the run accepts that. With Code Mode it matches the MCP server name that tool
+discovery reports.
 
 The start dialog offers:
 

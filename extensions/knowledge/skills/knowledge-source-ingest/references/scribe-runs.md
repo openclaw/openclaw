@@ -299,7 +299,11 @@ upper and lower case included. A harness may show its own prefix in front
 of every tool it lists, the same one as before your Knowledge tools (the
 `claude-cli` runtime lists `mcp__openclaw__knowledge_grep` and
 `mcp__openclaw__notion__notion-search`): remove exactly that prefix, then
-compare the rest. Never use a near match: a name such as `notion-2__…`,
+compare the rest. With Code Mode the tools are not listed under these names:
+discovery shows each MCP server under an identifier (`MCP.<identifier>.<tool>`)
+with its `serverName`. Use only the server whose `serverName` is exactly
+`<name>`, and its tools whose MCP tool name is one of the four; never match by
+the identifier, which can differ from the server name. Never use a near match: a name such as `notion-2__…`,
 `Notion__…` or `team__notion__…` belongs to another server. Never call another
 Notion tool. A Gateway can have several Notion servers: never read through
 one the settings do not name, even when its tools are listed.
@@ -334,7 +338,7 @@ Never shorten, summarize or reformat a result; the script refuses a page copy
 that is cut short.
 
 1. **Connection.** Tool search for the tools of the connection the prompt
-   names. If no tool carries exactly its prefix (as above), or `notion-get-self`,
+   names. If no tool of that server is found (as above), or `notion-get-self`,
    `notion-search` or `notion-fetch` is not among them (a connection added by
    hand can have a tool filter that leaves one out), or a call says the
    account is not connected, stop with
