@@ -1065,20 +1065,30 @@
     display: none;
   }
 
-  /* The shell bar carries the title; the picker heads the hub and the tabs share its width. */
+  /* The shell bar carries the title (kept for assistive tech, so its row has no
+     height); the picker's avatar ends the tab row and shares its hairline. */
   openclaw-sessions-page .content-header.hub-page-header--stacked {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "title actions"
-      "tabs tabs";
-    align-items: center;
+      "title title"
+      "tabs actions";
+    align-items: stretch;
+    column-gap: 0;
   }
 
   openclaw-sessions-page
     .content-header.hub-page-header--stacked.sessions-hub-header
     .hub-page-header__tabs {
     min-width: 0;
-    margin-block-start: 8px;
+    margin-block-start: 0;
+  }
+
+  openclaw-sessions-page .sessions-hub-header .hub-page-header__actions {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    padding-inline-start: 12px;
+    box-shadow: inset 0 -1px 0 var(--border);
   }
 
   openclaw-sessions-page .sessions-hub-header .hub-tabs {
@@ -1107,9 +1117,9 @@
   /* The agent picker collapses to its avatar; it still opens the picker. */
   openclaw-sessions-page .hub-page-header .agent-select__trigger {
     justify-content: center;
-    width: 40px;
-    min-width: 40px;
-    height: 40px;
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
     padding: 0;
   }
 
