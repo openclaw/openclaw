@@ -301,6 +301,8 @@ export async function prepareSkillResourceDelivery(
     }
     if (index === batchStart + batch.length) {
       batchStart = index;
+      // Do not retain the consumed batch across the next read.
+      batch.length = 0;
       // Bound tree reads and join them before consuming results or leaving this turn.
       // Limit the batch to free delivery slots, including when stale roots are skipped.
       batch = await Promise.allSettled(
