@@ -61,8 +61,11 @@ extension OpenClawSnapshotUITests {
         app.descendants(matching: .any).matching(identifier: "chat-agent-identity").firstMatch
     }
 
-    func readinessMarker(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[Self.appReadinessAccessibilityIdentifier]
+    func readinessMarker(in app: XCUIApplication, destination: String? = nil) -> XCUIElement {
+        let markers = app.otherElements.matching(identifier: Self.appReadinessAccessibilityIdentifier)
+        guard let destination else { return markers.element }
+        // Match the value in the app's accessibility snapshot, not in a second runner-side lookup.
+        return markers.matching(NSPredicate(format: "value == %@", "ready:\(destination)")).element
     }
 
     func destinationAnchor(in app: XCUIApplication, destination: String) -> XCUIElement {
@@ -96,13 +99,10 @@ extension OpenClawSnapshotUITests {
         if screenshotMode {
             self.dismissScreenshotNotificationPrompt()
         }
-        let readiness = self.readinessMarker(in: app)
+        let readiness = self.readinessMarker(in: app, destination: screenshotMode ? target.initialDestination : nil)
         XCTAssertTrue(
             readiness.waitForExistence(timeout: 8),
-            "OpenClaw root readiness marker did not appear")
-        if screenshotMode {
-            self.waitForValue("ready:\(target.initialDestination)", of: readiness, timeout: 8)
-        }
+            "OpenClaw root did not become ready for \(target.name)")
     }
 
     func configuredApp(

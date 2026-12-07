@@ -104,6 +104,8 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   transport?: {
     /** Reported client sources retained through collection; never sender authority. */
     clients?: readonly MessageClientSource[];
+    /** Absent for solo turns; null when an explicitly shared turn has no named sender zone. */
+    senderTimeZone?: string | null;
     channel?: string;
     conversationRef?: string;
     messageId?: string;

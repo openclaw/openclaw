@@ -493,18 +493,11 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
       );
-      const fileContent = "Personality file content.";
-      await gateway.setMethodResponse("templates.catalog.preview", {
-        preview: { kind: "instruction", name: "SOUL.md", content: fileContent },
-      });
-      await detail.getByRole("button", { name: "SOUL.md", exact: true }).press("Enter");
-      await gateway.waitForRequest("templates.catalog.preview", {
-        match: { kind: "instruction", name: "SOUL.md" },
-      });
-      await page
-        .getByRole("dialog", { name: "Workspace files", exact: true })
-        .getByText(fileContent, { exact: true })
-        .waitFor();
+      const filename = detail.getByText("SOUL.md", { exact: true });
+      expect(await detail.getByRole("button", { name: "SOUL.md", exact: true }).count()).toBe(0);
+      await filename.click();
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(0);
     },
   );
 

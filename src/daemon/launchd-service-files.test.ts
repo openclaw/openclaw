@@ -10,6 +10,7 @@ import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
+import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
   buildLaunchAgentPlist,
   decodeLaunchdPlistMetadata,
@@ -20,6 +21,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -263,28 +265,79 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     },
   );
 
-  it("starts the installed command after its unpinned Node was removed", async () => {
+  const actions = [
+    ["started", false],
+    ["started", true],
+    ["restarted", false],
+    ["native restart", false],
+  ] as const;
+  it.each(actions)("runs the moved nvm install: %s, pinned: %s", async (action, pinned) => {
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
     const { execPath } = stubNodeRuntime();
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const oldNode = path.join(home, "node");
+    const oldPrefix = path.join(home, ".nvm/versions/node/v24.22.1");
+    const nodePrefix = action === "started" ? path.join(home, "homebrew") : oldPrefix;
+    const oldNode = path.join(nodePrefix, "bin/node");
+    const script = "lib/node_modules/openclaw/dist/index.js";
+    const oldEntry = path.join(oldPrefix, script);
+    const newEntry = path.join(home, ".nvm/versions/node/v24.22.3", script);
+    await fs.mkdir(path.dirname(oldNode), { recursive: true });
     await fs.symlink(execPath, oldNode);
+    for (const [entry, marker] of [
+      [oldEntry, "old"],
+      [newEntry, "new"],
+    ] as const) {
+      await writeFile(
+        entry,
+        `console.log(process.env.FIXTURE, "${marker}", ...process.argv.slice(2))`,
+        0o644,
+      );
+      await fs.writeFile(path.join(path.dirname(entry), "../package.json"), '{"name":"openclaw"}');
+    }
+    vi.spyOn(process, "argv", "get").mockReturnValue([execPath, newEntry]);
     await stageLaunchAgent({
       ...args,
       environment: { ...args.environment, ...env },
-      programArguments: [oldNode, "-p", "process.env.FIXTURE"],
+      programArguments: [oldNode, "--no-warnings", oldEntry, "gateway", "--port", "29123"],
     });
-    await fs.unlink(oldNode);
-    native.launchctl.mockResolvedValue({ code: 0, termination: "exit", stdout: "", stderr: "" });
-    await recoverInstalledLaunchAgent({ result: "started", env });
+    const scope = { kind: "gateway" as const, env };
+    const pin = { runtime: "node" as const, path: oldNode };
+    if (pinned) {
+      const expected = readDaemonRuntimePin(scope, null);
+      commitDaemonRuntimePin(scope, { expected, pin }, await readLaunchAgentProgramArguments(env));
+    }
+    if (action !== "native restart") {
+      await fs.rm(oldPrefix, { recursive: true });
+    } else {
+      await fs.unlink(oldNode);
+    }
+    native.launchctl.mockImplementation(async ([command]) =>
+      command === "print" || command === "bootout"
+        ? { code: 113, termination: "exit", stdout: "", stderr: "Could not find service" }
+        : { code: 0, termination: "exit", stdout: "", stderr: "" },
+    );
+    if (action === "native restart") {
+      await restartLaunchAgent({ env, stdout: args.stdout });
+    } else {
+      await recoverInstalledLaunchAgent({ result: action, env });
+    }
     const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
     const [exe = "", ...argv] = readLaunchAgentCommandFields(job).args;
-    expect(spawnSync(exe, argv, { encoding: "utf8" })).toMatchObject({
-      status: 0,
-      stdout: "started\n",
-    });
+    const run = spawnSync(exe, argv, { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe(
+      `started ${action === "native restart" ? "old" : "new"} gateway --port 29123\n`,
+    );
+    if (action === "started") {
+      expect(argv).toContain(oldNode);
+    }
+    if (pinned) {
+      expect(readDaemonRuntimePin(scope, await readLaunchAgentProgramArguments(env)).pin).toEqual(
+        pin,
+      );
+    }
   });
 
   it("preserves the private environment when Program runs the generated wrapper", async () => {

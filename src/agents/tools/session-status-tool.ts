@@ -85,6 +85,7 @@ import {
   resolveCurrentSessionClientAlias,
   resolveSessionReference,
   resolveSessionToolAccess,
+  resolveSessionReadToolContext,
   resolveSessionToolContext,
   resolveVisibleSessionReference,
   shouldResolveSessionIdInput,
@@ -226,7 +227,12 @@ export function createSessionStatusTool(opts?: {
         restrictToSpawned,
         sessionVisibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } =
+        // A model change mutates the target; only reads admit creator-scoped access.
+        params.model === undefined
+          ? await resolveSessionReadToolContext(opts, gatewayCall)
+          : { ...resolveSessionToolContext(opts), creatorReads: undefined };
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: opts?.agentSessionKey ?? effectiveRequesterKey,
@@ -284,6 +290,7 @@ export function createSessionStatusTool(opts?: {
             mainSessionKey,
             visibility: sessionVisibility,
             a2aPolicy,
+            creatorReads,
             callGateway: gatewayCall,
           }));
         accessByTarget.set(cacheKey, access);

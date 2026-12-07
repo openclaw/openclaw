@@ -211,6 +211,7 @@ type GatewayKernelContext = {
   isConfigReloadSettled: () => boolean;
   /** Prepared listener certificate pin; undefined when Gateway TLS is disabled. */
   gatewayTlsFingerprint?: string;
+  getTlsRenewalValidFrom?: () => string | undefined;
   sessionCompanion?: import("../session-companion.js").SessionCompanionService;
   sessionObserver?: SessionObserverService;
   sessionActivitySummaries?: import("../session-activity-summaries.js").SessionActivitySummaryService;
@@ -283,6 +284,7 @@ type GatewayKernelContext = {
   readChatMetadata: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
   readPreparedModelsList?: (
     params: import("./models-list-context.js").PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ) => Promise<
     | import("../../../packages/gateway-protocol/src/schema/model-catalog.js").ModelsListResult
     | undefined
@@ -529,6 +531,8 @@ export type GatewayRequestOptions = {
 
 /** Commit-time guard captured by the pre-dispatch session participation check. */
 export type SessionMutationAuthorization = {
+  /** Descriptive sharing fact for this input; never a grant to send. */
+  hasInvitedSessionWriter?: true;
   /** Reuse the exact retained target's membership at synchronous mutation fences. */
   readTargetSharing?: (target: {
     sessionKey: string;
@@ -794,6 +798,7 @@ export type VisibleActiveSessionRunSelection = Omit<SessionRuntimeScope, "storeP
   defaultAgentId?: string;
 };
 
-export type VisibleActiveSessionRunProjector = (
-  params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">,
-) => VisibleActiveSessionRunState;
+export type VisibleActiveSessionRunProjector = {
+  (params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">): VisibleActiveSessionRunState;
+  candidateSessionIdsOrKeys?: () => ReadonlySet<string>;
+};

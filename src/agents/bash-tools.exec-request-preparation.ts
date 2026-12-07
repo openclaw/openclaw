@@ -443,6 +443,7 @@ export function resolvePreparedExecEnvironment(params: {
 }): {
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
+  hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
 } {
@@ -628,6 +629,13 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
+    // Keep keys also requested by a caller, plugin, or store in the reviewer's override list.
+    hostAddedEnvKeys:
+      params.host === "gateway"
+        ? Object.keys({ ...routingEnv, ...preparedEnv }).filter(
+            (key) => !requestedEnv || !Object.hasOwn(requestedEnv, key),
+          )
+        : undefined,
     ...(params.host === "gateway" && params.scratchEnv
       ? {
           legacyScratchRequestedEnv: {

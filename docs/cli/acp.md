@@ -51,6 +51,8 @@ such as the Control UI, restores structured questions in the same Gateway sessio
 
 Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`. If you press Stop during a bridge disconnect, keep the bridge open: it sends the Stop for that specific run when it reconnects.
 
+After a brief reconnect, the bridge resumes tool events for its own in-flight prompt. The editor shows tool calls and results it missed while disconnected when the Gateway still has them, even if the tool started and finished during the disconnect. If the agent narrated before a tool call, the editor can still receive the rest of the answer before the turn ends. If a command requested approval while the bridge was disconnected and is still waiting, the editor shows its permission request. The prompt is not sent again.
+
 If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel. If the Gateway confirms a timed-out run had no reply, the editor shows the timeout. If its reply is still being published, the bridge rechecks the run and recovers the saved text. If live delivery resumes and the Gateway has not reported a final result yet, the prompt keeps waiting for its reply.
 
 ## Known limitations

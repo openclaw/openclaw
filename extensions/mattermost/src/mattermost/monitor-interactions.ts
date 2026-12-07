@@ -89,7 +89,12 @@ export function registerMattermostInteractions(params: {
             cfg,
             questionId: selection.questionId,
             optionIndex: selection.optionIndex,
-            senderId: interaction.payload.user_id,
+            version: 2,
+            caller: {
+              channelId: "mattermost",
+              accountId: account.accountId,
+              senderId: interaction.payload.user_id,
+            },
             clientDisplayName: `Mattermost question (${account.accountId})`,
             // The resolver awaits a read before it writes; access is re-checked
             // inside that window so a revoked click cannot still answer.

@@ -22,6 +22,7 @@ const log = createSubsystemLogger("state/upgrade");
 export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
+  deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
 ): Promise<StateUpgradeResult | undefined> {
   try {
     await replayInterruptedStateUpgrade(env, resolveStateDir(env), log);
@@ -54,7 +55,7 @@ export async function upgradeStateOnGatewayStart(
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
-    const result = await lock?.run(() => upgradeStateDirectory({ env, log }));
+    const result = await lock?.run(() => upgradeStateDirectory({ env, log, deferRecoveryCleanup }));
     if (result?.status === "refused") {
       console.error(result.reason);
       throw new ExitError(78, result.reason);

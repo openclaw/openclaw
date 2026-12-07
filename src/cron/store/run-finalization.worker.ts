@@ -4,13 +4,21 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import {
+  cronRunRecordToRunLogEntry,
+  cronRunRecordToScriptEvidence,
+} from "../run-history-detail.js";
+import { selectCronRunHistoryPage } from "../run-history.js";
+import { compareCronJobWithScript, MAX_COMPARED_RUNS } from "../script-offer.js";
+import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
+import { acceptsCronScriptPayload } from "../service/jobs.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
+import { readNewestCronRunRecordsInDatabase } from "./run-history-read.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import { hasCronRunDeliveryStartedInDatabase } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
@@ -203,10 +211,46 @@ export function finalizeCronRunsInWorker(
                 outcome.upsertedJobs.push(job);
               }
             }
-            recordCronRunInDatabase(
-              db,
-              cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
-            );
+            const skippedOutsideActiveHours =
+              !completed.request &&
+              (completed.job.schedule.kind === "every" || completed.job.schedule.kind === "cron") &&
+              completed.status === "skipped" &&
+              completed.admissionDeferredReason === "active-hours" &&
+              completed.executionStarted === false &&
+              !completed.triggerEval &&
+              !completed.deliveryAttempted &&
+              !completed.delivered;
+            if (!skippedOutsideActiveHours) {
+              recordCronRunInDatabase(
+                db,
+                cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
+              );
+            }
+            if (currentJob && ownsRunningMarker && job.payload.kind === "agentTurn") {
+              // The newest runs, this one included, decide whether the Inbox offers a script.
+              const recent = selectCronRunHistoryPage(
+                readNewestCronRunRecordsInDatabase(db, input.storeKey, job.id, MAX_COMPARED_RUNS),
+                { storeKey: input.storeKey, jobId: job.id, limit: MAX_COMPARED_RUNS },
+              ).records;
+              const offer = compareCronJobWithScript(
+                {
+                  sessionTarget: job.sessionTarget,
+                  message: job.payload.message,
+                  toolsAllow: job.payload.toolsAllow,
+                  configRevision: resolveCronJobConfigRevision(job),
+                },
+                recent.flatMap((record) => {
+                  const entry = cronRunRecordToRunLogEntry(record);
+                  return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
+                }),
+              );
+              job.state.scriptOffer =
+                offer && acceptsCronScriptPayload(job, offer.script, policy)
+                  ? offer.tokensPerRun
+                    ? { tokensPerRun: offer.tokensPerRun }
+                    : {}
+                  : undefined;
+            }
             outcome.eventPlans.push({ outcomeIndex, job });
           }
           outcome.changed = outcome.upsertedJobs.length > 0 || outcome.removedJobs.length > 0;

@@ -323,7 +323,6 @@ async function compactLiveCacheSession(params: {
         agentDir: sessionPaths.agentDir,
         apiKey: params.apiKey,
         cacheRetention: params.cacheRetention,
-        compactionModel: "live-compaction",
         model: params.model,
         modelAlias: "live-compaction",
       }),

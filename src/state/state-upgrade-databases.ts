@@ -18,6 +18,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
+import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
@@ -92,6 +93,7 @@ export type DatabaseTarget = {
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  registeredAgents: { agentId: string; path: string }[];
   legacySources?: boolean;
   stateAppVersion?: string;
 };
@@ -244,19 +246,19 @@ export async function discoverDatabases(
       await add("agent", target.path, target.agentId);
     }
   }
+  const inventory = { targets, metadataRows, stateAppVersion, registeredAgents };
   if (!targets.some((target) => target.version === 0)) {
-    return { targets, metadataRows, stateAppVersion };
+    return inventory;
   }
 
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
   // legacy sources can make an import create them during this upgrade. Use
   // source owners here: the full detector needs already-migrated agent readers.
-  const legacySources = await hasLegacyStateSources(stateDir, config, env, targets);
+  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
   return {
+    ...inventory,
     targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
-    metadataRows,
     legacySources,
-    stateAppVersion,
   };
 }
 
@@ -265,7 +267,7 @@ export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  targets: readonly DatabaseTarget[],
+  { targets, registeredAgents }: StateUpgradeInventory,
 ): Promise<boolean> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
@@ -305,7 +307,13 @@ export async function hasLegacyStateSources(
           artifactPreservingReadOnly: true,
         })
       ).hasLegacy ||
-      (await detectLegacyWorkspaceState({ ...doctorSources, cfg: config })).hasLegacy ||
+      (
+        await detectLegacyWorkspaceState({
+          ...doctorSources,
+          cfg: config,
+          inspectSessions: (scope) => inspectWorkspaceMigrationSessions(scope, registeredAgents),
+        })
+      ).hasLegacy ||
       detectLegacyChannelPairingState({
         sourceDir: resolveOAuthDir(createConfigRuntimeEnv(config, env), stateDir),
         configuredChannelIds: Object.keys(config.channels ?? {}),
@@ -450,7 +458,7 @@ export async function preflightStateUpgrade(
   const stateDir = path.resolve(resolveStateDir(env));
   const inventory: StateUpgradeInventory = fs.existsSync(stateDir)
     ? await withArtifactPreservingStateReads(() => discoverDatabases(stateDir, config, env))
-    : { targets: [], metadataRows: [] };
+    : { targets: [], metadataRows: [], registeredAgents: [] };
   for (const target of inventory.targets) {
     const supported = expectedVersion(target);
     if (target.minReader > supported) {

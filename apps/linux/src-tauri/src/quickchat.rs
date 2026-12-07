@@ -142,13 +142,16 @@ impl QuickChatState {
             .retry_identity
             .lock()
             .map_err(|_| "Quick Chat retry state is unavailable.".to_string())?;
-        if let Some(current) = retry.as_mut() {
-            if current.message == message
-                && current.gateway_generation == gateway_generation
-                && current.agent.id == agent.id
-                && current.scope == scope
-                && current.main_key == main_key
-            {
+        if let Some(current) = retry.as_mut().filter(|current| {
+            current.message == message && current.gateway_generation == gateway_generation
+        }) {
+            if current.agent.id != agent.id {
+                return Err(format!(
+                    "Draft not sent. Choose {} to retry, or choose another agent to send it there.",
+                    current.agent.name
+                ));
+            }
+            if current.scope == scope && current.main_key == main_key {
                 current.attempt = Uuid::new_v4();
                 return Ok((current.clone(), true));
             }
@@ -385,10 +388,20 @@ impl QuickChatState {
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
                 Some(HistoryRecovery::CheckSilentReceipt) => {
-                    if retry.is_some()
-                        && gateway
-                            .confirm_silent_reply(run_id.to_owned(), result.gateway_generation)
-                            .await?
+                    // Other runs can be active in the same session. Only this run's
+                    // presence in the history snapshot should defer its receipt check.
+                    let active_ids = page.session_info.and_then(|row| row.active_run_ids);
+                    if !result.completed_run()
+                        && active_ids.is_some_and(|ids| ids.iter().any(|id| id == run_id))
+                    {
+                        break;
+                    }
+                    if tokio::time::timeout_at(
+                        deadline.into(),
+                        gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation),
+                    )
+                    .await
+                    .map_err(|_| "Reply recovery timed out.")??
                     {
                         return Ok(Vec::new());
                     }
@@ -717,12 +730,22 @@ fn is_completed_history_reply(message: &Value) -> bool {
                     | "cron-direct-delivery-context"
             )
         );
-    matches!(message["stopReason"].as_str(), Some("stop" | "length"))
+    let stop_reason = message["stopReason"].as_str();
+    let terminal = match message.get("openclawAbort") {
+        Some(abort) => {
+            message["provider"] == "openclaw"
+                && message["model"] == "gateway-injected"
+                && abort["aborted"] == true
+                && abort["runId"].is_string()
+                && matches!(stop_reason, Some("stop" | "aborted"))
+        }
+        None => matches!(stop_reason, Some("stop" | "length")),
+    };
+    terminal
         && !transcript_only
         && (message["__openclaw"].get("mirrorOrigin").is_none()
             || message["__openclaw"]["runTerminal"] == true)
         && message.get("openclawStreamFallback").is_none()
-        && message.get("openclawAbort").is_none()
         && !message["content"].as_array().is_some_and(|blocks| {
             blocks.iter().any(|block| {
                 matches!(
@@ -763,6 +786,15 @@ fn is_assistant_history_output(message: &Value) -> bool {
         }
         _ => true,
     }
+}
+
+fn is_history_failure_notice(message: &Value) -> bool {
+    message["role"] == "custom"
+        && message["customType"] == "run-failed-before-reply"
+        && message["openclawRunError"]["runId"].is_string()
+        && message["openclawRunError"]["summary"]
+            .as_str()
+            .is_some_and(|summary| !summary.trim().is_empty())
 }
 
 fn allows_silent_receipt_check(message: &Value, key: &str) -> bool {
@@ -859,6 +891,7 @@ fn reply_recovery_candidate(
     ordered.sort_by_key(|(position, _)| position.raw_seq);
     let mut anchor: Option<(&RecoveryPosition<'_>, &Value)> = None;
     let user_key = format!("{key}:user");
+    let assistant_key = format!("{key}:assistant");
     for (position, message) in &ordered {
         if message["role"] == "user"
             && recovery_identity_matches(
@@ -884,11 +917,30 @@ fn reply_recovery_candidate(
     let mut has_displayable = false;
     let mut identities = HashMap::new();
     for (position, message) in &ordered {
-        if !is_assistant_history_output(message) {
+        let failed = is_history_failure_notice(message);
+        if !failed && !is_assistant_history_output(message) {
             continue;
         }
         let keys = history_reply_keys(message);
-        if message["__openclaw"].get("mirrorOrigin").is_some() {
+        let same_write = recovery_identity_matches(&keys[1..], &assistant_key)?;
+        if failed {
+            if !recovery_identity_matches(
+                &[message["openclawRunError"].get("runId"), keys[0]],
+                key,
+            )? {
+                continue;
+            }
+        } else if same_write || message.get("openclawAbort").is_some() {
+            // The saved partial names the stopped run and has a separate transcript write key.
+            let abort = &message["openclawAbort"];
+            let same_run = recovery_identity_matches(&[abort.get("runId"), keys[0]], key)?;
+            if !same_run && !same_write && !recovery_identity_matches(&keys, key)? {
+                continue;
+            }
+            if abort["runId"] != key || !same_write || !is_completed_history_reply(message) {
+                return Err("Gateway history could not confirm the stopped reply.".into());
+            }
+        } else if message["__openclaw"].get("mirrorOrigin").is_some() {
             // Mirrored rows have their own write key; only the run ID identifies the turn.
             let [run, metadata_key, write_key] = keys;
             if run.and_then(Value::as_str) != Some(key) {
@@ -923,12 +975,14 @@ fn reply_recovery_candidate(
             continue;
         }
         let content = history_reply_content(message);
-        if content != HistoryReplyContent::None {
+        if failed || content != HistoryReplyContent::None {
             has_displayable |= content == HistoryReplyContent::Displayable;
             recovered.push((*message).clone());
         }
     }
-    if recovered.last().is_some_and(is_completed_history_reply) {
+    if recovered.last().is_some_and(|message| {
+        is_completed_history_reply(message) || is_history_failure_notice(message)
+    }) {
         return Ok(Some(HistoryRecovery::Complete(recovered)));
     }
     if has_displayable {
@@ -1685,8 +1739,22 @@ mod tests {
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
         assert_eq!(fixture.client.generation(), owner);
+        let redirected = start_send_to(&state, &fixture, "same draft", "writer");
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "writer", "mainKey": "main", "scope": "global",
+                "agents": [{"id": "work", "name": "Work"}, {"id": "writer"}],
+            })))
+            .unwrap();
+        tokio::select! {
+            result = redirected => assert!(result.unwrap().is_err()),
+            _ = fixture.request("chat.send") => panic!("unchanged retry sent to Writer"),
+        }
+        state.select_agent(&fixture.client, "work").await.unwrap();
         let retry = start_send(&state, &fixture, "same draft");
-        answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"], original);
         reply
@@ -1848,6 +1916,38 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn reconnect_recovers_silent_reply_while_another_run_is_active() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let send = start_send(&state, &fixture, "finish silently");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        let run = request["params"]["idempotencyKey"].as_str().unwrap();
+        reply
+            .send(Ok(json!({"runId": run, "status": "started"})))
+            .unwrap();
+        let ack = send.await.unwrap().unwrap().send;
+        fixture.reconnect().await;
+        let gateway = fixture.client.clone();
+        let recover = state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
+        let serve = async {
+            let mut page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+            page["sessionInfo"] = json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
+            fixture
+                .request("chat.history")
+                .await
+                .1
+                .send(Ok(page))
+                .unwrap();
+            let (wait, reply) = fixture.request("agent.wait").await;
+            assert_eq!(wait["params"]["runId"], run);
+            reply.send(Ok(json!({"runId": run, "status": "ok", "terminalReply": {"disposition": "silent"}}))).unwrap();
+        };
+        let (messages, ()) = tokio::join!(recover, serve);
+        assert!(messages.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2429,6 +2529,41 @@ mod tests {
     }
 
     #[test]
+    fn saved_failure_recovers_only_its_run_with_any_partial_output() {
+        for with_partial in [false, true] {
+            let failure = |run, seq| {
+                history_record(
+                    json!({
+                        "role": "custom", "customType": "run-failed-before-reply",
+                        "content": "The request failed.",
+                        "__openclaw": {"runId": run},
+                        "openclawRunError": {"runId": run, "summary": "The request failed."},
+                    }),
+                    seq,
+                )
+            };
+            let mut rows = vec![history_anchor("run", 1), failure("other-run", 2)];
+            let mut expected = Vec::new();
+            if with_partial {
+                let partial = history_record(
+                    json!({
+                        "role": "assistant", "content": "Partial reply",
+                        "__openclaw": {"runId": "run"},
+                    }),
+                    3,
+                );
+                rows.push(partial.clone());
+                expected.push(partial);
+            }
+            let notice = failure("run", 4);
+            rows.push(notice.clone());
+            expected.push(notice);
+            assert!(matches!(reply_recovery_candidate(&rows, "run").unwrap(),
+                Some(HistoryRecovery::Complete(recovered)) if recovered == expected));
+        }
+    }
+
+    #[test]
     fn steering_does_not_hide_an_unattributed_oversized_reply() {
         let key = "original-run";
         let messages = [
@@ -2575,7 +2710,7 @@ mod tests {
         let (_, reply) = fixture.request("chat.history").await;
         let anchor = history_anchor(&key, 995);
         let mut final_message = history_reply(&key, 997, "Saved answer");
-        if case.starts_with("injected") {
+        if case.starts_with("injected") || case.starts_with("stopped") {
             final_message = history_record(
                 json!({
                     "role": "assistant", "content": [{"type": "text", "text": "Saved answer"}],
@@ -2652,6 +2787,19 @@ mod tests {
             }
             "injected-aborted" => messages[2]["stopReason"] = json!("aborted"),
             "injected-abort-marker" => messages[2]["openclawAbort"] = json!({"aborted": true}),
+            "stopped" | "stopped-conflict" => {
+                let write = json!(format!("{key}:assistant"));
+                messages[2]["idempotencyKey"] = write.clone();
+                messages[2]["__openclaw"]["idempotencyKey"] = write;
+                messages[2]["openclawAbort"] =
+                    json!({"aborted": true, "origin": "rpc", "runId": key});
+                let run = if case == "stopped" {
+                    key.as_str()
+                } else {
+                    "other"
+                };
+                messages[2]["__openclaw"]["runId"] = json!(run);
+            }
             "injected-commentary" => {
                 messages[2]["openclawStreamFallback"] =
                     json!({"source": "segment", "itemId": "injected-commentary"});
@@ -2673,7 +2821,10 @@ mod tests {
         if joined || case == "split" {
             messages = vec![final_message.clone()];
         }
-        let success = matches!(case, "recent" | "length" | "two-page" | "injected");
+        let success = matches!(
+            case,
+            "recent" | "length" | "two-page" | "injected" | "stopped"
+        );
         let mut page = history_page(
             json!(messages),
             "physical",
@@ -2761,7 +2912,7 @@ mod tests {
 
     #[tokio::test]
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
-        for case in ["recent", "length", "two-page", "injected"] {
+        for case in ["recent", "length", "two-page", "injected", "stopped"] {
             assert_anchor_recovery_case(case).await;
         }
     }
@@ -2788,6 +2939,7 @@ mod tests {
             "missing-position",
             "injected-aborted",
             "injected-abort-marker",
+            "stopped-conflict",
             "injected-commentary",
             "injected-tool",
             "injected-wrong-key",

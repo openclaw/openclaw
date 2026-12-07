@@ -66,6 +66,8 @@ You can answer from any supported conversation surface:
   creator's. Reply with a number, an option label, or your own answer. For
   multi-select questions, separate choices with commas.
 
+With `messages.queue.allowCollaborativeSteering: false`, native channel buttons for a channel-started turn accept answers only from the person who started that turn. Other admitted participants can answer when collaborative steering is enabled. This does not change questions started by Gateway clients, including `chat.send` with `deliver: true`.
+
 Questions from a standalone [attached MCP client](/cli/attach) do not carry an
 OpenClaw run's creator binding. Answer those using the question controls in the
 Control UI, TUI, or native app, not an ordinary channel message.

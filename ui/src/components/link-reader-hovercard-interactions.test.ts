@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { TEST_LINK_READER, testLinkPreview } from "../test-helpers/link-reader.ts";
+import { createLinkHover, TEST_LINK_READER, testLinkPreview } from "../test-helpers/link-reader.ts";
 import { LazyHovercardBootstrap } from "./lazy-hovercard-registration.ts";
 import { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 const ELEMENT_NAME = "test-link-reader-interaction-" + crypto.randomUUID();
@@ -40,11 +40,7 @@ const titleLinkInCard = () =>
 const cardLinks = () => [
   ...document.querySelectorAll<HTMLAnchorElement>(".link-reader-hovercard a[href]"),
 ];
-async function hover(anchor: HTMLAnchorElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 function leave(anchor: HTMLAnchorElement, relatedTarget: EventTarget = document.body) {
   anchor.dispatchEvent(
     new MouseEvent("pointerout", { bubbles: true, composed: true, relatedTarget }),

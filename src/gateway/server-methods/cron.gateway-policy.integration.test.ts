@@ -18,6 +18,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
@@ -35,8 +36,12 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -99,6 +104,7 @@ function expectDenied(response: Parameters<RespondFn>, message: string) {
 }
 
 afterEach(() => {
+  pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
 });
@@ -179,6 +185,7 @@ function createPolicyFixture(storePath: string) {
   };
 
   return {
+    context,
     scheduler,
     cron,
     readJobs: () => loadCronStore(storePath),
@@ -526,7 +533,7 @@ describe("Gateway automation policy", () => {
   );
 });
 
-it("allows only the current human owner or admin to edit and transfer an automation", async () => {
+it.each([true, false])("transfers an automation without changing enabled=%s", async (enabled) => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
@@ -541,13 +548,17 @@ it("allows only the current human owner or admin to edit and transfer an automat
       const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
       const { cron, invoke } = fixture;
       try {
-        const job = await cron.add(jobInput, {
-          createdActor: { type: "human", source: "profile", id: aliceId },
-        });
+        const job = await cron.add(
+          { ...jobInput, enabled },
+          {
+            createdActor: { type: "human", source: "profile", id: aliceId },
+          },
+        );
         expect(job.ownerProfileId).toBe(aliceId);
         const update = (client: GatewayClient, patch: Record<string, unknown>) =>
           invoke("cron.update", { id: job.id, patch }, undefined, undefined, client);
-        expect((await update(alice, { description: "owned edit" }))[0]).toBe(true);
+        const edited = await update(alice, { description: "owned edit" });
+        expect(edited[0], edited[2]?.message).toBe(true);
         expect(
           (await invoke("cron.update", { id: job.id, patch: { description: "admin edit" } }))[0],
         ).toBe(true);
@@ -557,28 +568,99 @@ it("allows only the current human owner or admin to edit and transfer an automat
           await update(alice, { ownerProfileId: "missing-profile" }),
           "existing human owner",
         );
+        const prior = await cron.readJob(job.id);
         expect((await update(alice, { ownerProfileId: bobId }))[0]).toBe(true);
+        if (enabled) {
+          const offered = await cron.readJob(job.id);
+          expect(offered).toMatchObject({
+            ownerProfileId: aliceId,
+            pendingOwnerProfileId: bobId,
+            enabled: true,
+          });
+          expect(offered?.state.nextRunAtMs).toBe(prior?.state.nextRunAtMs);
+          expect(offered?.operatorSource).toEqual(prior?.operatorSource);
+          const revision = resolveCronJobConfigRevision(offered!);
+          expectDenied(await update(bob, { name: "Not the owner yet" }), "Automation not found");
+          expectDenied(await update(bob, { ownerProfileId: bobId }), "Automation not found");
+          expectDenied(
+            await invoke(
+              "cron.update",
+              {
+                id: job.id,
+                expectedConfigRevision: revision,
+                patch: {
+                  ownerProfileId: bobId,
+                  payload: { kind: "agentTurn", message: "Unreviewed" },
+                },
+              },
+              undefined,
+              undefined,
+              bob,
+            ),
+            "Automation not found",
+          );
+          // A real recipient connection authorizes only the exact offered definition.
+          const email = "automation-bob@example.test";
+          const recipient: GatewayClient = {
+            ...bob,
+            connId: "transfer-recipient",
+            authenticatedUserId: email,
+            authPolicy: captureGatewayAuthPolicy(cfg, {
+              role: "operator",
+              authMethod: "trusted-proxy",
+              verifiedIdentity: email,
+            }),
+            internal: {
+              ...bob.internal,
+              authenticatedOperator: true,
+              authenticatedControlUi: true,
+              operatorAccessAuthority: null,
+            },
+          };
+          using device = {
+            release: captureGatewayDeviceRevocation(
+              fixture.context,
+              { role: "operator" },
+              () => true,
+            ),
+            [Symbol.dispose]() {
+              this.release.release();
+            },
+          };
+          const accept = () =>
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, expectedConfigRevision: revision, patch: { ownerProfileId: bobId } },
+              {
+                client: recipient,
+                context: fixture.context,
+                hasCurrentClientAuthority: device.release.isCurrent,
+              },
+            );
+          expect((await update(alice, { ownerProfileId: aliceId }))[0]).toBe(true);
+          await expect(accept()).rejects.toThrow(/not found/i);
+          expect((await update(alice, { ownerProfileId: bobId }))[0]).toBe(true);
+          await expect(accept()).resolves.toMatchObject({ ownerProfileId: bobId, enabled: true });
+          const saved = (await fixture.readJobs()).jobs.find((j) => j.id === job.id);
+          expect(saved?.state.nextRunAtMs).toBe(prior?.state.nextRunAtMs);
+          expect(saved?.operatorSource?.source.snapshot.profileId).toBe(bobId);
+          expect(saved?.useTransferredOwnerAccount).toBe(true);
+          expect(saved?.ownerTransferPending).toBeUndefined();
+          expect(saved?.pendingOwnerProfileId).toBeUndefined();
+        } else {
+          expect((await fixture.readJobs()).jobs.find((j) => j.id === job.id)).toMatchObject({
+            ownerProfileId: bobId,
+            enabled: false,
+            ownerTransferPending: true,
+          });
+        }
         expect(cron.getJob(job.id)).toMatchObject({
           ownerProfileId: bobId,
-          enabled: false,
+          enabled,
           createdActor: { id: aliceId },
         });
-        expect(
-          (await fixture.readJobs()).jobs.find((stored) => stored.id === job.id),
-        ).toMatchObject({
-          ownerProfileId: bobId,
-          enabled: false,
-          runtimeAuthorityRecoveryRequired: true,
-          ownerTransferPending: true,
-          createdActor: { id: aliceId },
-        });
-        // The former owner is now a non-owner, non-admin client: refused, and the hold stays.
         expectDenied(await update(alice, { description: "former owner" }), "Automation not found");
-        // The new owner's ordinary edit carries no operator source, so it does not clear the hold.
         expect((await update(bob, { description: "new owner" }))[0]).toBe(true);
-        expect(
-          (await fixture.readJobs()).jobs.find((stored) => stored.id === job.id),
-        ).toMatchObject({ ownerTransferPending: true });
         expectDenied(
           await invoke("cron.remove", { id: job.id }, undefined, undefined, alice),
           "Automation not found",

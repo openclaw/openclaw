@@ -606,6 +606,34 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     expect(onResponseDone.mock.calls).toEqual([[{ status: "cancelled" }]]);
   });
 
+  it("delivers output after turnComplete without announcing a new response", async () => {
+    const bridge = await openBridge({ onAudio, onEvent, onResponseDone, audioFormat: PCM });
+    const audio = (bytes: number) => ({
+      modelTurn: {
+        parts: [
+          {
+            inlineData: {
+              data: Buffer.alloc(bytes).toString("base64"),
+              mimeType: "audio/pcm;rate=24000",
+            },
+          },
+        ],
+      },
+    });
+
+    content(audio(240));
+    content({ turnComplete: true });
+    // Live sends the next model turn as plain serverContent; nothing on the wire precedes it.
+    content(audio(480));
+
+    expect(onResponseDone.mock.calls).toEqual([[{ status: "completed" }]]);
+    expect(onAudio.mock.calls.map(([chunk]) => chunk.byteLength)).toEqual([240, 480]);
+    expect(callOrder(onResponseDone)).toBeLessThan(callOrder(onAudio, 1));
+    expect(onEvent.mock.calls.map(([event]) => event.type)).not.toContain("response.created");
+    expect(bridge.announcesResponseStart).toBe(false);
+    await bridge.close();
+  });
+
   it("resets transcript, interruption and tool ownership when Google invalidates continuity", async () => {
     vi.useFakeTimers();
     const bridge = createBridge({

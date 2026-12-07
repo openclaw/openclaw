@@ -62,6 +62,7 @@ extension OpenClawChatViewModel {
                 // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
                 chatUILogger.error("older history returned the same boundary")
                 self.historyOlderCursor = nil
+                self.olderHistorySourceCounts = nil
                 return .stopped
             }
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
@@ -80,6 +81,7 @@ extension OpenClawChatViewModel {
             if waited { unique = self.unloadedOlderHistory(older) }
             self.historyOlderCursor = next
             let prepended = self.prependOlderHistory(unique)
+            if next == nil { self.olderHistorySourceCounts = nil }
             await self.confirmOutboxCommandsNow(
                 in: older,
                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
@@ -99,9 +101,21 @@ extension OpenClawChatViewModel {
     /// Prepends rows not already loaded, matched by `__openclaw.id`, else `__openclaw.seq`
     /// (web `lib/chat/history-message-identity.ts:57-127`).
     private func unloadedOlderHistory(_ older: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        var loaded = Set(self.messages.compactMap(Self.historySourceIdentity(for:)))
+        guard !older.isEmpty else { return [] }
+        if self.olderHistorySourceCounts == nil {
+            var counts: [String: Int] = [:]
+            counts.reserveCapacity(self.messages.count)
+            for message in self.messages {
+                if let source = Self.historySourceIdentity(for: message) {
+                    counts[source, default: 0] += 1
+                }
+            }
+            self.olderHistorySourceCounts = counts
+        }
+        var seen = Set<String>()
         return older.filter { message in
-            Self.historySourceIdentity(for: message).map { loaded.insert($0).inserted } ?? true
+            guard let source = Self.historySourceIdentity(for: message) else { return true }
+            return self.olderHistorySourceCounts?[source] == nil && seen.insert(source).inserted
         }
     }
 
@@ -114,7 +128,24 @@ extension OpenClawChatViewModel {
         let prependedIDs = Set(canonical.map(\.id))
         self.olderHistoryMessageIDs.formUnion(prependedIDs)
         self.olderHistoryWillPrepend?()
-        self.replaceMessages(canonical + self.messages.filter { !prependedIDs.contains($0.id) })
+        // Keep exclusive ownership of the index across the write, which normally invalidates it.
+        // Narration reconciliation can change display UUIDs, but never source identities.
+        var counts: [String: Int]?
+        swap(&counts, &self.olderHistorySourceCounts)
+        let remaining = self.messages.filter { message in
+            guard prependedIDs.contains(message.id) else { return true }
+            if let source = Self.historySourceIdentity(for: message), let count = counts?[source] {
+                counts?[source] = count == 1 ? nil : count - 1
+            }
+            return false
+        }
+        for message in canonical {
+            if let source = Self.historySourceIdentity(for: message) {
+                counts?[source, default: 0] += 1
+            }
+        }
+        self.replaceMessages(canonical + remaining)
+        self.olderHistorySourceCounts = counts
         return true
     }
 
@@ -177,5 +208,6 @@ extension OpenClawChatViewModel {
         self.isLoadingOlderHistory = false
         self.olderHistoryLoadFailed = false
         self.olderHistoryMessageIDs = []
+        self.olderHistorySourceCounts = nil
     }
 }

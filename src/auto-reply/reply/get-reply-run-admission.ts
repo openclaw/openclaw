@@ -17,6 +17,7 @@ import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
+import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -138,6 +139,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
@@ -461,6 +463,13 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         // Only an authenticated Gateway profile establishes a person-linked pin;
         // channel senders read as observations and resolve to undefined here.
         requesterProfileId: readSessionInputProfileId(ctx),
+        ...transferredCronAuthContext(
+          job,
+          opts?.operatorAuthority,
+          preparedSessionState.sessionEntry,
+          authSessionKey,
+          selectedProfileId,
+        ),
       });
     // A missing `model@profile` profile refuses once. A missing profile that an older release
     // recorded is dropped for this run, which then selects its account like a chat turn.

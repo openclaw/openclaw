@@ -316,6 +316,46 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    state.bootstrapStartsService = false;
+
+    await install();
+
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      ProgramArguments: defaultProgramArguments,
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+    expect(state.serviceRunning).toBe(true);
+  });
+
+  it.each(["replacement", "same command", "wrong directory"] as const)(
+    "accepts a duplicate bootstrap only for the requested replacement (%s)",
+    async (scenario) => {
+      const programArguments = ["/usr/bin/node", "/new/dist/index.js", "gateway"];
+      setGatewayPlist(scenario === "same command" ? programArguments : PREVIOUS_ARGS);
+      Object.assign(state, {
+        bootstrapCode: 5,
+        bootstrapError: "Bootstrap failed: 5: Input/output error",
+        bootstrapLoadsServiceOnFailure: true,
+        bootstrapTransient: true,
+      });
+      await installLaunchAgent({
+        ...defaultLaunchAgentFixture(ENV),
+        programArguments,
+        workingDirectory: scenario === "wrong directory" ? "/new" : undefined,
+      });
+      expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(
+        scenario === "replacement" ? 1 : 2,
+      );
+      expect(state.serviceRunning).toBe(true);
+    },
+  );
+
   it("aborts before mutation with ambiguous supervision", async () => {
     const previous = setGatewayPlist(PREVIOUS_ARGS);
     state.printError = "launchctl print permission denied";

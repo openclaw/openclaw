@@ -95,14 +95,20 @@ services and processes its commands left running. A sub-agent waiting in
 service from the parent session, to keep a service after the sub-agent ends.
 Visible spawned sessions keep their processes until reset, delete or archive.
 
-A graceful Gateway shutdown records the top-level requesters of running children,
-then cancels the children through the ordinary abort path. Children that owe a
-completion retain their error outcome for delivery after startup, including when
-their requester has already finished its turn. Shutdown alone is not a requester
-cancellation. Shutdown clears a live child's pending Stop and records the child as
-killed, unless its run deadline expired before Stop. In that case it records a timeout.
-Root requesters with interrupted work receive the standard resume input; children
-are not independently resumed.
+A graceful Gateway shutdown writes a resume marker for each running child, then
+cancels it through the ordinary abort path. The child's run stays open. At startup
+the child receives the standard resume input under its saved requester's current
+authority, the resumed run takes over the open run record, and its parent is woken
+once when that run ends. If the resume is refused (for example, the requester's
+sign-in was not saved) or fails, the run settles once as interrupted and the parent
+is woken once. Background commands follow the usual restart rules: an ordinary
+background command reports that it was lost, and a `durable: true` command can
+still be polled by id.
+
+Shutdown alone is not a requester cancellation. Shutdown clears a live child's
+pending Stop and records the child as killed, unless its run deadline expired before
+Stop. In that case it records a timeout. Root requesters with interrupted work of
+their own receive the standard resume input.
 Recorded spawn ancestry includes visible spawned coordinators and workers: their
 running descendants contribute to the original root even after its own turn ends.
 An ordinary conversation contacted through `sessions_send` keeps its own restart
@@ -147,7 +153,7 @@ requester transcript are not replayed.
 
 A crash or `SIGKILL` cannot write a shutdown marker. Startup can still resume an
 eligible root requester from its persisted run identity in the immediately preceding
-Gateway lifetime. Children do not resume independently. If the worker marked a
+Gateway lifetime. A running child is not resumed after a crash. If the worker marked a
 saved answer as final for that run before the crash, the Gateway marks the run
 complete and delivers the answer to its waiting parent. If reading the child's
 transcript fails, the Gateway retries the read once.
@@ -314,11 +320,12 @@ already-finalizing parent, leaves those children alone.
 
 Sending `/stop` in the requester chat has broader scope: it aborts requester
 session work, clears its queues, and cancels its active child tree. Session-wide
-`sessions.abort` also requests descendant cancellation; clearing queued follow-ups
-requires `clearQueued: true`. A `chat.abort` without a `runId` cancels the children of
-the runs it stops, including an invited participant's own runs. Children that an
-earlier, finished turn started keep running; `sessions.abort` and `/stop` stop those
-too. These operations retain their normal authorization checks.
+`sessions.abort` also requests descendant cancellation. A `chat.abort` without a
+`runId` cancels the children of the runs it stops, including an invited
+participant's own runs. Children that an earlier, finished turn started keep
+running; `sessions.abort` and `/stop` stop those too. Key-only `sessions.abort`
+keeps queued follow-ups, which run next, unless the caller passes
+`clearQueued: true`. These operations retain their normal authorization checks.
 
 A typed `/stop` sent through `chat.send` stops the work of the chat as it is
 when the Gateway receives it. It does not compare the sender's leaf or session id.
@@ -348,7 +355,7 @@ timeout. Those events do not automatically cancel them.
 
 ## Limitations
 
-- Direct announce attempts are best-effort. Stored task records and results survive, but an execution or completion turn is not replayed after restart; the root requester reconciles them.
+- Direct announce attempts are best-effort. Stored task records and results survive, but a completion turn is not replayed after restart. Only a child running at a graceful restart resumes its own execution.
 - Sub-agents still share the same Gateway process resources; concurrency caps apply per spawning session or Swarm group, not to total Gateway concurrency.
 - `sessions_spawn` returns `{ status: "accepted", runId, childSessionKey }` when startup is accepted, without waiting for the child task to finish. Cloud-worker spawns can wait for provisioning before returning this receipt.
 - OpenClaw sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents can inherit the parent thread's developer instructions, which include shared persona, skills, and memory guidance; a selected personal `users/<profile-id>/USER.md` overlay stays parent-only and is not inherited.

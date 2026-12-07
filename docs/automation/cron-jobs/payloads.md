@@ -281,19 +281,7 @@ The automation stays enabled on its normal schedule. Configured fallback models 
 
 To explicitly choose Claude CLI's native login for an agent-turn automation, use
 `anthropic/<model>@anthropic:claude-cli` as its model selection.
-OpenClaw does not forward a stored inference profile on the native-only path.
-A scheduled CLI run that selects no stored profile uses the CLI's own login on that path.
-Known provider-auth environment variables and the backend's credential exclusions
-are removed after environment overrides, even when the live-test preserve-env
-option is set. Runtime settings, such as the context window, are retained.
-For paired-node runs, the Gateway withholds host credentials on every node. Nodes
-advertising native-only auth support also use their own provider inventory to
-remove credentials. Older nodes retain their existing local environment behavior
-and receive no new invocation parameter. Update the node and approve its new
-capability to apply node-side filtering.
-A scheduled run with a selected stored profile receives that profile, as a chat turn does.
-A main-session reminder that follows its session's own account keeps the host environment,
-as a chat turn in that session does.
+Scheduled runs use the same environment and account selection as a chat turn.
 
 Native runtime-owned jobs retain their runtime's existing authorization checks.
 An explicit update from an authorized native creator can adopt its runtime authority.
@@ -433,6 +421,8 @@ When the run deadline stops a command, run history retains its captured output a
 
 Script payloads run headlessly in the same code-mode executor as trigger scripts, without starting a conversational agent turn. They are available by default; setting `cron.triggers.enabled: false` disables creation and execution of script payloads together with condition-trigger scripts and stream schedules. Script jobs support only `main` and `isolated` session targets.
 
+OpenClaw refuses a script or condition check when its requester's role or parent chat requires a restricted environment. Use an `agentTurn` automation for work that needs those restrictions. Agent-configured sandboxes remain supported for other scripts.
+
 Scripts get only self-scoped `automations` actions (status, list, get, remove, runs, and next_check), with no add, update, run, or wake. To resume a conversation later, schedule an `agentTurn` instead.
 
 ```bash
@@ -451,8 +441,9 @@ Script payloads can call configured MCP server tools as `MCP.<server>.<tool>({ .
 
 The script may return an object with these optional fields:
 
-- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
-- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
+- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice. It does not become input to another requester's turn.
+- `result`: A recorded dashboard outcome with the same shape as `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It does not send a message on its own; `notify` controls delivery.
+- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value waits for an eligible scheduled automation, then starts a separate follow-up under the script's recorded requester. A missing target or unavailable requester is reported.
 - `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 
@@ -474,6 +465,13 @@ the old script's returned state, including when completion is recovered after a
 Gateway restart. The completed run still retains its history.
 
 ## Authoring recurring jobs
+
+Choose the payload first. If a machine can tell whether anything changed (an HTTP
+status, a file, a command's output, a count), gate the job with a condition trigger
+and spend a model turn only when it fires. If every step is mechanical, use a
+[script payload](#script-payloads). Use a plain `agentTurn` only for work that needs
+judgment on every run, such as a summary or triage. The `automations` tool states
+this rule first and shows a trigger as its worked example.
 
 A recurring job re-runs the same instructions on every fire, so anything the model
 works out from scratch costs the same time and tokens each run. Keep the model for

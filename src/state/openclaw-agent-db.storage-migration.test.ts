@@ -1,10 +1,13 @@
 import { constants, DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { decodeMemoryEmbedding } from "../../packages/memory-host-sdk/src/host/embedding-vector.js";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../infra/errors.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { decodeUsageCostRollup } from "../infra/session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "../infra/session-cost-usage-rollup.js";
+import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
 import { resolveZstdCodec } from "../infra/zstd-codec.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
@@ -16,6 +19,7 @@ import {
 } from "./openclaw-agent-db-schema-read.js";
 import {
   ensureOpenClawAgentDatabaseSchema,
+  ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
 } from "./openclaw-agent-db-schema.js";
 import { withoutAgentMemberAccess } from "./openclaw-agent-member-access-schema.js";
@@ -313,7 +317,14 @@ it.each(["UTF-8", "UTF-16le"] as const)(
           expect(legacySnapshot(reader)).toEqual(before);
         }
       });
-      await publish();
+      const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+      try {
+        await publish();
+        expect(observer.queries).toContain("PRAGMA integrity_check('session_nodes');");
+        expect(observer.queries).toContain("PRAGMA integrity_check('session_windows');");
+      } finally {
+        observer.restore();
+      }
       write.mockRestore();
       expect(observedPublication).toBe(true);
       const after = legacySnapshot(reader);
@@ -520,32 +531,84 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
   });
 });
 
-it("advances and restores only SQLite metadata for PostgreSQL transcript search", async () => {
-  const withFixture = migrationFixture({
-    predecessor: 45,
-    target: 46,
-    scope: ["schema_meta"],
-    seed(db) {
-      db.exec(getOpenClawAgentMigrationSchema(45));
-      seedVersion(db, 45);
-      db.exec(
-        `${insertNodes}; INSERT INTO cache_entries (scope,key,blob,updated_at) VALUES ('unrelated','bytes',X'00FF',1); ANALYZE;`,
+it.each([45, 46])(
+  "advances and restores only SQLite metadata for PostgreSQL search from schema %i",
+  async (predecessor) => {
+    const target = predecessor + 1;
+    const withFixture = migrationFixture({
+      predecessor,
+      target,
+      scope: ["schema_meta"],
+      seed(db) {
+        db.exec(getOpenClawAgentMigrationSchema(predecessor));
+        seedVersion(db, predecessor);
+        if (predecessor === 46) {
+          db.exec(
+            "ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER; UPDATE schema_meta SET min_reader = 45",
+          );
+        }
+        db.exec(
+          `${insertNodes}; INSERT INTO cache_entries (scope,key,blob,updated_at) VALUES ('unrelated','bytes',X'00FF',1); ANALYZE;`,
+        );
+      },
+    });
+    await withFixture(
+      "transcript-search.sqlite",
+      async ({ database: db, migrate, restore }) => {
+        await migrate("rollback");
+        expectVersion(db, predecessor);
+        await restore(() => readRow(db, "SELECT * FROM schema_meta"));
+        expectVersion(db, predecessor);
+        await migrate();
+        expectVersion(db, target);
+        expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
+      },
+      "state",
+    );
+  },
+);
+
+it("finishes a version-only v46 upgrade without scanning unchanged session tables", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+    const pathname = path("version-only.sqlite");
+    using db = new DatabaseSync(pathname);
+    db.exec(getOpenClawAgentMigrationSchema(46));
+    seedVersion(db, 46);
+    const entry = { sessionId: "large-0", payload: "x".repeat(1024 * 1024) };
+    const insert = db.prepare(
+      "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
+    );
+    for (let index = 0; index < 8; index++) {
+      insert.run(
+        `agent:main:large-${index}`,
+        `large-${index}`,
+        JSON.stringify({ ...entry, sessionId: `large-${index}` }),
       );
-    },
+    }
+    await withAgentDatabaseMaintenanceLease({ env }, async () => {
+      const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+      try {
+        runSqliteIntegrityOperationSync(
+          ensureOpenClawAgentDatabaseSchemaSteps(db, {
+            agentId: "main",
+            path: pathname,
+            env,
+            versionMigrationOnly: true,
+          }),
+        );
+        expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
+          "PRAGMA integrity_check('schema_meta');",
+        ]);
+      } finally {
+        observer.restore();
+      }
+    });
+    expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+    expect(readRow(db, "SELECT count(*) AS count FROM session_nodes")).toEqual({ count: 8 });
+    expect(readRow(db, "SELECT entry_json FROM session_nodes LIMIT 1")).toEqual({
+      entry_json: JSON.stringify(entry),
+    });
   });
-  await withFixture(
-    "transcript-search.sqlite",
-    async ({ database: db, migrate, restore }) => {
-      await migrate("rollback");
-      expectVersion(db, 45);
-      await restore(() => readRow(db, "SELECT * FROM schema_meta"));
-      expectVersion(db, 45);
-      await migrate();
-      expectVersion(db, 46);
-      expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
-    },
-    "state",
-  );
 });
 
 it("restores the pre-upgrade session rows and v44 shape without reverting unrelated writes", async () => {

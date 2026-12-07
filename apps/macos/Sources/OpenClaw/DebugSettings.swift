@@ -105,11 +105,13 @@ struct DebugSettings: View {
                     tint: self.healthStore.state.tint,
                     subtitle: self.healthStore.summaryLine)
 
+                let gateway = self.healthStore.debugGatewayIndicator(
+                    mode: self.state.connectionMode, startup: self.gatewayManager.status)
                 DebugMetricCard(
                     title: "Gateway",
-                    value: self.gatewayManager.status.label,
+                    value: gateway.label,
                     icon: "antenna.radiowaves.left.and.right",
-                    tint: self.gatewayManager.status.debugTint,
+                    tint: gateway.tint,
                     subtitle: self.canRestartGateway ? "Local process" : "Remote connection")
 
                 DebugMetricCard(
@@ -177,7 +179,7 @@ struct DebugSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
                     GridRow {
-                        self.gridLabel("Status")
+                        self.gridLabel(String(localized: "Gateway startup"))
                         HStack(spacing: 8) {
                             Text(self.gatewayManager.status.label)
                         }
@@ -833,6 +835,18 @@ extension GatewayProcessManager.Status {
         case .failed: .red
         case .stopped: .secondary
         }
+    }
+}
+
+extension HealthStore {
+    func debugGatewayIndicator(
+        mode: AppState.ConnectionMode, startup: GatewayProcessManager.Status) -> (label: String, tint: Color)
+    {
+        if mode == .local, let ready = self.coreReady {
+            if ready { return (String(localized: "Ready"), .green) }
+            if startup != .starting { return (String(localized: "Unavailable"), .orange) }
+        }
+        return (startup.label, startup.debugTint)
     }
 }
 
