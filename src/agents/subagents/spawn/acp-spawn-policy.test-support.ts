@@ -82,4 +82,62 @@ export function registerAcpSpawnPolicyTests(fixture: {
     expect(fixture.callGatewayMock).not.toHaveBeenCalled();
     expect(fixture.initializeSessionMock).not.toHaveBeenCalled();
   });
+
+  // An ACP child must carry the level its run used so the session row (and the
+  // subagents panel) can show it: src/agents/subagents/spawn/acp-spawn.ts stamps
+  // `resolveAcpSpawnRuntimeOptions(...).initialSessionPatch` on the child entry.
+  const acpCodexEntry = (): NonNullable<
+    NonNullable<OpenClawConfig["agents"]>["entries"]
+  >[string] => ({
+    runtime: { type: "acp", acp: { agent: "codex" } },
+  });
+  const childEntryPatch = (): Record<string, unknown> | undefined =>
+    (fixture.upsertSessionEntryMock as { mock: { calls: unknown[][] } }).mock.calls[0]?.[1] as
+      | Record<string, unknown>
+      | undefined;
+  const spawnCodexAcp = (request: Record<string, unknown>) =>
+    fixture.spawn({ task: "Inspect flaky tests", agentId: "codex-acp", ...request } as never, {
+      agentSessionKey: "agent:main:main",
+    });
+
+  it("stamps an explicit ACP thinking level on the child entry", async () => {
+    fixture.state.cfg.agents = {
+      entries: { "codex-acp": acpCodexEntry() },
+      defaults: { subagents: { allowAgents: ["codex"], maxSpawnDepth: 2 } },
+    };
+    const result = await spawnCodexAcp({ thinking: "max" });
+
+    expect(result.status).toBe("accepted");
+    expect(childEntryPatch()?.thinkingLevel).toBe("max");
+  });
+
+  it("stamps a configured subagent thinking default on the child entry", async () => {
+    fixture.state.cfg.agents = {
+      entries: { "codex-acp": { ...acpCodexEntry(), subagents: { thinking: "low" } } },
+      defaults: { subagents: { allowAgents: ["codex"], maxSpawnDepth: 2 } },
+    };
+    const result = await spawnCodexAcp({});
+
+    expect(result.status).toBe("accepted");
+    expect(childEntryPatch()?.thinkingLevel).toBe("low");
+  });
+
+  it("never freezes a resolved thinking default onto the child entry", async () => {
+    fixture.state.cfg.agents = {
+      entries: { "codex-acp": { ...acpCodexEntry(), model: "anthropic/claude-sonnet-4-6" } },
+      defaults: {
+        thinkingDefault: "off",
+        subagents: { allowAgents: ["codex"], maxSpawnDepth: 2 },
+      },
+    };
+    const result = await spawnCodexAcp({});
+
+    // The resolved default still drives the runtime, but the entry stays free of
+    // a fabricated explicit level (the panel then reads "unknown").
+    expect(result.status).toBe("accepted");
+    expect(
+      (fixture.initializeSessionMock as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0],
+    ).toMatchObject({ runtimeOptions: { model: "anthropic/claude-sonnet-4-6", thinking: "off" } });
+    expect(childEntryPatch()).not.toHaveProperty("thinkingLevel");
+  });
 }
