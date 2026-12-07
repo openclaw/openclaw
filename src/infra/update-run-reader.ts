@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import type {
   OpenClawStateDatabaseOptions,
   OpenClawStateSchemaReadAdmission,
@@ -13,6 +14,7 @@ import {
 } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
+import { allowsMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
 import type { OpenClawStateReadOptions } from "../state/openclaw-state-read.types.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { hasVerifiedLiveSqliteOwner } from "./sqlite-live-owner.js";
@@ -126,8 +128,8 @@ export function listUpdateRuns(
   );
 }
 
-/** Read current rows on an independent warm owner, natively when a verified live owner
- * already holds the WAL family, else cold reads preserve every source byte.
+/** Read current rows on an independent warm owner, natively once Doctor admitted live
+ * reads or a verified live owner holds the WAL family, else preserve every source byte.
  * Admission runs on every native service query: a live writer must never force a copy.
  * The caller still evaluates admission on every invocation; no grant is cached.
  */
@@ -154,10 +156,12 @@ export function createUpdateRunAdmissionReader(
       return warm.value;
     }
     const pathname = resolveOpenClawStateReadPath(options);
+    const scope = getOpenClawDatabaseMaintenanceScope();
     if (
-      fs.existsSync(`${pathname}-wal`) &&
-      fs.existsSync(`${pathname}-shm`) &&
-      hasVerifiedLiveSqliteOwner(pathname, { unknownOwner: "return-false" })
+      (scope && allowsMaintenanceLiveAuthorityReads(scope, pathname)) ||
+      (fs.existsSync(`${pathname}-wal`) &&
+        fs.existsSync(`${pathname}-shm`) &&
+        hasVerifiedLiveSqliteOwner(pathname, { unknownOwner: "return-false" }))
     ) {
       previous = undefined;
       return listUpdateRuns(
