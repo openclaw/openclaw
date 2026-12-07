@@ -83,6 +83,16 @@ export function createSessionRowRefresh(
         );
         if (selected.size > 0) {
           await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
+          // Consuming cached selection facts is not a display read; read what those rows still owe.
+          const owed = new Set(
+            [...selected].filter((id) => {
+              const row = owner.rows.get(id);
+              return row && !row.pendingDatabaseFacts && owesTranscriptFacts(row);
+            }),
+          );
+          if (owed.size > 0) {
+            await owner.runAsOwner(() => readRows(owed, { materializeCold: true }));
+          }
           for (;;) {
             // Wake each key once its accepted slice finishes, not every page after every slice.
             for (const [id, read] of batch) {
