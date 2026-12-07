@@ -86,28 +86,35 @@ export function createProfileSelectionOps({
   ): Promise<BrowserTab> => {
     options?.signal?.throwIfAborted();
     const sessionKey = resolveSelectionSessionKey(options?.sessionKey);
-    const stickyTargetId = getStickyTargetId(runtime, sessionKey);
+    const currentStickyTargetId = () => getStickyTargetId(runtime, sessionKey);
     const ownSessionTargetIds = new Set<string>();
-    const otherSessionTargetIds = new Set<string>();
-    if (sessionKey && targetId === undefined && !stickyTargetId) {
-      for (const otherId of listOtherSessionStickyTargetIds(runtime, sessionKey)) {
-        otherSessionTargetIds.add(otherId);
-      }
+    const trackedOtherSessionTargetIds = new Set<string>();
+    if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
       const trackedOwners = await readTrackedBrowserTabOwnersForProfile(profile.name);
       options?.signal?.throwIfAborted();
       for (const [trackedTargetId, owners] of trackedOwners.entries()) {
         if (owners.has(sessionKey)) {
           ownSessionTargetIds.add(trackedTargetId);
-          otherSessionTargetIds.delete(trackedTargetId);
         } else if (owners.size > 0) {
-          otherSessionTargetIds.add(trackedTargetId);
+          trackedOtherSessionTargetIds.add(trackedTargetId);
         }
       }
     }
-    const eligibleSessionTabs = (tabs: BrowserTab[]) =>
-      sessionKey && targetId === undefined && !stickyTargetId && otherSessionTargetIds.size > 0
-        ? tabs.filter((tab) => !otherSessionTargetIds.has(tab.targetId))
-        : tabs;
+    const eligibleSessionTabs = (tabs: BrowserTab[]) => {
+      if (!sessionKey || targetId !== undefined || currentStickyTargetId()) {
+        return tabs;
+      }
+      const otherStickyTargetIds = listOtherSessionStickyTargetIds(runtime, sessionKey);
+      if (trackedOtherSessionTargetIds.size === 0 && otherStickyTargetIds.size === 0) {
+        return tabs;
+      }
+      return tabs.filter(
+        (tab) =>
+          ownSessionTargetIds.has(tab.targetId) ||
+          (!trackedOtherSessionTargetIds.has(tab.targetId) &&
+            !otherStickyTargetIds.has(tab.targetId)),
+      );
+    };
 
     let lastNonEmptyTabs: BrowserTab[] = [];
     let lastListError: unknown;
@@ -131,7 +138,7 @@ export function createProfileSelectionOps({
     };
 
     const openWhenConfirmedEmpty = async (tabs: BrowserTab[]): Promise<void> => {
-      if (targetId !== undefined || stickyTargetId) {
+      if (targetId !== undefined || currentStickyTargetId()) {
         return;
       }
       const eligibleCurrent = eligibleSessionTabs(tabs);
@@ -150,7 +157,8 @@ export function createProfileSelectionOps({
     const candidateTabs = (tabs: BrowserTab[]) =>
       capabilities.supportsPerTabWs ? tabs.filter((tab) => Boolean(tab.wsUrl)) : tabs;
     const canResolveSelection = (tabs: BrowserTab[]) => {
-      const desiredTargetId = targetId ?? stickyTargetId ?? openedTab?.targetId ?? undefined;
+      const desiredTargetId =
+        targetId ?? openedTab?.targetId ?? currentStickyTargetId() ?? undefined;
       if (!desiredTargetId) {
         return eligibleSessionTabs(tabs).length > 0;
       }
@@ -209,7 +217,9 @@ export function createProfileSelectionOps({
         : new Error(formatErrorMessage(lastListError));
     }
 
-    const effectiveStickyTargetId = stickyTargetId ?? openedTab?.targetId;
+    // Re-read sticky state after discovery so confident alias migrations performed
+    // during listTabs() remain continuous while unmigrated vanished targets still fail.
+    const effectiveStickyTargetId = currentStickyTargetId() ?? openedTab?.targetId;
     const selectableCandidates = eligibleSessionTabs(candidates);
     const selectImplicitTab = () => {
       if (ownSessionTargetIds.size > 0) {
@@ -228,11 +238,24 @@ export function createProfileSelectionOps({
     };
     // Sticky selection is an identity promise: a missing target requires a fresh
     // explicit choice. Without one, prefer the session's own or unowned page tabs.
-    const chosen = targetId
+    let chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
       : effectiveStickyTargetId
         ? candidates.find((tab) => tab.targetId === effectiveStickyTargetId)
         : selectImplicitTab();
+
+    // If a sibling session claimed the last unowned candidate while this first-use
+    // call awaited discovery, open a separate page instead of adopting that tab.
+    if (
+      !chosen &&
+      targetId === undefined &&
+      sessionKey &&
+      !effectiveStickyTargetId &&
+      sawSuccessfulList
+    ) {
+      noteBrowserPageAccess("startedOrOpened");
+      chosen = await openTab("about:blank", options);
+    }
 
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? effectiveStickyTargetId });
