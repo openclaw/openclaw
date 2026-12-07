@@ -88,7 +88,7 @@ export async function runMemoryFlushIfNeeded(
   const entry =
     params.sessionEntry ??
     (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
-  if (entry?.incognito === true || isIncognitoSessionKey(params.sessionKey)) {
+  if (entry?.incognito || entry?.privateSession || isIncognitoSessionKey(params.sessionKey)) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const runtimeParams = { ...params, sessionEntry: entry };

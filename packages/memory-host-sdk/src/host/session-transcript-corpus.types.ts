@@ -36,6 +36,7 @@ export type SessionTranscriptCorpusEntry = {
   generatedByDreamingNarrative?: boolean;
   /** True when this transcript belongs to an isolated cron run session. */
   generatedByCronRun?: boolean;
+  memoryExcluded?: boolean;
   sessionKind?: MemorySessionKind;
 };
 

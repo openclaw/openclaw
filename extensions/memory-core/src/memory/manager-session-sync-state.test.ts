@@ -20,6 +20,12 @@ it.each([
   },
 );
 
+it("never indexes a private session transcript", () => {
+  expect(isMemorySessionIndexable({ sessionKind: "interactive", memoryExcluded: true })).toBe(
+    false,
+  );
+});
+
 describe("memory session sync state", () => {
   const syncPlan = (targetSessionFiles: Set<string> | null = null) =>
     resolveMemorySessionSyncPlan({

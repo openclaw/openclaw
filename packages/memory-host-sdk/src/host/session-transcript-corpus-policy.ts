@@ -18,6 +18,7 @@ export function classifySessionEntry(
 ): {
   generatedByDreamingNarrative: boolean;
   generatedByCronRun: boolean;
+  memoryExcluded: boolean;
   sessionKind: MemorySessionKind;
 } {
   const generatedByDreamingNarrative =
@@ -27,6 +28,7 @@ export function classifySessionEntry(
   return {
     generatedByDreamingNarrative,
     generatedByCronRun,
+    memoryExcluded: entry.privateSession === true,
     sessionKind: generatedByCronRun
       ? "cron"
       : typeof entry.heartbeatIsolatedBaseSessionKey === "string" &&

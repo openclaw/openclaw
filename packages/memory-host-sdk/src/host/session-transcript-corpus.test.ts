@@ -245,6 +245,39 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     },
   );
 
+  it("marks private sessions and their archives as excluded from memory", async () => {
+    await withCorpusState(async (state) => {
+      const sessionsDir = state.sessionsDir();
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const archivePath = path.join(
+        sessionsDir,
+        "private-thread.jsonl.reset.2026-02-16T22-27-33.000Z",
+      );
+      await fs.writeFile(archivePath, "retained transcript");
+      const storePath = path.join(sessionsDir, "sessions.json");
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:private:sealed", storePath },
+        { sessionId: "private-thread", updatedAt: 1, privateSession: true },
+      );
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:telegram:direct:111", storePath },
+        { sessionId: "normal-thread", updatedAt: 1 },
+      );
+
+      const entries = await listCorpus("main", { includeContentRevision: false });
+
+      expect(
+        entries
+          .map((entry) => [entry.artifactKind, entry.sessionId, entry.memoryExcluded === true])
+          .toSorted((left, right) => String(left).localeCompare(String(right))),
+      ).toEqual([
+        ["active-session", "normal-thread", false],
+        ["active-session", "private-thread", true],
+        ["archive-artifact", "private-thread", true],
+      ]);
+    });
+  });
+
   it.each([
     { readOnly: false, includeRetainedSqlite: true },
     { readOnly: true, includeRetainedSqlite: true },

@@ -387,10 +387,14 @@ const saveSessionToMemory: HookHandler = async (event) => {
     event.type === "command"
       ? (context.previousSessionEntry ?? context.sessionEntry)
       : context.sessionEntry
-  ) as { sessionId?: string; incognito?: boolean } | undefined;
+  ) as { sessionId?: string; incognito?: boolean; privateSession?: boolean } | undefined;
   // Reset hooks run before the process-local session is retired. Never turn its
   // live transcript or a previously captured excerpt into durable workspace memory.
-  if (isIncognitoSessionKey(event.sessionKey) || sessionEntry?.incognito === true) {
+  if (
+    isIncognitoSessionKey(event.sessionKey) ||
+    sessionEntry?.incognito === true ||
+    sessionEntry?.privateSession === true
+  ) {
     return undefined;
   }
   const agentId = requireSessionMemoryAgentId(event);
