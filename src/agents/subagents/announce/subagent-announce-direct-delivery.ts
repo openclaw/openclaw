@@ -104,6 +104,7 @@ async function sendSubagentAnnounceDirectlyBound(
     params.targetRequesterSessionKey,
     params.requesterAgentId,
   );
+  const requesterToolCaller = readRetainedRequesterToolCaller();
   try {
     // A partial completion origin must retain the target from the requester's
     // recorded delivery context or the generated reply becomes undeliverable.
@@ -208,6 +209,12 @@ async function sendSubagentAnnounceDirectlyBound(
       return deliverCompletionDirect({
         cfg,
         requesterSessionKey: canonicalRequesterSessionKey,
+        runtimePolicySessionKey:
+          requesterToolCaller?.sessionKey === canonicalRequesterSessionKey
+            ? requesterToolCaller.runtimePolicySessionKey
+            : undefined,
+        sourceSessionKey: params.sourceSessionKey,
+        sourceAgentId: params.sourceAgentId,
         requesterSessionId,
         requesterAgentId: params.requesterAgentId,
         directIdempotencyKey: params.directIdempotencyKey,
@@ -425,7 +432,7 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       directAnnounceResponse = await runAnnounceAgentCall({
-        agentToolCaller: readRetainedRequesterToolCaller(),
+        agentToolCaller: requesterToolCaller,
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,

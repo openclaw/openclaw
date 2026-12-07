@@ -74,7 +74,7 @@ export function formatDiscordMessageHistoryText(message: Message, text: string):
   return [text, mediaText].filter(Boolean).join("\n");
 }
 
-export function resolveDiscordMessageCommandSource(message: Message): ChannelCommandSource {
+function resolveDiscordMessageCommandSource(message: Message): ChannelCommandSource {
   const text = resolveDiscordMessageMentionDocuments(message)
     .map((part) => part.trim())
     .join("\n");

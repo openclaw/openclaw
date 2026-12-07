@@ -34,4 +34,35 @@ struct ChatTranscriptTypographyTests {
             #expect(actual >= 11)
         }
     }
+
+    @Test func `a heading sits closer to the text it introduces than to the text before it`() throws {
+        let blocks = ChatMarkdownRenderSnapshot(text: "Before.\n\n## Title\n\nAfter.\n\n- Item", isComplete: true)
+            .blocks
+        try #require(blocks.count == 4)
+        let above = ChatMarkdownRenderer.readingGap(above: blocks[1], below: blocks[0])
+        let below = ChatMarkdownRenderer.readingGap(above: blocks[2], below: blocks[1])
+        let betweenBlocks = ChatMarkdownRenderer.readingGap(above: blocks[3], below: blocks[2])
+        #expect(above > betweenBlocks)
+        #expect(below < betweenBlocks)
+    }
+
+    @Test func `inline code and strong text take the transcript faces`() throws {
+        var environment = EnvironmentValues()
+        environment.dynamicTypeSize = .large
+        let typography = AssistantTextSegment.Kind.response.markdownTypography
+        let fonts = try #require(typography.inlineFonts())
+        let source = (try? AttributedString(markdown: "Run `openclaw doctor` and **read** it.")) ?? AttributedString()
+        let styled = ChatMarkdownInlineChips.restyled(source, fonts: fonts)
+
+        let code = try #require(styled.runs.first { String(styled[$0.range].characters) == "openclaw doctor" })
+        let strong = try #require(styled.runs.first { String(styled[$0.range].characters) == "read" })
+        // The system would set code in its own monospace at the prose size, and strong text at 700.
+        #expect(code.inlinePresentationIntent?.contains(.code) != true)
+        #expect(strong.inlinePresentationIntent?.contains(.stronglyEmphasized) != true)
+        let codeSize = try #require(code.font).resolve(in: environment.fontResolutionContext).pointSize
+        // Scaled sizes land on a device pixel, so the size is near 13.8 pt rather than exactly it.
+        #expect(abs(codeSize - 15 * OpenClawChatTypography.Reading.inlineCode) < 0.5)
+        #expect(strong.font == typography.proseFont.weight(.semibold))
+        #expect(String(styled.characters) == String(source.characters))
+    }
 }

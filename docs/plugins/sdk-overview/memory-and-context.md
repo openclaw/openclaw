@@ -226,6 +226,9 @@ gates provider-direct trigger recall: Active Memory runs it only when the
 declaration is non-empty and the turn's tool policy allows every declared tool.
 Otherwise it skips the provider lookup and injects nothing.
 
+Authorized embedded prompt hooks receive the admitted root note’s absolute
+source path in `workspaceMemoryPath` when the full note is in scope.
+
 ### Host consumers
 
 | Host consumer                          | Provider runtime use                              | Native provider declaration                                                                                                                                                   |

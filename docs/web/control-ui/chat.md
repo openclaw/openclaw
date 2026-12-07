@@ -412,6 +412,9 @@ scroll horizontally inside the message instead of widening the page. Focus a
 display equation to scroll it with the keyboard. To copy an equation as LaTeX,
 select it with any surrounding text, then right-click and choose **Copy**.
 
+Chat Find scrolls a matching label into view. You can still search for TeX
+commands that aren’t shown literally.
+
 The math engine and fonts load only when a supported expression is displayed.
 The source stays readable while they load. If loading fails, readable source
 remains; the usual Control UI chunk-recovery flow may perform a bounded reload.

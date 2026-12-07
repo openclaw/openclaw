@@ -30,7 +30,7 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
     signal,
     hasCurrentClientAuthority,
   }) => {
-    const resolved = resolveDoctorMemoryAgent(context, params, respond);
+    const resolved = resolveDoctorMemoryAgent(context, params, respond, client);
     if (!resolved) {
       return;
     }

@@ -191,11 +191,3 @@ export function wasMSTeamsBotMentioned(activity: MentionableActivity): boolean {
   const entities = activity.entities ?? [];
   return entities.some((e) => e.type === "mention" && e.mentioned?.id === botId);
 }
-
-export function normalizeMSTeamsMentionTags(
-  text: string,
-  activity: MentionableActivity,
-  options: { preserveHtml?: boolean } = {},
-): string {
-  return normalizeMSTeamsCommandSource(text, activity, options).text;
-}

@@ -197,6 +197,8 @@ export type OpenClawToolsOptions = {
   sandboxReadOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
   /** Prepared effective read authorization for exporting sandbox workspace media. */
   sandboxWorkspaceMediaReadAllowed?: boolean;
+  /** Admitted turn policy for media-reference host-root expansion. */
+  mediaHostReadAllowed?: boolean;
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
   cronSandboxContext?: CronToolOptions["sandboxContext"];

@@ -23,6 +23,7 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { spawnCommand, withCommandProcessScope } from "../process/exec-spawn.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
   extractWorkerBundleArchive,
@@ -628,22 +629,25 @@ export class NodeWorkerBundleInstaller {
             const entry = resolveRuntimeDeployEntrypointUrl("worker", destination);
             const prewarmStarted = performance.now();
             try {
-              await withCommandProcessScope(async () => {
-                await spawnCommand(
-                  [
-                    process.execPath,
-                    ...resolveRuntimeArgs(),
-                    fileURLToPath(entry),
-                    "--internal-worker-prewarm",
-                  ],
-                  {
-                    cwd: destination,
-                    preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
-                    timeout: WORKER_PREWARM_TIMEOUT_MS,
-                    maxBuffer: 1024 * 1024,
-                  },
-                );
-              }, prewarmSignal);
+              // Prewarm receives only the runtime bundle, never a workspace assignment.
+              await withWorkspaceNeutralProcessExecution(() =>
+                withCommandProcessScope(async () => {
+                  await spawnCommand(
+                    [
+                      process.execPath,
+                      ...resolveRuntimeArgs(),
+                      fileURLToPath(entry),
+                      "--internal-worker-prewarm",
+                    ],
+                    {
+                      cwd: destination,
+                      preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
+                      timeout: WORKER_PREWARM_TIMEOUT_MS,
+                      maxBuffer: 1024 * 1024,
+                    },
+                  );
+                }, prewarmSignal),
+              );
             } catch (error) {
               if (prewarmSignal?.aborted) {
                 throw prewarmSignal.reason ?? error;

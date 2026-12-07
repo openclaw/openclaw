@@ -301,6 +301,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: params.perMessageQueueOptions,

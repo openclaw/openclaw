@@ -6,7 +6,8 @@
 //   --state-dir <fresh-directory> --commit <public-openclaw-commit> --samples 5
 // For ABAB in one process, materialize the base revision's provider-intent.ts beside
 // that module under a temporary name, then pass its path with --baseline-module.
-// The baseline omits retainedSources; all other source/claim owners are shared.
+// Each sample starts a fresh intent owner: READY omits machine/OS selectors and
+// dispatch explicitly selects their defaults, matching Control UI dispatch.
 // Win: warm preparation p50/p95 <=200ms, no immutable metadata HTTP on the warm path,
 // and an exact READY reserve claimed for every sample. Cold admission is separate.
 import assert from "node:assert/strict";
@@ -95,18 +96,24 @@ const createOwner = (createIntent: typeof intentsModule.createWorkerProviderInte
     withLock: async (_id, run) => run(),
     resumeProvision: unexpectedProvision,
   });
-const owners = [{ arm: "candidate", owner: createOwner(intentsModule.createWorkerProviderIntent) }];
+const owners = [{ arm: "candidate", createIntent: intentsModule.createWorkerProviderIntent }];
 if (values["baseline-module"]) {
   const baseline: typeof intentsModule = await import(
     pathToFileURL(path.resolve(values["baseline-module"])).href
   );
-  owners.unshift({ arm: "baseline", owner: createOwner(baseline.createWorkerProviderIntent) });
+  owners.unshift({ arm: "baseline", createIntent: baseline.createWorkerProviderIntent });
 }
 let httpReads = 0;
+const httpRequestMs: number[] = [];
 const originalFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
+globalThis.fetch = async (input, init) => {
   httpReads++;
-  return originalFetch(input, init);
+  const started = performance.now();
+  try {
+    return await originalFetch(input, init);
+  } finally {
+    httpRequestMs.push(performance.now() - started);
+  }
 };
 const phases: unknown[] = [];
 const stages = channel("openclaw.gateway.request.stages");
@@ -127,19 +134,29 @@ const rows: Array<{
   preparationMs: number;
   claimMs: number;
   httpReads: number;
+  httpRequestMs: number[];
   phases: unknown[];
 }> = [];
 try {
   const cold = [];
-  const reserves: WorkerProviderPreparedIntent[] = [];
-  for (const { arm, owner } of owners) {
-    const coldStarted = performance.now();
-    const before = httpReads;
-    reserves.push(await owner.prepareIntent("bench", request));
-    cold.push({ arm, ms: performance.now() - coldStarted, httpReads: httpReads - before });
-  }
   for (let index = 0; index < samples; index++) {
-    for (const [armIndex, { arm, owner }] of owners.entries()) {
+    const sampleOwners = owners.map(({ arm, createIntent }) => ({
+      arm,
+      owner: createOwner(createIntent),
+    }));
+    const reserves: WorkerProviderPreparedIntent[] = [];
+    for (const { arm, owner } of sampleOwners) {
+      const coldStarted = performance.now();
+      const before = httpReads;
+      reserves.push(await owner.prepareIntent("bench", request));
+      cold.push({
+        arm,
+        sample: index,
+        ms: performance.now() - coldStarted,
+        httpReads: httpReads - before,
+      });
+    }
+    for (const [armIndex, { arm, owner }] of sampleOwners.entries()) {
       const reserveIntent = reserves[armIndex]!;
       const environmentId = `bench-ready-${arm}-${index}`;
       const preparation = reserveIntent.profileSnapshot.project?.preparation;
@@ -191,9 +208,13 @@ try {
       phases.length = 0;
       const beforeReads = httpReads;
       const started = performance.now();
-      const intent = await owner.prepareIntent("bench", { ...request });
+      const intent = await owner.prepareIntent("bench", {
+        ...request,
+        machineClass: "standard",
+        os: "linux",
+      });
       const preparationMs = performance.now() - started;
-      assert.deepEqual(intent.profileSnapshot.project, reserveIntent.profileSnapshot.project);
+      assert.equal(intent.profileSnapshot.project?.preparation?.key, preparation.key);
       const claimStarted = performance.now();
       const claimed = await placements.bindPreparedEnvironment({
         ...identity,
@@ -214,6 +235,7 @@ try {
         preparationMs,
         claimMs: performance.now() - claimStarted,
         httpReads: httpReads - beforeReads,
+        httpRequestMs: httpRequestMs.slice(beforeReads),
         phases: [...phases],
       });
     }
