@@ -466,6 +466,96 @@ describe("successful update finalization ordering", () => {
     expect(ownerFailure).toBe(restoreError);
   });
 
+  it.each([
+    {
+      name: "retires the wrapper before persisting and printing success",
+      denied: false,
+      verified: false,
+    },
+    {
+      name: "keeps the package and warns when wrapper retirement fails without a verified restart",
+      denied: true,
+      verified: false,
+    },
+    {
+      name: "keeps a verified target and warns when wrapper retirement fails",
+      denied: true,
+      verified: true,
+    },
+  ])("$name", async ({ denied, verified }) => {
+    const home = tempDirs.make("openclaw-finalize-wrapper-");
+    const previousRoot = path.join(home, "old-root");
+    const wrapper = path.join(home, ".local", "bin", "openclaw");
+    await fs.mkdir(path.dirname(wrapper), { recursive: true });
+    await fs.writeFile(
+      wrapper,
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${previousRoot}/dist/entry.js "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", path.dirname(wrapper));
+    const unlink = vi.spyOn(fs, "unlink");
+    if (denied) {
+      unlink.mockRejectedValueOnce(new Error("unlink denied"));
+    }
+    const rollback = vi.spyOn(rollbackModule, "rollbackFailedUpdate");
+    const complete = vi.fn<NonNullable<FinishUpdateParams["packageTransaction"]>["complete"]>(
+      async () => undefined,
+    );
+    if (verified) {
+      mocks.restartService.mockImplementationOnce(async ({ onVerified }) => {
+        onVerified?.(Date.now());
+        return "ok";
+      });
+    }
+    await finishSuccessfulPackageSwitch(
+      {
+        previousRoot,
+        packageRoot: path.join(home, "package"),
+        ...(verified ? { restartEnvironment: process.env } : {}),
+      },
+      {
+        installKindChanged: true,
+        packageTransaction: { backupRoot: previousRoot, rollback: vi.fn(), complete },
+      },
+    );
+    // A wrapper that stays is never a reason to restore the previous package.
+    expect(rollback).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
+      { activationVerified: true },
+      expect.any(Function),
+    );
+    expect(mocks.markSentinelFailure).not.toHaveBeenCalled();
+    const reported = mocks.printResult.mock.lastCall?.[0];
+    expect(reported).toMatchObject({ status: "ok" });
+    expect(
+      reported?.steps.filter((step: { name: string }) => step.name === "git-wrapper-retirement"),
+    ).toEqual(
+      denied
+        ? [
+            expect.objectContaining({
+              exitCode: 0,
+              advisory: {
+                kind: "recoverable-maintenance",
+                message: `Could not finish removing the previous Git checkout's openclaw wrapper: Could not retire ${wrapper}: Error: unlink denied. The package install is kept. If \`openclaw\` still starts the old checkout, remove its wrapper from PATH.`,
+              },
+            }),
+          ]
+        : [],
+    );
+    // The final notification carries the kept result, warning included.
+    expect(mocks.writeSentinel.mock.lastCall?.[0].result).toEqual(reported);
+    // Only a retirement that succeeded removed the wrapper.
+    await expect(
+      fs.stat(wrapper).then(
+        () => true,
+        () => false,
+      ),
+    ).resolves.toBe(denied);
+    expect(mocks.writeSentinel).toHaveBeenCalledTimes(2);
+    expectBefore(unlink, mocks.writeSentinel, 0, 1);
+    expectBefore(mocks.writeSentinel, mocks.printResult, 1);
+  });
+
   registerManagedInstallEnvironmentTest({ tempDirs, mocks });
 
   describe("managed service finalization", () => {

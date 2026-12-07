@@ -57,14 +57,14 @@ import { readPackageUpdateIdentity } from "./update-command-package-identity.js"
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
 /**
- * Point the installer's `openclaw` wrapper at the launcher beside `replacementRoot` (the release
- * link) once a Git install runs from releases. `previousRoot` is the checkout the installer wrote
- * the wrapper for; a wrapper an earlier Git update pointed at this installation's launcher is
- * recognized too.
+ * The installer's `openclaw` wrapper for a checkout: retired after a switch to a package,
+ * or pointed at the launcher beside `replacementRoot` (the release link) once a Git install runs
+ * from releases. `previousRoot` is the checkout the installer wrote the wrapper for; a wrapper an
+ * earlier Git update pointed at this installation's launcher is recognized too.
  */
-export async function pointStandaloneGitWrapperAtRelease(params: {
+export async function retireStandaloneGitWrapper(params: {
   previousRoot: string;
-  replacementRoot: string;
+  replacementRoot?: string;
   platform?: NodeJS.Platform;
   searchDirs?: readonly string[];
   assertCurrent?: () => void;
@@ -158,42 +158,46 @@ export async function pointStandaloneGitWrapperAtRelease(params: {
         !sameFileIdentity(currentFile.exactIdentity, current) ||
         currentFile.buffer.toString("utf8") !== contents
       ) {
-        throw new Error("The installer wrapper changed before publication.");
+        throw new Error("The installer wrapper changed before retirement.");
       }
     } catch (error) {
-      return { error: `Could not update ${wrapperPath}: ${String(error)}` };
+      return { error: `Could not retire ${wrapperPath}: ${String(error)}` };
     }
     // Ownership refusals must remain errors, never optional filesystem warnings.
     params.assertCurrent?.();
     try {
-      // The installer's formats, which its wrapper checks (`install.sh`, `install.ps1`) also
-      // recognize with the launcher entry. The launcher selects a pending release and counts a
-      // foreground Gateway start.
-      const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
-      if (
-        windowsEntry !== undefined
-          ? lines.length === 5 && sameWindowsPath(windowsEntry, entry)
-          : execArgs?.[2] === entry
-      ) {
-        // Already this release's launcher; rewriting would only grow the padding below.
-        continue;
+      if (params.replacementRoot) {
+        // The installer's formats, which its wrapper checks (`install.sh`, `install.ps1`) also
+        // recognize with the launcher entry. The launcher selects a pending release and counts a
+        // foreground Gateway start.
+        const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
+        if (
+          windowsEntry !== undefined
+            ? lines.length === 5 && sameWindowsPath(windowsEntry, entry)
+            : execArgs?.[2] === entry
+        ) {
+          // Already this release's launcher; rewriting would only grow the padding below.
+          continue;
+        }
+        // cmd.exe rereads a running batch file at its saved byte offset, and `openclaw update` usually
+        // runs through this wrapper: once it returns, cmd resumes in the new file at the old file's
+        // length. The padded comment ends exactly there, so cmd runs the exit line (keeping the
+        // update's exit code) instead of the middle of the new command.
+        const head = "@goto run\r\n@rem ";
+        const pad = "x".repeat(Math.max(0, Buffer.byteLength(contents) - head.length - 2));
+        const next =
+          platform === "win32"
+            ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${entry}" %*\r\n`
+            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(entry)} "$@"\n`;
+        const temporary = `${wrapperPath}.${process.pid}.tmp`;
+        await fs.writeFile(temporary, next, { mode: 0o755 });
+        await fs.rename(temporary, wrapperPath);
+      } else {
+        await fs.unlink(wrapperPath);
       }
-      // cmd.exe rereads a running batch file at its saved byte offset, and `openclaw update` usually
-      // runs through this wrapper: once it returns, cmd resumes in the new file at the old file's
-      // length. The padded comment ends exactly there, so cmd runs the exit line (keeping the
-      // update's exit code) instead of the middle of the new command.
-      const head = "@goto run\r\n@rem ";
-      const pad = "x".repeat(Math.max(0, Buffer.byteLength(contents) - head.length - 2));
-      const next =
-        platform === "win32"
-          ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${entry}" %*\r\n`
-          : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(entry)} "$@"\n`;
-      const temporary = `${wrapperPath}.${process.pid}.tmp`;
-      await fs.writeFile(temporary, next, { mode: 0o755 });
-      await fs.rename(temporary, wrapperPath);
     } catch (error) {
       return {
-        error: `Could not update ${wrapperPath}: ${String(error)}`,
+        error: `Could not ${params.replacementRoot ? "update" : "retire"} ${wrapperPath}: ${String(error)}`,
       };
     }
   }
@@ -527,7 +531,7 @@ export async function updateGitInstall(params: {
         ),
       )),
       (
-        await pointStandaloneGitWrapperAtRelease({
+        await retireStandaloneGitWrapper({
           previousRoot: checkoutRoot,
           replacementRoot: result.root,
           assertCurrent,
