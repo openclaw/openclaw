@@ -135,6 +135,14 @@ The checksum gate prints both digests and rejects mismatches before starting
 the update. The download action's `digest-mismatch: error` input configures its
 archive verification policy; that input line is not a reported mismatch.
 
+The shell-installer job also runs when cross-OS release checks select Linux
+packaged upgrade. It uses the prepared release package and that package's source
+installer, without credentials or a shared cache. One npm 2026.10.34 seed under
+native user systemd supplies independent running and stopped snapshots. The
+running upgrade must serve the candidate build by RPC on the original port,
+pass readiness, and report no restart failure; the headless stopped upgrade
+must install the candidate without changing enablement or ever starting the unit.
+
 The published driver version is resolved once. Main uses npm `latest`; frozen
 `extended-stable/` targets use the existing release upgrade-baseline resolver and
 the captured qualification baselines when supplied. This prevents a newer driver
