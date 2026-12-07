@@ -485,6 +485,11 @@ export async function runWithLocalStateOwner<T>(params: {
           await waitForLocalBackgroundWork(
             params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
           );
+          // Detached work (a subagent completion wake) can reopen session MCP clients after its
+          // run retired them; their sockets would keep this one-shot process alive.
+          const { peekSessionMcpRuntimeManager } =
+            await import("../agents/agent-bundle-mcp-manager-cleanup.js");
+          await peekSessionMcpRuntimeManager()?.disposeAll();
         }
         // Failed cleanup keeps physical custody; release cannot race accepted worker/native work.
         await resources?.close();
