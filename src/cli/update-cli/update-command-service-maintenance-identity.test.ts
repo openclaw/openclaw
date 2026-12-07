@@ -339,7 +339,7 @@ describe("service fingerprint", () => {
             ...gatewayCommand(home),
             environment: {
               HOME: home,
-              OPENCLAW_PROFILE: profileSource === "command" ? "rescue" : undefined,
+              ...(profileSource === "command" ? { OPENCLAW_PROFILE: "rescue" } : {}),
             },
           },
           runtime: { status: "running", pid: fixtureGatewayPid, systemd: { unit } },
