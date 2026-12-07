@@ -233,6 +233,7 @@ export async function runWorkerDescriptor(
     },
     onHelloSent: () => {
       void prepareTurn().catch(() => {});
+      void prepareGitHub()?.catch(() => {});
     },
   });
   const abortFromCaller = () => {
@@ -275,6 +276,26 @@ export async function runWorkerDescriptor(
         signal: abortController.signal,
       }),
     ));
+  };
+  let githubPreparation: Promise<typeof githubRefresh> | undefined;
+  const prepareGitHub = () => {
+    const binding = descriptor.assignment.github;
+    if (!binding) {
+      return undefined;
+    }
+    return (githubPreparation ??= (async () => {
+      logWorkerStartupPhase("github-import-start");
+      const { prepareWorkerGitHubEnvironment } = await import("./github-binding.runtime.js");
+      logWorkerStartupPhase("github-import-ready");
+      options.assertWorkspaceCurrent?.();
+      return prepareWorkerGitHubEnvironment({
+        binding,
+        stateDir,
+        turnId: descriptor.assignment.turnId,
+        cwd: workspaceDir,
+        signal: abortController.signal,
+      });
+    })());
   };
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
@@ -352,18 +373,10 @@ export async function runWorkerDescriptor(
             onCancelled: (reason) => abortController.abort(reason),
           });
     options.assertWorkspaceCurrent?.();
-    const github = descriptor.assignment.github
-      ? await import("./github-binding.runtime.js").then(({ prepareWorkerGitHubEnvironment }) => {
-          options.assertWorkspaceCurrent?.();
-          return prepareWorkerGitHubEnvironment({
-            binding: descriptor.assignment.github!,
-            stateDir,
-            turnId: descriptor.assignment.turnId,
-            cwd: workspaceDir,
-            signal: abortController.signal,
-          });
-        })
-      : undefined;
+    const github = await prepareGitHub();
+    if (descriptor.assignment.github) {
+      logWorkerStartupPhase("github-ready");
+    }
     githubRefresh = github;
     if (github) {
       githubGeneration = 0;
@@ -438,7 +451,7 @@ export async function runWorkerDescriptor(
                       }
                     : undefined,
                 admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-                  ? async (event) => {
+                  ? async (event, onWritten) => {
                       logWorkerStartupPhase("turn-admit-sent");
                       const response = await connection.rpc.request(
                         "turn-admission",
@@ -447,6 +460,7 @@ export async function runWorkerDescriptor(
                         // Hooks run sequentially with their own Gateway-enforced deadlines (15 s each),
                         // so several plugins can exceed the 30 s RPC default; the Gateway always answers.
                         WORKER_TURN_ADMISSION_TIMEOUT_MS,
+                        onWritten,
                       );
                       if (!response.ok) {
                         throw new Error("Gateway rejected worker turn admission");
@@ -485,6 +499,7 @@ export async function runWorkerDescriptor(
         );
       };
       if (descriptor.assignment.inference === "runtime-local") {
+        logWorkerStartupPhase("native-runtime-start");
         const startup = options.nativeInference!;
         const { createNativeRuntime } = await import("./native-runtime.js");
         nativeRuntime = await createNativeRuntime(startup.config, startup.credentials);
@@ -500,6 +515,7 @@ export async function runWorkerDescriptor(
             },
           },
           async (native) => {
+            logWorkerStartupPhase("native-runtime-ready");
             if (native.workspacePath !== workspaceDir) {
               throw new Error("Node-local inference workspace binding changed");
             }
@@ -544,6 +560,9 @@ export async function runWorkerDescriptor(
       transcriptNextSeq: transcript.nextSeq,
     };
   } finally {
+    if (!turnStarted) {
+      abortController.abort();
+    }
     if (forcedStopTimer) {
       clearTimeout(forcedStopTimer);
     }
@@ -556,7 +575,7 @@ export async function runWorkerDescriptor(
     // The environment/command owner removes profiles after admitted background
     // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
-    await Promise.allSettled([turnRuntime]);
+    await Promise.allSettled([turnRuntime, githubPreparation]);
     try {
       await preparation?.then(
         (value) => value.resources?.cleanup(),

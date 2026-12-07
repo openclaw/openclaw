@@ -54,6 +54,7 @@ import {
 import { addRollupToCostUsageSummary } from "./session-cost-usage-rollup.js";
 import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import { createEmptyCostUsageTotals } from "./session-cost-usage-totals.js";
+import { USAGE_REPLAY_BYTES } from "./session-cost-usage-worker-refresh.js";
 import { readUsageCostReportEntry } from "./session-cost-usage-worker-report.js";
 import type {
   UsageCostWorkerOperation,
@@ -388,7 +389,10 @@ export async function projectUsageCostQuartersInWorker(params: {
 
   if (operation.kind === "summary") {
     // Sub-quarter ranges replay transcripts within one bounded allowance.
-    const replayBudget = { remainingBytes: 16 * 1024 * 1024, deadline: performance.now() + 5_000 };
+    const replayBudget = {
+      remainingBytes: USAGE_REPLAY_BYTES,
+      deadline: performance.now() + 5_000,
+    };
     const replay = (entry: UsageCostQuarterSnapshotEntry, file: InstanceSource) => {
       const checkpoint = entry.envelope!.checkpoint;
       let transcript: UsageCostTranscriptFile;

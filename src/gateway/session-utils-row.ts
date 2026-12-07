@@ -210,7 +210,7 @@ export function readSessionRowInputs(params: {
   return {
     inputs: {
       worktreeState:
-        entry?.worktree && params.preparedWorktree !== undefined
+        entry?.worktree && params.preparedWorktree
           ? sessionWorktreeAvailability(params.preparedWorktree, key)
           : undefined,
       cfg,

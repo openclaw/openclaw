@@ -177,7 +177,7 @@ checks also default to five minutes.
     - Uses the installed CLI’s active config path, including trusted runtime `.env` overrides, to distinguish a configured install from a fresh one. When a custom configuration leaves native service management to its owner, the installer reports that the service was left unchanged and nothing needs fixing.
     - For a configured install, runs repair Doctor and refreshes the Gateway service when the install owns it, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
-    - On macOS and Linux, the service refresh, Doctor, and final restart wait if the replacement Gateway is still migrating its database.
+    - After refreshing a running macOS or Linux service, the installer uses `openclaw gateway start` to wait for readiness before Doctor. This does not add another restart. Doctor and the final restart keep their normal maintenance waits.
     - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
 
   </Step>
@@ -578,7 +578,7 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded Gateway service and attempts to restart it, keeping the `--port` recorded in the Scheduled Task
+    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

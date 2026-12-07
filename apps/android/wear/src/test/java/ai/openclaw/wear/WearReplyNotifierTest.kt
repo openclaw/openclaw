@@ -1,12 +1,31 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearDecodeResult
 import ai.openclaw.wear.shared.WearEventType
+import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
+import ai.openclaw.wear.shared.WearProtocolCodec
+import ai.openclaw.wear.shared.WearRpcError
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
+import android.content.Intent
+import android.os.Bundle
+import android.os.Looper
+import androidx.core.app.RemoteInput
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -22,6 +41,68 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class WearReplyNotifierTest {
+  @Test
+  @Config(application = WearApplication::class)
+  fun notificationAndRetryKeepTheirGatewayWhenAnotherNotificationArrives() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      val requests = Channel<WearMessage.Request>(Channel.UNLIMITED)
+      var attempts = 0
+      lateinit var client: WearProxyClient
+      client =
+        WearProxyClient(
+          nodeResolver = WearNodeResolver { "phone" },
+          transport =
+            WearMessageTransport { node, _, bytes ->
+              val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
+              requests.send(request)
+              val ok = ++attempts > 1
+              client.handleMessage(
+                node,
+                WearProtocol.RESPONSE_PATH,
+                WearProtocolCodec.encode(
+                  WearMessage.Response(requestId = request.requestId, ok = ok, result = if (ok) buildJsonObject {} else null, error = if (ok) null else WearRpcError("unavailable", "offline")),
+                ),
+              )
+            },
+        )
+      val field = WearApplication::class.java.getDeclaredField("gatewayRepository\$delegate").apply { isAccessible = true }
+      val previous = field.get(app)
+      field.set(app, lazyOf(WearGatewayRepository(client)))
+      try {
+        val notifier = WearReplyNotifier(app)
+        val payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"agent:main:main","gatewayRoute":"${"a".repeat(64)}","message":{"id":"same-message","role":"assistant","content":"Reply"}}""")
+        val inbound = WearInboundEvent(sourceNodeId = "phone", sequence = 1, event = WearEventType.Chat, payload = payload)
+        notifier.show(inbound)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val original = manager.activeNotifications.single()
+        notifier.show(inbound.copy(sequence = 2, payload = JsonObject(payload.jsonObject + ("gatewayRoute" to JsonPrimitive("b".repeat(64))))))
+        repeat(2) {
+          val action =
+            manager.activeNotifications
+              .first { it.tag == original.tag }
+              .notification.actions
+              .single()
+          val reply = Intent()
+          RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), reply, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "For A") })
+          action.actionIntent.send(app, 0, reply)
+          shadowOf(Looper.getMainLooper()).idle()
+          val request = withTimeout(5_000) { requests.receive() }
+          assertEquals("a".repeat(64), request.params["gatewayRoute"]?.jsonPrimitive?.content)
+          app.processScope.coroutineContext[Job]!!
+            .children
+            .toList()
+            .joinAll()
+        }
+        assertEquals(1, manager.activeNotifications.size)
+        assertNotEquals(original.tag, manager.activeNotifications.single().tag)
+      } finally {
+        field.set(app, previous)
+        requests.close()
+      }
+    }
+
   @Test
   fun failedReplyReplacementStillOpensAppAndRetriesOriginalRoute() {
     val context = RuntimeEnvironment.getApplication()

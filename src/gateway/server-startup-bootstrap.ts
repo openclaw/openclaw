@@ -309,6 +309,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   };
   const { createRuntimeSecretsActivator } = await startupConfigModulePromise;
   const activateRuntimeSecrets = createRuntimeSecretsActivator({
+    ambientEnvTriggers,
     logSecrets,
     emitStateEvent: emitSecretsStateEvent,
     beforeSnapshotPublication: async (config) => {

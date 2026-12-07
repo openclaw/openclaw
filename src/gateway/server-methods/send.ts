@@ -556,6 +556,7 @@ export const sendHandlers: GatewayRequestHandlers = {
             resolvedTarget: idLikeTarget,
             replyToId,
             threadId,
+            assertDirectAdapterHandoff,
           });
           const providedSessionBaseKey =
             parseThreadSessionSuffix(providedSessionKey).baseSessionKey ?? providedSessionKey;

@@ -87,6 +87,7 @@ import type {
 } from "./node-session.types.js";
 import { normalizeNodeSkillDescriptors } from "./node-skill-descriptors.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
+import { createWorkerFrameWriteObserver } from "./server/worker-frame-write.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 export type { NodeInvokeResult } from "./node-invoke.types.js";
@@ -1193,23 +1194,35 @@ export class NodeRegistry {
     if (eventTransport) {
       return eventTransport.send(event, payload);
     }
-    return sendNodeWebSocketEvent(node.client.socket, event, () => {
-      const frame = serializeNodeEvent(event, payload);
-      if (
-        event === "node.invoke.request" &&
-        isRecord(payload) &&
-        payload.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND &&
-        log.isEnabled("debug")
-      ) {
-        log.debug("Worker launch phase", {
-          phase: "frame-send",
-          invokeId: payload.id,
-          launchId: payload.idempotencyKey,
-          frameBytes: Buffer.byteLength(frame, "utf8"),
-        });
-      }
-      return frame;
-    });
+    const launch =
+      event === "node.invoke.request" &&
+      isRecord(payload) &&
+      payload.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
+        ? payload
+        : undefined;
+    const observeWrite = launch
+      ? createWorkerFrameWriteObserver(node.client.socket, log, "Worker launch phase", {
+          invokeId: launch.id,
+          launchId: launch.idempotencyKey,
+        })
+      : undefined;
+    return sendNodeWebSocketEvent(
+      node.client.socket,
+      event,
+      () => {
+        const frame = serializeNodeEvent(event, payload);
+        if (launch && log.isEnabled("debug")) {
+          log.debug("Worker launch phase", {
+            phase: "frame-send",
+            invokeId: launch.id,
+            launchId: launch.idempotencyKey,
+            frameBytes: Buffer.byteLength(frame, "utf8"),
+          });
+        }
+        return frame;
+      },
+      observeWrite,
+    );
   }
 
   private sendEventRawInternal(
