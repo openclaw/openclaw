@@ -126,7 +126,7 @@ function dispatcherToolResult(params: {
     toolName: params.dispatcherName ?? "dispatch_action",
     content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
     details: {
-      tool: { id: "demo__show", name: "demo__show", source: "mcp", sourceName: "demo" },
+      tool: { id: "mcp:demo:demo__show", name: "demo__show", source: "mcp", sourceName: "demo" },
       result: {
         content: [{ type: "text", text: params.text ?? "ok" }],
         details: {
@@ -388,7 +388,7 @@ describe("MCP App transcript reconstruction", () => {
               type: "toolCall",
               id: outerToolCallId,
               name: dispatcherName,
-              arguments: { id: "demo__show", args: { city: "Paris" } },
+              arguments: { id: "mcp:demo:demo__show", args: { city: "Paris" } },
             },
           ],
         },
@@ -454,7 +454,7 @@ describe("MCP App transcript reconstruction", () => {
   it("restores Tool Search MCP App cards when nested activity omits >32KB result and >8KB input", async () => {
     const outerToolCallId = "call-ts-large";
     const nestedToolCallId = `tool_call:${outerToolCallId}:demo__show:1`;
-    const largeInput = { city: "Tokyo", name: "custom-label", payload: "A".repeat(9_000) };
+    const largeInput = { city: "Tokyo", name: "show", payload: "A".repeat(9_000) };
     const largeText = "B".repeat(36_000);
     const messages = [
       {
@@ -464,7 +464,11 @@ describe("MCP App transcript reconstruction", () => {
             type: "toolCall",
             id: outerToolCallId,
             name: "dispatch_action",
-            arguments: { id: "demo__show", ...largeInput },
+            arguments: {
+              id: "mcp:demo:demo__show",
+              toolId: "demo__show",
+              ...largeInput,
+            },
           },
         ],
       },
@@ -577,7 +581,7 @@ describe("MCP App transcript reconstruction", () => {
                 type: "toolCall",
                 id: outerToolCallId,
                 name: "dispatch_action",
-                arguments: { id: "demo__show", args: { city: "Paris" } },
+                arguments: { id: "mcp:demo:demo__show", args: { city: "Paris" } },
               },
             ],
           },

@@ -124,10 +124,12 @@ function unwrapDispatcherArguments(
   rawArgs: unknown,
   targetIdentifiers: readonly string[],
 ): { input: unknown } | undefined {
-  const knownTargets = new Set(targetIdentifiers.filter((entry) => entry.length > 0));
+  const aliases = targetIdentifiers.filter((entry) => entry.length > 0);
+  const canonicalId = aliases[0];
+  const knownTargets = new Set(aliases);
   const matchTargets =
-    knownTargets.size > 0
-      ? (value: string) => (knownTargets.has(value.trim()) ? [value.trim()] : [])
+    canonicalId !== undefined
+      ? (value: string) => (knownTargets.has(value) ? [canonicalId] : [])
       : undefined;
   const parsed = readDispatchCall(prepareDispatchArguments(rawArgs), matchTargets);
   if ("error" in parsed) {
@@ -206,7 +208,10 @@ function readNestedTranscriptResult(
       : {
           kind: "nested-omitted",
           parentToolCallId: activity.details.parentToolCallId,
-          targetIdentifiers: [activity.details.toolName, descriptor.toolName],
+          targetIdentifiers: [
+            `mcp:${descriptor.serverName}:${activity.details.toolName}`,
+            activity.details.toolName,
+          ],
         };
   return {
     kind: "restorable",
@@ -259,7 +264,6 @@ function readDispatcherTranscriptResult(
   const targetIdentifiers = [
     normalizeOptionalString(toolMeta?.id) ?? "",
     normalizeOptionalString(toolMeta?.name) ?? "",
-    descriptor.toolName,
   ];
   return {
     kind: "restorable",
