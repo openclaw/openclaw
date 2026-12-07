@@ -67,7 +67,6 @@ export function createChatModelSearchView(
   search: ReturnType<typeof createChatModelSearch>,
   read: () => ChatModelSearchCatalog,
   reveal: (key: string) => void,
-  modelsActive: () => boolean = () => true,
 ) {
   const query = search.query;
   const listId = search.listId;
@@ -289,9 +288,6 @@ export function createChatModelSearchView(
   onSettled(() =>
     state.details
       ? registerMenuShortcuts(state.details, () => {
-          if (!modelsActive()) {
-            return [];
-          }
           const items = selectable()
             .slice(0, 9)
             .flatMap(({ row }, index) => {
