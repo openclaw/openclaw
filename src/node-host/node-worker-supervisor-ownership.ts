@@ -94,6 +94,7 @@ export function nodeWorkerEnvironmentMatches(
 }
 
 export type NodeWorkerActiveTurn = {
+  gatewayProxy?: { readonly pinError: Error | undefined };
   claim: NodeWorkerLaunchClaim;
   mcp?: ReturnType<typeof createNodeWorkerMcpTurn>;
   done: Promise<void>;
@@ -238,6 +239,7 @@ export function createNodeWorkerObservedTerminal(
 export type NodeWorkerActiveOwnership = NodeWorkerRunningChild | NodeWorkerObservedTerminal;
 
 export type NodeWorkerSupervisorOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
   bundleRoot?: string;
   env?: NodeJS.ProcessEnv;
   capacity?: number;
@@ -305,6 +307,7 @@ export function nodeWorkerReceiptMatchesOwner(
 }
 
 export type NodeWorkerChildLifecycleOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
   onProcessesChanged?: NodeWorkerSupervisorOptions["onProcessesChanged"];
   bundleRoot: string;
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;

@@ -27,6 +27,7 @@ import { registerUnverifiedDefinitionRecoveryTests } from "./update-command-defi
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
 import * as freshDoctor from "./update-command-fresh-doctor.js";
+import { registerLoginItemTests } from "./update-command-post-update-login-item.test-support.js";
 import { createPostUpdateRepairFixture } from "./update-command-post-update-repair.test-support.js";
 import { registerCurrentCoreRuntimeRefreshTests } from "./update-command-post-update-runtime-refresh.test-support.js";
 import { finishUpdate } from "./update-command-post-update.js";
@@ -215,6 +216,13 @@ describe("post-activation failure settlement without inference", () => {
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   });
+
+  registerLoginItemTests(
+    fixture,
+    (prefix) => dirs.make(prefix),
+    mocks,
+    revalidateManagedGatewayServiceAfterUpdate,
+  );
 
   it.each(["ok", "readiness-pending", "still-starting"] as const)(
     "records the bounded readiness outcome and retains only unverified backups (%s)",

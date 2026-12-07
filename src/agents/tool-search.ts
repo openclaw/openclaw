@@ -188,7 +188,7 @@ function formatToolSearchBatchResponse(
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
   let rendered = renderToolSearchControlText(JSON.stringify(payload), networkContent, { budget });
-  while (rendered.truncated || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
+  while (rendered.overBudget || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
@@ -332,7 +332,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
                 parentToolCallId: toolCallId,
               }),
               runtime,
-              { parentToolCallId: toolCallId, allowPartial: true },
+              { parentToolCallId: toolCallId },
             );
           }
           const results = await Promise.all(
@@ -371,7 +371,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           return formatToolSearchControlResult(described, runtime, {
             parentToolCallId: toolCallId,
             modelPayload: includeOutputSchema ? described : omitDescribedOutputSchema(described),
-            allowPartial: true,
           });
         } finally {
           runtime.clearControlInvocation(toolCallId);

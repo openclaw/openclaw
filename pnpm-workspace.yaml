@@ -37,6 +37,8 @@ minimumReleaseAgeExclude:
   - "@openclaw/fs-safe-win32-arm64-msvc@0.28.2"
   - "@openclaw/fs-safe-win32-x64-msvc@0.28.2"
   - "@openclaw/fs-safe@0.28.2"
+  # Reviewed tar 8.0.5 release for the December 2026 advisory batch; remove after 2026-12-09T00:05:33.721Z.
+  - "tar@8.0.5"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated
@@ -59,7 +61,7 @@ overrides:
   "chevrotain>lodash-es": 4.18.1
   "@chevrotain/cst-dts-gen>lodash-es": 4.18.1
   "@chevrotain/gast>lodash-es": 4.18.1
-  "@agentclientprotocol/codex-acp@2.3.0>@openai/codex": 0.172.0
+  "@agentclientprotocol/codex-acp@2.3.0>@openai/codex": 0.174.0
   "@codemirror/commands@6.11.1>@codemirror/view": 6.43.15
   "@codemirror/view@6.43.15>@codemirror/state": 6.7.6
   "@anthropic-ai/sdk": 0.137.0
@@ -92,7 +94,7 @@ overrides:
   qs: 6.17.1
   node-domexception: "npm:@nolyfill/domexception@1.0.28"
   typebox: 1.4.3
-  tar: 7.5.22
+  tar: 8.0.5
   tough-cookie: 6.0.2
   "tsdown>rolldown-plugin-dts": 0.28.8
   # Keep both Lit analyzers on the same classic compiler until they support native TS7.

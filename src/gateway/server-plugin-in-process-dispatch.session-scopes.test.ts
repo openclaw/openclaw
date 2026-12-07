@@ -14,6 +14,7 @@ import { createSessionsCreateTool } from "../agents/tools/sessions-create-tool.j
 import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
 import { maybeSpawnVisibleSession } from "../agents/tools/sessions-spawn-visible.js";
 import { prepareChannelRunAdmission } from "../auto-reply/reply/channel-run-admission.js";
+import { withVisibleWorkSessionReporter } from "../auto-reply/reply/visible-work-sessions.js";
 import { getRequesterProfile, transferRequesterProfile } from "../auto-reply/requester-profile.js";
 import { readChannelContextAdmissionEvidence } from "../channels/message-access/admission-evidence.js";
 import {
@@ -673,6 +674,25 @@ describe("independent session creation tool", () => {
       expect(entry?.permissionMode).not.toBe("full");
       expect(kickoff.internal).not.toHaveBeenCalled();
       expect(kickoff.external).not.toHaveBeenCalled();
+    }));
+
+  it("returns the committed idle session and its setup error", () =>
+    withHostedCreation(async ({ toolCreate, read }) => {
+      const result = await withVisibleWorkSessionReporter(
+        {
+          requesterSessionKey: parentKey,
+          report: () => {
+            throw new Error("Could not publish the session link");
+          },
+        },
+        () => toolCreate(),
+      );
+      const receipt = result.details as { sessionKey: string; sessionId: string };
+      expect(read(receipt.sessionKey)).toMatchObject({ sessionId: receipt.sessionId });
+      expect(result.details).toMatchObject({
+        runStarted: false,
+        runError: expect.stringContaining("Could not publish the session link"),
+      });
     }));
 
   it("lets the guest continue their created session but not somebody else's", () =>

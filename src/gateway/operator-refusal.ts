@@ -5,6 +5,35 @@ export const automationAccountUnrecordedRefusalText =
   "For eligible host-managed accounts, `openclaw doctor --fix` can record the account.";
 
 const refusalCauses = {
+  "access-ended": {
+    why: "Your access to this Gateway has ended.",
+    nextStep: "Ask a Gateway admin to restore it.",
+  },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
+  },
+  "role-denies": {
+    why: "Your role on this Gateway does not allow it.",
+    nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
+  },
+  "automation-command-admin-only": {
+    why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-agent-admin-only": {
+    why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "channel-unverified": {
+    why: "This channel cannot confirm who you are.",
+    nextStep:
+      "Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
+  },
+  "automation-channel-settings": {
+    why: "An agent created this automation in a conversation, so it cannot change channel settings.",
+    nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
@@ -27,4 +56,15 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
+}
+
+/** A definite refusal of operator work. Its message is the sentence the person sees. */
+export class OperatorRefusalError extends Error {
+  constructor(
+    readonly refusal: OperatorRefusalCause,
+    options?: ErrorOptions & { action?: string },
+  ) {
+    super(operatorRefusalText(refusal, options?.action), options);
+    this.name = "OperatorRefusalError";
+  }
 }

@@ -234,6 +234,13 @@ export function registerAccessRequestSpawnCases(
       });
       runtimeMocks.buildPreparedModelCatalogSnapshot.mockResolvedValue(snapshot);
       runtimeMocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot);
+      if (outcome === "unavailable" && runtimeName === "OpenClaw") {
+        const catalog = await import("../../models-config.providers.catalog-context.js");
+        const refresh = vi
+          .spyOn(catalog, "loadSelectedProviderAccountCatalog")
+          .mockResolvedValue(snapshot.providerOutcomes);
+        onTestFinished(() => refresh.mockRestore());
+      }
       const { buildOpenAIProvider } = await loadBundledPluginFacade<{
         buildOpenAIProvider: () => ProviderPlugin;
       }>({ pluginId: "openai", artifactBasename: "api.js" });

@@ -7,6 +7,10 @@ import {
   type CapabilityModelProviderCandidate,
 } from "../../packages/media-generation-core/src/capability-model-ref.js";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
+import {
+  assertOperatorModelAllowed,
+  type AdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { describeFailoverError, isFailoverError } from "../agents/failover-error.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
@@ -62,8 +66,10 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     | PreparedMediaGenerationCandidate<TResult>
     | Promise<PreparedMediaGenerationCandidate<TResult>>;
   onFailure?: (attempt: FallbackAttempt) => void;
+  /** The requester's admitted authority; its role model policy limits every candidate. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
-  const candidates = await resolveCapabilityModelCandidatesAsync({
+  let candidates = await resolveCapabilityModelCandidatesAsync({
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
@@ -79,6 +85,19 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
           params.capability === "music" ? "google/lyria-3-clip-preview" : undefined,
         getProviderEnvVars: params.getProviderEnvVars,
       }),
+    );
+  }
+  // A requested model the role denies is refused; the configured chain keeps only allowed models.
+  // Only the tool's model argument is a request; the chain and provider defaults come from config.
+  const policy = params.operatorAuthority?.modelPolicy;
+  if (policy) {
+    const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
+    candidates = candidates.filter((candidate) =>
+      policy.allows({ ...candidate, configuredDefault }),
+    );
+    assertOperatorModelAllowed(
+      params.operatorAuthority,
+      candidates[0] && { ...candidates[0], configuredDefault },
     );
   }
   const attempts: FallbackAttempt[] = [];

@@ -73,12 +73,13 @@ export async function loadReplySessionInitializationForAttempt(
 export function assertReplySessionInitializationAllowed(
   sessionKey: string,
   entry: Parameters<typeof resolveSessionWorkStartBlock>[1],
-  options: {
-    providerReviewAcknowledgment: InitSessionStateParams["providerReviewAcknowledgment"];
-  },
+  params: Pick<InitSessionStateParams, "providerReviewAcknowledgment">,
+  resetTriggered: boolean,
 ) {
   const error = resolveSessionWorkStartBlock(sessionKey, entry, {
-    ...options,
+    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+    // A typed reset ends the paused lifecycle and starts no model work for it.
+    ...(resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
     allowPendingWorkspace: captureAgentWorkspaceReadiness(sessionKey) ? true : undefined,
   });
   if (error) {

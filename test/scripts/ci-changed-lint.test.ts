@@ -406,6 +406,11 @@ describe("CI changed lint", () => {
         ),
       ];
       const selectedFiles = selections.flatMap(({ files }) => files).toSorted();
+      expect(
+        plan.core.find((row) =>
+          JSON.parse(row.lint_selection_json).files.includes("ui/src/app-navigation.ts"),
+        )?.stripe,
+      ).toBe(runnerProfile === "github" ? 4 : runnerProfile === "hybrid" ? 2 : undefined);
       expect(selectedFiles).toEqual(
         lintPaths.filter((file) => !file.startsWith("test/")).toSorted(),
       );

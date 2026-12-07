@@ -128,9 +128,12 @@ Other balance failures include guidance for checking the server or its access pe
     With `temperature: 0`, OpenClaw still normalizes `top_p` to `1` for greedy
     sampling after applying overrides.
     A few keys (`format`, `keep_alive`, `truncate`, `shift`) are forwarded as
-    top-level request fields instead of nested `options`. Local native chat
-    requests default to `truncate: false` and `shift: false`, so supporting
-    servers reject overflowing input instead of silently dropping history.
+    top-level request fields instead of nested `options`. Native requests omit
+    `format` when they offer tools so the model can emit tool calls. Without
+    tools, a supported per-request response format takes precedence over
+    `params.format`. Local native chat requests default to `truncate: false` and
+    `shift: false`, so supporting servers reject overflowing input instead of
+    silently dropping history.
     OpenClaw then attempts compaction and retries. If recovery cannot make the
     request fit, a replay-safe turn can use the configured model fallback chain,
     preferring candidates with known context headroom; otherwise it reports the failure.
@@ -340,7 +343,8 @@ Other balance failures include guidance for checking the server or its access pe
     plugin `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
     `think: false` unless an explicit `params.think`/`params.thinking` is
     configured or discovery reports a model that cannot disable thinking.
-    Direct completions that omit `reasoning` keep the model default.
+    Direct completions use the same native effort mapping for enabled thinking
+    levels. Omitting `reasoning` keeps the configured or model default.
     Without a discovered thinking descriptor, `/think low|medium|high` send
     the matching effort string. Verified full-effort
     Ollama Cloud families such as GLM 5.2, GLM 5.3, GLM 5.3 Flash, Kimi K3,

@@ -1,4 +1,6 @@
 // Compare-and-swap session patches must reject reset replacements atomically.
+import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
   loadSessionEntry,
@@ -7,13 +9,18 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { applySessionEntryCanonicalReplacements } from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore as createDeferred } from "../shared/deferred.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { embeddedRunMock, writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   expectNoSessionQueueCleanup,
+  getGatewayConfigModule,
   sessionHookMocks,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
@@ -80,6 +87,7 @@ test.each([
   [{ archived: true }, { expectedSessionId: "stale" }],
   [{ archived: true }, { expectedLifecycleRevision: "stale" }],
   [{ label: "Stale agent request" }, { expectedLifecycleRevision: "stale" }],
+  [{ permissionMode: "guarded" }, { expectedLifecycleRevision: null }],
 ])(
   "sessions.patch rejects replaced targets (%j, %j) without side effects",
   async (patch, identity) => {
@@ -106,6 +114,75 @@ test.each([
     expectNoPublication(context);
   },
 );
+
+test("sessions.patch can compare a legacy missing lifecycle revision", async () => {
+  const target = await seedSession("agent:main:legacy-permission-cas");
+  expect(target.read()?.lifecycleRevision).toBeUndefined();
+  expect(
+    await target.patch({ permissionMode: "guarded", expectedLifecycleRevision: null }),
+  ).toMatchObject({ ok: true });
+  expect(target.read()?.permissionMode).toBe("guarded");
+});
+
+test("trusted permission patches refuse a different physical store through real dispatch", async () => {
+  const key = "agent:main:permission-store-fence";
+  const original = await seedSession(key, { permissionMode: "guarded" });
+  const { getRuntimeConfig } = await getGatewayConfigModule();
+  const cfg = getRuntimeConfig();
+  const otherStore = path.join(path.dirname(original.storePath), "permission-other.sqlite");
+  const entry = expectDefined(original.read(), "original session");
+  await replaceSessionEntry({ agentId: "main", sessionKey: key, storePath: otherStore }, entry);
+  const expectedSessionMutationTarget = {
+    agentId: "main",
+    sessionKey: key,
+    sessionId: entry.sessionId,
+    storePath: await preparePhysicalSessionStorePath(
+      {
+        agentId: "main",
+        sessionKey: key,
+        storePath: original.storePath,
+      },
+      cfg,
+    ),
+  };
+  const client = createOperatorClient({
+    profileName: "permission-store-owner",
+    scopes: ["operator.admin"],
+  });
+  const patch = {
+    key,
+    agentId: "main",
+    expectedSessionId: entry.sessionId,
+    expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+    permissionMode: "full",
+  };
+  const changedContext = createDirectChatContext({
+    getRuntimeConfig: () => ({ ...cfg, session: { ...cfg.session, store: otherStore } }),
+  });
+  const refused = await dispatchGatewayRequestInProcessRaw("sessions.patch", patch, {
+    client,
+    context: changedContext,
+    expectedSessionMutationTarget,
+  });
+  expect(refused).toMatchObject({
+    ok: false,
+    error: { details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" } },
+  });
+  expect(original.read()?.permissionMode).toBe("guarded");
+  expect(
+    loadSessionEntry({ agentId: "main", sessionKey: key, storePath: otherStore })?.permissionMode,
+  ).toBe("guarded");
+  const accepted = await dispatchGatewayRequestInProcessRaw("sessions.patch", patch, {
+    client,
+    context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+    expectedSessionMutationTarget,
+  });
+  expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true });
+  expect(original.read()?.permissionMode).toBe("full");
+  expect(
+    loadSessionEntry({ agentId: "main", sessionKey: key, storePath: otherStore })?.permissionMode,
+  ).toBe("guarded");
+});
 
 test("sessions.patch rejects a session replaced before restore reaches the SQLite writer", async () => {
   const patchPreparation = await import("./server-methods/sessions-patch-expectations.js");

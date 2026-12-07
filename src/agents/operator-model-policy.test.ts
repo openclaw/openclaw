@@ -4,6 +4,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { intersectOperatorRunModelPolicy } from "../gateway/operator-run-authority.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 import * as modelSelection from "./model-selection-shared.js";
@@ -125,7 +126,7 @@ it("reuses role policies within a publication and retires them on config or meta
       { provider: "vendor", model: "fallback" },
     ]);
     expect(readOperatorModelPolicyMembership(first)).toBe(
-      '[[],["vendor/*"],[],["vendor/restricted-*"]]',
+      '[[],["vendor/*"],[],["vendor/restricted-*"],"allow"]',
     );
     role.deny = ["vendor/primary"];
     setRuntimeConfigSnapshot(config);
@@ -162,11 +163,62 @@ it("captures immutable policy facts and isolates externally restored snapshots",
   expect(restored.allows({ provider: "vendor", model: "new" })).toBe(true);
   expect(restored.allows({ provider: "vendor", model: "restricted-new" })).toBe(false);
   expect(readOperatorModelPolicyMembership(restored)).toBe(
-    '[[],["vendor/*"],[],["vendor/restricted-*"]]',
+    '[[],["vendor/*"],[],["vendor/restricted-*"],"allow"]',
   );
   expect(Object.isFrozen(captureOperatorModelPolicySnapshot(restored)!.denied.wildcards)).toBe(
     true,
   );
+});
+
+it("admits configured models of every kind under a policy without an allow list, minus deny", () => {
+  // Configured realtime, transcription, generation, and image models are outside the text models.
+  const requests = [
+    { provider: "voice", model: "configured", configuredDefault: true },
+    { provider: "voice", model: "denied", configuredDefault: true },
+    { provider: "voice", model: "unlisted" },
+    { provider: "voice", model: "denied" },
+  ];
+  const shapes: Array<[Parameters<typeof prepareOperatorModelPolicy>[0]["policy"], boolean[]]> = [
+    [undefined, [true, true, true, true]],
+    [{ deny: ["voice/denied"] }, [true, false, false, false]],
+    [{ sourceAgent: "shared", deny: ["voice/denied"] }, [true, false, false, false]],
+    [{}, [true, true, false, false]],
+    [{ allow: ["voice/configured"] }, [true, false, false, false]],
+    [{ allow: [] }, [false, false, false, false]],
+  ];
+  for (const [shape, expected] of shapes) {
+    const policy = prepareOperatorModelPolicy({ cfg, policy: shape, manifestPlugins: [] });
+    expect(
+      requests.map((ref) => policy?.allows(ref) ?? true),
+      JSON.stringify(shape),
+    ).toEqual(expected);
+    // A composed run ceiling answers the same.
+    const current = prepareOperatorModelPolicy({
+      cfg,
+      policy: shape && { ...shape },
+      manifestPlugins: [],
+    });
+    const composed = intersectOperatorRunModelPolicy(policy, current);
+    expect(requests.map((ref) => composed?.allows(ref) ?? true)).toEqual(expected);
+  }
+
+  // An allow list equal to the source models still refuses configured defaults after the role
+  // drops it: accepted work keeps its original ceiling.
+  const single: OpenClawConfig = { agents: { defaults: { model: "vendor/only" } } };
+  const source = prepareOperatorModelPolicy({
+    cfg: single,
+    policy: { allow: ["vendor/only"] },
+    manifestPlugins: [],
+  });
+  const relaxed = prepareOperatorModelPolicy({ cfg: single, policy: {}, manifestPlugins: [] });
+  expect(captureOperatorModelPolicySnapshot(relaxed)).toEqual(
+    captureOperatorModelPolicySnapshot(source),
+  );
+  expect(relaxed?.allows(requests[0]!)).toBe(true);
+  expect(intersectOperatorRunModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
+  // A restored ceiling does not know whether the role had an allow list and admits only its set.
+  const restored = restoreOperatorModelPolicySnapshot(captureOperatorModelPolicySnapshot(source)!);
+  expect(intersectOperatorRunModelPolicy(restored, relaxed)?.allows(requests[0]!)).toBe(false);
 });
 
 it("replaces a denied default with an existing automatic fallback without granting a manual override", () => {

@@ -82,6 +82,7 @@ export type QaGatewayChildParams = {
   fastMode?: boolean;
   thinkingDefault?: QaThinkingLevel;
   forcedRuntime?: RuntimeId;
+  runtimePairCell?: boolean;
   runtimeSelection?: QaRuntimeSelection;
   codexMockAutoCompactTokenLimit?: number;
   claudeCliAuthMode?: QaCliBackendAuthMode;
@@ -296,6 +297,8 @@ export async function prepareQaGatewayChild(
       cfg,
       stateDir,
       providerIds: liveProviderIds,
+      // A customized roster or packaged candidate owns its own inheritance contract.
+      sharedFixture: params.runtimePairCell && !params.mutateConfig && !usesPackagedCandidate,
     });
     cfg = await stageQaLiveAnthropicSetupToken({
       cfg,
@@ -445,6 +448,7 @@ export async function prepareQaGatewayChild(
         OPENCLAW_HOME: homeDir,
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_AGENT_DIR: undefined,
         OPENCLAW_OAUTH_DIR: path.join(stateDir, "credentials"),
         OPENCLAW_GATEWAY_TOKEN: gatewayToken,
         OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",

@@ -295,24 +295,33 @@ it("returns the waited reply inline without an announce run against the child", 
       timeoutMs: 120_000,
     });
   };
-  const waitForRun = async (receipt: ToolReceipt | undefined) => {
-    expect(receipt?.runId).toBeTypeOf("string");
+  const waitForRun = async (
+    tool: "sessions_spawn" | "sessions_send",
+    receipt: ToolReceipt | undefined,
+  ) => {
+    const phase = `${tool} receipt status: ${receipt?.status ?? "missing"}`;
+    expect(receipt?.runId, phase).toBeTypeOf("string");
     expect(
       await gateway.call(
         "agent.wait",
         { runId: receipt?.runId, timeoutMs: 60_000 },
         { timeoutMs: 65_000 },
       ),
+      `agent.wait after ${phase}`,
     ).toMatchObject({ status: "ok" });
   };
 
   await sendTurn(PROMPT_SPAWN, PARENT_READY);
-  await waitForRun(provider.spawn);
+  expect(provider.spawn, "visible child spawn receipt").toMatchObject({ status: "accepted" });
+  await waitForRun("sessions_spawn", provider.spawn);
   await waitUntilIdle();
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(1);
 
   await sendTurn(PROMPT_SEND, PARENT_DONE);
-  await waitForRun(provider.send);
+  // A scripted parent reply can follow a failed tool call. Surface the failed
+  // send receipt before agent.wait can mask it with a missing run timeout.
+  expect(provider.send, "waited send receipt").toMatchObject({ status: "ok" });
+  await waitForRun("sessions_send", provider.send);
   await waitUntilIdle();
   const childKey = provider.spawn?.childSessionKey;
   const child = (await listSessions()).sessions.find((entry) => entry.key === childKey);

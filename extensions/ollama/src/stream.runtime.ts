@@ -11,6 +11,7 @@ import type {
   Usage,
 } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream, transformMessages } from "openclaw/plugin-sdk/llm";
+import type { ImageDescriptionRequest } from "openclaw/plugin-sdk/media-understanding";
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
@@ -54,8 +55,7 @@ import { openOllamaChatResponse } from "./stream-chat-http.js";
 import {
   type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
-  resolveOllamaConfiguredThink,
-  supportsNativeOllamaMax,
+  resolveOllamaThink,
 } from "./stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR, resolveOllamaStopReason } from "./stream-contract.js";
 import {
@@ -100,7 +100,7 @@ const OLLAMA_OPTION_PARAM_KEYS = new Set([
   "num_thread",
 ]);
 
-const OLLAMA_TOP_LEVEL_PARAM_KEYS = new Set(["format", "keep_alive", "truncate", "shift"]);
+const OLLAMA_TOP_LEVEL_PARAM_KEYS = new Set(["keep_alive", "truncate", "shift"]);
 
 /**
  * Resolves num_ctx for native /api/chat requests:
@@ -391,6 +391,7 @@ function resolveOllamaRequestTimeoutMs(
 }
 
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
+  requestEndpoint?: ImageDescriptionRequest["requestEndpoint"];
   topP?: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
@@ -398,14 +399,17 @@ type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
 };
 
 function createRawOllamaStreamFn(
-  baseUrl: string,
+  providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
-  localService?: OllamaLocalService,
+  providerService?: OllamaLocalService,
 ): StreamFn {
-  const chatUrl = resolveOllamaChatUrl(baseUrl);
-  const ssrfPolicy = buildOllamaBaseUrlSsrFPolicy(chatUrl);
-
+  const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
+    const endpoint = options?.requestEndpoint;
+    const baseUrl = endpoint?.baseUrl ?? providerBaseUrl;
+    const chatUrl = endpoint ? resolveOllamaChatUrl(baseUrl) : providerChatUrl;
+    const providerOwnsEndpoint = chatUrl === providerChatUrl;
+    const localService = providerOwnsEndpoint ? providerService : undefined;
     const stream = createAssistantMessageEventStream();
     const localModel =
       model.provider !== OLLAMA_CLOUD_PROVIDER_ID &&
@@ -415,6 +419,7 @@ function createRawOllamaStreamFn(
 
     const run = async () => {
       let suppressedThinkingChars = 0;
+      let finishPartialContent: (() => AssistantMessage["content"]) | undefined;
       try {
         const availableToolNames = buildOllamaToolNameSet(context.tools);
         const toolCallNameOptions: OllamaToolCallNameOptions = availableToolNames
@@ -450,14 +455,11 @@ function createRawOllamaStreamFn(
         const responseFormat =
           ollamaTools.length > 0
             ? undefined
-            : resolveOllamaResponseFormat(options?.responseFormat, {
+            : (resolveOllamaResponseFormat(options?.responseFormat, {
                 baseUrl,
                 modelId: model.id,
-              });
-        // Direct completions skip the agent wrapper; configured thinking still wins over off.
-        const think =
-          resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??
-          (options?.reasoning === "off" ? false : undefined);
+              }) ?? model.params?.format);
+        const think = resolveOllamaThink(model, baseUrl, options?.reasoning);
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.
@@ -482,11 +484,13 @@ function createRawOllamaStreamFn(
           omitNullRequestHeaders(
             mergeTransportHeaders(
               { "Content-Type": "application/json" },
-              defaultHeaders,
-              options?.headers,
+              providerOwnsEndpoint ? defaultHeaders : undefined,
+              providerOwnsEndpoint ? options?.headers : undefined,
+              endpoint?.headers,
             ),
           ) ?? {};
         if (
+          providerOwnsEndpoint &&
           options?.apiKey &&
           (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
         ) {
@@ -519,7 +523,7 @@ function createRawOllamaStreamFn(
           request: {
             url: chatUrl,
             init: { method: "POST", headers },
-            policy: ssrfPolicy,
+            policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
             auditContext: "ollama-stream.chat",
@@ -617,6 +621,17 @@ function createRawOllamaStreamFn(
               content: accumulatedVisibleContent,
               partial: buildPartial(),
             });
+          };
+
+          let discardPartialContent = false;
+          finishPartialContent = () => {
+            closeThinkingBlock();
+            // A text_end can flush a buffered reply. Never finalize text the guard rejected.
+            if (discardPartialContent) {
+              return [];
+            }
+            closeTextBlock();
+            return buildCurrentContent().filter((part) => part.type !== "toolCall");
           };
 
           const flushVisibleText = (
@@ -730,6 +745,7 @@ function createRawOllamaStreamFn(
               modelId: model.id,
             })
           ) {
+            discardPartialContent = true;
             throw new Error(
               `Ollama returned non-linguistic garbled visible text for ${model.id}; retry or switch models`,
             );
@@ -821,10 +837,11 @@ function createRawOllamaStreamFn(
           }
         }
       } catch (err) {
+        const content = finishPartialContent?.() ?? [];
         const stopReason = options?.signal?.aborted ? "aborted" : "error";
         const output = buildStreamAssistantMessage({
           model,
-          content: [],
+          content,
           stopReason,
           usage: { ...createEmptyTransportUsage(), cacheTelemetry: { state: "unavailable" } },
         });

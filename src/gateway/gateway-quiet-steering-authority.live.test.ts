@@ -26,6 +26,9 @@ import { connectGatewayClient } from "./test-helpers.e2e.js";
 const describeLive =
   isLiveTestEnabled() && process.env.OPENAI_API_KEY?.trim() ? describe : describe.skip;
 const MODEL = "openai/gpt-5.4";
+const PREPARATION_PROBE_ID = "quiet-steering-preparation-probe";
+const PREPARATION_MARKER = "PREPARATION_FIRST";
+const PREPARATION_PATH = "/test/prompt-preparation";
 const ADMIN: OperatorScope[] = [
   "operator.admin",
   "operator.read",
@@ -47,17 +50,60 @@ type HeldRequest = {
   release: ReturnType<typeof createDeferred<void>>;
 };
 
+async function writePreparationProbe(pluginPath: string, url: string) {
+  await fs.mkdir(pluginPath, { recursive: true });
+  await fs.writeFile(
+    path.join(pluginPath, "package.json"),
+    JSON.stringify({
+      name: PREPARATION_PROBE_ID,
+      type: "commonjs",
+      openclaw: { extensions: ["./index.cjs"] },
+    }),
+  );
+  await fs.writeFile(
+    path.join(pluginPath, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: PREPARATION_PROBE_ID,
+      activation: { onStartup: true },
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    }),
+  );
+  await fs.writeFile(
+    path.join(pluginPath, "index.cjs"),
+    `const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } = require("openclaw/plugin-sdk/ssrf-runtime");
+const url = ${JSON.stringify(url)};
+module.exports = {
+  id: ${JSON.stringify(PREPARATION_PROBE_ID)},
+  register(api) {
+    api.on("before_prompt_build", async ({ prompt }) => {
+      if (!prompt.includes(${JSON.stringify(PREPARATION_MARKER)})) return;
+      const { response, release } = await fetchWithSsrFGuard({
+        url, policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(url),
+      });
+      try { await response.text(); } finally { await release(); }
+    });
+  },
+};`,
+  );
+}
+
 // TLS verification remains enabled upstream. The relay delays, but never rewrites, model traffic.
 async function providerRelay(signal: AbortSignal) {
   const claim = await acquireTestPortBlock({ offsets: [0] });
   const holds: HeldRequest[] = [];
   const allHolds: HeldRequest[] = [];
-  const preparationHolds: HeldRequest[] = [];
+  const preparation = { entered: createDeferred(), release: createDeferred() };
   const requests: Record<string, unknown>[] = [];
   const failures: string[] = [];
   const pending = new Set<Promise<void>>();
   const server = createHttpServer((req, res) => {
     const work = (async () => {
+      if (req.method === "GET" && req.url === PREPARATION_PATH) {
+        preparation.entered.resolve();
+        await withinTest(preparation.release.promise, signal);
+        res.end();
+        return;
+      }
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         chunks.push(Buffer.from(chunk));
@@ -65,9 +111,8 @@ async function providerRelay(signal: AbortSignal) {
       const body = Buffer.concat(chunks);
       const parsed: Record<string, unknown> = JSON.parse(body.toString("utf8"));
       requests.push(parsed);
-      // No-tool preparation completions can precede the receiving agent's request.
-      // Hold only its foreground tool-capable request, not the preparation phase.
-      const hold = Array.isArray(parsed.tools) ? holds.shift() : preparationHolds.shift();
+      // Dashboard title inference runs independently; only hold foreground requests here.
+      const hold = Array.isArray(parsed.tools) ? holds.shift() : undefined;
       if (hold) {
         hold.entered.resolve(parsed);
         await withinTest(hold.release.promise, signal);
@@ -121,17 +166,9 @@ async function providerRelay(signal: AbortSignal) {
   });
   return {
     url: "http://127.0.0.1:" + claim.port + "/v1",
+    preparation: { ...preparation, url: "http://127.0.0.1:" + claim.port + PREPARATION_PATH },
     requests,
     failures,
-    armPreparation() {
-      const hold = {
-        entered: createDeferred<Record<string, unknown>>(),
-        release: createDeferred(),
-      };
-      preparationHolds.push(hold);
-      allHolds.push(hold);
-      return hold;
-    },
     arm() {
       const hold = {
         entered: createDeferred<Record<string, unknown>>(),
@@ -142,11 +179,13 @@ async function providerRelay(signal: AbortSignal) {
       return hold;
     },
     releaseAll() {
+      preparation.release.resolve();
       for (const hold of allHolds) {
         hold.release.resolve();
       }
     },
     async close() {
+      preparation.release.resolve();
       for (const hold of allHolds) {
         hold.release.resolve();
       }
@@ -190,6 +229,7 @@ describeLive("quiet steering with real caller authority", () => {
       },
     });
     instance.env.OPENCLAW_GATEWAY_PORT = String(instance.port);
+    const preparationProbePath = instance.state.path(PREPARATION_PROBE_ID);
     const clients: GatewayClient[] = [];
     const events: Array<{ event?: string; payload?: unknown }> = [];
     const terminals = new Map<string, ReturnType<typeof createDeferred<{ state: string }>>>();
@@ -268,7 +308,14 @@ describeLive("quiet steering with real caller authority", () => {
         },
         entries: { main: { workspace: instance.state.workspaceDir } },
       },
-      plugins: { enabled: false, slots: { memory: "none" } },
+      plugins: {
+        allow: [PREPARATION_PROBE_ID],
+        load: { paths: [preparationProbePath] },
+        entries: {
+          [PREPARATION_PROBE_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+        },
+        slots: { memory: "none" },
+      },
       tools: {
         allow: ["read", "sessions_history"],
         codeMode: { enabled: false },
@@ -460,6 +507,7 @@ describeLive("quiet steering with real caller authority", () => {
       }
     };
     try {
+      await writePreparationProbe(preparationProbePath, relay.preparation.url);
       await instance.state.writeConfig(config);
       await fs.writeFile(
         path.join(instance.state.workspaceDir, "report.txt"),
@@ -505,16 +553,20 @@ describeLive("quiet steering with real caller authority", () => {
 
       await caseRun("same requester input during preparation reaches model", async () => {
         const key = await create("preparation");
-        const gate = relay.armPreparation();
+        // Wait for the owning runtime, not unrelated dashboard title generation.
+        const gate = relay.preparation;
         const offset = relay.requests.length;
         const root = await send(
           high,
           key,
-          "First use read on report.txt. Then reply with PREPARATION_FIRST and follow any additional user instruction.",
+          "First use read on report.txt. Then reply with " +
+            PREPARATION_MARKER +
+            " and follow any additional user instruction.",
         );
-        const request = await withinTest(gate.entered.promise, signal);
-        expect(request.model).toBe("gpt-5.4");
-        expect(request.tools).toBeUndefined();
+        await withinTest(
+          gate.entered.promise,
+          AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        );
         const early = await send(
           high,
           key,
@@ -527,14 +579,16 @@ describeLive("quiet steering with real caller authority", () => {
               root: root.runId,
               input: early.runId,
               receipt: pending.inputReceipts,
-              requestKeys: Object.keys(request),
+              phase: "before_prompt_build",
             }),
         );
+        expect(relay.requests.slice(offset).some((call) => Array.isArray(call.tools))).toBe(false);
         gate.release.resolve();
         await waitRun(root.runId);
         await waitRun(early.runId);
         const after = await history(key, [early.runId]);
         const calls = relay.requests.slice(offset).map((call) => ({
+          model: call.model,
           tools: Array.isArray(call.tools),
           earlyInput: JSON.stringify(call.input).includes("EARLY_PREPARATION_ANSWER"),
         }));
@@ -545,7 +599,7 @@ describeLive("quiet steering with real caller authority", () => {
           "[preparation-proof] completed " +
             JSON.stringify({ calls, answers, receipts: after.inputReceipts }),
         );
-        expect(calls.some((call) => call.tools && call.earlyInput)).toBe(true);
+        expect(calls).toContainEqual({ model: "gpt-5.4", tools: true, earlyInput: true });
         expect(answers.some((answer) => answer.includes("EARLY_PREPARATION_ANSWER"))).toBe(true);
         return {
           root: root.runId,

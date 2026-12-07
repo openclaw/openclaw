@@ -69,6 +69,7 @@ const suite = createControlUiE2eSuite({
           providers: {
             "tencent-tokenhub": {
               baseUrl: `http://127.0.0.1:${upstream.claim.port}/v1`,
+              remote: true,
               api: "openai-completions",
             },
           },

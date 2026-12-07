@@ -105,6 +105,28 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     });
   });
 
+  it("refuses a group-writable state fallback without creating its temp directory", () => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-temp-state-"));
+    const stateDir = path.join(root, "state");
+    const previousUmask = process.umask(0o002);
+    try {
+      fs.mkdirSync(stateDir, { mode: 0o775 });
+    } finally {
+      process.umask(previousUmask);
+    }
+    expect(fs.statSync(stateDir).mode & 0o777).toBe(0o775);
+    const resolve = () =>
+      resolvePreferredOpenClawTmpDir({
+        preferredDir: path.join(stateDir, "logs"),
+        tmpdir: () => stateDir,
+        stateDir,
+        warn: vi.fn(),
+      });
+
+    expect(resolve).toThrow(/writable by group or others/);
+    expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
+  });
+
   it.each(["private-state", "captured-state", "unsafe-state", "coordination"] as const)(
     "handles a real writable temp ancestor with %s policy",
     async (fallback) => {

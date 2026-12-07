@@ -15,6 +15,7 @@ import {
   capConfigAuditPaths,
   type ConfigExternalChangeAuditRecord,
 } from "../config/io.audit.js";
+import { resolveConfigWidePluginMetadataSnapshot } from "../config/io.plugin-metadata.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { hashRuntimeConfigValue, resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
@@ -23,6 +24,7 @@ import { getRuntimeConfigWriteApplication } from "../config/runtime-write-applic
 import { createConfigSource, configSourceSnapshotsMatch } from "../config/source.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
+import { loadGatewayStartupPluginPlan } from "../plugins/gateway-startup-plugin-loader.js";
 import {
   loadInstalledPluginIndexInstallRecords,
   withPluginInstallRecords,
@@ -42,7 +44,7 @@ import {
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
-import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
@@ -74,6 +76,7 @@ import type {
   GatewayConfigReloadCandidate,
   PluginInstallRecords,
 } from "./config-reload.types.js";
+import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 import {
   assertConfigReloadWriteSnapshot,
   assertReloadPublicationCurrent,
@@ -82,6 +85,27 @@ import {
 
 export type { GatewayReloadPlan } from "./config-reload-plan.js";
 export type { GatewayConfigReloadTransactionOwnership } from "./config-reload.types.js";
+/** Plugin ids the Gateway startup plan loads for one config; reload replaces the set when it moves. */
+function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
+  const env = process.env;
+  const metadataSnapshot = resolveConfigWidePluginMetadataSnapshot({ config: sourceConfig, env });
+  const config = resolveGatewayStartupPluginActivationConfig({
+    runtimeConfig,
+    activationSourceConfig: sourceConfig,
+    env,
+    manifestRegistry: metadataSnapshot.manifestRegistry,
+    discovery: metadataSnapshot.discovery,
+  });
+  return new Set(
+    loadGatewayStartupPluginPlan({
+      config,
+      activationSourceConfig: sourceConfig,
+      env,
+      metadataSnapshot,
+    }).pluginIds,
+  );
+}
+
 const MISSING_CONFIG_RETRY_DELAY_MS = 150;
 const MISSING_CONFIG_MAX_RETRIES = 2;
 const LEASE_RETRY_INITIAL_DELAY_MS = 250;
@@ -428,7 +452,7 @@ export function startGatewayConfigReloader(
         appliedRevision.defer(plan, nextConfigRevisionHash);
       },
     };
-    const configChangedPaths = diffGatewayReloadPaths(
+    const configPaths = diffGatewayConfigPaths(
       currentCompareConfig,
       nextCompareConfig,
       listConfigReloadRefinementPrefixes(),
@@ -440,15 +464,13 @@ export function startGatewayConfigReloader(
     await checkpoint();
     const previousPluginInstallConfig = withPluginInstallRecords({}, currentPluginInstallRecords);
     const nextPluginInstallConfig = withPluginInstallRecords({}, nextPluginInstallRecords);
-    const pluginInstallRecordChangedPaths = diffConfigPaths(
-      previousPluginInstallConfig,
-      nextPluginInstallConfig,
-    );
+    const installPaths = diffConfigPaths(previousPluginInstallConfig, nextPluginInstallConfig);
     const installMetadata = resolvePluginInstallReloadMetadata(
       previousPluginInstallConfig,
       nextPluginInstallConfig,
     );
-    const changedPaths = [...configChangedPaths, ...pluginInstallRecordChangedPaths];
+    const changedPaths = [...configPaths.changedPaths, ...installPaths];
+    const reloadPaths = [...configPaths.reloadPaths, ...installPaths];
     // Finish the previous publication before preparing the next candidate.
     await appliedRevision.flush(currentConfig);
     await checkpoint();
@@ -596,7 +618,7 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(candidate, "failed");
       return completeApplication();
     }
-    const plan = buildGatewayReloadPlan(changedPaths, {
+    const plan = buildGatewayReloadPlan(reloadPaths, {
       pluginLifecycle,
       noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
       forceChangedPaths: [
@@ -617,6 +639,19 @@ export function startGatewayConfigReloader(
     if (followUp.requiresRestart) {
       plan.restartGateway = true;
       plan.restartReasons.push(followUp.reason);
+    }
+    if (!plan.reloadPlugins && !plan.restartGateway && changedPaths.length > 0) {
+      // Compare startup plans, not the loaded registry: a failed plugin load is not a new config change.
+      const previousIds = planGatewayPluginIds(currentConfig, currentCompareConfig);
+      const nextIds = planGatewayPluginIds(nextConfig, nextCompareConfig);
+      const movedIds = [
+        ...[...previousIds].filter((id) => !nextIds.has(id)),
+        ...[...nextIds].filter((id) => !previousIds.has(id)),
+      ];
+      if (movedIds.length > 0) {
+        plan.reloadPlugins = true;
+        plan.reloadPluginIds = new Set([...(plan.reloadPluginIds ?? []), ...movedIds]);
+      }
     }
     if (application?.requireImmediateApplication && (plan.restartGateway || plan.reloadPlugins)) {
       throw new Error(

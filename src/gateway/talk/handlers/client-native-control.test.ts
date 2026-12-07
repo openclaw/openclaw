@@ -566,7 +566,7 @@ describe("native Talk through the public OpenAI plugin registration", () => {
     });
   });
 
-  it("keeps legacy native data-channel and client transcript ownership unchanged", async () => {
+  it("keeps legacy native data-channel and client transcript ownership unchanged", async (ctx) => {
     await withNativePlugin(async ({ create, offer, invoke, broadcast }) => {
       const { result, socket } = await connectNativeSession({ create, offer }, false);
       socket.serverEvent(nativeTranscript("Client-owned speech"));
@@ -584,11 +584,19 @@ describe("native Talk through the public OpenAI plugin registration", () => {
       expect(transcriptEvents()).toHaveLength(1);
       upstream.runEmbeddedAgent.mockImplementation(nativeConsult("Legacy provider consultation."));
       socket.serverEvent(nativeDelegation("legacy-status", "Status?"));
-      // The consult runs as a typed chat turn, whose preparation loads cold in this fixture.
-      await vi.waitFor(
-        () => expect(socket.sent.join("\n")).toContain("Legacy provider consultation."),
-        { timeout: 5_000 },
+      // Cold typed-chat preparation shares the test deadline; wait for the actual sideband result.
+      const frame = await withinTest(
+        socket.waitForSent(
+          (payload) =>
+            payload.includes('"type":"delegation.context.append"') &&
+            payload.includes('"delegation_item_id":"legacy-status"') &&
+            payload.includes('"channel":"speakable"'),
+        ),
+        ctx.signal,
       );
+      expect(JSON.parse(frame)).toMatchObject({
+        content: [{ type: "input_text", text: "Legacy provider consultation." }],
+      });
       expect(upstream.runEmbeddedAgent).toHaveBeenCalledOnce();
     });
   });

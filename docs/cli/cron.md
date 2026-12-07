@@ -244,6 +244,8 @@ They cannot be set and cleared in the same command.
 
 ### Failure delivery
 
+Changing the failure-alert recipient with `--failure-alert-to` clears the previous recipient's topic. To select a topic in the new chat, pass `--failure-alert-thread-id` in the same edit.
+
 Failure notifications resolve in this order:
 
 1. Route fields in the job's `failureAlert` object.

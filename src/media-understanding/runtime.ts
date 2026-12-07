@@ -27,7 +27,12 @@ import {
   getMediaUnderstandingProvider,
   normalizeMediaProviderId,
 } from "./provider-registry.js";
-import { resolveMaxBytes, resolveMediaRuntimeTimeoutMs, resolveModelEntries } from "./resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveMaxBytes,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+} from "./resolve.js";
 import type { MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
@@ -293,6 +298,12 @@ export async function describePreparedImageWithModel(
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
+  const [selected] = resolveModelEntries({
+    cfg: params.cfg,
+    capability: "image",
+    providerRegistry,
+    modelOverride: params,
+  });
   const agentDir =
     params.agentDir ??
     (params.agentId
@@ -311,6 +322,9 @@ export async function describePreparedImageWithModel(
   });
   assertMediaExecutionCurrent(execution);
   return await describeImage({
+    requestEndpoint: resolveImageRequestEndpoint(params.cfg.tools?.media?.image, selected?.entry),
+    profile: selected?.entry.profile,
+    preferredProfile: selected?.entry.preferredProfile,
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,

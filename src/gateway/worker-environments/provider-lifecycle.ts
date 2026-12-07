@@ -78,7 +78,7 @@ export function createWorkerProviderLifecycle(
     onOwnerStopped: dedicatedLeases.retire,
   });
 
-  const leaseInspection = createWorkerLeaseInspection({
+  const { settleLostLease, actions: leaseActions } = createWorkerLeaseInspection({
     ...options,
     providerFor,
     dedicatedLeases,
@@ -566,7 +566,7 @@ export function createWorkerProviderLifecycle(
     const { status } = inspection;
     const teardownExpected = record.destroyRequestedAtMs !== null || record.state === "destroying";
     if (status === "destroyed" || status === "unknown") {
-      await leaseInspection.settleLostLease(record, provider, status);
+      await settleLostLease(record, provider, status);
       return;
     }
     if (status === "dormant") {
@@ -712,7 +712,7 @@ export function createWorkerProviderLifecycle(
     });
 
   return {
-    inspectTurnLease: leaseInspection.inspectTurnLease,
+    ...leaseActions,
     readStartStatus: (record: WorkerEnvironmentRecord) => {
       const entry = startStatuses.get(record.environmentId);
       return record.state === "provisioning" && entry?.ownerEpoch === record.ownerEpoch

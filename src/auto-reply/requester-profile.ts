@@ -2,6 +2,9 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ChannelOperatorDenial } from "../gateway/channel-operator-authority.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import { getCommandOwnerAuthority } from "./command-owner-authority.js";
 import type { MsgContext } from "./templating.js";
 
 const REQUESTER_PROFILE = Symbol("openclaw.requesterProfile");
@@ -10,7 +13,7 @@ const unlinkedChannelRuns = new WeakMap<OperationalRunInstanceRef, () => void>()
 export type PreparedRequesterProfile = Readonly<{
   id: string;
   displayName: string | null;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
+  operatorAuthority?: AdmittedRunOperatorAuthority | ChannelOperatorDenial;
   isCurrent: () => boolean;
 }>;
 
@@ -40,13 +43,17 @@ class RequesterProfile {
     Object.freeze(this);
   }
 
-  static read(value: unknown, context?: MsgContext): PreparedRequesterIdentity | undefined {
+  static read(
+    value: unknown,
+    context?: MsgContext,
+    current = true,
+  ): PreparedRequesterIdentity | undefined {
     if (typeof value !== "object" || value === null || !(#profile in value)) {
       return undefined;
     }
     const binding = context && requesterBinding(context);
     return (!binding || value.#binding.every((part, index) => part === binding[index])) &&
-      value.#profile.isCurrent()
+      (!current || value.#profile.isCurrent())
       ? value.#profile
       : undefined;
   }
@@ -101,6 +108,31 @@ export function bindRequesterProfile(context: MsgContext, profile: PreparedReque
 export function getRequesterProfile(context: MsgContext): PreparedRequesterProfile | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
   return identity && "id" in identity ? identity : undefined;
+}
+
+/**
+ * A linked channel sender whose role or access refuses them never starts work. Read where a turn
+ * would start; the refusal text goes to messages addressed to the agent, never to ambient room
+ * traffic. A role-bound link that stopped being current since ingress refuses too.
+ */
+export function readChannelOperatorRefusal(context: MsgContext): { text?: string } | undefined {
+  // The release branch captures configured-owner authority in its separate host binding.
+  if (getCommandOwnerAuthority(context)?.configuredChannelOwner) {
+    return undefined;
+  }
+  const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false);
+  const authority = identity && "id" in identity ? identity.operatorAuthority : undefined;
+  const refusal = !authority
+    ? undefined
+    : "refusal" in authority
+      ? authority.refusal
+      : identity?.isCurrent()
+        ? undefined
+        : "access-ended";
+  if (!refusal) {
+    return undefined;
+  }
+  return context.InboundEventKind === "room_event" ? {} : { text: operatorRefusalText(refusal) };
 }
 
 /** Transfer ingress identity to its runtime carriers, never serialized requester facts. */

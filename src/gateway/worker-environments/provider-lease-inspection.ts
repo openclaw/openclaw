@@ -1,6 +1,7 @@
 import type { WorkerProvider } from "../../plugins/types.js";
 import type { createDedicatedNodeLeaseAttestations } from "./dedicated-node-lease-attestations.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
+import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
@@ -8,7 +9,8 @@ import type { WorkerEnvironmentRecord } from "./store.js";
 export const ORPHANED_LEASE_ERROR = "Worker provider no longer recognizes the lease";
 
 export function createWorkerLeaseInspection(
-  options: Pick<WorkerProviderLifecycleOptions, "store" | "saveError" | "isStopping"> &
+  options: Omit<Parameters<typeof createPreparedWorkerRefresh>[0], "signal" | "confirmLease"> &
+    Pick<WorkerProviderLifecycleOptions, "saveError" | "isStopping"> &
     Pick<
       ReturnType<typeof createWorkerProviderOwnerLifecycle>,
       "lifecycleLease" | "stopOwner" | "beginDrain" | "finishProvenDestroy" | "finishDestroy"
@@ -132,5 +134,21 @@ export function createWorkerLeaseInspection(
     assertCurrent();
   };
 
-  return { settleLostLease, inspectTurnLease };
+  const refreshPreparedEnvironment = createPreparedWorkerRefresh({
+    ...options,
+    signal: options.ownerSignal,
+    confirmLease: async (record, signal) => {
+      const inspection = await dedicatedLeases.inspect(
+        record,
+        providerFor(record.providerId),
+        lifecycleLease(record, record.leaseId!),
+        signal,
+      );
+      if (inspection?.status !== "active" || inspection.sharedHost) {
+        throw new Error("Prepared worker lease is not confirmed active and dedicated");
+      }
+    },
+  });
+
+  return { settleLostLease, actions: { inspectTurnLease, refreshPreparedEnvironment } };
 }

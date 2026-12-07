@@ -1,12 +1,9 @@
-import { homedir } from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntries, tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { configIncludeOwnsAgentRoster } from "../config/agent-roster-provenance.js";
-import { readRecentConfigAuditRecords } from "../config/io.audit.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
 import {
   retainLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -280,17 +277,10 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
   changesPanelSink.emit(legacyStep.changeLines);
 
-  const { repairGeneratedModelMetadataCorruption } =
+  const { repairSnapshotModelMetadata } =
     await import("./doctor/shared/model-metadata-corruption-repair.js");
   const modelMetadataRepair = runWithCurrentPluginMetadata(state.candidate, () =>
-    repairGeneratedModelMetadataCorruption({
-      config: state.candidate,
-      authoredRoot: snapshot.parsed,
-      configPath: snapshot.path,
-      currentHash: hashConfigRaw(snapshot.raw),
-      loadAuditRecords: () =>
-        readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
-    }),
+    repairSnapshotModelMetadata(state.candidate, snapshot),
   );
   applyConfigMutation(
     modelMetadataRepair,

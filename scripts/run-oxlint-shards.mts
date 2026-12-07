@@ -183,10 +183,11 @@ export function createOxlintShards({
   const coreShards =
     constrainedSerial && !splitCore
       ? Array.from({ length: DEFAULT_CONSTRAINED_CORE_STRIPES }, (_, index) =>
-          selectCoreOxlintStripe(coreGroups, {
-            index: index + 1,
-            total: DEFAULT_CONSTRAINED_CORE_STRIPES,
-          }),
+          selectCoreOxlintStripe(
+            coreGroups,
+            { index: index + 1, total: DEFAULT_CONSTRAINED_CORE_STRIPES },
+            { preserveUpdaterLayout: true },
+          ),
         ).flat()
       : coreGroups;
   // Core-only jobs do not need inventories for the discarded shard families.
@@ -620,7 +621,10 @@ export function filterOxlintShards<T extends { name: string }>(shards: T[], only
 export function selectCoreOxlintStripe(
   shards: OxlintShard[],
   stripe: ShardStripe | undefined,
-  { isolateLargeTargets = false }: { isolateLargeTargets?: boolean } = {},
+  {
+    isolateLargeTargets = false,
+    preserveUpdaterLayout = false,
+  }: { isolateLargeTargets?: boolean; preserveUpdaterLayout?: boolean } = {},
 ) {
   if (!stripe) {
     return shards;
@@ -629,7 +633,12 @@ export function selectCoreOxlintStripe(
     throw new Error("--core-stripe requires a non-empty core-only shard selection");
   }
   const targets = shards
-    .filter((_, index) => index % stripe.total === stripe.index - 1)
+    // The five-row CI plan otherwise puts both Gateway and UI on its longest row.
+    .filter((shard, index) =>
+      !preserveUpdaterLayout && stripe.total === 5 && shard.name === "core:ui"
+        ? stripe.index === 4
+        : index % stripe.total === stripe.index - 1,
+    )
     .flatMap((shard) => shard.args.slice(2));
   // Published Git updaters call full lint under a fixed command deadline. Only
   // explicit CI stripes may add compiler startups; automatic full lint stays aggregated.

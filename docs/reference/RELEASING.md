@@ -280,8 +280,24 @@ prerequisites separately; local green is not a hosted receipt.
 
 ## Packages and apps can become available at different times
 
-Selected official npm plugins publish before core (except explicit beta deferrals
-above). ClawHub starts at its existing dispatch point, then runs independently;
+Selected official npm plugins publish before core. For regular releases, a
+successful plugin child can record an automatic deferral when an OIDC publish
+returns the exact npm `ENEEDAUTH` code. The prepared core gate accepts the
+checkpoint only for that child, parent attempt, candidate, and package. It still
+verifies the original qualified artifact and checks registry integrity and
+selectors if that version is already public. Otherwise the plugin stays
+unpublished and needs separate, selected-package recovery using the original
+qualified bytes after the npm trusted-publisher binding is repaired. The
+`report_auth_deferred_plugin_npm` job then fails, so the publish run finishes
+red while the plugin is missing; it gates nothing else. This is
+separate from the explicit beta deferrals above and never applies to extended-stable.
+
+Core starts once every other plugin publish was accepted and at least 90% of
+them read back with exact bytes and selectors. The run summary lists the rest,
+and postpublish verification still requires every published plugin before the
+release completes.
+
+ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
 core npm, GitHub finalization, main closeout, or retrospective PR. Keep pending/
 failed ClawHub work visible with owner/follow-up; core success does not complete it.

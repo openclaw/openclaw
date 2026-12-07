@@ -113,6 +113,10 @@ import {
   retireSessionWorkerPlacementBeforeMutation,
 } from "./worker-environments/session-placement-lifecycle.js";
 
+// Reset starts no model work, so a pending provider review does not block it; its new
+// lifecycle drops the review.
+const RESET_WORK = { allowPendingWorkspace: true, purpose: "lifecycle-reset" } as const;
+
 export {
   emitGatewayBeforeResetPluginHook,
   emitGatewaySessionEndPluginHook,
@@ -278,9 +282,7 @@ async function performPreparedGatewaySessionReset({
       return errorShape(ErrorCodes.INVALID_REQUEST, placementError.message);
     }
     // Reset drains pending preparation before replacing the session.
-    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, {
-      allowPendingWorkspace: true,
-    });
+    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, RESET_WORK);
     if (archivedSessionError) {
       return errorShape(ErrorCodes.INVALID_REQUEST, archivedSessionError);
     }

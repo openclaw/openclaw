@@ -492,7 +492,7 @@ or protocol-version change.
   for version matching, ordering, and full-snapshot recovery.
 - `tick`: periodic keepalive/liveness event.
 - `health`: gateway health snapshot update.
-- `heartbeat`: heartbeat event stream update.
+- `heartbeat`: heartbeat event stream update; requires `operator.read`.
 - `cron`: cron run/job change event with the changed job's identity and attention
   state. The optional `job` contains `id`, `name`, `agentId`, `enabled`,
   `updatedAtMs`, and the next/last run, running, and auto-disable fields in `state`.

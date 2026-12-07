@@ -67,6 +67,9 @@ export const cliProcessTestFiles = [
   "src/cli/cron-cli/cron-suppression.gateway.test.ts",
   "src/state/openclaw-database-verify.process.test.ts",
   "src/daemon/schtasks-process.windows.test.ts",
+  // These PostgreSQL conformance files boot real CLI processes under wall-clock guards.
+  "src/gateway/server-database-engine-cron.postgres.test.ts",
+  "src/infra/database-engine/config-preflight.postgres.test.ts",
   "src/infra/sqlite-readonly-worker.compile-cache.process.test.ts",
 ];
 

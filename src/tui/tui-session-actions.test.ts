@@ -1680,6 +1680,31 @@ describe("tui session actions", () => {
     },
   );
 
+  it("keeps a side answer when showing thinking but clears it on reload", async () => {
+    const { chatLog, loadHistory, state } = selectHistoryHarness([
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "I checked the hours." },
+          { type: "text", text: "The trail opens at sunrise." },
+        ],
+      },
+    ]);
+    await loadHistory();
+    chatLog.showBtw({ question: "How long is the loop?", text: "The loop is three miles." });
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+    expect(renderChat(chatLog)).not.toContain("I checked the hours.");
+
+    state.showThinking = true;
+    await loadHistory({ preserveBtw: true });
+    expect(renderChat(chatLog)).toContain("I checked the hours.");
+    expect(renderChat(chatLog)).toContain("The trail opens at sunrise.");
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+
+    await loadHistory();
+    expect(renderChat(chatLog)).not.toContain("The loop is three miles.");
+  });
+
   it("restores attachment-only assistant rows from history without exposing references", async () => {
     const loadHistory = mockHistory(
       [
@@ -1771,9 +1796,27 @@ describe("tui session actions", () => {
     { persistedRunId: "local-run", pendingRunId: null, pendingUsers: 0, copies: 1 },
     { persistedRunId: "remote-client-run", pendingRunId: "local-run", pendingUsers: 1, copies: 2 },
     { persistedRunId: undefined, pendingRunId: "local-run", pendingUsers: 1, copies: 1 },
+    {
+      input: { runId: "local-run", state: "pending", cancelled: true },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "local-run", state: "pending", queued: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
+    {
+      input: { runId: "other-run", state: "pending", cancelled: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
   ])(
-    "reconciles a pending submit against $persistedRunId history",
-    async ({ persistedRunId, pendingRunId, pendingUsers, copies }) => {
+    "reconciles a pending submit against $persistedRunId history and $input",
+    async ({ persistedRunId, input, pendingRunId, pendingUsers, copies }) => {
       const { state, chatLog, loadHistory } = createHarness({
         chatLog: new ChatLog(40),
         state: {
@@ -1782,9 +1825,10 @@ describe("tui session actions", () => {
         },
         backend: {
           describeSession: vi.fn(),
-          loadHistory: vi.fn().mockResolvedValue({
+          loadHistory: vi.fn<TuiBackend["loadHistory"]>(async ({ inputRunIds }) => ({
             sessionId: "session-main",
             ...(persistedRunId ? { sessionInfo: mainSession } : {}),
+            inputReceipts: input && inputRunIds?.includes(input.runId) ? [input] : [],
             messages: persistedRunId
               ? [
                   {
@@ -1800,7 +1844,7 @@ describe("tui session actions", () => {
                   },
                 ]
               : [],
-          }),
+          })),
         },
       });
       sendPendingUser(state, "local-run", "continue");
@@ -1815,7 +1859,7 @@ describe("tui session actions", () => {
         pendingRunId ? { runId: pendingRunId, text: "continue" } : null,
       );
       expect(chatLog.countPendingUsers()).toBe(pendingUsers);
-      expect(renderChat(chatLog).match(/continue/g)).toHaveLength(copies);
+      expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
 

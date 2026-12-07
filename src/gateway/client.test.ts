@@ -987,6 +987,40 @@ describe("GatewayClient connect auth payload", () => {
     },
   );
 
+  async function retryAfterComputerUseRejection(ws: MockWebSocket) {
+    emitConnectFailure(
+      ws,
+      connectRequestFrom(ws).id,
+      {},
+      "invalid connect params: at root: unexpected property 'computerUse'",
+    );
+    const retry = await advanceToNextReconnect();
+    retry.emitOpen();
+    emitConnectChallenge(retry, "nonce-after-field-rejection");
+    return retry;
+  }
+
+  it("keeps the rejected descriptor off the device-token retry to an older v4 Gateway", async () => {
+    loadDeviceAuthTokenMock.mockReturnValue({ token: "stored-device-token" });
+    const client = createClientWithIdentity("paired-node", vi.fn(), {
+      role: "node",
+      mode: GATEWAY_CLIENT_MODES.NODE,
+      clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      computerUse: { version: 1 },
+      token: "old-shared-token",
+    });
+    const { ws } = await startClientAndConnect({ client });
+    const firstWs = await retryAfterComputerUseRejection(ws);
+    const auth = await expectRetriedConnectAuth({
+      firstWs,
+      connectId: connectRequestFrom(firstWs).id,
+      failureDetails: { code: "AUTH_TOKEN_MISMATCH", canRetryWithDeviceToken: true },
+    });
+    expect(auth.deviceToken).toBe("stored-device-token");
+    expect(connectRequestFrom(getLatestWs()).params).not.toHaveProperty("computerUse");
+    client.stop();
+  });
+
   it("reconnects with the current envelope when a legacy probe reaches an upgraded Gateway", async () => {
     const onHelloOk = vi.fn();
     const client = createClientWithIdentity("device-gateway-upgrade", vi.fn(), {
@@ -995,13 +1029,18 @@ describe("GatewayClient connect auth payload", () => {
       clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
       platform: "macos",
       deviceFamily: "Mac",
+      computerUse: { version: 1 },
       onHelloOk,
     });
 
     const { ws: currentWs, connect: currentConnect } = await startClientAndConnect({ client });
+    expect(currentConnect.params).toMatchObject({ computerUse: { version: 1 } });
+    const schemaRetry = await retryAfterComputerUseRejection(currentWs);
+    const retry = connectRequestFrom(schemaRetry);
+    expect(retry.params).not.toHaveProperty("computerUse");
     emitConnectFailure(
-      currentWs,
-      currentConnect.id,
+      schemaRetry,
+      retry.id,
       { code: "PROTOCOL_MISMATCH", expectedProtocol: MIN_NODE_PROTOCOL_VERSION },
       "protocol mismatch",
     );
@@ -1034,6 +1073,7 @@ describe("GatewayClient connect auth payload", () => {
     emitConnectChallenge(currentReconnectWs, "nonce-v4-upgraded");
     const currentReconnect = connectRequestFrom(currentReconnectWs);
     expect(currentReconnect.params).toMatchObject({
+      computerUse: { version: 1 },
       minProtocol: PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,
       client: { platform: "macos", deviceFamily: "Mac" },

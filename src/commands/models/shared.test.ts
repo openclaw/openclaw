@@ -1,7 +1,13 @@
 // Model command shared tests cover shared config and provider helper behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { loadValidConfigSnapshotOrThrow, resolveModelsTargetAgent } from "./shared.js";
+import {
+  loadValidConfigSnapshotOrThrow,
+  resolveModelsTargetAgent,
+  resolveModelTarget,
+} from "./shared.js";
 
 const mocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
@@ -39,6 +45,32 @@ describe("models/shared", () => {
     await expect(loadValidConfigSnapshotOrThrow()).rejects.toThrowError(
       "Invalid config at /tmp/openclaw.json\n- providers.openai.apiKey: Required",
     );
+  });
+
+  it("uses the unique configured provider for bare models while preserving explicit routes and aliases", () => {
+    const model = "qwen3:8b";
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { models: { "other/aliased": { alias: "local" } } } },
+      models: {
+        providers: {
+          ollama: { baseUrl: "http://127.0.0.1:11434", models: [modelDefinition(model)] },
+        },
+      },
+    };
+    expect(resolveModelTarget({ cfg, raw: model })).toEqual({ provider: "ollama", model });
+    expect(resolveModelTarget({ cfg, raw: "other/explicit" })).toEqual({
+      provider: "other",
+      model: "explicit",
+    });
+    expect(resolveModelTarget({ cfg, raw: "local" })).toEqual({
+      provider: "other",
+      model: "aliased",
+    });
+    cfg.models!.providers!.other = {
+      baseUrl: "http://127.0.0.1:11435",
+      models: [modelDefinition(model)],
+    };
+    expect(resolveModelTarget({ cfg, raw: model })).toEqual({ provider: DEFAULT_PROVIDER, model });
   });
 
   it("resolves unscoped model reads through the configured system agent", () => {

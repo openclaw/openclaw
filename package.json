@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.2",
+  "version": "2026.12.4",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -2285,6 +2285,7 @@
     "test:e2e:gateway": "node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts",
     "test:e2e:node-auto-update": "node scripts/e2e/lib/node-auto-update/scenario.mjs",
     "test:e2e:openshell": "node --import ./scripts/tsx.mjs scripts/run-with-env.mts OPENCLAW_E2E_OPENSHELL=1 -- node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts extensions/openshell/src/backend.e2e.test.ts",
+    "test:e2e:system-event-account": "node scripts/e2e/lib/upgrade-survivor/system-event-account.mjs",
     "test:extension": "node --import ./scripts/tsx.mjs scripts/test-extension.mts",
     "test:extensions": "node scripts/test-projects.mts extensions",
     "test:extensions:batch": "node scripts/test-extension-batch.mts",
@@ -2571,7 +2572,7 @@
     "string-width": "8.3.0",
     "stylelint": "17.16.0",
     "stylelint-config-recommended": "18.0.0",
-    "tar": "7.5.22",
+    "tar": "8.0.5",
     "tinyglobby": "0.2.17",
     "tree-sitter-bash": "0.25.1",
     "tsdown": "0.23.4",

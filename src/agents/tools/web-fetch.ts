@@ -517,7 +517,6 @@ export function createWebFetchTool(options?: {
     execute: async (_toolCallId, args, signal, onUpdate) => {
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebFetch,
       } = resolveWebToolRuntimeContext({
@@ -555,7 +554,6 @@ export function createWebFetchTool(options?: {
           config,
           sandboxed: options?.sandboxed,
           runtimeWebFetch,
-          preferRuntimeProviders,
         });
       });
       const params = args as Record<string, unknown>;
@@ -840,7 +838,7 @@ export function createWebFetchTool(options?: {
           ].filter(Boolean);
           const cacheKey = normalizeCacheKey(
             [
-              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}`,
+              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}:${maxResponseBytes}`,
               ...cacheDiscriminators,
             ].join(":"),
           );

@@ -90,7 +90,7 @@ function archiveTargetChanged(params: {
     (patch.expectedSessionId !== undefined &&
       currentEntry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      currentEntry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (currentEntry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (baselineEntry === undefined) !== (currentEntry === undefined) ||
     currentEntry?.sessionId !== baselineEntry?.sessionId ||
     currentEntry?.lifecycleRevision !== baselineEntry?.lifecycleRevision

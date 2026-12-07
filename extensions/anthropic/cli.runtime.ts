@@ -11,7 +11,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { hasClaudeRawToolInvocation } from "./cli-output.js";
+import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
@@ -305,7 +305,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   session.transport?.close();
 }
 
-function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
+function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   // Nested Agent and Workflow descendants can outlive their foreground parent without a
   // parent-lane receipt. A warm process would lend them the next turn's tool and MCP authority.
   const holdsBackgroundTasks =
@@ -319,9 +319,11 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   );
   turn.controller.abort();
   turn.events.end();
-  if (!session.capability || holdsBackgroundTasks || orphanedInput) {
+  if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     // A failed parent does not stop native background continuations. Never lend them a new turn.
     // Input written into a turn that ended unanswered is the same kind of debt.
+    // A turn that ended in an error result (for example a usage limit) gains nothing from a
+    // warm process; keeping it would pile up idle processes through repeated failures.
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
     session.idleTimer = setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS);
@@ -481,11 +483,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let failed = false;
   if (message.type === "result") {
-    const failed =
-      message.is_error === true ||
-      (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
-      (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result));
+    failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
     const runTaskId =
@@ -545,7 +545,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
-    completeTurn(session, turn);
+    completeTurn(session, turn, failed);
   }
 }
 

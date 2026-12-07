@@ -64,6 +64,8 @@ export type OpenClawIdEffects = {
    * the cut. Resolves with the number of runs it stopped.
    */
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
+  /** A committed canonical member-role reduction ends that person's work on every ingress. */
+  cancelProfileWork?: (profileId: string) => Promise<void>;
   /**
    * Closes these Gateway connections. The cause selects the close reason; it is
    * a membership removal unless the peer signed itself out.
@@ -178,16 +180,15 @@ export function createOpenClawIdService(params: {
 
   // The persisted authority, created once and not yet observed for People changes.
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
-    if (!authority) {
-      // Connection and run events can request the owner together during startup.
-      loadingAuthority ??= params.createAuthority
-        ? params.createAuthority()
-        : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
-            createOpenClawIdAuthority(undefined, enabled),
-          );
-      authority = await loadingAuthority;
-    }
-    return authority;
+    // Connection and run events can request the owner together during startup.
+    loadingAuthority ??=
+      params.createAuthority?.() ??
+      import("./authority.js").then(({ createOpenClawIdAuthority }) =>
+        createOpenClawIdAuthority(undefined, enabled, async (profileId) =>
+          (await getEffects())?.cancelProfileWork?.(profileId),
+        ),
+      );
+    return (authority ??= await loadingAuthority);
   };
 
   const getAuthority = async (): Promise<OpenClawIdAuthority> => {

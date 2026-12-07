@@ -9215,6 +9215,81 @@ describe("ci workflow guards", () => {
     );
   });
 
+  it.each([
+    { runnerBackend: "github", releaseScope: "full" },
+    { runnerBackend: "github", releaseScope: "npm-stable" },
+    { runnerBackend: "blacksmith", releaseScope: "full" },
+  ] as const)(
+    "isolates the timed-out Node groups only in the hosted $releaseScope matrix ($runnerBackend)",
+    ({ runnerBackend, releaseScope }) => {
+      const names = [
+        "agentic-gateway-server-isolated-hosted-1",
+        "core-runtime-infra-storage-state-hosted-5",
+        "other-group-1",
+        "other-group-2",
+      ];
+      const groups = names.map((shard_name, index) => ({
+        shard_name,
+        timing_key: `timing-${index}`,
+        configs: ["fixture-bun.config.ts"],
+        includePatterns: [`src/utils/fixture-${index}.test.ts`],
+        env: { OPENCLAW_VITEST_MAX_WORKERS: String(index + 1) },
+      }));
+      const base = "checks-node-compact-fixture";
+      const manifest = runCiManifestFixture({
+        bundledPlanner: true,
+        bunTestRuntime: true,
+        runtimeJobs: true,
+        historicalCompatibility: false,
+        eventName: "workflow_dispatch",
+        releaseGate: false,
+        runnerBackend,
+        packageVersion: "2026.12.4",
+        scopeEnv:
+          releaseScope === "npm-stable"
+            ? {
+                OPENCLAW_CI_RELEASE_SCOPE: releaseScope,
+                OPENCLAW_CI_TARGET_REF: "a".repeat(40),
+                OPENCLAW_CI_TARGET_CONTEXT_REF: "release/2026.12.4",
+                OPENCLAW_CI_TARGET_CONTEXT_TARGET: "true",
+              }
+            : {},
+        nodeTestShards: [
+          {
+            checkName: base,
+            shardName: "compact-fixture",
+            groups,
+            requiresDist: false,
+            runner: "ubuntu-24.04",
+            pretestBuildMode: "runtime",
+            planConcurrency: 1,
+          },
+        ],
+      });
+      expect(manifest.status, manifest.output).toBe(0);
+      const rows = readJsonOutput(manifest.outputs, "checks_node_core_nondist_matrix").include;
+      expect(rows.map((row: { check_name: string }) => row.check_name)).toEqual(
+        runnerBackend === "github"
+          ? [`${base} (node)`, `${base}-gateway (node)`, `${base}-storage (node)`, `${base} (bun)`]
+          : [`${base} (node)`, `${base} (bun)`],
+      );
+      expect(
+        rows.every(
+          (row: { pretest_build_mode: string; plan_concurrency: number }) =>
+            row.pretest_build_mode === "runtime" && row.plan_concurrency === 1,
+        ),
+      ).toBe(true);
+      const plans = rows.map((row: { groups_gzip_base64: string }) =>
+        decodeNodeTestGroups(row.groups_gzip_base64),
+      );
+      expect(plans).toEqual(
+        runnerBackend === "github"
+          ? [groups.slice(2), [groups[0]], [groups[1]], groups]
+          : [groups, groups],
+      );
+    },
+  );
+
   it.each(["bun-all", "dual-all"])("schedules independent required %s runtime jobs", (policy) => {
     const targets = ["src/cli/cli-process-diagnostics.test.ts", "src/utils/fixture.test.ts"];
     const manifest = runCiManifestFixture({

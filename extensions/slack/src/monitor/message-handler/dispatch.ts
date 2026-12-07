@@ -33,6 +33,7 @@ import { createSlackStreamingDeliveryRuntime } from "./dispatch-streaming.js";
 import {
   createSlackFailureNoticePolicy,
   createSlackQueuedFailureNoticePolicy,
+  isSlackTurnExplicitlyAddressed,
 } from "./failure-notice.js";
 import { finalizeSlackPreviewEdit } from "./preview-finalize.js";
 import type { PreparedSlackMessage } from "./types.js";
@@ -44,7 +45,10 @@ function formatSlackGroupThreadReply(text: string, participant: { name: string }
 
 export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessage) {
   const setup = await createSlackDispatchSetup(prepared);
-  const beginSessionRun = () =>
+  const explicitlyAddressed =
+    prepared.ctxPayload.ChatType === "channel" &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload);
+  const beginSessionRun = (activeMention = explicitlyAddressed) =>
     registerSlackSessionRun(
       prepared.ctx,
       {
@@ -57,6 +61,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         ...prepared.route,
         sessionKey: prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey,
       },
+      activeMention,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
   let releaseDeferred: (() => void) | undefined;
@@ -65,7 +70,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
-        releaseDeferred ??= beginSessionRun();
+        releaseDeferred ??= beginSessionRun(false);
       }
       return accepted;
     },

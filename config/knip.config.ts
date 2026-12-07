@@ -419,6 +419,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/backup-rollback.mjs!",
   // run.sh invokes the backup schedule upgrade scenario through this CLI.
   "scripts/e2e/lib/upgrade-survivor/backup-schedule.mjs!",
+  // run.sh launches the boot-convergence fixture and probes as separate Node processes.
+  "scripts/e2e/lib/upgrade-survivor/boot-plugin-convergence.mjs!",
   "scripts/e2e/lib/upgrade-survivor/channel-owner-policy.mjs!",
   "scripts/e2e/lib/upgrade-survivor/config-parking.mjs!",
   // run.sh invokes this CLI and preloads it into updater/Doctor children.
@@ -471,6 +473,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/schema-expectation.mjs!",
   // The upgrade-survivor runner invokes the session-share baseline and checks by path.
   "scripts/e2e/lib/upgrade-survivor/session-share.mjs!",
+  // test:e2e:system-event-account drives the published CLI and a packed candidate.
+  "scripts/e2e/lib/upgrade-survivor/system-event-account.mjs!",
   // update-restart-auth.sh installs this manager/launch adapter into the fixture bin directory.
   "scripts/e2e/lib/upgrade-survivor/systemd-fixture.mjs!",
   // The first-hop shell executes the packaged admission entry probe by path.

@@ -14,8 +14,13 @@ import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { resolvePluginInstallDir, resolveRegisteredGitCheckout } from "./install-paths.js";
+import {
+  resolveDefaultPluginNpmDir,
+  resolvePluginInstallDir,
+  resolveRegisteredGitCheckout,
+} from "./install-paths.js";
 import type { InstalledPluginIndexStoreOptions } from "./installed-plugin-index-store-path.js";
+import { listManagedPluginNpmRootsForInstallRecords } from "./installed-plugin-npm-roots.js";
 import { listNpmPackageDirs } from "./npm-package-dirs.js";
 import { safeRealpathSync } from "./path-safety.js";
 import {
@@ -352,9 +357,9 @@ async function reconcileRegisteredHostLinks(
       packageDir = path.resolve(resolveUserPath(record.installPath, params.env));
       expectedPackageDir = path.resolve(resolvePluginInstallDir(pluginId, extensionsRoot));
     } catch {
-      continue;
-    }
-    if (packageDir !== expectedPackageDir) {
+      params.logger?.warn?.(
+        `Skipped registered plugin ${pluginId}: invalid install path or plugin ID.`,
+      );
       continue;
     }
 
@@ -364,11 +369,26 @@ async function reconcileRegisteredHostLinks(
       path.relative(extensionsRoot, expectedPackageDir),
     );
     // Ledger paths cannot alias an outside directory or another developer-owned plugin in this root.
-    if (
-      !packageRealPath ||
-      !isPathInside(extensionsRootRealPath, packageRealPath) ||
-      packageRealPath !== expectedPackageRealPath
-    ) {
+    if (!packageRealPath) {
+      continue;
+    }
+    if (!isPathInside(extensionsRootRealPath, packageRealPath)) {
+      if (
+        params.logger?.warn &&
+        listManagedPluginNpmRootsForInstallRecords({
+          npmRoot: params.stateDir
+            ? path.join(params.stateDir, "npm")
+            : resolveDefaultPluginNpmDir(params.env),
+          installRecords: { [pluginId]: record },
+          env: params.env,
+        }).length === 0
+      ) {
+        params.logger.warn(`Skipped registered plugin ${pluginId}: outside the extensions root.`);
+      }
+      continue;
+    }
+    if (packageRealPath !== expectedPackageRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: resolves to another plugin.`);
       continue;
     }
 

@@ -1,6 +1,8 @@
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
+import { markCommandReplyForDelivery } from "../reply-payload.js";
 import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
 import { createInboundMessageAuditTerminal } from "./dispatch-from-config.audit.js";
 import { chooseDispatchRoute } from "./dispatch-from-config.choose-route.js";
@@ -140,6 +142,36 @@ async function dispatchReplyFromConfigInner(
       } = errorState;
       if (isDispatchReplyOperationAbortedError(err)) {
         return finishReplyOperationAbortedDispatch();
+      }
+      if (err instanceof OperatorRefusalError) {
+        // A definite admission refusal settles the input. It must not become
+        // a durable-ingress retry or write a transcript on the denied target.
+        const payload = { text: err.message, isError: true };
+        markCommandReplyForDelivery(payload);
+        let queuedFinal = false;
+        let routedFinalCount = 0;
+        if (!errorState.sendPolicyDenied) {
+          const routed = await errorState.routeReplyToOriginating(payload, { mirror: false });
+          if (routed) {
+            queuedFinal = routed.ok;
+            routedFinalCount = errorState.isRoutedReplyDelivered(routed) ? 1 : 0;
+          } else {
+            errorState.markInboundDedupeReplayUnsafe();
+            queuedFinal = errorState.turnLedger.sendQueued("final", payload).queued;
+          }
+        }
+        errorState.commitInboundDedupeIfClaimed();
+        recordAgentDispatchCompleted("completed", { reason: "operator_refused" });
+        recordProcessed("skipped", { reason: "operator_refused" });
+        markIdle("message_completed");
+        failDispatchReplyOperation(err);
+        const counts = errorState.dispatcher.getQueuedCounts();
+        counts.final += routedFinalCount;
+        return errorState.attachSourceReplyDeliveryMode({
+          queuedFinal,
+          counts,
+          ...(errorState.sendPolicyDenied ? { deliberateSilentTerminalReply: true as const } : {}),
+        });
       }
       if (inboundDedupeClaim.status === "claimed") {
         if (errorState.turnAdoptionState?.adopted || errorState.inboundDedupeReplayUnsafe) {

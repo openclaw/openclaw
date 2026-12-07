@@ -10,6 +10,7 @@ import * as configSnapshot from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import * as plugins from "../../plugins/runtime.js";
 import {
   getSessionControllerOperation,
@@ -18,6 +19,8 @@ import {
 import * as channels from "../../test-utils/channel-plugins.js";
 import * as testState from "../../test-utils/openclaw-test-state.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
+import { bindRequesterProfile } from "../requester-profile.js";
+import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import type * as CommandsStatus from "./commands-status.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
@@ -110,7 +113,9 @@ async function send(
   native = true,
   options: {
     replyOptions?: DispatchFromConfigParams["replyOptions"];
+    replyResolver?: DispatchFromConfigParams["replyResolver"];
     onDelivery?: (payload: ReplyPayload) => void;
+    bindRequester?: (ctx: MsgContext) => void;
   } = {},
 ) {
   const texts: Array<ReplyPayload["text"]> = [];
@@ -120,40 +125,54 @@ async function send(
       options.onDelivery?.(payload);
     },
   });
+  const ctx: DispatchFromConfigParams["ctx"] = {
+    Provider: channel,
+    Surface: channel,
+    OriginatingChannel: channel,
+    OriginatingTo: `${channel}:room`,
+    From: `${channel}:group:room`,
+    To: `${channel}:room`,
+    ChatType: "group",
+    SessionKey: native ? `agent:main:${channel}:slash:${sender}` : targetKey,
+    ...(native ? { CommandTargetSessionKey: targetKey } : {}),
+    SenderId: sender,
+    MessageSid: `${sender}-${body}`,
+    Body: body,
+    RawBody: body,
+    CommandBody: body,
+    BotUsername: "bot",
+    CommandSource: native ? "native" : "text",
+    CommandAuthorized: true,
+    InboundAccessAuthorized: true,
+    InboundEventKind: "user_request",
+    InputProvenance: { kind: "external_user", sourceChannel: channel },
+  };
+  options.bindRequester?.(ctx);
   const result = await withReplyDispatcher({
     dispatcher,
     run: () =>
       dispatchReplyFromConfig({
-        ctx: {
-          Provider: channel,
-          Surface: channel,
-          OriginatingChannel: channel,
-          OriginatingTo: `${channel}:room`,
-          From: `${channel}:group:room`,
-          To: `${channel}:room`,
-          ChatType: "group",
-          SessionKey: native ? `agent:main:${channel}:slash:${sender}` : targetKey,
-          ...(native ? { CommandTargetSessionKey: targetKey } : {}),
-          SenderId: sender,
-          MessageSid: `${sender}-${body}`,
-          Body: body,
-          RawBody: body,
-          CommandBody: body,
-          BotUsername: "bot",
-          CommandSource: native ? "native" : "text",
-          CommandAuthorized: true,
-          InboundAccessAuthorized: true,
-          InboundEventKind: "user_request",
-          InputProvenance: { kind: "external_user", sourceChannel: channel },
-        },
+        ctx,
         cfg,
         dispatcher,
         replyOptions: options.replyOptions,
-        replyResolver: getReplyFromConfig,
+        replyResolver: options.replyResolver ?? getReplyFromConfig,
       }),
   });
   return { result, texts };
 }
+
+it("delivers an operator refusal once without retrying the denied turn", async () => {
+  const refusal = new OperatorRefusalError("role-denies");
+  const replyResolver = vi.fn().mockRejectedValue(refusal);
+  const body = "Please answer this request";
+  const first = await send("member", body, false, { replyResolver });
+  expect(first.texts).toEqual([refusal.message]);
+  const duplicate = await send("member", body, false, { replyResolver });
+  expect(duplicate.texts).toEqual([]);
+  expect(replyResolver).toHaveBeenCalledOnce();
+  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+});
 
 type RunParams = Parameters<typeof runEmbeddedAgent>[0];
 function holdAgentRun(
@@ -233,6 +252,27 @@ it("runs commands without a model and refuses only the agent turn", async () => 
   expect((await send("owner", "hello there", false)).texts).toEqual([setup]);
   expect(runEmbeddedAgent).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "refuses a linked sender whose role denies them before any model run (send denied=%s)",
+  async (sendDenied) => {
+    if (sendDenied) {
+      cfg.session = { sendPolicy: { default: "deny" } };
+      await persistConfig();
+    }
+    const { texts } = await send("member", "hello there", false, {
+      bindRequester: (ctx) =>
+        bindRequesterProfile(ctx, {
+          id: "member-profile",
+          displayName: null,
+          operatorAuthority: { state: "denied", refusal: "role-denies" },
+          isCurrent: () => true,
+        }),
+    });
+    expect(texts).toEqual(sendDenied ? [] : [operatorRefusalText("role-denies")]);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  },
+);
 
 it.each([false, true])(
   "restores an authorized archived native source before /new (send denied=%s)",

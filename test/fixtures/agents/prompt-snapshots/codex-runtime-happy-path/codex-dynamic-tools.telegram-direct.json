@@ -126,7 +126,7 @@
           "type": "string"
         },
         "final": {
-          "description": "For source replies, set false for progress; set true, or omit, for a completed send. For react, set true when adding a reaction to the current source message is your complete response; omit or set false when more work follows. A confirmed final source reply ends the turn.",
+          "description": "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
           "type": "boolean"
         },
         "forceDocument": {
@@ -991,6 +991,17 @@
                     }
                   ]
                 },
+                "agentId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Agent id, or null to clear it"
+                },
                 "cyberAccessProgram": {
                   "anyOf": [
                     {
@@ -1330,6 +1341,13 @@
                       "description": "Allow untrusted external content in prompt",
                       "type": "boolean"
                     },
+                    "argv": {
+                      "description": "Existing command job argv",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "fallbacks": {
                       "anyOf": [
                         {
@@ -1353,7 +1371,8 @@
                       "enum": [
                         "systemEvent",
                         "agentTurn",
-                        "script"
+                        "script",
+                        "command"
                       ],
                       "type": "string"
                     },
@@ -1451,6 +1470,9 @@
                           },
                           "minItems": 1,
                           "type": "array"
+                        },
+                        {
+                          "type": "string"
                         }
                       ],
                       "description": "Supervised source argv (kind=stream; disabled when cron.triggers.enabled=false)"
@@ -1476,7 +1498,8 @@
                         "every",
                         "cron",
                         "stream",
-                        "event"
+                        "event",
+                        "on-exit"
                       ],
                       "type": "string"
                     },

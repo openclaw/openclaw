@@ -83,8 +83,9 @@ import {
 } from "./bedrock-options.js";
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
+  isAmazonErgoModel,
   isClaude5BedrockModel,
-  resolveBedrockClaudeThinkingProfile,
+  resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -671,9 +672,8 @@ function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
   const defaultLevel =
-    resolveBedrockClaudeThinkingProfile(model.id, model.params).defaultLevel ??
-    resolveBedrockClaudeThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "")
-      .defaultLevel;
+    resolveBedrockThinkingProfile(model.id, model.params).defaultLevel ??
+    resolveBedrockThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "").defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -1068,6 +1068,13 @@ function buildAdditionalModelRequestFields(
   model: Model<"bedrock-converse-stream">,
   options: BedrockOptions,
 ): DocumentType | undefined {
+  if (isAmazonErgoModel(model)) {
+    const effort = options.reasoning;
+    // Ergo always reasons; lower unsupported off/minimal requests, never send "none".
+    return effort
+      ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
+      : undefined;
+  }
   // Mandatory-adaptive Claude routes preserve the public `off` control by
   // lowering effort instead of silently falling back to the route's default.
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);

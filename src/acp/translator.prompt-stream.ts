@@ -27,6 +27,7 @@ import type {
   AcpPendingApprovalRelay,
   AcpPendingPrompt,
 } from "./translator.prompt-state.js";
+import { resolvePromptSnapshotChunk } from "./translator.prompt-text.js";
 import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
@@ -166,21 +167,16 @@ export class AcpTranslatorPromptStream {
           return;
         }
 
-        for (const [blockType, field, sentField, kind] of [
-          ["thinking", "thinking", "sentThought", "agent_thought_chunk"],
-          ["text", "text", "sentText", "agent_message_chunk"],
+        for (const [blockType, sentField, kind] of [
+          ["thinking", "sentThought", "agent_thought_chunk"],
+          ["text", "sentText", "agent_message_chunk"],
         ] as const) {
-          const fullText = content
-            ?.filter((block) => block?.type === blockType)
-            .map((block) => block[field] ?? "")
-            .join("\n")
-            .trimEnd();
-          const sent = pending[sentField] ?? "";
-          if (!fullText || fullText.length <= sent.length || !fullText.startsWith(sent)) {
+          const chunk = resolvePromptSnapshotChunk(content, blockType, pending, state === "final");
+          if (!chunk) {
             continue;
           }
-          pending[sentField] = fullText;
-          await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
+          pending[sentField] = chunk.fullText;
+          await this.emitPromptChunk(pending, kind, chunk.suffix);
           if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
             return;
           }

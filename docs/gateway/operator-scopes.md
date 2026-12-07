@@ -43,6 +43,12 @@ require the `node` role.
 | `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                                                 |
 | `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                                               |
 
+`config.get` answers by scope. With `operator.admin`, it returns the redacted
+snapshot, including `raw` source text. Without it, it returns only a fixed set of
+display and policy values (appearance, session keys, agent models and tool policy,
+MCP server names and origins, plugin activation) in `config` and `runtimeConfig`,
+with `raw` and `parsed` set to `null`.
+
 `operator.cron` allows a fresh authenticated conversation turn to create automations
 and manage jobs owned by that conversation and account. It does not make the
 requester a Gateway owner. Combine it with `operator.sessions.write` when the
@@ -690,6 +696,23 @@ not establish which model a native runtime actually uses. Isolated prompt-only
 completions keep their separate exact-route contract and bind the selected model
 through completion and cleanup.
 
+Talk sessions (`talk.client.create`, and `talk.session.create` in realtime or
+streaming transcription mode) check the realtime voice or transcription model
+the same way when the session starts, whether the request, Talk configuration,
+or the provider default chose it. A denied model is refused with the role
+refusal before any provider session is opened; the Gateway does not substitute
+another model. The `image_generate`, `video_generate`, and `music_generate` tools
+refuse a requested model the role denies, and skip denied models in the
+configured generation chain; a chain with no permitted model is refused.
+
+A policy without `allow` follows the configured models of each kind, minus
+`deny`: the source agent's text models, and the configured Talk voice and
+transcription models, generation chains, and image and PDF models. A model the
+request names (the tool's `model` argument, or a Talk `provider` or `model`
+parameter) must be one of the source agent's text models and not denied. With
+`allow`, every model, configured or requested, must match `allow`, for example
+`openai/gpt-realtime-*` or `openai/gpt-image-*`.
+
 Bounded automatic metadata, operator-configured
 inbound media preprocessing, and host-owned execution approval keep their
 existing service authority. Omitting `modelPolicy` preserves the role's existing
@@ -855,6 +878,12 @@ invocation, ordinary node command relay, and other write-scoped control-plane
 actions. Session restrictions do not turn that scope into a per-person
 isolation boundary. Use separate Gateways when mutually untrusted people must
 not share diagnostics or control-plane write authority.
+
+A linked channel sender always runs under its role. When that role has no scopes,
+or its access policy refuses the person, a message that would start a turn (a
+mention, a direct message or a command) gets one refusal and runs nothing; other
+group messages get no reply. A sender in `commands.ownerAllowFrom` keeps owner
+authority.
 
 ## Identity scope grants
 
@@ -1105,7 +1134,9 @@ non-operator roles is admin-only even when those sessions can otherwise use
 
 For paired-device token sessions, management is self-scoped unless the caller
 has `operator.admin`: a non-admin caller sees only its own pairing entries, and
-can approve, reject, rotate, revoke, or remove only its own device entry.
+can approve, reject, rotate, revoke, or remove only its own device entry. This
+holds on every transport: a device token used as the bearer on a Gateway HTTP
+plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
 
 ## Node pairing approvals
 

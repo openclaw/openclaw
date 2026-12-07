@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pluginCommandSchedule } from "../cron/plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../cron/plugin-command-schedule.types.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../cron/scheduled-occurrence.test-support.js";
@@ -17,6 +17,7 @@ import {
   readPluginCommandScheduledJob,
   runPluginCommandScheduledTurn,
 } from "./plugin-command-scheduled-run.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const now = 1_800_000_000_000;
 
@@ -255,5 +256,39 @@ describe("scheduled plugin command loaded-owner checks", () => {
     expect(() => assertPluginCommandScheduleRegistry(fixture.registry, fixture.schedule)).toThrow(
       "original loaded plugin",
     );
+  });
+
+  it.each([
+    ["enabled", true, "fenced completion and error contract"],
+    ["disabled", false, "source changed or expired"],
+  ] as const)("checks an occurrence against the current %s job", async (_state, enabled, error) => {
+    const { registry, schedule } = registeredSchedule();
+    const job = { ...scheduledJob(), pluginCommand: schedule };
+    // Pausing the job is an executable change for a claimed occurrence: it stops before dispatch.
+    const context = {
+      getRuntimeConfig: () => ({}),
+      cron: { getJob: () => ({ ...job, enabled }) },
+      resolveGatewayContext: () => context,
+    } as unknown as GatewayRequestContext;
+    // The schedule's deadline is one minute after `now`.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(
+        runPluginCommandScheduledTurn({
+          request: {
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            job,
+            message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+            deliveryAttemptFence: { beforeAttempt: vi.fn(), assertCurrent: vi.fn() },
+          },
+          cfg: {},
+          agentId: "main",
+          resolveGatewayContext: () => context,
+          resolvePluginRegistry: () => registry,
+        }),
+      ).resolves.toMatchObject({ status: "error", error: expect.stringContaining(error) });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

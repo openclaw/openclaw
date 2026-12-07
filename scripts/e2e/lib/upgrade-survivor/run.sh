@@ -1312,7 +1312,8 @@ const isLegacyAuthWarning = (finding) =>
 const otherFindings = findings.filter((finding) => !isLegacyAuthWarning(finding));
 let exactLegacyWarnings = findings.length === 1 && otherFindings.length === 0;
 const [dreaming] = otherFindings;
-if (process.argv[7] === "2026.12.1" && findings.length === 2 && otherFindings.length === 1 &&
+if (["2026.12.1", "2026.12.2", "2026.12.3"].includes(process.argv[7]) &&
+    findings.length === 2 && otherFindings.length === 1 &&
     dreaming?.checkId === "core/doctor/cron-inference-accounts" && dreaming?.severity === "warning" &&
     dreaming?.requirement === "cron-inference-account") {
   // Only accept the same ownerless Dreaming job already present in the released baseline.
@@ -1699,27 +1700,7 @@ activate_pending_update() {
   fi
   resident_install=1
   start_gateway || return "$?"
-  # The release-update lane grants this same twelve-minute settlement budget.
-  node --input-type=module - "$receipt" "$OPENCLAW_STATE_DIR" <<'NODE' || return "$?"
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { readDatabase } from "./scripts/e2e/lib/upgrade-survivor/observations.mjs";
-import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
-const { runId } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const database = path.join(process.argv[3], "state/openclaw.sqlite");
-const deadline = Date.now() + 12 * 60_000;
-let terminal;
-while (Date.now() < deadline) {
-  terminal = readDatabase(database, (db) =>
-    db.prepare("SELECT run_id, phase, status FROM update_runs WHERE run_id = ?").get(runId));
-  if (terminal && terminal.status !== "running") break;
-  await delay(250);
-}
-assert(terminal && terminal.status !== "running", "release update did not finish");
-assertTerminalUpdateReceipt({ ...terminal, runId: terminal.run_id }, "succeeded");
-NODE
+  node "$fixture" wait "$receipt" "$OPENCLAW_STATE_DIR" || return "$?"
   local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
   # The fixture must observe post-ready plugin work before stopping the Gateway.
   # The existing offline assertion still verifies the install and its artifact.
@@ -1728,7 +1709,7 @@ NODE
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
       >"$status_json" || return "$?"
     status_check=0
-    node --input-type=module - "$receipt" "$status_json" "$settled_json" "${OPENCLAW_CLAWHUB_URL:-}" <<'NODE' || status_check=$?
+    node --input-type=module - "$receipt" "$status_json" "$settled_json" "${OPENCLAW_CLAWHUB_URL:-}" "$SCENARIO" <<'NODE' || status_check=$?
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
@@ -1736,9 +1717,15 @@ const original = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const { lastRun } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 assert.equal(lastRun?.runId, original.runId, "activation settled a different update");
 assertTerminalUpdateReceipt(lastRun, "succeeded");
-if (process.argv[5] && !lastRun.steps.some(({ step, status }) =>
-  step === "plugins" && (status === "completed" || status === "failed"))) {
-  process.exit(75); // Maintenance for this run is not terminal yet.
+if (process.argv[5]) {
+  const plugins = lastRun.steps.find(({ step }) => step === "plugins");
+  if (plugins?.status !== "completed" && plugins?.status !== "failed") {
+    process.exit(75); // Maintenance for this run is not terminal yet.
+  }
+  if (process.argv[6] === "base" && plugins.status === "failed") {
+    console.error("Resident plugin maintenance failed for the first-hop update:", plugins.detail);
+    process.exit(1);
+  }
 }
 fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
 NODE
@@ -2744,6 +2731,47 @@ if [ "$SCENARIO" = "git-release" ]; then
 fi
 phase install-baseline install_baseline
 phase initialize-state initialize_state
+if [ "$SCENARIO" = "boot-plugin-convergence" ]; then
+  require_isolated_manual_baseline "$baseline_spec"
+  boot_plugin_helper=scripts/e2e/lib/upgrade-survivor/boot-plugin-convergence.mjs
+  phase prepare-boot-plugin node "$boot_plugin_helper" fixture
+  for version in 1.0.0 2.0.0; do
+    phase "pack-boot-plugin-$version" openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" npm pack \
+      "$RUNTIME_ROOT/boot-plugin-packages/$version" --ignore-scripts --pack-destination "$ARTIFACT_ROOT" --silent
+  done
+  # Use real npm archives and a moving selector, not fabricated install records or a pin.
+  phase baseline-boot-plugin-registry openclaw_prepublish_plugin_registry_start \
+    "" "" "1.0.0" "" "$RUNTIME_ROOT/boot-plugin-registry-v1" plugin_registry_pid \
+    survivor-boot-plugin 1.0.0 "$ARTIFACT_ROOT/survivor-boot-plugin-1.0.0.tgz"
+  phase install-boot-plugin-v1 openclaw_e2e_fixture_plugin_command openclaw -- \
+    plugins install npm:survivor-boot-plugin@latest --force
+  phase configure-boot-plugin node "$boot_plugin_helper" configure
+  GATEWAY_LOG="$ARTIFACT_ROOT/boot-plugin-baseline-gateway.log"
+  phase baseline-boot-plugin-start start_gateway
+  phase baseline-boot-plugin-runtime node "$boot_plugin_helper" observe baseline 1.0.0
+  phase baseline-boot-plugin-stop stop_gateway
+  phase resolve-boot-plugin-candidate resolve_candidate_version
+  # Deliberately bypass openclaw update, trial, and Doctor: replace only the installed core.
+  phase manual-core-swap openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" npm install \
+    -g --prefix "$npm_config_prefix" "$CANDIDATE_SPEC" --no-fund --no-audit \
+    >"$ARTIFACT_ROOT/boot-plugin-manual-core-swap.log" 2>&1
+  installed_version="$(read_installed_version)"
+  [ "$installed_version" = "$candidate_version" ] || { echo "Manual core swap installed the wrong candidate" >&2; exit 1; }
+  candidate_install_mode="manual-core-swap"
+  phase assert-boot-plugin-still-v1 node "$boot_plugin_helper" assert-preboot
+  openclaw_e2e_stop_process "$plugin_registry_pid"
+  phase candidate-boot-plugin-registry openclaw_prepublish_plugin_registry_start \
+    "" "" "2.0.0" "" "$RUNTIME_ROOT/boot-plugin-registry-v2" plugin_registry_pid \
+    survivor-boot-plugin 1.0.0 "$ARTIFACT_ROOT/survivor-boot-plugin-1.0.0.tgz" \
+    survivor-boot-plugin 2.0.0 "$ARTIFACT_ROOT/survivor-boot-plugin-2.0.0.tgz"
+  GATEWAY_LOG="$ARTIFACT_ROOT/boot-plugin-candidate-gateway.log"
+  phase candidate-boot-plugin-start start_gateway
+  phase candidate-boot-plugin-converged node "$boot_plugin_helper" observe candidate 2.0.0
+  phase candidate-boot-plugin-stop stop_gateway
+  run_completed="1"
+  echo "Boot plugin convergence passed: real npm v1, manual core swap, live v2, operator data preserved."
+  exit 0
+fi
 if [ "$SCENARIO" = "session-share" ]; then
   require_isolated_manual_baseline openclaw@2026.10.7
   phase configure-sharing-baseline node scripts/e2e/lib/upgrade-survivor/session-share.mjs configure "$(package_root)"
@@ -3045,7 +3073,9 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
   phase start-legacy-operator-mock start_legacy_operator_mock
 fi
 phase apply-baseline-config-recipe apply_baseline_config_recipe
-if [ "$SCENARIO" = "feishu-channel" ] && [ "$baseline_version" = "2026.12.1" ]; then
+if [ "$SCENARIO" = "feishu-channel" ] &&
+  { [ "$baseline_version" = "2026.12.1" ] || [ "$baseline_version" = "2026.12.2" ] ||
+    [ "$baseline_version" = "2026.12.3" ]; }; then
   # This webhook was authored on a fresh baseline, not inherited from a legacy
   # listener. Let the baseline Doctor record that before the first update adds
   # historical-installation evidence and the launcher starts the candidate.
@@ -3271,6 +3301,10 @@ phase root-managed-vps-cli-usable assert_root_managed_vps_cli_usable
 run_plugin_fixture_phase assert-package-local-dependency-cleanup assert_legacy_plugin_dependency_debris_cleaned
 if [ "$SCENARIO" != "sqlite-volume" ] && [ "$SCENARIO" != "recovery-cleanup" ] && [ "$SCENARIO" != "legacy-operator-state" ]; then
   phase doctor run_doctor
+fi
+if [ "$SCENARIO" = "configured-plugin-installs" ] && [ "$CANDIDATE_KIND" = "tarball" ]; then
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw plugins registry --json |
+    node -e 'const registry = JSON.parse(require("node:fs").readFileSync(0, "utf8")); require("node:assert/strict").equal(registry.state, "fresh", "Installed plugin records must match the upgraded runtime");'
 fi
 run_plugin_fixture_phase assert-legacy-plugin-dependency-debris-cleaned assert_legacy_plugin_dependency_debris_cleaned
 run_plugin_fixture_phase assert-legacy-runtime-deps-symlink-repaired assert_legacy_runtime_deps_symlink_repaired

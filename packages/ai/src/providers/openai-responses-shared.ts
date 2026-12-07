@@ -15,6 +15,7 @@ import {
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
+import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -286,11 +287,8 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
-      resolveServiceTier: (responseTier, originalTier) =>
-        responseTier ??
-        (requestedTier === "priority" || requestedTier === "default"
-          ? requestedTier
-          : originalTier),
+      resolveServiceTier: (responseTier) =>
+        responseTier ?? normalizeOpenAIServiceTier(requestedTier),
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),

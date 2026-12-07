@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -121,12 +121,13 @@ describeLive("session event wake through a live Gateway", () => {
       const sessionKey = `agent:main:dashboard:${randomUUID()}`;
       const siblingSessionKey = `agent:main:dashboard:${randomUUID()}`;
       const mainSessionKey = "agent:main:main";
-      const nonce = randomBytes(8).toString("hex").toUpperCase();
-      const startedReply = `STARTED-${nonce}`;
-      const completionReply = `${exitCode === 0 ? "COMPLETION" : "WATCHER-FAILED"}-${nonce}`;
+      // Use short, readable markers so copying a long hex nonce does not dominate this routing test.
+      const nonce = randomInt(10, 100);
+      const startedReply = `Started ${nonce}`;
+      const completionReply = `${exitCode === 0 ? "Completed" : "Watcher failed"} ${nonce}`;
       const followupReply = busySibling ? `${completionReply} | code ${exitCode}` : completionReply;
-      const siblingReply = `SIBLING-FINISHED-${nonce}`;
-      const monitorReply = `MAIN-MONITOR-${nonce}`;
+      const siblingReply = `Sibling finished ${nonce}`;
+      const monitorReply = `Main monitor ${nonce}`;
       const monitorPrompt = `Reply exactly ${monitorReply}. Do no other work.`;
       const workspace = instance.state.workspaceDir;
       const gatePath = path.join(workspace, "release-completion");

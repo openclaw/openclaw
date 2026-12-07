@@ -46,7 +46,9 @@ function resolveMatrixGroupIngress(params: {
   if (params.effectiveRoomUsers.length > 0) {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveRoomUsers };
   }
-  if (params.groupPolicy === "allowlist" && params.effectiveGroupAllowFrom.length > 0) {
+  // Preserve the operator's allowlist choice when no sender list resolves: an empty
+  // allowlist must fail closed (group_policy_empty_allowlist) instead of degrading to open.
+  if (params.groupPolicy === "allowlist") {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveGroupAllowFrom };
   }
   return { groupPolicy: "open", groupAllowFrom: [] };

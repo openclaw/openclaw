@@ -110,6 +110,7 @@ export type CliOutput = {
 
 export type CliStreamingDelta = Pick<CliOutput, "text" | "sessionId" | "usage"> & {
   delta: string;
+  replace?: true;
 };
 
 /** Incremental thinking text emitted while parsing a streaming CLI response. */
@@ -133,6 +134,8 @@ export type CliCompactionDelta =
 export type CliToolUseStartDelta = {
   toolCallId: string;
   name: string;
+  /** The native call follows completed text in the cumulative assistant lane. */
+  followsAssistantText?: true;
   // Preserve the producer kind: a server-native start without its result is not a failed local call.
   kind: "tool_use" | "server_tool_use" | "mcp_tool_use";
   args: Record<string, unknown>;
@@ -147,7 +150,12 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
   result?: unknown;
 };
 
-export type CliJsonlStreamingParserOptions = {
+export type CliNativeReplyCallbacks = {
+  onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeReplyRejected?: (externalId: string) => void;
+};
+
+export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
@@ -169,8 +177,6 @@ export type CliJsonlStreamingParserOptions = {
   onNativeTools?: (tools: unknown) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
-  /** A completed visible Claude text record, keyed by its native identity. */
-  onNativeReply?: (reply: CliNativeReply) => void;
   onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */
   onAttributedSubagentProgress?: (parentToolUseId: string) => void;

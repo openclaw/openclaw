@@ -1350,7 +1350,13 @@ if (service?.loaded !== true) {
     return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
   }
   if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
-    console.log("owned", gateway?.portSource === "service args" ? gateway.port : "");
+    // Failed systemd units also report stopped; reinstall must still repair and start those.
+    const state = service.runtime?.state;
+    let scope = "owned";
+    if (process.platform === "linux" && state !== "active" && state !== "failed") {
+      scope = state === "inactive" ? "inactive" : "runtime-unknown";
+    }
+    console.log(scope, gateway?.portSource === "service args" ? gateway.port : "");
   } else {
     console.log("unowned");
   }
@@ -1366,9 +1372,13 @@ refresh_gateway_service_if_loaded() {
   fi
 
   read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
-  if [[ "$scope" != owned ]]; then
+  if [[ "$scope" == inactive ]]; then
+    install_args+=(--stage-only)
+  elif [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"
-    if [[ "$scope" != not-loaded ]]; then
+    if [[ "$scope" == runtime-unknown ]]; then
+      log "Leaving the Gateway unchanged: could not tell whether it was running."
+    elif [[ "$scope" != not-loaded ]]; then
       log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
     fi
     return 0
@@ -1389,7 +1399,11 @@ refresh_gateway_service_if_loaded() {
       return 0
     fi
     emit_json step name gateway-service status warn reason install-failed
-    log "Warning: gateway service refresh failed; continuing."
+    if [[ "$scope" == inactive ]]; then
+      log "OpenClaw was installed, but the stopped Gateway's service files could not be refreshed."
+    else
+      log "Warning: gateway service refresh failed; continuing."
+    fi
     return 0
   fi
   if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
@@ -1398,7 +1412,9 @@ refresh_gateway_service_if_loaded() {
 
   # `gateway install --force` activates the replacement service. A second
   # restart can kill startup migrations and strand their lock until expiry.
-  "$claw" gateway status --json >/dev/null 2>&1 || true
+  if [[ "$scope" != inactive ]]; then
+    "$claw" gateway status --json >/dev/null 2>&1 || true
+  fi
   emit_json step name gateway-service status ok
 }
 

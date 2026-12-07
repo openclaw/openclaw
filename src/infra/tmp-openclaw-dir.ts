@@ -70,11 +70,22 @@ function assertSafeTempAncestors(
   const fs = process.getBuiltinModule("fs");
   const lstat = options.lstatSync ?? fs.lstatSync;
   // Supplied filesystem observations may describe virtual paths rather than host paths.
-  const canonicalRoot =
-    options.lstatSync && options.lstatSync !== fs.lstatSync
-      ? path.resolve(root)
-      : fs.realpathSync.native(root);
-  for (let directory = path.dirname(canonicalRoot); ; directory = path.dirname(directory)) {
+  let ancestor = path.dirname(path.resolve(root));
+  if (!options.lstatSync || options.lstatSync === fs.lstatSync) {
+    // Missing descendants need no admission, but their existing ancestors do.
+    for (;;) {
+      try {
+        ancestor = fs.realpathSync.native(ancestor);
+        break;
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+          throw error;
+        }
+        ancestor = path.dirname(ancestor);
+      }
+    }
+  }
+  for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
     if (stat.mode !== undefined && (stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0) {
       const home = process.env.HOME;
@@ -116,6 +127,7 @@ export function resolvePreferredOpenClawTmpDir(
   }
   const stateDir = options.stateDir ?? resolveStateDir();
   try {
+    assertSafeTempAncestors(path.join(stateDir, "tmp", "openclaw"), options);
     const fallbackRoot = resolveRoot({
       ...rootOptions,
       preferredDir: undefined,

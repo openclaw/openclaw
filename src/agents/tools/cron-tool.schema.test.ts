@@ -27,7 +27,7 @@ const schema = schemaTool.parameters;
 
 describe("cron model schema regressions", () => {
   it("omits command edits when management is retained but command jobs are prohibited", () => {
-    const restricted = createCronToolSchema({ management: "also", allowCommandJobs: false });
+    const restricted = createCronToolSchema({ management: true, allowCommandJobs: false });
     expect(propertyAt(restricted, "job.payload.kind")?.enum).not.toContain("command");
     expect(propertyAt(restricted, "job.schedule.kind")?.enum).not.toContain("on-exit");
     expect(propertyAt(restricted, "job.payload.argv")).toBeUndefined();
@@ -51,8 +51,7 @@ describe("cron model schema regressions", () => {
     expect(propertyAt(unscoped, "job.agentId")).toBeDefined();
     for (const options of [
       { triggersEnabled: false },
-      { management: "only" as const },
-      { management: "also" as const },
+      { management: true },
       { selfRemoveOnly: true },
     ]) {
       const changed = createCronToolSchema(options);
@@ -163,11 +162,19 @@ describe("cron model schema regressions", () => {
     expect(findLlamacppGbnfSchemaViolations(projected, "cron.parameters")).toEqual([]);
   });
 
-  it.each([undefined, " agent:main:main "])(
-    "advertises job retargeting only without session scope (%j)",
-    (agentSessionKey) => {
-      const parameters = createCronTool({ agentSessionKey, agentId: "main" }).parameters;
-      expect(Boolean(propertyAt(parameters, "job.agentId"))).toBe(!agentSessionKey);
+  it.each([
+    [undefined, undefined, true],
+    [" agent:main:main ", undefined, true],
+    [" agent:main:main ", "caller", false],
+    [undefined, "caller", true],
+  ] as const)(
+    "advertises job retargeting unless a session is limited to caller scope (%j, scope %j)",
+    (agentSessionKey, scope, advertised) => {
+      const config = scope
+        ? { tools: { gatewayPolicy: { allow: ["automations"], automations: { scope } } } }
+        : undefined;
+      const parameters = createCronTool({ agentSessionKey, agentId: "main", config }).parameters;
+      expect(Boolean(propertyAt(parameters, "job.agentId"))).toBe(advertised);
       expect(propertyAt(parameters, "agentId")).toMatchObject({ type: "string" });
     },
   );
@@ -244,14 +251,14 @@ describe("cron model schema regressions", () => {
       "at",
       "every",
       "cron",
+      "on-exit",
     ]);
     expect(propertyAt(disabled.parameters, "job.payload.kind")?.enum).toEqual([
       "systemEvent",
       "agentTurn",
+      "command",
     ]);
-    for (const key of ["command", "source"]) {
-      expect(propertyAt(disabled.parameters, `job.schedule.${key}`)).toBeUndefined();
-    }
+    expect(propertyAt(disabled.parameters, "job.schedule.source")).toBeUndefined();
     for (const key of ["script", "toolBudget"]) {
       expect(propertyAt(disabled.parameters, `job.payload.${key}`)).toBeUndefined();
     }

@@ -134,7 +134,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
 - The gateway owns the WhatsApp socket and reconnect loop.
 - During reconnect or shutdown, pending last-route writes have up to 15 seconds to finish before connection teardown continues with a warning. The deadline does not cancel the writes.
 - A watchdog tracks two signals independently: raw WhatsApp Web transport activity and application-message activity. A quiet-but-connected session is not restarted just because no message arrived recently; it forces reconnect only when transport frames stop arriving for a fixed internal window (not user-configurable) or application messages stay silent past 4x the normal message timeout. Right after a reconnect for a recently active session, that first window uses the shorter normal message timeout instead of the 4x window. Established linked sessions can auto-reply to offline messages after startup or reconnect when they are at most 20 minutes old. The age cap also applies to later offline deliveries; completed message IDs are deduplicated across restarts, and normal DM/group access and mention rules still apply. Newly linked sessions keep the short stale-history guard until their next connection after the initial sync.
-- Outbound sends require an active WhatsApp listener for the target account; sends fail fast otherwise.
+- Outbound sends require an active WhatsApp listener for the target account. While the account's connection is reconnecting, a send waits up to 10 seconds for the replacement listener and goes out once it is ready; if the wait expires, the send fails with the same retryable not-dispatched error and a message that says the connection is reconnecting. An account that was never started fails immediately.
 - Group sends attach native mention metadata for `@+<digits>` and `@<digits>` tokens (in text and media captions) when the token matches current participant metadata, including LID-backed groups.
 - Status and broadcast chats (`@status`, `@broadcast`) are ignored.
 - Direct chats use DM session rules (`session.dmScope`; default `main` collapses DMs into the agent main session). With the default `session.groupScope: "per-group"`, group sessions are isolated per JID (`agent:<agentId>:whatsapp:group:<jid>`).
@@ -647,7 +647,7 @@ openclaw channels status
   </Accordion>
 
   <Accordion title="No active listener when sending">
-    Outbound sends fail fast when no active gateway listener exists for the target account. Confirm the gateway is running and the account is linked.
+    Outbound sends fail immediately when no gateway listener is registered for the target account; confirm the gateway is running and the account is linked. During a reconnect, sends wait up to 10 seconds for the replacement listener, and a send that still fails after that wait reports a reconnecting connection, not a missing link: retry it.
   </Accordion>
 
   <Accordion title="Reply appears in transcript but not in WhatsApp">

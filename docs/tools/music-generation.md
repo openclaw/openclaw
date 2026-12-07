@@ -97,8 +97,9 @@ Generate a cinematic piano track with soft strings and no vocals.
 Generate an energetic chiptune loop about launching a rocket at sunrise.
 ```
 
-Use `action: "list"` to inspect available providers/models, and
-`action: "status"` to inspect the active session-backed music task:
+Use `action: "list"` to inspect available providers/models (examples, not the
+provider's full catalog), and `action: "status"` to inspect the active
+session-backed music task:
 
 ```text
 /tool music_generate action=list
