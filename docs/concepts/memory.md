@@ -270,6 +270,10 @@ multi-agent awareness. Plugin install.
 LanceDB-backed memory with OpenAI-compatible embeddings, auto-recall,
 auto-capture, and local Ollama embedding support. Plugin install.
 </Card>
+<Card title="Membase" icon="cloud" href="https://clawhub.ai/membaseai/plugins/openclaw">
+Hosted memory shared with your other AI tools: recalls before each turn and
+saves only when asked. Plugin install from ClawHub (`@membaseai/openclaw`).
+</Card>
 </CardGroup>
 
 ## Knowledge wiki layer
