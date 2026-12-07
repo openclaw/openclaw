@@ -309,7 +309,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     const git = schedule()?.install?.git;
     const update = props.update.updateAvailable;
     const behind = comparison()?.commitsBehind;
-    if (typeof behind === "number" && behind > 0) {
+    if (typeof behind === "number" && behind > 0 && git?.status !== "diverged") {
       return {
         tone: "accent",
         available: true,

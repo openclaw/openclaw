@@ -622,7 +622,7 @@ export function PastUpdates(props: {
       <Show when={quiet().length}>
         <QuietRuns runs={quiet()} />
       </Show>
-      <Show when={!props.full && attempts().length > RECENT}>
+      <Show when={!props.full && props.history().length}>
         <li class="updates-more" role="presentation">
           <a href={props.historyHref} data-app-route>
             {t("updates.history.showAll")}

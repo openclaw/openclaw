@@ -400,6 +400,8 @@ describe("renderUpdates", () => {
     expect(entry.dataset.tone).toBe("warn");
     expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
     expect(entry.textContent).toContain("discord: install failed");
+    // One recent attempt: the full history stays one link away.
+    expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
@@ -566,7 +568,7 @@ describe("renderUpdates", () => {
     [{ status: "current" }, "Up to date"],
     [{ status: "behind", commitsBehind: 3 }, "3 new commits on main"],
     [{ status: "ahead", commitsAhead: 2 }, "2 commits ahead of tracked upstream"],
-    [{ status: "diverged", commitsAhead: 1, commitsBehind: 3 }, "3 new commits on main"],
+    [{ status: "diverged", commitsAhead: 1, commitsBehind: 3 }, "Diverged · 1 ahead, 3 behind"],
     [
       { status: "unavailable", reason: "fetch-failed" },
       "Couldn’t check the update source. Try again.",
