@@ -342,7 +342,22 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       (selection.replayValidation && selection.entryIds.length > 0) ||
       selection.includeMessagesForRunId !== undefined
     ) {
-      const result = readCurrentProjectionSnapshot(database, resolved, readAnchors);
+      // Complete cold navigation can validate a displayed leaf without restoring bodies.
+      const allowCold =
+        selection.activePathEntryId !== undefined &&
+        selection.entryIds.length === 0 &&
+        selection.afterSeq === undefined &&
+        selection.includeMessagesForRunId === undefined &&
+        !selection.includeHeader &&
+        !selection.includeWatermark &&
+        !selection.includeMessagePresence &&
+        !selection.includeMetadata &&
+        selection.contextAuthority === undefined &&
+        selection.replayValidation === undefined &&
+        selection.contextValidation === undefined;
+      const result = readCurrentProjectionSnapshot(database, resolved, readAnchors, undefined, {
+        allowCold,
+      });
       if (result.kind !== "value") {
         throw new SessionTranscriptProjectionUnavailableError(resolved.sessionId);
       }
