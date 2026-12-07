@@ -3,6 +3,7 @@ import type { ChannelThreadingAdapter } from "../../channels/plugins/types.publi
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { FollowupRun } from "./queue.js";
+import type { ScheduledSessionAutomation } from "./session-event-contract.js";
 
 type ThreadingParams = Parameters<NonNullable<ChannelThreadingAdapter["buildToolContext"]>>[0];
 
@@ -407,11 +408,12 @@ describe("agent-runner-utils", () => {
           enabled: true,
           force: false,
           requireExplicitTarget: true,
+          requireExplicitTargetEvidence: true,
           finalByDefault: false,
         },
         fallback: { directDelivery: true, skipWhenMessageToolSentToTarget: true },
       },
-    } as unknown as FollowupRun["run"]["scheduledAutomation"];
+    } satisfies ScheduledSessionAutomation;
     const params = await buildExecution({ run: makeRun({ scheduledAutomation }) });
     expect(params.messageToolFinalByDefault).toBe(false);
   });
