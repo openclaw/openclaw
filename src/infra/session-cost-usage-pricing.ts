@@ -135,16 +135,16 @@ export function readLargeUsageCostTranscriptRecord(json: string) {
       const { last: block } = scanJsonObjectFields(text, ["type", "name", "is_error", "arguments"]);
       const args = block.get("arguments");
       block.delete("arguments");
-      const fields = readFields(block);
-      const name = normalizeOptionalString(fields.name);
+      const projectedBlock = readFields(block);
+      const name = normalizeOptionalString(projectedBlock.name);
       if (args?.kind === "object" && (name === "exec" || name === "wait")) {
         const { last: selected } = scanJsonObjectFields(args.text, ["code", "runId"]);
-        fields.arguments = {
+        projectedBlock.arguments = {
           ...(selected.get("code")?.kind === "string" ? { code: "" } : {}),
           ...(selected.get("runId")?.kind === "string" ? { runId: "" } : {}),
         };
       }
-      visit(fields);
+      visit(projectedBlock);
     });
   });
   return { event, usage };
