@@ -35,11 +35,13 @@ const RUNNING_FROM_BUILT_ARTIFACT =
 
 function loadBundledChannelSecretContractApi(
   channelId: string,
+  env?: NodeJS.ProcessEnv,
 ): BundledChannelSecretContractApi | undefined {
   return (
     loadBundledPluginPublicArtifactModuleFromCandidatesSync<BundledChannelSecretContractApi>({
       dirName: channelId,
       artifactCandidates: ["secret-contract-api.js"],
+      env,
     }) ?? undefined
   );
 }
@@ -151,7 +153,7 @@ export function loadChannelSecretContractApi(params: {
   bundledOnly?: boolean;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): BundledChannelSecretContractApi | undefined {
-  const bundled = loadBundledChannelSecretContractApi(params.channelId);
+  const bundled = loadBundledChannelSecretContractApi(params.channelId, params.env);
   if (bundled || params.bundledOnly) {
     return bundled;
   }

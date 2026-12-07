@@ -1,30 +1,18 @@
 /** Tests fast-path secret collection for channel contract API credentials. */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
+import { createOwnedInstance } from "../plugins/plugin-instance.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { writeArtifact } from "../plugins/public-surface.test-support.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { loadChannelSecretContractApi } from "./channel-contract-api.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { loadPluginMetadataSnapshotMock } = vi.hoisted(() => ({
   loadPluginMetadataSnapshotMock: vi.fn((_params: unknown) => ({ plugins: [] })),
 }));
-const { loadBundledPublicArtifactMock } = vi.hoisted(() => ({
-  loadBundledPublicArtifactMock: vi.fn(
-    ({ artifactCandidates, dirName }: { artifactCandidates: string[]; dirName: string }) => {
-      if (dirName === "discord" && artifactCandidates[0] === "secret-contract-api.js") {
-        return {
-          collectRuntimeConfigAssignments: () => undefined,
-          secretTargetRegistryEntries: [
-            {
-              id: "channels.discord.accounts.*.token",
-              type: "channel",
-              path: "channels.discord.accounts.*.token",
-            },
-          ],
-        };
-      }
-      return null;
-    },
-  ),
-}));
-
 vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot.js")>()),
   loadPluginMetadataSnapshot: (params: unknown) =>
@@ -35,44 +23,54 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../plugins/public-surface-loader.js", () => ({
-  loadBundledPluginPublicArtifactModuleFromCandidatesSync: loadBundledPublicArtifactMock,
-}));
-
-import { loadChannelSecretContractApi } from "./channel-contract-api.js";
+function inspectionEnv() {
+  return {
+    VITEST: "true",
+    OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    OPENCLAW_BUNDLED_PLUGINS_DIR: tempDirs.make("channel-secret-contracts-"),
+  };
+}
 
 describe("channel contract api explicit fast path", () => {
   beforeEach(() => {
     loadPluginMetadataSnapshotMock.mockClear();
   });
 
-  it("resolves bundled channel secret contracts by explicit channel id without manifest scans", () => {
-    const api = loadChannelSecretContractApi({ channelId: "discord", config: {} });
-
-    expect(api?.collectRuntimeConfigAssignments).toBeTypeOf("function");
-    expect(loadBundledPublicArtifactMock).toHaveBeenCalledWith({
-      dirName: "discord",
-      artifactCandidates: ["secret-contract-api.js"],
-    });
-    const tokenEntry = api?.secretTargetRegistryEntries?.find(
-      (entry) => entry.id === "channels.discord.accounts.*.token",
+  it("inspects the bundled secret contract while an external channel owner is retiring", ({
+    onTestFinished,
+  }) => {
+    const channelId = "test-channel";
+    const env = inspectionEnv();
+    writeArtifact(
+      path.join(env.OPENCLAW_BUNDLED_PLUGINS_DIR, channelId, "secret-contract-api.js"),
+      "exports.secretTargetRegistryEntries = [];",
     );
-    expect(tokenEntry?.id).toBe("channels.discord.accounts.*.token");
+    const { record, registry, instance } = createOwnedInstance(channelId, "config");
+    record.rootDir = tempDirs.make("retiring-channel-");
+    record.source = writeArtifact(path.join(record.rootDir, "index.js"));
+    writeArtifact(path.join(record.rootDir, "secret-contract-api.js"));
+    onTestFinished(async () => {
+      await instance.dispose();
+    });
+    instance.quiesce();
+
+    withPluginRuntimeRegistryScope(registry, () => {
+      const request = { channelId, config: {} };
+      expect(() => loadChannelSecretContractApi(request)).toThrow(PluginInstanceUnavailableError);
+      expect(
+        loadChannelSecretContractApi({ ...request, env })?.secretTargetRegistryEntries,
+      ).toEqual([]);
+    });
     expect(loadPluginMetadataSnapshotMock).not.toHaveBeenCalled();
   });
 
   it("does not fall back to the broad contract-api artifact when the secret artifact is missing", () => {
-    const api = loadChannelSecretContractApi({ channelId: "missing", config: {} });
-
-    expect(api).toBeUndefined();
-    expect(loadBundledPublicArtifactMock).toHaveBeenCalledWith({
-      dirName: "missing",
-      artifactCandidates: ["secret-contract-api.js"],
-    });
-    expect(loadBundledPublicArtifactMock).not.toHaveBeenCalledWith({
-      dirName: "missing",
-      artifactCandidates: ["contract-api.js"],
-    });
+    const env = inspectionEnv();
+    writeArtifact(
+      path.join(env.OPENCLAW_BUNDLED_PLUGINS_DIR, "missing", "contract-api.js"),
+      "exports.secretTargetRegistryEntries = [];",
+    );
+    expect(loadChannelSecretContractApi({ channelId: "missing", config: {}, env })).toBeUndefined();
     expect(loadPluginMetadataSnapshotMock).toHaveBeenCalledTimes(1);
     expect(loadPluginMetadataSnapshotMock.mock.calls[0]?.[0]).toMatchObject({
       config: {},

@@ -125,14 +125,12 @@ function expectMetadataBackedContractsWereUsed(
   expect(getBootstrapChannelSecretsMock).not.toHaveBeenCalled();
   expect(loadPluginMetadataSnapshotMock).toHaveBeenCalled();
   for (const channelId of channelIds) {
-    expect(loadBundledPublicArtifactMock).toHaveBeenCalledWith({
-      dirName: channelId,
-      artifactCandidates: ["secret-contract-api.js"],
-    });
-    expect(loadBundledPublicArtifactMock).not.toHaveBeenCalledWith({
-      dirName: channelId,
-      artifactCandidates: ["contract-api.js"],
-    });
+    expect(loadBundledPublicArtifactMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dirName: channelId,
+        artifactCandidates: ["secret-contract-api.js"],
+      }),
+    );
   }
 }
 
