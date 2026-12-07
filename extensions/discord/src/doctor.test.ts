@@ -138,6 +138,8 @@ describe("discord doctor", () => {
   });
 
   it("persists account-specific pauses through serialized config until the name rule is rekeyed", async () => {
+    const { resolveDiscordAccount } = await import("./accounts.js");
+    const { authorizeDiscordVoiceIngress } = await import("./voice/access.js");
     const { discordPausedGuildIds } = await import("./guild-pause.js");
     const guilds = await import("./guilds.js");
     const directory = vi.spyOn(guilds, "listGuilds").mockResolvedValue([
@@ -147,7 +149,7 @@ describe("discord doctor", () => {
     ]);
     try {
       const cfg = discordConfig({
-        accounts: { work: { token: "fixture", guilds: { ops: { roles: ["11"] }, "789": {} } } },
+        accounts: { Work: { token: "fixture", guilds: { ops: { roles: ["11"] }, "789": {} } } },
       });
       const result = await discordDoctor.repairConfig?.({
         cfg,
@@ -156,15 +158,28 @@ describe("discord doctor", () => {
       });
       const serialized = JSON.stringify(result?.config);
       const persisted: OpenClawConfig = JSON.parse(serialized);
-      const entries = persisted.channels?.discord?.accounts?.work?.guilds;
+      const entries = persisted.channels?.discord?.accounts?.Work?.guilds;
       expect(discordPausedGuildIds(entries, "work")).toEqual(new Set(["123", "456"]));
       expect(discordPausedGuildIds(entries, "other")).toEqual(new Set());
+      const account = resolveDiscordAccount({ cfg: persisted, accountId: "work" });
+      const voiceAccess = await authorizeDiscordVoiceIngress({
+        cfg: persisted,
+        discordConfig: account.config,
+        accountId: account.accountId,
+        guildId: "123",
+        guildName: "Ops",
+        channelId: "77",
+        channelSlug: "general",
+        memberRoleIds: ["11"],
+        sender: { id: "88" },
+      });
+      expect(voiceAccess).toMatchObject({ ok: false, message: expect.stringContaining("paused") });
       const migrated = await discordDoctor.repairConfig?.({
         cfg: persisted,
         doctorFixCommand: "openclaw doctor --fix",
         requestText: async () => "123",
       });
-      const repaired = migrated?.config.channels?.discord?.accounts?.work?.guilds;
+      const repaired = migrated?.config.channels?.discord?.accounts?.Work?.guilds;
       expect(repaired).toEqual({ "123": { roles: ["11"] }, "789": {} });
       expect(directory).toHaveBeenCalledTimes(1);
     } finally {

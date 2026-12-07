@@ -48,7 +48,8 @@ describe("authorizeDiscordVoiceIngress", () => {
     const discordConfig = {
       guilds: { ops: { doctorPausedGuildIds: { work: ["11"] }, channels: { c1: ownerChannel } } },
     };
-    const params = { discordConfig, guildName: "Ops", accountId: "work" };
+    const cfg: OpenClawConfig = { channels: { discord: { accounts: { Work: discordConfig } } } };
+    const params = { cfg, discordConfig, guildName: "Ops" };
     expect(await authorize({ ...params, guildId: "11" })).toMatchObject({
       ok: false,
       message: expect.stringContaining("paused"),

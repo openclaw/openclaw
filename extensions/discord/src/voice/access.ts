@@ -1,5 +1,6 @@
 import { resolveCommandAuthorizedFromAuthorizers } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolveDefaultDiscordAccountId } from "../accounts.js";
 import { discordPausedGuildIds } from "../guild-pause.js";
@@ -59,7 +60,7 @@ export async function authorizeDiscordVoiceIngress(initialParams: {
   if (
     discordPausedGuildIds(
       params.discordConfig.guilds,
-      params.accountId ?? resolveDefaultDiscordAccountId(params.cfg),
+      normalizeAccountId(params.accountId ?? resolveDefaultDiscordAccountId(params.cfg)),
     ).has(params.guildId)
   ) {
     return {
