@@ -1,4 +1,5 @@
 /** Owns captured destinations and cancellation for background exec completion notifications. */
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
@@ -215,11 +216,11 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   if (!agentId || !target) {
     return;
   }
-  const lastLine = session.tail.trim().split("\n").at(-1)?.slice(0, 200);
+  const lastLine = truncateUtf16Safe(session.tail.trim().split("\n").at(-1) ?? "", 200);
   const text = [
     `Exec still running with no output for ${formatDurationCompact(quietMs) ?? "15m"} (${session.id}, running ${
       formatDurationCompact(Date.now() - session.startedAt) ?? "15m"
-    }): ${session.title ?? session.command.slice(0, 140)}`,
+    }): ${session.title ?? truncateUtf16Safe(session.command, 140)}`,
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
