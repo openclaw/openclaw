@@ -1,4 +1,9 @@
-// Moonshot policy module exposes model-specific thinking controls before runtime registration.
+// Moonshot policy module exposes model-specific thinking controls and regional routes before runtime registration.
+import type {
+  ProviderModelRouteCandidate,
+  ProviderModelRouteResolution,
+  ProviderResolveModelRoutesContext,
+} from "openclaw/plugin-sdk/provider-model-types";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const MOONSHOT_BASE_URL = "https://api.moonshot.ai/v1";
@@ -14,10 +19,76 @@ const NATIVE_VIDEO_MODEL_IDS = new Set(
   MODELS.filter((row) => row.input.includes("video")).map((row) => row.id),
 );
 
+function normalizeNativeMoonshotBaseUrl(baseUrl: unknown): string | null {
+  if (typeof baseUrl !== "string") {
+    return null;
+  }
+  const trimmed = baseUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.pathname !== "/v1" && url.pathname !== "/v1/")
+  ) {
+    return null;
+  }
+  if (url.hostname === "api.moonshot.ai") {
+    return MOONSHOT_BASE_URL;
+  }
+  if (url.hostname === "api.moonshot.cn") {
+    return MOONSHOT_CN_BASE_URL;
+  }
+  return null;
+}
+
 export function isNativeMoonshotBaseUrl(baseUrl: string | undefined): boolean {
-  return [MOONSHOT_BASE_URL, MOONSHOT_CN_BASE_URL].some(
-    (official) => baseUrl === official || baseUrl === `${official}/`,
-  );
+  return normalizeNativeMoonshotBaseUrl(baseUrl) !== null;
+}
+
+export function resolveModelRoutes(
+  context: ProviderResolveModelRoutesContext,
+): ProviderModelRouteResolution | null {
+  if (context.provider !== "moonshot" || context.capability) {
+    return null;
+  }
+  const configuredModelBaseUrl =
+    typeof context.configuredModel?.baseUrl === "string"
+      ? context.configuredModel.baseUrl.trim()
+      : "";
+  const configuredProviderBaseUrl =
+    typeof context.configuredProvider?.baseUrl === "string"
+      ? context.configuredProvider.baseUrl.trim()
+      : "";
+  const effectiveBaseUrl = configuredModelBaseUrl || configuredProviderBaseUrl;
+  const route = (baseUrl: string): ProviderModelRouteCandidate => ({
+    api: "openai-completions",
+    baseUrl,
+    authRequirement: "api-key",
+    requestTransportOverrides: context.requestTransportOverrides ?? "none",
+  });
+  if (effectiveBaseUrl) {
+    const nativeBaseUrl = normalizeNativeMoonshotBaseUrl(effectiveBaseUrl);
+    if (!nativeBaseUrl) {
+      return null;
+    }
+    return { kind: "routes", routes: [route(nativeBaseUrl)] };
+  }
+  return {
+    kind: "routes",
+    routes: [route(MOONSHOT_BASE_URL), route(MOONSHOT_CN_BASE_URL)],
+  };
 }
 
 export function isMoonshotK3NativeVideoRoute(route: {
