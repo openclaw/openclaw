@@ -154,3 +154,19 @@ it.each<{
   assert(typeof init?.body === "string", "Expected a JSON string request body");
   expect(JSON.parse(init.body).generationConfig).toEqual(expected);
 });
+
+it("refuses audio providerOptions that set both thinkingLevel and thinkingBudget", async () => {
+  let fetched = false;
+  await expect(
+    transcribeGeminiAudio({
+      ...mediaRequest,
+      fileName: "clip.wav",
+      query: { thinkingLevel: "low", thinkingBudget: 0 },
+      fetchFn: async () => {
+        fetched = true;
+        return Response.json(mediaResponse("ok"));
+      },
+    }),
+  ).rejects.toThrow(/sets both thinkingLevel \("low"\) and thinkingBudget \(0\)/u);
+  expect(fetched).toBe(false);
+});
