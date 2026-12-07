@@ -492,6 +492,8 @@ export async function upgradeStateDirectory(params: {
                   },
                 );
               }
+              // The recovery image and credential backup are published; later readers use the live source.
+              admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
               if (
                 protectedTargets.length > 0 ||
                 (!snapshot.valid && (configRepair || includeRepair)) ||
@@ -608,7 +610,6 @@ export async function upgradeStateDirectory(params: {
             if (!snapshot.valid || futureConfig) {
               await measureStateUpgradeStep("config-apply", applyConfigRepairs);
             }
-            admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
             if (upgraded || heartbeatMigration || dataPlanningFailed) {
               try {
                 dataMigrations = await measureStateUpgradeStep("automation-plan", () =>
