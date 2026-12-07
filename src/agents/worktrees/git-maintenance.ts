@@ -352,10 +352,12 @@ async function consolidatePacks(
   const present = new Set(names);
   if (
     pending &&
-    (!present.has(`pack-${pending.hash}.pack`) || !present.has(`pack-${pending.hash}.idx`))
+    (!present.has(`pack-${pending.hash}.pack`) ||
+      !present.has(`pack-${pending.hash}.idx`) ||
+      !(await verify([`pack-${pending.hash}.pack`])))
   ) {
-    // Another Git compactor replaced this output. Its old input list no longer
-    // proves retirement safe; abandon it and select from the current inventory.
+    // A missing or memory-rejected replacement cannot prove retirement safe.
+    // Keep its inputs and let another bounded fold proceed.
     options.beforeRun?.();
     await writeConfigMachineStateAsync(retirementKey, null, { env });
     pending = null;
@@ -421,9 +423,7 @@ async function consolidatePacks(
   if (pending) {
     // Resume the admitted retirement, not geometric selection: its verified union
     // can dominate the remaining inputs or put them over the next batch's limits.
-    if (await verify([`pack-${pending.hash}.pack`])) {
-      retirementPending = await retire(pending);
-    }
+    retirementPending = await retire(pending);
   } else {
     packs.sort((a, b) => a.size - b.size || a.name.localeCompare(b.name));
     for (const promisor of [true, false]) {
