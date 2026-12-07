@@ -209,7 +209,11 @@ export async function runAgentsApiAttempt(
       await native.queueMessage(
         buildCurrentInboundPrompt({ context: options?.currentInboundContext, prompt: text }),
         async () => {
-          await options?.userTurnTranscriptRecorder?.persistApproved();
+          const recorder = options?.userTurnTranscriptRecorder;
+          await recorder?.persistApproved();
+          if (recorder?.hasPersisted()) {
+            hooks.acceptedInputRecorders.add(recorder);
+          }
         },
       );
       options?.userTurnTranscriptRecorder?.markSentToProvider?.();

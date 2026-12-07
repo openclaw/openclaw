@@ -360,6 +360,53 @@ describe("Agents API completed reply settlement", () => {
   );
 });
 
+it.each(["profile", "ambiguous"] as const)(
+  "projects foreground A and accepted mid-turn B authors: %s",
+  async (identity) => {
+    const fixture = await createAttempt();
+    const foreground = await fixture.recorder(
+      fixture.params.prompt,
+      "foreground-author",
+      undefined,
+      "profile-alice",
+    );
+    await foreground.persistApproved();
+    fixture.params.userTurnTranscriptRecorder = foreground;
+    const steering = await fixture.recorder(
+      steeringText,
+      "steering-author",
+      undefined,
+      identity === "profile" ? "profile-bob" : null,
+    );
+    const hook = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "agent_end", handler: hook }]),
+    );
+    allowFollowup();
+    await whileRunning(fixture, {}, async (handle) => {
+      await handle.queueMessage(steeringText, {
+        isInboundUserMessage: true,
+        userTurnTranscriptRecorder: steering,
+      });
+      expect(steering.hasPersisted()).toBe(true);
+    });
+    expect(hook).toHaveBeenCalledTimes(1);
+    const event = hook.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: unknown }>;
+      acceptedInputAuthors: { inputs: Array<{ message: unknown; author: { id: string } | null }> };
+    };
+    const users = event.messages.filter((message) => message.role === "user");
+    expect(users.map((message) => message.content)).toEqual([fixture.params.prompt, steeringText]);
+    expect(event.acceptedInputAuthors.inputs.map((input) => input.author)).toEqual([
+      { type: "profile", id: "profile-alice" },
+      identity === "profile" ? { type: "profile", id: "profile-bob" } : null,
+    ]);
+    for (const [index, input] of event.acceptedInputAuthors.inputs.entries()) {
+      expect(input.message).toBe(users[index]);
+    }
+  },
+);
+
 it("rejects attachment steering without committing its recorder", async () => {
   const fixture = await createAttempt({ forwarding: { gatewayTools: false, mcpServers: false } });
   const media = [{ url: "media://inbound/brief.pdf", contentType: "application/pdf" }];
@@ -556,9 +603,28 @@ async function createAttempt(pluginConfig: unknown = {}) {
       text: string,
       idempotencyKey: string,
       media?: AgentHarnessAttemptParamsV2["media"],
+      profileId?: string | null,
     ) {
       const create = await loadUserTurnTranscriptRecorderFactoryForTest();
-      return create({ target, input: { text, idempotencyKey, media } });
+      return create({
+        target,
+        input: {
+          text,
+          idempotencyKey,
+          media,
+          ...(profileId !== undefined
+            ? {
+                provenance: { kind: "external_user" },
+                sender: {
+                  id: profileId ?? "openclaw-android",
+                  name: "Alex",
+                  ...(profileId ? { identity: { type: "profile", id: profileId } } : {}),
+                },
+                transport: { clients: [{ id: "openclaw-android", mode: "ui" }] },
+              }
+            : {}),
+        },
+      });
     },
     messages: async () =>
       (await SessionManager.openAsync(target, params.workspaceDir)).buildSessionContext().messages,
