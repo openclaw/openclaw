@@ -485,7 +485,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
 }
 
 it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
-  "settles a timer child and tells its yielded parent after %s",
+  "resumes a timer child and tells its yielded parent after %s",
   { timeout: 180_000 },
   async (killSignal, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal, true);
@@ -552,7 +552,7 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
-        // SIGTERM leaves the running child's row open for its restart resume; SIGKILL never settles it.
+        // Both stops leave the running child's row open for its restart resume.
         expect(storedChild()).toMatchObject({
           runId: original.runId,
           execution: { status: "running" },
@@ -569,16 +569,9 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
             }>("chat.history", { sessionKey });
             // The resumed run takes over the row under its own run id and finishes the task.
             const stored = storedChild();
-            if (killSignal === "SIGKILL") {
-              expect(stored.runId).toBe(original.runId);
-            } else {
-              expect(stored.runId).not.toBe(original.runId);
-            }
+            expect(stored.runId).not.toBe(original.runId);
             expect(stored).toMatchObject({
-              execution: {
-                status: "terminal",
-                outcome: { status: killSignal === "SIGKILL" ? "error" : "ok" },
-              },
+              execution: { status: "terminal", outcome: { status: "ok" } },
               delivery: { status: "delivered" },
             });
             expect(JSON.stringify(history.messages)).toContain("HANDLED_NEW_INPUT");
@@ -587,24 +580,15 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
           { timeout: 15_000 },
         );
         const notices = provider.calls.filter(
-          (call) =>
-            call.name === "parent" &&
-            call.current.includes(
-              killSignal === "SIGKILL"
-                ? "Remote work may still be running or may have finished"
-                : "CHILD_RESUMED_0",
-            ),
+          (call) => call.name === "parent" && call.current.includes("CHILD_RESUMED_0"),
         );
         expect(notices).toHaveLength(1);
-        if (killSignal === "SIGKILL") {
-          const statuses = notices[0]?.input.match(/run=[\w-]+; status=[\w-]+; execution=[\w-]+;/g);
-          expect(statuses).toContain(
-            `run=${original.runId}; status=interrupted; execution=unknown;`,
-          );
-        }
-        expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(
-          killSignal === "SIGKILL" ? 1 : 2,
-        );
+        expect(
+          provider.calls.filter(
+            (call) => call.name === "parent" && call.current.includes("Remote work"),
+          ),
+        ).toHaveLength(0);
+        expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(2);
       },
       () => client?.stopAndWait(),
       () => instance.cleanup(),
