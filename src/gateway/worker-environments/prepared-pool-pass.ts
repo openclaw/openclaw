@@ -50,10 +50,10 @@ function reconcileAll(ctx: PassContext, eligible: Generations, records: Environm
       }
     }),
     limit: PREPARATION_CONCURRENCY,
-    onTaskError: () => {
+    onTaskError: (error, index) => {
       if (!ctx.options.signal.aborted) {
         ctx.reportRefill(
-          "Prepared worker maintenance failed; inspect the recorded environment failure and cleanup state",
+          `Prepared worker maintenance failed (${records[index]!.environmentId}): ${boundedWorkerError(error)}. Inspect the recorded environment failure and cleanup state`,
         );
       }
     },
@@ -88,21 +88,39 @@ async function retain(
     const generation = key ? eligible.get(key) : undefined;
     const limits = pool.poolPolicy(options, record.profileId, record.providerId);
     const count = key ? (kept.get(key) ?? 0) : 0;
+    const nowMs = now();
     const expired =
-      record.preparation.expiresAtMs <= now() ||
-      (generation !== undefined && generation.expiresAtMs <= now());
+      record.preparation.expiresAtMs <= nowMs ||
+      (generation !== undefined && generation.expiresAtMs <= nowMs);
     const reconstructing = ctx.preserveReconstructing?.(record) === true;
-    const valid =
-      !expired &&
-      (reconstructing ||
-        (!isSupersededPresenceReserve(record, ctx.activeDemand) &&
-          generation?.preparation.key === record.preparation.key &&
-          (!requireRetention || generation.retention !== undefined || generation.deferred))) &&
-      ((record.preparation.purpose === "build" && record.state !== "ready") ||
-        count < limits.target) &&
-      totalKept < limits.maxTotal;
-    if (record.destroyRequestedAtMs === null && !valid) {
-      await pool.retirePoolRecord(options, record, expired ? "expired" : "invalidated");
+    let retirementReason: string | undefined;
+    if (expired) {
+      retirementReason = "expired";
+    } else if (!reconstructing) {
+      if (isSupersededPresenceReserve(record, ctx.activeDemand)) {
+        retirementReason = "presence-demand-superseded-or-removed";
+      } else if (generation?.preparation.key !== record.preparation.key) {
+        retirementReason = "preparation-generation-unavailable";
+      } else if (requireRetention && !generation?.retention && !generation?.deferred) {
+        retirementReason = "retention-unavailable";
+      }
+    }
+    if (
+      !retirementReason &&
+      (record.preparation.purpose !== "build" || record.state === "ready") &&
+      count >= limits.target
+    ) {
+      retirementReason = "profile-capacity-exceeded";
+    }
+    if (!retirementReason && totalKept >= limits.maxTotal) {
+      retirementReason = "shared-capacity-exceeded";
+    }
+    if (record.destroyRequestedAtMs === null && retirementReason) {
+      if (await pool.retirePoolRecord(options, record, expired ? "expired" : "invalidated")) {
+        options.info(
+          `Prepared worker retired (${record.profileId}, ${record.environmentId}, lease=${record.leaseId}): reason=${retirementReason} nowMs=${nowMs} expiresAtMs=${record.preparation.expiresAtMs} demandExpiresAtMs=${generation?.expiresAtMs} count=${count} target=${limits.target} totalKept=${totalKept} maxTotal=${limits.maxTotal}`,
+        );
+      }
     } else if (record.destroyRequestedAtMs === null && key) {
       kept.set(key, count + 1);
       totalKept += 1;
@@ -289,7 +307,6 @@ export async function runPreparedPoolPass(
     options,
     presence,
     preparations,
-    isAdmitted,
     activeDemand,
     presenceDeferred,
     preserveReconstructing: presence.captureReconstruction(),

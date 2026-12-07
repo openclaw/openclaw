@@ -38,7 +38,6 @@ import {
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
-  promoteSessionTool,
   readSessionPinnedToolNames,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
@@ -184,7 +183,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     model: attempt.modelId,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
     // The session's selected human, never the current turn's sender classification.
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
@@ -284,7 +282,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      // A restored pin that already sends an on-demand tool keeps it direct on this turn.
+      // A restored pin keeps the tools it already sends direct on this turn.
       () =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
@@ -294,6 +292,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               toolPolicy: toolPolicyDigest,
               entries: sessionManager[sessionManagerReadTranscriptBranch](),
               historyBoundaryCount: sessionManager.getBoundaryCount(),
+              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
             }),
     );
     if (changed) {
@@ -350,6 +349,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             systemPrompt: freshSystemPrompt,
             entries,
             historyBoundaryCount: sessionManager.getBoundaryCount(),
+            requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
@@ -405,9 +405,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
-          requesterMcpListingKey:
-            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
-          admitNewTools: !toolBase.fixedListing,
+          requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
@@ -442,18 +440,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
               pinTools,
-              onPromoteTool: (tool) => {
-                // Later catalog refreshes in this run keep the tool direct.
-                if (toolSearchCatalogRef) {
-                  toolSearchCatalogRef.promotedToolNames = new Set([
-                    ...(toolSearchCatalogRef.promotedToolNames ?? []),
-                    tool.name,
-                  ]);
-                }
-                if (usesSystemPromptSeries && promoteSessionTool(sessionPromptState, tool)) {
-                  declarePromptToolPin(attempt);
-                }
-              },
               replaySafetyOptions,
               sandboxSessionKey,
               sessionAgentId,
@@ -496,8 +482,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
           abortSignal: runAbortSignal,
           activeSession,
-          appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-          inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,
@@ -686,10 +670,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     // Names the model may call without a declaration; history calls to them stay native.
-    getDeferredToolEntries: () =>
-      input.toolCatalog.deferredDirectoryToolsCallable
-        ? toolSearchCatalogRef?.current?.entries
-        : toolSearchCatalogRef?.current?.entries.filter((entry) => entry.onDemand),
+    getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {
       state: getProviderPromptState(attempt.runId),
       effectiveContextTokenBudget: Math.max(

@@ -26,7 +26,6 @@ import {
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
-import { anchorRuntimeContextCarriers } from "./openai-responses-carrier-anchoring.js";
 import {
   isSafeResponsesReplayItemId,
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
@@ -359,7 +358,7 @@ function convertResponsesMessagesWithStyle(
     }
     messages.push(...input);
   }
-  const replayMessages = anchorRuntimeContextCarriers(transformedMessages);
+  const replayMessages = transformedMessages;
   let msgIndex = 0;
   let recoveryAnchor = replayPlan.anchor;
   let pastRecoveryBoundary = false;

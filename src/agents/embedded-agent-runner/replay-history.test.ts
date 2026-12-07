@@ -357,7 +357,6 @@ describe("normalizeAssistantReplayContent", () => {
             validateGeminiTurns: false,
             preserveSignatures: true,
             dropThinkingBlocks: false,
-            appendOnlyRuntimeContext: true,
           },
           api === "bedrock-converse-stream" ? "amazon-bedrock" : "anthropic",
         );

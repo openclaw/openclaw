@@ -672,9 +672,7 @@ export function renderChatComposerView(
                           <ComposerContent>
                             <Controls
                               model={controls().model}
-                              settingsInModelPicker={
-                                props.mobileComposer && props.mobileKeyboardVisible
-                              }
+                              mobileComposer={props.mobileComposer}
                             />
                           </ComposerContent>
                         </div>

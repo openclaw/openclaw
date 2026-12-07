@@ -134,7 +134,7 @@ export class AcpTranslatorPromptStream {
       if (!pending.disconnectContext) {
         continue;
       }
-      // Read the active tool's coordinate while the run still owns its live buffer.
+      // Read retained results and text offsets while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
       const readSnapshot = (resume: boolean) =>
         this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
@@ -142,17 +142,38 @@ export class AcpTranslatorPromptStream {
           ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
           limit: 1,
         });
-      pending.textLengthBeforeTool = readSnapshot(true)
-        .catch((err: unknown) => {
-          if (
-            err instanceof GatewayClientRequestError &&
-            err.gatewayCode === "INVALID_REQUEST" &&
-            err.message.includes("unexpected property 'resumeToolEventsForRun'")
-          ) {
-            return readSnapshot(false);
+      const snapshot = readSnapshot(true).catch((err: unknown) => {
+        if (
+          err instanceof GatewayClientRequestError &&
+          err.gatewayCode === "INVALID_REQUEST" &&
+          err.message.includes("unexpected property 'resumeToolEventsForRun'")
+        ) {
+          return readSnapshot(false);
+        }
+        throw err;
+      });
+      pending.recoverToolResults = snapshot
+        .then(async ({ inFlightRun: run }) => {
+          if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
+            return;
           }
-          throw err;
+          for (const event of run.events ?? []) {
+            const { phase, toolCallId, isError, result } = event.data;
+            if (
+              event.stream === "tool" &&
+              this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
+              typeof toolCallId === "string" &&
+              (phase === "start" ||
+                (phase === "result" &&
+                  pending.toolCalls?.has(toolCallId) &&
+                  (typeof isError === "boolean" || result !== undefined)))
+            ) {
+              await this.agentEvents.handleAgentEvent(event);
+            }
+          }
         })
+        .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
+      pending.textLengthBeforeTool = snapshot
         .then(({ inFlightRun: run }) => {
           if (
             !sent ||
@@ -175,7 +196,7 @@ export class AcpTranslatorPromptStream {
         })
         .catch(() => previous);
     }
-    void this.agentEvents.replayApprovalDecisionsOnReconnect();
+    void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
   }
 
@@ -206,6 +227,12 @@ export class AcpTranslatorPromptStream {
 
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
+      }
+      if (state !== "delta" && pending.recoverToolResults) {
+        await pending.recoverToolResults;
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
       }
       const messageData =
         state === "delta"
@@ -301,11 +328,11 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "exec.approval.requested") {
-      this.agentEvents.handleExecApprovalRequestEvent(evt);
+      this.agentEvents.handleExecApprovalRequest(evt.payload);
       return;
     }
     if (evt.event === "agent") {
-      await this.agentEvents.handleAgentEvent(evt);
+      await this.agentEvents.handleAgentEvent(evt.payload);
     }
   }
 
@@ -694,6 +721,12 @@ export class AcpTranslatorPromptStream {
     if (disposition || cancelled) {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
+    }
+    if (pending.recoverToolResults) {
+      await pending.recoverToolResults;
+      if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+        return;
+      }
     }
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {

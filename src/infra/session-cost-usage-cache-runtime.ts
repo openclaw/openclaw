@@ -20,7 +20,10 @@ import {
   foldUsageOverviewFamilies,
   type UsageOverviewLoad,
 } from "./session-cost-usage-overview-load.js";
-import type { UsageOverviewSqlPageOrder } from "./session-cost-usage-overview-sql.worker.js";
+import type {
+  UsageOverviewSqlPageOrder,
+  UsageOverviewSqlViewer,
+} from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
   prepareUsageCostWorker,
@@ -446,8 +449,8 @@ export async function loadSessionUsageOverviewFromCache(params: {
 }
 
 /**
- * The unfiltered overview of one agent summed in SQL, or why its sessions need per-session
- * rows: private stores, retained transcript files, and the other refusals of
+ * The overview of one agent summed in SQL, or why its sessions need per-session rows:
+ * private stores and the refusals of
  * `readUsageOverviewSqlInDatabase`. Pending and stale sessions refresh in the background;
  * their stored rows already count.
  */
@@ -459,6 +462,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  viewer?: UsageOverviewSqlViewer;
 }): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -475,6 +479,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     grouping: params.grouping,
     page: params.page,
+    ...(params.viewer ? { viewer: params.viewer } : {}),
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");

@@ -101,7 +101,7 @@ async function appendOversizedCacheSnapshot(manager: SessionManager) {
 }
 
 export async function withInterruptedTurn(
-  appendOnlyRuntimeContext: boolean,
+  persistedRuntimeContext: boolean,
   run: (fixture: {
     attempt: EmbeddedRunAttemptParams;
     prepare: (
@@ -187,7 +187,7 @@ export async function withInterruptedTurn(
         timestamp: 1,
       }),
     );
-    if (appendOnlyRuntimeContext) {
+    if (persistedRuntimeContext) {
       const carrier = buildRuntimeContextCustomMessage("Original runtime context")!;
       await original.appendCustomMessageEntryAsync(
         carrier.customType,
@@ -351,7 +351,6 @@ export async function withInterruptedTurn(
 
 export async function withReplaySession(
   fixture: Parameters<Parameters<typeof withInterruptedTurn>[1]>[0],
-  appendOnlyRuntimeContext: boolean,
   run: (
     session: AgentSession,
     submit: () => Promise<void>,
@@ -410,7 +409,6 @@ export async function withReplaySession(
   try {
     await prepareEmbeddedAttemptSessionBoundary({
       activeSession: session,
-      appendOnlyRuntimeContext,
       attempt,
       ...prepared.userMessageBoundary,
       isRawModelRun: false,
@@ -423,7 +421,6 @@ export async function withReplaySession(
       submitEmbeddedAttemptPrompt({
         attempt,
         activeSession: session,
-        appendOnlyRuntimeContext,
         contextTokenBudget: 8000,
         images: options.images ?? [],
         modelPrompt: attempt.prompt,

@@ -12,6 +12,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetScheduledRequesterRef,
   prepareSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
@@ -25,6 +26,7 @@ import {
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
@@ -62,7 +64,10 @@ type Notice = {
   revision?: string;
   conversation: string;
   // Missing custody identifies a pre-upgrade row whose requester cannot be recovered.
-  custody?: { kind: "scheduled" } | { kind: "manual"; source: QueuedOperatorRecoverySource };
+  custody?:
+    | { kind: "scheduled" }
+    | { kind: "manual"; source: QueuedOperatorRecoverySource }
+    | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
 type Defer = NonNullable<CronServiceDeps["deferSessionEvent"]>;
 
@@ -304,7 +309,8 @@ export function createGatewayCronTargetResolver(
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
             {
               jobId: job.id,
-              separateTurn: notice.custody?.kind === "manual" ? true : undefined,
+              separateTurn:
+                notice.custody && notice.custody.kind !== "scheduled" ? true : undefined,
               receiverKey: key,
               durableKey: id,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
@@ -404,13 +410,15 @@ export function createGatewayCronTargetResolver(
           }
           return false;
         };
-        const dispatchManual = async (
+        const dispatchRequester = async (
           id: string,
-          notice: Notice & { custody: { kind: "manual"; source: QueuedOperatorRecoverySource } },
+          notice: Notice & {
+            custody: Exclude<NonNullable<Notice["custody"]>, { kind: "scheduled" }>;
+          },
         ) => {
           const context = resolveGatewayContext?.();
           if (!context) {
-            throw new Error("Gateway is unavailable for a deferred manual wake");
+            throw new Error("Gateway is unavailable for a deferred system event");
           }
           // Remove the holding notice before ordinary admission claims its own occurrence.
           withdrawAutomationSystemEvents("durableKey", id);
@@ -421,22 +429,34 @@ export function createGatewayCronTargetResolver(
           let wasAdopted = false;
           let receiverCancelled = false;
           try {
-            requester = await restoreGatewayQueuedOperatorRecovery({
-              source: notice.custody.source,
-              liveAuthority: liveRequesters.get(key)?.get(id)?.authority,
-              agentId,
-              context,
-              requiredQueuedStartScope: "operator.write",
-              assertCurrent: prepared.assertCurrent,
-            });
-            const manualTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
+            let requesterOptions: Parameters<typeof captureSessionEventTargetForHost>[2];
+            if (notice.custody.kind === "manual") {
+              requester = await restoreGatewayQueuedOperatorRecovery({
+                source: notice.custody.source,
+                liveAuthority: liveRequesters.get(key)?.get(id)?.authority,
+                agentId,
+                context,
+                requiredQueuedStartScope: "operator.write",
+                assertCurrent: prepared.assertCurrent,
+              });
+              requesterOptions = {
+                operatorAuthority: requester.authority,
+                requiredQueuedStartScope: "operator.write",
+              };
+            } else {
+              const savedRequester = notice.custody.requester;
+              requesterOptions =
+                savedRequester.kind === "operator-source"
+                  ? { operatorSource: savedRequester.source }
+                  : { scheduledRequester: savedRequester };
+            }
+            const requesterTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
               env,
-              operatorAuthority: requester.authority,
-              requiredQueuedStartScope: "operator.write",
+              ...requesterOptions,
               assertCaptureCurrent: prepared.assertCurrent,
             });
             bindGatewayContextResolver(
-              manualTarget,
+              requesterTarget,
               context.resolveGatewayContext ?? (() => context),
             );
             const receipt = enqueueSessionEventForHost(notice.text, {
@@ -445,7 +465,7 @@ export function createGatewayCronTargetResolver(
               source: "cron",
               // A rescheduled occurrence must not reuse its cancelled input's queue key.
               sourceTurnId: `${id}:${notice.notBeforeRunAtMs}`,
-              expectedTarget: manualTarget,
+              expectedTarget: requesterTarget,
               onAdopted: () => {
                 if (receiverCancelled) {
                   throw new Error("Deferred system event receiver was cancelled before adoption");
@@ -472,7 +492,7 @@ export function createGatewayCronTargetResolver(
               const outcome = await receipt.settled;
               log.warn(
                 { jobId: job.id, noticeId: id, error: accepted.error },
-                "cron: deferred manual wake was not started",
+                "cron: deferred system event was not started",
               );
               return (
                 !receiverCancelled &&
@@ -498,7 +518,7 @@ export function createGatewayCronTargetResolver(
           } catch (error) {
             log.warn(
               { jobId: job.id, noticeId: id, error: String(error) },
-              "cron: deferred manual wake was refused",
+              "cron: deferred system event was refused",
             );
             // Temporary admission/storage failures leave the row for the next occurrence.
             return error instanceof OperatorRefusalError && (await postRefusal(id));
@@ -529,10 +549,10 @@ export function createGatewayCronTargetResolver(
             stale.push(id);
           } else if (dispatched.has(id)) {
             continue;
-          } else if (!incoming && value.custody.kind === "manual") {
+          } else if (!incoming && value.custody.kind !== "scheduled") {
             if (
               value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1) &&
-              (await dispatchManual(id, { ...value, custody: value.custody }))
+              (await dispatchRequester(id, { ...value, custody: value.custody }))
             ) {
               stale.push(id);
             }
@@ -574,7 +594,7 @@ export function createGatewayCronTargetResolver(
       }
       return async () => {
         // A quiet one-shot can retire without starting its own turn. Its accepted
-        // manual handoffs must settle before that automatic removal clears notices.
+        // requester handoffs must settle before that automatic removal clears notices.
         await Promise.all(
           [...dispatched.values()]
             .filter(
@@ -595,6 +615,8 @@ export function createGatewayCronTargetResolver(
     coalescing,
     createIfMissing,
   ) => {
+    const scheduledRequester =
+      expectedTarget && readSessionEventTargetScheduledRequesterRef(expectedTarget);
     const authority = expectedTarget && readSessionEventTargetOperatorAuthority(expectedTarget);
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
@@ -602,7 +624,11 @@ export function createGatewayCronTargetResolver(
         text,
         notBeforeRunAtMs,
         ...(coalescing && { revision: coalescing.revision }),
-        custody: source ? { kind: "manual", source } : { kind: "scheduled" },
+        custody: scheduledRequester
+          ? { kind: "requester", requester: scheduledRequester }
+          : source
+            ? { kind: "manual", source }
+            : { kind: "scheduled" },
       },
       liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,
@@ -728,6 +754,79 @@ export function createGatewayCronTargetResolver(
     resolveCronAgent,
     resolveCronTarget,
     deferSessionEvent,
+    async postScriptNotice(text: string, target: SessionEventTarget, assertCurrent: () => void) {
+      const { agentId, sessionKey, storePath } = target;
+      if (!agentId || !sessionKey || !storePath) {
+        throw new Error(
+          "Script notification has no original conversation; inspect its run result.",
+        );
+      }
+      const assertNoticeCurrent = () => {
+        assertCurrent();
+        assertSessionEventTargetCurrent(target);
+      };
+      if (!target.sessionId) {
+        const [{ prepareChatLease }, { chatRef }, { createGatewaySession }] = await Promise.all([
+          import("../config/sessions/session-delivery-generation.js"),
+          import("../sessions/chat-ref.js"),
+          import("./session-create-service.js"),
+        ]);
+        assertNoticeCurrent();
+        const lease = await prepareChatLease(chatRef({ agentId, sessionKey, storePath }), {
+          env,
+          absent: true,
+        });
+        let assertCreationCurrent = lease.assertCurrent;
+        try {
+          const created = await createGatewaySession({
+            cfg: getRuntimeConfig(),
+            getCurrentConfig: getRuntimeConfig,
+            key: sessionKey,
+            agentId,
+            commandSource: "cron",
+            operatorRoleActor: { kind: "system" },
+            creation: { via: "cron" },
+            commitGuard: () => {
+              assertNoticeCurrent();
+              assertCreationCurrent();
+            },
+            bindSharingCreation: (operation) => {
+              assertCreationCurrent = lease.bindCreation(operation);
+            },
+          });
+          if (!created.ok) {
+            throw new Error(created.error.message);
+          }
+          target.sessionId = created.entry.sessionId;
+          target.lifecycleRevision = created.entry.lifecycleRevision;
+        } finally {
+          lease.release();
+        }
+      }
+      const { sessionId, lifecycleRevision } = target;
+      const { postSessionNotice } = await import("../sessions/session-notice.js");
+      assertNoticeCurrent();
+      const result = await postSessionNotice({
+        config: getRuntimeConfig(),
+        pluginId: "cron",
+        generation: {
+          agentId,
+          sessionKey,
+          storePath,
+          sessionId,
+          lifecycleRevision: lifecycleRevision ?? null,
+        },
+        notice: { type: "system-notice", text, data: {} },
+        idempotencyKey: `cron-script-notice:${randomUUID()}`,
+      });
+      if (result.status !== "posted") {
+        throw new Error(
+          result.status === "failed"
+            ? result.error
+            : "The script notification's conversation ended.",
+        );
+      }
+    },
     restoreDeferredSessionEvents: async (job: CronStoredJob) =>
       job.state.runningAtMs !== undefined && isJobEnabled(job)
         ? restoreAndEnqueueNotices(job)

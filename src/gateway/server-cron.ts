@@ -3,7 +3,6 @@ import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import * as embeddedRuns from "../agents/embedded-agent-runner/runs.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
-import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -51,6 +50,7 @@ import {
   type CronExitWatcherHandlers,
   type CronExitWatchers,
 } from "./cron-exit-watchers.js";
+import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import {
   createScheduledGatewayRunner,
@@ -344,8 +344,9 @@ export function buildGatewayCronService(params: {
         agentId: job.agentId,
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget) ?? job.sessionKey,
       });
-      return agentId && sessionKey
-        ? await captureSessionEventTargetForHost(agentId, sessionKey, { env })
+      const context = scheduledGatewayContextResolver?.();
+      return agentId && sessionKey && context
+        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context })
         : undefined;
     },
     resolveSessionStoreAgentIds: async () => {
@@ -449,6 +450,7 @@ export function buildGatewayCronService(params: {
         deliveryAttemptFence,
         job,
         text: job.sessionTarget === "main" ? undefined : notify,
+        runSessionKey: execution.sessionKey,
         suppressionReason:
           preparedNotify.terminalReply.disposition === "silent" ? "silent" : undefined,
         runStartedAtMs: job.state.runningAtMs,
