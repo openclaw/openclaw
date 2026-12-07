@@ -44,7 +44,7 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { SYSTEM_AGENT_ID } from "../system-agent/agent-id.js";
 import {
-  assertDelegatedChangesAutoApproved,
+  assertConfiguredDelegatedChangesAutoApproved,
   DelegatedChangeApprovalRequiredError,
 } from "../system-agent/delegated-change-policy.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
@@ -901,11 +901,10 @@ export function collectDelegatedAdministrationFindings(
       ask: projected.ask ?? defaults.ask,
     };
     try {
-      assertDelegatedChangesAutoApproved({
+      assertConfiguredDelegatedChangesAutoApproved({
         config: cfg,
         agentId,
         execPolicy,
-        readExecPolicy: () => execPolicy,
         execAuthority: () => {
           if (
             !isConversationToolAllowed(capabilityProfile, "exec") ||

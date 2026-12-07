@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -91,6 +91,114 @@ describe("delegated administration audit", () => {
         channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
       },
       severity: null,
+    },
+    {
+      name: "shared channel defaults do not expose a transport",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: { defaults: { groupPolicy: "open" } },
+      },
+      severity: "warn",
+    },
+    {
+      name: "a configured channel inherits the default group policy",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: { defaults: { groupPolicy: "open" }, discord: { enabled: true } },
+      },
+      severity: "critical",
+    },
+    {
+      name: "Telegram sender overrides prevent an open group route",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            dmPolicy: "disabled",
+            groupPolicy: "open",
+            groups: { "-100123": { allowFrom: ["1234"] } },
+          },
+        },
+      },
+      severity: "warn",
+    },
+    {
+      name: "Telegram topic wildcard overrides a restricted group sender list",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            dmPolicy: "disabled",
+            groupPolicy: "open",
+            groups: { "-100123": { allowFrom: ["1234"], topics: { "42": { allowFrom: ["*"] } } } },
+          },
+        },
+      },
+      severity: "critical",
+    },
+    {
+      name: "unbound non-default Telegram groups do not reach the agent",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            defaultAccount: "primary",
+            dmPolicy: "disabled",
+            accounts: { primary: { groupPolicy: "disabled" }, secondary: { groupPolicy: "open" } },
+          },
+        },
+      },
+      severity: "warn",
+    },
+    {
+      name: "explicit Telegram topic route reaches the agent on a non-default account",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            defaultAccount: "primary",
+            dmPolicy: "disabled",
+            accounts: {
+              primary: { groupPolicy: "disabled" },
+              secondary: {
+                groupPolicy: "open",
+                groups: { "-100123": { topics: { "42": { agentId: "main" } } } },
+              },
+            },
+          },
+        },
+      },
+      severity: "critical",
+    },
+    {
+      name: "Telegram DMs requiring a topic cannot reach the agent when all topics are disabled",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            dmPolicy: "open",
+            allowFrom: ["*"],
+            groupPolicy: "disabled",
+            direct: { "*": { requireTopic: true, topics: { "*": { enabled: false } } } },
+          },
+        },
+      },
+      severity: "warn",
+    },
+    {
+      name: "Telegram DMs requiring a topic can reach the agent in an enabled topic",
+      config: {
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            dmPolicy: "open",
+            allowFrom: ["*"],
+            groupPolicy: "disabled",
+            direct: { "*": { requireTopic: true } },
+          },
+        },
+      },
+      severity: "critical",
     },
     {
       name: "open DMs",
@@ -260,6 +368,44 @@ describe("delegated administration audit", () => {
       publicSeverity ?? "critical",
     ]);
   });
+
+  it.each([
+    {
+      name: "audited environment",
+      audited: "synthetic-test-token",
+      ambient: undefined,
+      severity: "critical",
+    },
+    {
+      name: "ambient environment",
+      audited: undefined,
+      ambient: "synthetic-test-token",
+      severity: "warn",
+    },
+  ])(
+    "projects Telegram exposure using the supplied environment: $name",
+    async ({ audited, ambient, severity }) => {
+      vi.stubEnv("TELEGRAM_BOT_TOKEN", ambient);
+      try {
+        const findings = (
+          await collectFindings(
+            {
+              tools: { openclaw: { autoApproveChanges: true } },
+              channels: { defaults: { groupPolicy: "open" } },
+            },
+            { plugins: [telegramSetupPlugin], env: { TELEGRAM_BOT_TOKEN: audited } },
+          )
+        ).filter((finding) => finding.checkId === checkId);
+        expect(findings).toHaveLength(1);
+        expect(findings[0]?.severity).toBe(severity);
+        if (severity === "critical") {
+          expect(findings[0]?.detail).toContain("channels.defaults.groupPolicy");
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("uses the channel projection through non-deep plugin discovery", async () => {
     const previousRegistry = getActivePluginRegistry();

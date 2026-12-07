@@ -14,6 +14,7 @@ import {
   resolveAgentRoute,
   resolveThreadSessionKeys,
   buildAgentMainSessionKey,
+  normalizeAccountId,
   normalizeAgentId,
   sanitizeAgentId,
 } from "openclaw/plugin-sdk/routing";
@@ -28,6 +29,21 @@ import type { TelegramThreadSpec } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
 type TelegramResolvedRoute = ReturnType<typeof resolveAgentRoute>;
+
+/** Named accounts need an explicit group binding or topic agent. */
+export function isUnboundTelegramGroupRoute(params: {
+  cfg: OpenClawConfig;
+  route: Pick<TelegramResolvedRoute, "accountId" | "matchedBy">;
+  topicAgentId?: string | null;
+  defaultAccountId?: string;
+}): boolean {
+  return (
+    normalizeAccountId(params.route.accountId) !==
+      normalizeAccountId(params.defaultAccountId ?? resolveDefaultTelegramAccountId(params.cfg)) &&
+    params.route.matchedBy === "default" &&
+    !params.topicAgentId?.trim()
+  );
+}
 type ConfiguredTelegramBinding = NonNullable<ConfiguredBindingRouteResult["bindingResolution"]>;
 
 type TelegramConversationBindingMode =
@@ -267,6 +283,7 @@ export function hasTelegramDmThreadSession(params: {
 
 export function resolveTelegramTargetSession(params: {
   cfg: OpenClawConfig;
+  defaultAccountId?: string;
   route: TelegramResolvedRoute;
   bindingMode: TelegramConversationBindingMode;
   chatId: number | string;
@@ -280,7 +297,7 @@ export function resolveTelegramTargetSession(params: {
     return params.bindingMode.sessionKey;
   }
   const baseSessionKey = resolveTelegramNamedAccountBaseSessionKey(
-    resolveDefaultTelegramAccountId(params.cfg),
+    params.defaultAccountId ?? resolveDefaultTelegramAccountId(params.cfg),
     params,
   );
   return hasTelegramDmThreadSession(params) && params.dmThreadId != null

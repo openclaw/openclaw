@@ -1,7 +1,10 @@
 import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import type { ResolvedExecDefaults } from "../agents/exec-defaults.js";
-import { hasUnrestrictedGatewayExecution } from "../agents/execution-authority.js";
+import {
+  hasConfiguredUnrestrictedGatewayExecution,
+  hasUnrestrictedGatewayExecution,
+} from "../agents/execution-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import {
@@ -26,17 +29,40 @@ type DelegatedChangeAutoApprovalParams = {
 
 /** Shared grant decision; callers retain their containment and operation boundaries. */
 export function assertDelegatedChangesAutoApproved(
+  params: DelegatedChangeAutoApprovalParams & {
+    readExecPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>;
+  },
+): void | Promise<void> {
+  return assertDelegatedChangesAutoApprovedWith(params, hasUnrestrictedGatewayExecution);
+}
+
+/** Security audit projection only: configured grants may still be narrowed by live hooks. */
+export function assertConfiguredDelegatedChangesAutoApproved(
+  params: Omit<DelegatedChangeAutoApprovalParams, "permissionMode" | "execPolicy"> & {
+    execPolicy: ResolvedExecDefaults;
+  },
+): void {
+  assertDelegatedChangesAutoApprovedWith(
+    { ...params, readExecPolicy: () => params.execPolicy },
+    hasConfiguredUnrestrictedGatewayExecution,
+  );
+}
+
+function assertDelegatedChangesAutoApprovedWith(
   params: DelegatedChangeAutoApprovalParams & { readExecPolicy: () => ResolvedExecDefaults },
+  hasUnrestrictedExecution: typeof hasUnrestrictedGatewayExecution,
 ): void;
-export function assertDelegatedChangesAutoApproved(
+function assertDelegatedChangesAutoApprovedWith(
   params: DelegatedChangeAutoApprovalParams & {
     readExecPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>;
   },
+  hasUnrestrictedExecution: typeof hasUnrestrictedGatewayExecution,
 ): void | Promise<void>;
-export function assertDelegatedChangesAutoApproved(
+function assertDelegatedChangesAutoApprovedWith(
   params: DelegatedChangeAutoApprovalParams & {
     readExecPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>;
   },
+  hasUnrestrictedExecution: typeof hasUnrestrictedGatewayExecution,
 ): void | Promise<void> {
   const agent = params.config && resolveAgentConfig(params.config, params.agentId);
   const setting =
@@ -62,7 +88,7 @@ export function assertDelegatedChangesAutoApproved(
   // The caller chooses the captured turn posture or the new proposal's admission policy.
   const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
     if (
-      !hasUnrestrictedGatewayExecution({
+      !hasUnrestrictedExecution({
         execAuthority: params.execAuthority?.(),
         execPolicy: currentExecPolicy,
         workspaceOnly: params.workspaceOnly,

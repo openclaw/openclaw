@@ -6,19 +6,15 @@ import {
 } from "openclaw/plugin-sdk/channel-feedback";
 import { logInboundDrop } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
-import type {
-  TelegramDirectConfig,
-  TelegramGroupConfig,
-} from "openclaw/plugin-sdk/config-contracts";
+import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   expandTelegramAllowFromWithAccessGroups,
   resolveTelegramDmAllow,
 } from "./access-groups.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
-import { resolveDefaultTelegramAccountId, resolveTelegramAccountConfig } from "./accounts.js";
+import { resolveTelegramAccountConfig } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeAllowFrom, resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
 import { resolveTelegramInboundBody } from "./bot-message-context.body.js";
@@ -38,12 +34,14 @@ import {
 import {
   applyTelegramTargetSession,
   hasTelegramDmThreadSession,
+  isUnboundTelegramGroupRoute,
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
+import { telegramDirectRequiresTopic } from "./group-config-helpers.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
 import {
   buildTelegramStatusReactionVariants,
@@ -172,7 +170,6 @@ export const buildTelegramMessageContext = async ({
 
   const threadIdForConfig = resolvedThreadId ?? dmThreadId;
   const { groupConfig, topicConfig } = resolveTelegramGroupConfig(chatId, threadIdForConfig, cfg);
-  const directConfig = !isGroup ? (groupConfig as TelegramDirectConfig | undefined) : undefined;
   const telegramGroupConfig = isGroup
     ? (groupConfig as TelegramGroupConfig | undefined)
     : undefined;
@@ -192,11 +189,7 @@ export const buildTelegramMessageContext = async ({
   });
   const { bindingMode } = conversationRoute;
   let { route } = conversationRoute;
-  const isNamedAccountFallback =
-    normalizeAccountId(route.accountId) !==
-      normalizeAccountId(resolveDefaultTelegramAccountId(cfg)) && route.matchedBy === "default";
-  const hasExplicitTopicRoute = isGroup && Boolean(topicConfig?.agentId?.trim());
-  if (isNamedAccountFallback && isGroup && !hasExplicitTopicRoute) {
+  if (isGroup && isUnboundTelegramGroupRoute({ cfg, route, topicAgentId: topicConfig?.agentId })) {
     logInboundDrop({
       log: logVerbose,
       channel: "telegram",
@@ -257,7 +250,7 @@ export const buildTelegramMessageContext = async ({
     return null;
   }
 
-  if (!isGroup && directConfig?.requireTopic === true && dmThreadId == null) {
+  if (!isGroup && telegramDirectRequiresTopic(groupConfig) && dmThreadId == null) {
     logVerbose(`Blocked telegram DM ${chatId}: requireTopic=true but no topic present`);
     return null;
   }

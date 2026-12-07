@@ -1117,7 +1117,7 @@ export async function runSecurityAuditCore(
   findings.push(
     ...auditNonDeep.collectDelegatedAdministrationFindings(
       cfg,
-      await listConfiguredOpenInboundAgentRoutes(cfg, channelMetadata, channelPlugins),
+      await listConfiguredOpenInboundAgentRoutes(cfg, channelMetadata, channelPlugins, env),
     ),
   );
 

@@ -47,8 +47,8 @@ const scopedTelegramConfigAdapter = createScopedChannelConfigAdapter<
 
 export const telegramConfigAdapter = {
   ...scopedTelegramConfigAdapter,
-  async listOpenInboundRoutes(cfg: OpenClawConfig) {
+  async listOpenInboundRoutes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
     const { listTelegramOpenInboundRoutes } = await import("./open-inbound-routes.js");
-    return listTelegramOpenInboundRoutes(cfg);
+    return listTelegramOpenInboundRoutes(cfg, env);
   },
 };

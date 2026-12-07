@@ -47,7 +47,8 @@ vi.mock("./audit-channel.collect.runtime.js", () => ({
 }));
 
 const collectNoFindings = vi.hoisted(() => vi.fn(() => []));
-vi.mock("./audit.nondeep.runtime.js", () => ({
+vi.mock("./audit.nondeep.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./audit.nondeep.runtime.js")>()),
   collectAttackSurfaceSummaryFindings: collectNoFindings,
   collectDelegatedAdministrationFindings: collectNoFindings,
   collectCrossAgentSessionAccessFindings: collectNoFindings,

@@ -5571,7 +5571,6 @@
 ["src/secrets/runtime.fast-path.test.ts","./runtime-prepare.runtime.js","ab1afad06ed24ebcf375dbe82af8bb222283461f1d5ca583c2a56f1a3ac35848",1]
 ["src/secrets/target-registry-data.current-snapshot.test.ts","../plugins/bundled-plugin-metadata.js","e593a212c7eeea4f23c7b08767f77e39d57157e718425774c1f6addbf01f1ba2",1]
 ["src/security/audit-channel-entry-authentication.test.ts","../channels/message-access/store-allow-from.js","6c2947b6d926e663c302fe5625de6d036307066d2fc1865e249267d52f701058",1]
-["src/security/audit-channel-readonly-setup-fallback.test.ts","./audit.nondeep.runtime.js","50d85fc5d5df17d53696af6c71a1e806b64ba818866b8f2f3edfa1b6ef0e6a77",1]
 ["src/security/audit-plugin-readonly-scope.test.ts","../config/plugin-auto-enable.js","3874f661498e5f2e6ecb8154e22c422e8dd103d4b43a5c9862117c00dbef57dd",1]
 ["src/security/audit-plugin-readonly-scope.test.ts","../plugins/runtime/metadata-registry-loader.js","576a182ec3216810e1cae216ddf4d0a042802a2711fd298b5c43462a5de0cb5b",1]
 ["src/security/audit-plugins-trust.test.ts","../channels/read-only-account-inspect.js","da22dcbc59fad6842169541f439e9164593e321709566d54f63e8e87a2ed1b5b",1]

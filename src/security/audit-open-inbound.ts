@@ -62,8 +62,9 @@ export function listConfiguredOpenInboundPolicyPaths(
 /** Project open account policies through runtime routing, without reading stored sessions. */
 export async function listConfiguredOpenInboundAgentRoutes(
   cfg: OpenClawConfig,
-  channels: readonly PluginPackageChannel[] = [],
-  plugins: readonly AnyChannelPlugin[] = [],
+  channels: readonly PluginPackageChannel[],
+  plugins: readonly AnyChannelPlugin[],
+  env: NodeJS.ProcessEnv,
 ): Promise<Map<string, Set<string>>> {
   const byAgent = new Map<string, Set<string>>();
   if (listAgentIds(cfg).length === 0) {
@@ -94,11 +95,15 @@ export async function listConfiguredOpenInboundAgentRoutes(
   while (usedIds.has(unmatched)) {
     unmatched += "-next";
   }
-  for (const [channel, value] of Object.entries(cfg.channels ?? {})) {
-    const section = asNullableRecord(value);
+  const channelIds = new Set([
+    ...Object.keys(cfg.channels ?? {}),
+    ...plugins.filter((plugin) => plugin.config?.listOpenInboundRoutes).map((plugin) => plugin.id),
+  ]);
+  for (const channel of channelIds) {
+    const section = asNullableRecord(cfg.channels?.[channel]);
     if (
-      !section ||
-      section.enabled === false ||
+      section?.enabled === false ||
+      channel === "defaults" ||
       channel === "tools" ||
       channel === "modelByChannel"
     ) {
@@ -106,9 +111,12 @@ export async function listConfiguredOpenInboundAgentRoutes(
     }
     const plugin = plugins.find((candidate) => candidate.id === channel);
     if (plugin?.config.listOpenInboundRoutes) {
-      for (const route of await plugin.config.listOpenInboundRoutes(cfg)) {
+      for (const route of await plugin.config.listOpenInboundRoutes(cfg, env)) {
         recordRoute(route, [route.policyPath]);
       }
+      continue;
+    }
+    if (!section) {
       continue;
     }
     const accounts = asNullableRecord(section.accounts);
@@ -125,6 +133,8 @@ export async function listConfiguredOpenInboundAgentRoutes(
       if (effective.enabled === false) {
         continue;
       }
+      const inheritsOpenGroupPolicy =
+        effective.groupPolicy == null && cfg.channels?.defaults?.groupPolicy === "open";
       const prefix = `channels.${channel}`;
       // Nested conversation policies require their channel owner's projection;
       // flattening them onto unrelated generic probes is not reachability evidence.
@@ -134,7 +144,7 @@ export async function listConfiguredOpenInboundAgentRoutes(
             [channel]: {
               dmPolicy: effective.dmPolicy,
               dm: effective.dm,
-              groupPolicy: effective.groupPolicy,
+              groupPolicy: effective.groupPolicy ?? cfg.channels?.defaults?.groupPolicy,
             },
           },
         },
@@ -181,11 +191,14 @@ export async function listConfiguredOpenInboundAgentRoutes(
           const route = resolveAgentRoute({ cfg, channel, accountId, ...probe });
           recordRoute(
             route,
-            openPaths.map((policyPath) =>
-              accounts?.[accountId]
+            openPaths.map((policyPath) => {
+              if (inheritsOpenGroupPolicy && policyPath.endsWith(".groupPolicy")) {
+                return "channels.defaults.groupPolicy";
+              }
+              return accounts?.[accountId]
                 ? `${prefix}.accounts.${accountId}${policyPath.slice(prefix.length)}`
-                : policyPath,
-            ),
+                : policyPath;
+            }),
           );
         } catch (error) {
           if (!(error instanceof AgentSelectionRequiredError)) {

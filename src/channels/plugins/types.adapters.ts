@@ -82,6 +82,7 @@ export type ChannelConfigAdapter<ResolvedAccount> = {
   /** Read-only configured open DM/group routes; no stored-session or transport I/O. */
   listOpenInboundRoutes?: (
     cfg: OpenClawConfig,
+    env: NodeJS.ProcessEnv,
   ) => Promise<Array<{ agentId: string; sessionKey: string; policyPath: string }>>;
   resolveAccount: (cfg: OpenClawConfig, accountId?: string | null) => ResolvedAccount;
   /** Operational account preparation; preferred over the synchronous compatibility hook. */

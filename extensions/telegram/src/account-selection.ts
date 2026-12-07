@@ -1,6 +1,7 @@
 import {
   createAccountListHelpers,
   hasConfiguredAccountValue,
+  listCombinedAccountIds,
   resolveListedDefaultAccountId,
 } from "openclaw/plugin-sdk/account-core";
 import {
@@ -31,7 +32,11 @@ function resolveTelegramBindingAccountId(value: unknown): string | null {
   return normalizeAccountId(accountId);
 }
 
-export function hasTelegramAccountConfig(cfg: OpenClawConfig, accountId: string): boolean {
+export function hasTelegramAccountConfig(
+  cfg: OpenClawConfig,
+  accountId: string,
+  env = process.env,
+): boolean {
   const normalized = normalizeAccountId(accountId);
   if (resolveTelegramAccountConfig(cfg, normalized)) {
     return true;
@@ -47,24 +52,31 @@ export function hasTelegramAccountConfig(cfg: OpenClawConfig, accountId: string)
   return (
     hasConfiguredAccountValue(channel?.botToken) ||
     hasConfiguredAccountValue(channel?.tokenFile) ||
-    (normalized === DEFAULT_ACCOUNT_ID && hasConfiguredAccountValue(process.env.TELEGRAM_BOT_TOKEN))
+    (normalized === DEFAULT_ACCOUNT_ID && hasConfiguredAccountValue(env.TELEGRAM_BOT_TOKEN))
   );
 }
 
-const { listAccountIds: listTelegramAccountIds } = createAccountListHelpers("telegram", {
+const { listConfiguredAccountIds } = createAccountListHelpers("telegram", {
   normalizeAccountId,
-  additionalAccountIds: (cfg) =>
-    [
-      ...new Set(
-        (cfg.bindings ?? []).map(resolveTelegramBindingAccountId).filter((id) => id !== null),
-      ),
-    ].toSorted((left, right) => left.localeCompare(right)),
-  hasImplicitDefaultAccount: (cfg) => hasTelegramAccountConfig(cfg, DEFAULT_ACCOUNT_ID),
 });
 
-export { listTelegramAccountIds };
+export function listTelegramAccountIds(cfg: OpenClawConfig, env = process.env): string[] {
+  return listCombinedAccountIds({
+    configuredAccountIds: listConfiguredAccountIds(cfg),
+    additionalAccountIds: (cfg.bindings ?? [])
+      .map(resolveTelegramBindingAccountId)
+      .filter((id) => id !== null),
+    implicitAccountId: hasTelegramAccountConfig(cfg, DEFAULT_ACCOUNT_ID, env)
+      ? DEFAULT_ACCOUNT_ID
+      : undefined,
+    fallbackAccountIdWhenEmpty: DEFAULT_ACCOUNT_ID,
+  });
+}
 
-export function resolveDefaultTelegramAccountSelection(cfg: OpenClawConfig): {
+export function resolveDefaultTelegramAccountSelection(
+  cfg: OpenClawConfig,
+  env = process.env,
+): {
   accountId: string;
   shouldWarnMissingDefault: boolean;
 } {
@@ -79,7 +91,7 @@ export function resolveDefaultTelegramAccountSelection(cfg: OpenClawConfig): {
       shouldWarnMissingDefault: false,
     };
   }
-  const accountIds = listTelegramAccountIds(cfg);
+  const accountIds = listTelegramAccountIds(cfg, env);
   const configuredDefaultAccountId =
     normalizeOptionalAccountId(cfg.channels?.telegram?.defaultAccount) ?? undefined;
   const hasExplicitDefaultAccount = configuredDefaultAccountId

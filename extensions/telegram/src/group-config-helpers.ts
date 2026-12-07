@@ -21,6 +21,12 @@ export type TelegramGroupConfigResolver = (
   topicConfig?: TelegramTopicConfig;
 };
 
+export function telegramDirectRequiresTopic(
+  config: TelegramDirectConfig | TelegramGroupConfig | undefined,
+): boolean {
+  return config != null && "requireTopic" in config && config.requireTopic === true;
+}
+
 export function resolveTelegramScopedGroupConfig(
   telegramCfg: TelegramAccountConfig,
   chatId: string | number,

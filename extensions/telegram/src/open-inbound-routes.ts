@@ -1,24 +1,38 @@
+import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { mergeTelegramAccountConfig, resolveTelegramAccountConfig } from "./account-config.js";
-import { listTelegramAccountIds } from "./account-selection.js";
-import { resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
+import {
+  hasTelegramAccountConfig,
+  listTelegramAccountIds,
+  resolveDefaultTelegramAccountSelection,
+} from "./account-selection.js";
+import { normalizeAllowFrom, resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
 import {
   applyTelegramTargetSession,
+  isUnboundTelegramGroupRoute,
   prepareTelegramConversationRoute,
 } from "./conversation-route.js";
 import { resolveTelegramEffectiveGroupPolicy } from "./group-access.js";
-import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import {
+  resolveTelegramScopedGroupConfig,
+  telegramDirectRequiresTopic,
+} from "./group-config-helpers.js";
 import { parseTelegramTopicConversation } from "./topic-conversation.js";
 
 /** Configured posture only: no credentials, pairing store, or runtime binding reads. */
-export function listTelegramOpenInboundRoutes(cfg: OpenClawConfig) {
+export function listTelegramOpenInboundRoutes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const routes: Array<{ agentId: string; sessionKey: string; policyPath: string }> = [];
   if (cfg.channels?.telegram?.enabled === false) {
     return routes;
   }
-  for (const accountId of listTelegramAccountIds(cfg)) {
+  if (!cfg.channels?.telegram && !hasTelegramAccountConfig(cfg, DEFAULT_ACCOUNT_ID, env)) {
+    return routes;
+  }
+  const { accountId: defaultAccountId } = resolveDefaultTelegramAccountSelection(cfg, env);
+  for (const accountId of listTelegramAccountIds(cfg, env)) {
     const account = mergeTelegramAccountConfig(cfg, accountId);
     if (account.enabled === false) {
       continue;
@@ -83,7 +97,8 @@ export function listTelegramOpenInboundRoutes(cfg: OpenClawConfig) {
           topics.add(Number(topicId));
         }
       }
-      if (configTopics?.["*"]) {
+      const requiresTopic = !isGroup && telegramDirectRequiresTopic(groupConfig);
+      if (configTopics?.["*"] || requiresTopic) {
         let unmatchedTopic = 1;
         while (topics.has(unmatchedTopic)) {
           unmatchedTopic++;
@@ -92,9 +107,13 @@ export function listTelegramOpenInboundRoutes(cfg: OpenClawConfig) {
       }
       const scopeMap = isGroup ? "groups" : "direct";
       const scopePath = `${accountOverride?.[scopeMap] === scopes ? accountPath : "channels.telegram"}.${scopeMap}[${JSON.stringify(scopeKey)}]`;
-      for (const topicId of [undefined, ...topics]) {
+      for (const topicId of requiresTopic ? topics : [undefined, ...topics]) {
         const { topicConfig } = resolveTelegramScopedGroupConfig(account, chatId, topicId);
         if (groupConfig?.enabled === false || topicConfig?.enabled === false) {
+          continue;
+        }
+        const senderOverride = firstDefined(topicConfig?.allowFrom, groupConfig?.allowFrom);
+        if (senderOverride !== undefined && !normalizeAllowFrom(senderOverride).hasWildcard) {
           continue;
         }
         const policy = isGroup
@@ -145,8 +164,20 @@ export function listTelegramOpenInboundRoutes(cfg: OpenClawConfig) {
             threadSpec: { scope: topicId == null ? "none" : isGroup ? "forum" : "dm", id: topicId },
             topicAgentId: topicConfig?.agentId,
           });
+          if (
+            isGroup &&
+            isUnboundTelegramGroupRoute({
+              cfg,
+              defaultAccountId,
+              route: prepared.route,
+              topicAgentId: topicConfig?.agentId,
+            })
+          ) {
+            continue;
+          }
           const route = applyTelegramTargetSession({
             cfg,
+            defaultAccountId,
             route: prepared.route,
             bindingMode: prepared.bindingMode,
             chatId,
