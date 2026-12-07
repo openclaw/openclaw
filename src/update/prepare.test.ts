@@ -550,6 +550,10 @@ describe("package release conversion", () => {
           }),
         ).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending", runId: retry.runId });
+        expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+          status: "failed",
+          reason: "interrupted",
+        });
       } else {
         expect(outcome).toMatchObject(
           releaseAware === "unreadable"

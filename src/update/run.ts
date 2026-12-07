@@ -176,25 +176,22 @@ export async function prepareUpdate(params: {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
     try {
-      let trial = await readTrial(prefix);
+      const trial = await readTrial(prefix);
       if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
+      // No Gateway has started a pending trial; publishing this update supersedes it and its run.
+      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
-      // No Gateway has started a pending trial; this admitted update supersedes it and its run.
-      if (trial?.phase === "pending") {
-        await fs.rm(path.join(prefix, "releases", ".trial"));
-        trial = null;
-      }
       serving = await captureServingRelease({
         runningRoot: params.runningRoot,
         runningVersion: params.runningVersion,
         prefix,
-        trial,
+        trial: superseded ? null : trial,
         env,
       });
       const runningRoot = serving.root;
@@ -219,7 +216,7 @@ export async function prepareUpdate(params: {
             {
               active: true,
               limit: 100,
-              excludeRunIds: [params.runId],
+              excludeRunIds: superseded ? [params.runId, superseded] : [params.runId],
             },
             { env },
             { current: true },
@@ -646,6 +643,13 @@ export async function prepareUpdate(params: {
         if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
           throw error;
         }
+      }
+      if (superseded) {
+        await finishUpdateRunAsync(
+          superseded,
+          { status: "failed", reason: "interrupted" },
+          { env },
+        );
       }
       // Return the pre-publication snapshot: a newly started target may already have
       // migrated the database beyond this CLI's reader floor.
