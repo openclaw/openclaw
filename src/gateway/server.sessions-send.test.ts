@@ -3,10 +3,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, type Mock } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi, type Mock } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import type { AgentCommandGatewayIngressOpts } from "../agents/command/types.js";
+import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
 import {
   loadSessionEntry,
   persistSessionTranscriptTurn,
@@ -15,6 +16,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import {
+  withPluginRuntimeGatewayContextResolver,
+  withPluginRuntimePluginScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
@@ -196,6 +202,7 @@ beforeAll(async () => {
   // Prepare real handlers before RPC deadlines; cold module loading is fixture setup.
   await import("./server-methods/chat.js");
   await import("./server-methods/sessions-create.js");
+  await import("./server-methods/tools-invoke.js");
 });
 
 beforeEach(async () => {
@@ -416,4 +423,104 @@ it(
 
     expect(spy.mock.calls.map(([opts]) => opts.sessionKey)).toEqual([target]);
   },
+);
+
+it.each([false, true])(
+  "delivers one queued own-child completion through the plugin Gateway runtime (owned: %s)",
+  async (owned) => {
+    const requester = "agent:main:main";
+    const child = `agent:main:dashboard:plugin-followup-${owned}`;
+    const config: OpenClawConfig = {
+      ...allSessions,
+      gateway: { tools: { allow: ["sessions_send"] } },
+    };
+    await writeConfig(config);
+    await writeSessionStore({
+      entries: {
+        main: { sessionId: "plugin-requester", updatedAt: Date.now() },
+        [child]: {
+          sessionId: `plugin-child-${owned}`,
+          updatedAt: Date.now(),
+          spawnedBy: requester,
+          parentSessionId: "plugin-requester",
+        },
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    mockLifecycleReply(`plugin-child-${owned}`, "finished", true);
+    const notices: string[] = [];
+    // Only the final notice transport is synthetic; real admission owns and settles the child.
+    const nativeNotice = vi
+      .spyOn(replyDelivery, "runSessionsSendA2AFlow")
+      .mockImplementation(async (reply) => {
+        expect(reply.reply).toMatchObject({
+          status: "ok",
+          terminalReply: { disposition: "visible" },
+        });
+        expect(reply.requesterSessionKey).toBe(requester);
+        notices.push("native:finished");
+      });
+    try {
+      await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+        withPluginRuntimePluginScope(
+          { pluginId: "completion-fixture", pluginOrigin: "bundled" },
+          async () => {
+            const runtime = createPluginRuntime();
+            const sent = await runtime.gateway.request<{
+              ok: boolean;
+              output: {
+                details: {
+                  runId: string;
+                  status: string;
+                  targetDisposition: string;
+                  delivery: { status: string };
+                };
+              };
+            }>(
+              "tools.invoke",
+              {
+                name: "sessions_send",
+                sessionKey: requester,
+                args: {
+                  sessionKey: child,
+                  message: "finish this",
+                  timeoutSeconds: 0,
+                  mode: "followup",
+                },
+              },
+              {
+                scopes: ["operator.admin"],
+                ...(owned ? { completionOwner: "caller" as const } : {}),
+              },
+            );
+            expect(sent.ok, JSON.stringify(sent)).toBe(true);
+            expect(sent.output.details).toMatchObject({
+              status: "accepted",
+              targetDisposition: "queued",
+            });
+            const terminal = await runtime.gateway.request(
+              "agent.wait",
+              {
+                runId: sent.output.details.runId,
+                timeoutMs: 10_000,
+              },
+              { scopes: ["operator.admin"] },
+            );
+            expect(terminal).toMatchObject({ status: "ok" });
+            if (owned) {
+              notices.push("plugin:finished");
+            }
+            await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
+            expect({ notices, delivery: sent.output.details.delivery.status }).toEqual({
+              notices: [owned ? "plugin:finished" : "native:finished"],
+              delivery: owned ? "skipped" : "pending",
+            });
+          },
+        ),
+      );
+    } finally {
+      nativeNotice.mockRestore();
+    }
+  },
+  SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS,
 );
