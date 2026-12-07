@@ -225,7 +225,7 @@ describe("session event target custody", () => {
     }
   });
 
-  it.for(["unrelated", "replaced", "readmission"] as const)(
+  it.for(["committed", "unrelated", "replaced", "readmission"] as const)(
     "acknowledges only committed plugin input in the admitted transcript (%s)",
     async (kind, { receiptState: { env, storePath } }) => {
       const target = await captureTarget("main", sessionKey, { env });
@@ -275,6 +275,19 @@ describe("session event target custody", () => {
         expectedTarget: target,
         ...(occurrence ? { occurrences: [occurrence] } : {}),
       });
+      if (kind === "committed") {
+        expect(await receipt.accepted).toEqual({ ok: true });
+        receipt.cancel();
+        expect(await receipt.settled).toMatchObject({
+          status: "completed",
+          previouslyCommitted: true,
+          executionStarted: false,
+          delivered: false,
+        });
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(0);
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
       const outcome = await receipt.settled;
       expect(outcome.status).not.toBe("completed");
       expect(outcome.previouslyCommitted).toBeUndefined();

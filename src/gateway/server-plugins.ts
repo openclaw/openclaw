@@ -26,7 +26,6 @@ import {
   getGatewayContextLifetime,
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
-  withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import {
   buildPluginRuntimeLoadOptions,
@@ -107,6 +106,14 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
       } See https://docs.openclaw.ai/plugins/sdk-runtime#api-runtime-gateway`,
     );
   }
+  if (
+    options?.completionOwner !== undefined &&
+    (options.completionOwner !== "caller" ||
+      method !== "tools.invoke" ||
+      params.name !== "sessions_send")
+  ) {
+    throw new Error('completionOwner must be "caller" on a tools.invoke sessions_send request');
+  }
   const syntheticScopes = normalizeOperatorScopeList(options?.scopes);
   let requestParams = params;
   const expectedSession = options?.sessionDeliveryGeneration;
@@ -151,47 +158,34 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
     );
     requestParams = bindInProcessSessionDeliveryGeneration(params, generation);
   }
-  const dispatch = () =>
-    dispatchGatewayMethodInProcess<T>(method, requestParams, {
-      forceSyntheticClient: true,
-      pluginRuntimeOwnerId: pluginId,
-      ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
-        ? { allowHostPluginApprovalRequest: true }
-        : {}),
-      resolveGatewayContext,
-      ...(!scope?.client ? { operatorRoleActor: { kind: "system" as const } } : {}),
-      ...(syntheticScopes ? { syntheticScopes } : {}),
-      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      ...(options?.signal
+  return await dispatchGatewayMethodInProcess<T>(method, requestParams, {
+    forceSyntheticClient: true,
+    pluginRuntimeOwnerId: pluginId,
+    sessionSendCompletionOwner:
+      options?.completionOwner === "caller"
         ? {
-            signal: AbortSignal.any(
-              [options.signal, scope?.signal, getAsyncWorkSignal()].filter(
-                (signal): signal is AbortSignal => signal !== undefined,
-              ),
-            ),
+            pluginId,
+            requesterSessionKey: params.sessionKey,
+            childSessionKey: asOptionalRecord(params.args)?.sessionKey,
           }
-        : {}),
-    });
-  if (
-    options?.completionOwner !== "caller" ||
-    method !== "tools.invoke" ||
-    params.name !== "sessions_send"
-  ) {
-    return await dispatch();
-  }
-  requestParams = { ...requestParams };
-  return await withPluginRuntimeGatewayRequestScope(
-    {
-      ...scope,
-      sessionSendCompletionOwner: {
-        request: requestParams,
-        pluginId,
-        requesterSessionKey: params.sessionKey,
-        childSessionKey: asOptionalRecord(params.args)?.sessionKey,
-      },
-    },
-    dispatch,
-  );
+        : undefined,
+    ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
+      ? { allowHostPluginApprovalRequest: true }
+      : {}),
+    resolveGatewayContext,
+    ...(!scope?.client ? { operatorRoleActor: { kind: "system" as const } } : {}),
+    ...(syntheticScopes ? { syntheticScopes } : {}),
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options?.signal
+      ? {
+          signal: AbortSignal.any(
+            [options.signal, scope?.signal, getAsyncWorkSignal()].filter(
+              (signal): signal is AbortSignal => signal !== undefined,
+            ),
+          ),
+        }
+      : {}),
+  });
 }
 
 /** Narrow requester-only presentation capability; unlike arbitrary RPC it grants no plugin scopes. */

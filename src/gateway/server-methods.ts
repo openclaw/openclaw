@@ -125,6 +125,7 @@ type GatewayRequestEnvelopeOptions<T> = Pick<
   parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
   methodRegistry: GatewayMethodRegistryView;
   requestParams?: unknown;
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
   admission?: "continuation";
   reject: (error: ReturnType<typeof errorShape>) => T | Promise<T>;
 };
@@ -238,11 +239,7 @@ export async function runWithGatewayRequestEnvelope<T>(
           resolveGatewayContext: options.context.resolveGatewayContext,
           client,
           parentHttpRequestAuthority: options.parentHttpRequestAuthority,
-          ...(method === "tools.invoke" &&
-          parentScope?.sessionSendCompletionOwner &&
-          parentScope.sessionSendCompletionOwner.request === options.requestParams
-            ? { sessionSendCompletionOwner: parentScope.sessionSendCompletionOwner }
-            : {}),
+          sessionSendCompletionOwner: options.sessionSendCompletionOwner,
           ...(interactiveStateRead
             ? { canUseInteractiveStateReadCapacity: () => interactiveStateRead }
             : {}),
@@ -283,6 +280,7 @@ export async function runWithGatewayRequestEnvelope<T>(
 export async function handleGatewayRequest(
   opts: GatewayRequestOptions & {
     parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
+    sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
     extraHandlers?: GatewayRequestHandlers;
     admission?: "continuation";
     requestEntry?: GatewayRequestEntry;
@@ -596,6 +594,7 @@ export async function handleGatewayRequest(
         signal,
         hasCurrentClientAuthority,
         parentHttpRequestAuthority: opts.parentHttpRequestAuthority,
+        sessionSendCompletionOwner: opts.sessionSendCompletionOwner,
         methodRegistry,
         requestParams: req.params,
         admission: opts.admission,

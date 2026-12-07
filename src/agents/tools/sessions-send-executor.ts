@@ -655,8 +655,7 @@ export async function executeSessionsSend(
             });
           },
         };
-        const pluginScope = getPluginRuntimeGatewayRequestScope();
-        const pluginOwner = pluginScope?.sessionSendCompletionOwner;
+        const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
@@ -667,8 +666,6 @@ export async function executeSessionsSend(
               ownChild &&
               pluginOwner &&
               targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
-              pluginOwner.pluginId ===
-                (pluginScope?.pluginId ?? pluginScope?.client?.internal?.pluginRuntimeOwnerId) &&
               pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
               pluginOwner.childSessionKey === resolvedKey,
             ),

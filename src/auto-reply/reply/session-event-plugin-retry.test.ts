@@ -100,6 +100,7 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
           status: "completed",
           executionStarted: false,
           previouslyCommitted: true,
+          delivered: false,
         });
         for (const [pluginId, key] of [
           ["fixture-owner", "result-2"],
@@ -114,9 +115,12 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
           await withinTest(committed.promise, signal);
           const duplicate = await enqueue("fixture-owner", "unfinished-result");
           expect(await withinTest(duplicate.settled, signal)).toMatchObject({
+            status: "completed",
             previouslyCommitted: true,
             executionStarted: false,
+            delivered: false,
           });
+          duplicate.cancel();
           expect(model).toHaveBeenCalledTimes(4);
         } finally {
           finish.resolve();

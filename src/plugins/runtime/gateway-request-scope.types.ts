@@ -25,7 +25,6 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 export type PluginRuntimeGatewayRequestScope = {
   /** Delivery facts for one host-private tools.invoke request; not session authority. */
   sessionSendCompletionOwner?: {
-    request: object;
     pluginId: string;
     requesterSessionKey: unknown;
     childSessionKey: unknown;

@@ -125,6 +125,7 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
   // Placeholder text; the operation's recorded cause is more actionable when present.
@@ -320,6 +321,7 @@ export function enqueueSessionEventForHost(
           adopted,
           started,
           conversationResultCommitted,
+          previouslyCommitted,
           delivery,
           abandoned,
         }),
@@ -334,6 +336,7 @@ export function enqueueSessionEventForHost(
             failure: error ?? failure,
             genericFailure,
             terminalOutcome,
+            previouslyCommitted,
           });
         },
         enqueue: enqueueSessionEventForHost,
@@ -361,6 +364,7 @@ export function enqueueSessionEventForHost(
       resolve({
         status,
         executionStarted: started,
+        previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
@@ -478,16 +482,8 @@ export function enqueueSessionEventForHost(
         }
         // Acknowledge only this input. The original turn/recovery owner still owns its result.
         accept();
-        settlement = "finished";
-        signal.removeEventListener("abort", onAbort);
-        input.claim.ownership.cancel();
-        releaseOperatorAuthority?.();
-        resolve({
-          status: "completed",
-          executionStarted: false,
-          previouslyCommitted: true,
-          delivered: false,
-        });
+        previouslyCommitted = true;
+        finish();
         return;
       }
     }

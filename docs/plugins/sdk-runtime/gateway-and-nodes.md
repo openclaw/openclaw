@@ -171,7 +171,8 @@ A trusted plugin that already durably owns its own child's follow-up notice can
 pass `{ completionOwner: "caller" }` to
 `api.runtime.gateway.request("tools.invoke", params, options)`, with
 `params.name: "sessions_send"`, the canonical requester `params.sessionKey`, and
-the canonical child `params.args.sessionKey`.
+the canonical child `params.args.sessionKey`. Other methods, other tools, or an
+invalid `completionOwner` value throw before dispatch.
 
 The declaration belongs only to that plugin's matching own-child invocation;
 nested requests do not inherit it and the existing request lifetime still applies.

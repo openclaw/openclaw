@@ -23,6 +23,7 @@ import {
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
+import * as inProcessDispatch from "./server-in-process-dispatch.js";
 import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { runDirectSessionReplyScenario } from "./server.sessions-send.direct-reply.test-support.js";
@@ -35,6 +36,7 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resources.test-helpers.js";
+import * as toolInvocation from "./tools-invoke-shared.js";
 
 const { createOpenClawTools } = await import("../agents/openclaw-tools.js");
 
@@ -503,6 +505,45 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
         expect(reply.requesterSessionKey).toBe(requester);
         notices.push("native:finished");
       });
+    // Copy transport parameters without replacing any admission or ownership code.
+    const dispatch = inProcessDispatch.dispatchGatewayRequestInProcessRaw;
+    const clonedTransport = vi
+      .spyOn(inProcessDispatch, "dispatchGatewayRequestInProcessRaw")
+      .mockImplementation((method, params, options) =>
+        dispatch(method, structuredClone(params), options),
+      );
+    const invoke = toolInvocation.invokeGatewayTool;
+    let nestedCompleted = false;
+    const nestedInvocation = vi
+      .spyOn(toolInvocation, "invokeGatewayTool")
+      .mockImplementation(async (options) => {
+        if (owned && !nestedCompleted) {
+          nestedCompleted = true;
+          const nested = await asPlugin(caller, () =>
+            runtime.gateway.request<{
+              output: { details: { runId: string; delivery: { status: string } } };
+            }>(
+              "tools.invoke",
+              {
+                ...options.input,
+                args: { ...options.input.args, message: "nested unclaimed send" },
+              },
+              { scopes: ["operator.admin"] },
+            ),
+          );
+          expect(nested.output.details.delivery.status).toBe("pending");
+          await asPlugin(caller, () =>
+            runtime.gateway.request(
+              "agent.wait",
+              { runId: nested.output.details.runId, timeoutMs: 10_000 },
+              { scopes: ["operator.admin"] },
+            ),
+          );
+          await vi.waitFor(() => expect(notices).toEqual(["native:finished"]));
+          notices.length = 0;
+        }
+        return invoke(options);
+      });
     try {
       await asPlugin(caller, async () => {
         const sent = await runtime.gateway.request<{
@@ -558,6 +599,8 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
       expect(loadSession(child)?.pluginOwnerId).toBe(targetOwner);
     } finally {
       nativeNotice.mockRestore();
+      nestedInvocation.mockRestore();
+      clonedTransport.mockRestore();
     }
   },
   SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS,
