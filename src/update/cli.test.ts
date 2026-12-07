@@ -121,6 +121,18 @@ vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
       reason: "already-current",
     }),
 }));
+const serviceInstalled = vi.hoisted(() => ({ value: true }));
+// mock-isolation: the native service manager is external I/O; cases choose whether one is installed.
+vi.mock("../daemon/service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../daemon/service.js")>();
+  return {
+    ...actual,
+    resolveGatewayService: () => ({
+      ...actual.resolveGatewayService(),
+      hasInstalledDefinition: async () => serviceInstalled.value,
+    }),
+  };
+});
 const runsGet = vi.hoisted(() => [] as Array<() => { run: Partial<UpdateRunRecord> | null }>);
 const restartReply = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 const useWireGateway = vi.hoisted(() => ({ enabled: false }));
@@ -171,6 +183,7 @@ afterEach(async () => {
     vi.useRealTimers();
   }
   vi.restoreAllMocks();
+  serviceInstalled.value = true;
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
@@ -485,10 +498,18 @@ it.each([true, false])(
   },
 );
 
-it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restart"] as const)(
+const nextStartScenarios = [
+  "followed",
+  "expired-before-restart",
+  "restart-unconfirmed",
+  "no-restart",
+  "no-service",
+] as const;
+it.each(nextStartScenarios)(
   "reserves next-start guidance for --no-restart (%s)",
   async (scenario) => {
     const restart = scenario !== "no-restart";
+    serviceInstalled.value = scenario !== "no-service";
     install.kind = "package";
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -504,7 +525,8 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
       }
       return { status: "pending" };
     });
-    if (scenario === "restart-unconfirmed") {
+    // Without a service, nothing answers the restart request.
+    if (scenario === "restart-unconfirmed" || scenario === "no-service") {
       restartReply.mockRejectedValueOnce(
         new GatewayCredentialsRequiredError({
           method: "gateway.restart.request",
@@ -529,7 +551,11 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);
-    if (scenario === "expired-before-restart") {
+    if (scenario === "no-service") {
+      expect(log).toHaveBeenCalledWith(
+        `OpenClaw ${VERSION} is prepared but not active: no Gateway service is installed. Start the Gateway with openclaw gateway run, or stop and rerun it if it is already running.`,
+      );
+    } else if (scenario === "expired-before-restart") {
       expect(log).toHaveBeenCalledWith(
         "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result.",
       );

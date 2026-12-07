@@ -15,6 +15,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
   callGateway,
@@ -476,14 +477,23 @@ export async function runReleaseUpdateCli(
     if (overrideWarning) {
       defaultRuntime.error(overrideWarning);
     }
+    // Nothing starts a prepared release on its own when no Gateway service is installed.
+    const noService =
+      !followedActivation &&
+      !expiredBeforeRestart &&
+      (await resolveGatewayService()
+        .hasInstalledDefinition?.({ env: process.env })
+        .catch(() => undefined)) === false;
     defaultRuntime.log(
-      !opts.restart
-        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
-        : followedActivation
-          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
-          : expiredBeforeRestart
-            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      noService
+        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
+        : !opts.restart
+          ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+          : followedActivation
+            ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+            : expiredBeforeRestart
+              ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
+              : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
     );
   } else {
     const summary = renderUpdateRunSummary(record);
