@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
+  approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
   summarizeApprovalScopeLabel,
@@ -16,6 +17,7 @@ import {
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
 import { formatCountdown } from "../lib/format.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
+import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
@@ -106,6 +108,9 @@ function renderChip(kind: "plugin" | "agent", id?: string | null, label = id) {
 }
 
 function approvalDecisionLabel(decision: ExecApprovalDecision, approval: ExecApprovalRequest) {
+  if (approval.kind === "system-agent" && decision !== "deny") {
+    return t("execApproval.reviewChange");
+  }
   const proposal = approval.kind === "exec" ? approval.request.streamProposal : undefined;
   if (proposal && decision !== "allow-always") {
     return t(
@@ -171,6 +176,7 @@ export function approvalTitle(active: ExecApprovalRequest): string {
 }
 
 export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
+  const application = useOptionalApplication();
   const approval = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(approval(), props.canGrant);
   const nowMs = createMemo(() => readApprovalTime(approval().expiresAtMs));
@@ -258,23 +264,44 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
               {(decision) => {
                 const label = createMemo(() => approvalDecisionLabel(decision, approval()));
                 return (
-                  <button
-                    ref={sidebarAttentionFocusRef()}
-                    type="button"
-                    class={[
-                      "btn btn--xs sidebar-approval-row__action",
-                      `sidebar-approval-row__action--${decision}`,
-                      { primary: decision === "allow-once", "btn--ghost": decision === "deny" },
-                    ]}
-                    aria-label={t("execApproval.decisionRequest", {
-                      decision: inboxDecisionLabel(label()),
-                      command: command(),
-                    })}
-                    disabled={!props.connected || props.busy || !canGrant() || expired()}
-                    onClick={(event: Event) => props.onDecision(event, approval().id, decision)}
+                  <Show
+                    when={approval().kind === "system-agent" && decision !== "deny"}
+                    fallback={
+                      <button
+                        ref={sidebarAttentionFocusRef()}
+                        type="button"
+                        class={[
+                          "btn btn--xs sidebar-approval-row__action",
+                          `sidebar-approval-row__action--${decision}`,
+                          { primary: decision === "allow-once", "btn--ghost": decision === "deny" },
+                        ]}
+                        aria-label={t("execApproval.decisionRequest", {
+                          decision: inboxDecisionLabel(label()),
+                          command: command(),
+                        })}
+                        disabled={!props.connected || props.busy || !canGrant() || expired()}
+                        onClick={(event: Event) => props.onDecision(event, approval().id, decision)}
+                      >
+                        {inboxDecisionLabel(label())}
+                      </button>
+                    }
                   >
-                    {inboxDecisionLabel(label())}
-                  </button>
+                    <a
+                      ref={sidebarAttentionFocusRef()}
+                      class="btn btn--xs primary sidebar-approval-row__action"
+                      href={approvalReviewPath(approval(), application?.basePath)}
+                      aria-disabled={
+                        !props.connected || props.busy || expired() ? "true" : undefined
+                      }
+                      onClick={(event) => {
+                        if (!props.connected || props.busy || expired()) {
+                          event.preventDefault();
+                        }
+                      }}
+                    >
+                      {label()}
+                    </a>
+                  </Show>
                 );
               }}
             </For>
@@ -305,6 +332,7 @@ function ExecApprovalCardContent(
     decide: ExecApprovalCardProps["onDecision"];
   },
 ) {
+  const application = useOptionalApplication();
   const active = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(active(), props.canGrant);
   const [card, setCard] = createSignal<HTMLDivElement>();
@@ -530,39 +558,59 @@ function ExecApprovalCardContent(
         const pending = () =>
           active().kind === "exec" && props.deciding() && props.pendingDecision() === decision;
         return (
-          <button
-            class={[
-              active().kind === "exec" && decision === "deny"
-                ? "btn btn--ghost"
-                : decisionClass(decision),
-              {
-                "btn--sm": active().kind === "exec",
-                "exec-approval-action--pending": pending(),
-              },
-            ]}
-            type="button"
-            aria-label={label()}
-            aria-busy={pending() ? "true" : undefined}
-            disabled={!props.connected || props.deciding() || props.busy || !canGrant()}
-            title={
-              shortcuts() && props.connected && canGrant()
-                ? `${label()} (${formatApprovalDecisionShortcut(decision)})`
-                : label()
+          <Show
+            when={active().kind === "system-agent" && decision !== "deny"}
+            fallback={
+              <button
+                class={[
+                  active().kind === "exec" && decision === "deny"
+                    ? "btn btn--ghost"
+                    : decisionClass(decision),
+                  {
+                    "btn--sm": active().kind === "exec",
+                    "exec-approval-action--pending": pending(),
+                  },
+                ]}
+                type="button"
+                aria-label={label()}
+                aria-busy={pending() ? "true" : undefined}
+                disabled={!props.connected || props.deciding() || props.busy || !canGrant()}
+                title={
+                  shortcuts() && props.connected && canGrant()
+                    ? `${label()} (${formatApprovalDecisionShortcut(decision)})`
+                    : label()
+                }
+                onClick={() => void props.decide(active().id, decision)}
+              >
+                <span>{label()}</span>
+                <Show when={active().kind === "exec" && decision === "allow-once" && shortcuts()}>
+                  <KeyboardShortcut
+                    combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter}
+                    class="shortcut-hint__keys exec-approval-shortcut"
+                    ariaHidden={true}
+                  />
+                </Show>
+                <Show when={pending()}>
+                  <span class="btn__spinner exec-approval-spinner" aria-hidden="true" />
+                </Show>
+              </button>
             }
-            onClick={() => void props.decide(active().id, decision)}
           >
-            <span>{label()}</span>
-            <Show when={active().kind === "exec" && decision === "allow-once" && shortcuts()}>
-              <KeyboardShortcut
-                combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter}
-                class="shortcut-hint__keys exec-approval-shortcut"
-                ariaHidden={true}
-              />
-            </Show>
-            <Show when={pending()}>
-              <span class="btn__spinner exec-approval-spinner" aria-hidden="true" />
-            </Show>
-          </button>
+            <a
+              class="btn primary"
+              href={approvalReviewPath(active(), application?.basePath)}
+              aria-disabled={
+                !props.connected || props.deciding() || props.busy ? "true" : undefined
+              }
+              onClick={(event) => {
+                if (!props.connected || props.deciding() || props.busy) {
+                  event.preventDefault();
+                }
+              }}
+            >
+              {label()}
+            </a>
+          </Show>
         );
       }}
     </For>
@@ -646,6 +694,7 @@ const decisionLifetimes = new WeakMap<
 export const ExecApprovalCard = defineSolidBridge<{ props?: ExecApprovalCardProps }>(
   "openclaw-exec-approval-card",
   (props, host) => {
+    const application = useOptionalApplication();
     host.style.display = "contents";
     const presentation = createApprovalDecisionPresentation();
     const [pendingDecision, setPendingDecision] = createSignal<ExecApprovalDecision>();
@@ -662,6 +711,11 @@ export const ExecApprovalCard = defineSolidBridge<{ props?: ExecApprovalCardProp
       },
     });
     const decide: ExecApprovalCardProps["onDecision"] = (id, decision) => {
+      const approval = props.props?.approval;
+      if (approval?.id === id && approval.kind === "system-agent" && decision !== "deny") {
+        window.location.assign(approvalReviewPath(approval, application?.basePath));
+        return;
+      }
       setPendingDecision(decision);
       return presentation.run(props.props?.onDecision(id, decision));
     };

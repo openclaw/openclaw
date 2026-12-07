@@ -5,6 +5,7 @@ import type {
   ApprovalPresentation,
   ApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
+import { escapeApprovalReviewText } from "../../../../src/infra/exec-approval-text-sanitize.ts";
 import { approvalHostLabel, summarizeApprovalScopeLabel } from "../../app/approval-presentation.ts";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
 import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
@@ -20,6 +21,8 @@ type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
     requestError: "connection" | "unavailable" | null;
+    systemAgentEvidence: string | null;
+    systemAgentEvidenceUnavailable: boolean;
   };
   setHeading: (element: HTMLHeadingElement) => void;
   hasApprovalGrantAccess: () => boolean;
@@ -150,7 +153,7 @@ function renderMetaRow(label: string, value?: string | null) {
   ) : null;
 }
 
-function renderApprovalPresentation(presentation: ApprovalPresentation) {
+function renderApprovalPresentation(presentation: ApprovalPresentation, evidence: string | null) {
   const scopeLabel =
     presentation.kind !== "system-agent" && presentation.scope
       ? summarizeApprovalScopeLabel(presentation.scope)
@@ -196,10 +199,24 @@ function renderApprovalPresentation(presentation: ApprovalPresentation) {
   return (
     <>
       {scope}
-      <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
+      <div class="approval-page__preview-label">
+        {t(
+          presentation.kind === "system-agent"
+            ? "approvalPage.summaryLabel"
+            : "approvalPage.requestLabel",
+        )}
+      </div>
       <div class="approval-page__preview approval-page__preview--prose">
         {presentation.description}
       </div>
+      {presentation.kind === "system-agent" && evidence !== null ? (
+        <>
+          <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
+          <pre class="approval-page__preview mono" dir="ltr" data-system-agent-evidence>
+            {escapeApprovalReviewText(evidence)}
+          </pre>
+        </>
+      ) : null}
       {presentation.kind === "plugin" && presentation.detail ? (
         <pre class="approval-page__preview mono" dir="ltr">
           {presentation.detail}
@@ -286,7 +303,16 @@ export function ApprovalContent(props: {
             : terminalDescription(props.approval, origin())}
         </p>
       </div>
-      {renderApprovalPresentation(presentation())}
+      {renderApprovalPresentation(presentation(), props.page.read().systemAgentEvidence)}
+      <Show when={pending() && props.page.read().systemAgentEvidenceUnavailable}>
+        <div class="approval-page__callout" role="alert">
+          <div>
+            <strong>{t("approvalPage.evidenceUnavailableTitle")}</strong>
+            <span>{t("approvalPage.evidenceUnavailableDescription")}</span>
+          </div>
+          {props.retry("btn btn--sm")}
+        </div>
+      </Show>
       <div class="approval-page__timing">
         <span>{pending() ? t("approvalPage.expiresLabel") : t("approvalPage.resolvedLabel")}</span>
         <time datetime={new Date(resolvedAt()).toISOString()}>
@@ -329,6 +355,9 @@ export function ApprovalContent(props: {
                   props.page.resolvingDecision() !== null ||
                   !props.page.hasGatewayConnection() ||
                   !props.page.hasApprovalGrantAccess() ||
+                  (decision() !== "deny" &&
+                    presentation().kind === "system-agent" &&
+                    props.page.read().systemAgentEvidence === null) ||
                   props.page.read().requestError !== null
                 }
                 onClick={() => void props.page.resolveApproval(decision())}
