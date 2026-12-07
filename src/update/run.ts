@@ -14,7 +14,7 @@ import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-comman
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
@@ -50,6 +50,7 @@ import {
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
+import { resolveUpdateNodeNpm } from "./npm.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
@@ -272,9 +273,9 @@ export async function prepareUpdate(params: {
       const nodeNpm =
         isBunRuntime(node) || (node === process.execPath && process.versions.bun)
           ? undefined
-          : npmBesideNode(node);
+          : resolveUpdateNodeNpm(node, env);
       if (install.kind === "package" && !params.firstDevSwitch && nodeNpm) {
-        const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
+        const refusal = await checkNodeNpm(nodeNpm, node, env, Math.min(10_000, remainingMs()));
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }

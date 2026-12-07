@@ -25,6 +25,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { withUpdateNodePath } from "./npm.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -43,12 +44,17 @@ async function existingAncestor(file: string): Promise<string> {
 }
 
 /** Check the install command before resolving a target that may itself require npm. */
-export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+export async function checkNodeNpm(
+  npm: string,
+  node: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+) {
   const command = [npm, "--version"];
   let detail: string;
   try {
     const result = await runCommandWithTimeout(command, {
-      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
+      baseEnv: withUpdateNodePath(node, env),
       timeoutMs,
       killProcessTree: true,
     });
@@ -60,7 +66,7 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
     detail = formatErrorMessage(error);
   }
   return {
-    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
+    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway or provide a working npm on the Gateway service PATH, then retry.`,
     detail: `${command.join(" ")}: ${detail}`,
   };
 }

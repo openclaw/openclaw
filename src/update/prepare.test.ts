@@ -684,6 +684,7 @@ describe("package release conversion", () => {
 
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
+    { releaseAware: true, runtime: "node", separateNpm: true },
     { releaseAware: false, runtime: "node", adopt: false, readOnly: false },
     { releaseAware: true, runtime: "bun", adopt: false, readOnly: false },
     { releaseAware: true, runtime: "node", adopt: true, readOnly: false, nodeOnly: true },
@@ -693,8 +694,16 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
   ])(
-    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly)",
-    async ({ releaseAware, runtime, adopt = false, readOnly = false, build, nodeOnly }) => {
+    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, separate npm=$separateNpm)",
+    async ({
+      releaseAware,
+      runtime,
+      adopt = false,
+      readOnly = false,
+      build,
+      nodeOnly,
+      separateNpm,
+    }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
       const runningRoot = adopt
@@ -781,7 +790,12 @@ console.log(JSON.stringify(command === 'check-release'
       }
       const archive = path.join(root, "candidate.tgz");
       await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
-      await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+      const npmBin = separateNpm ? path.join(root, "npm-bin") : bin;
+      if (separateNpm) {
+        await fs.mkdir(npmBin);
+        vi.stubEnv("PATH", `${npmBin}${path.delimiter}${process.env.PATH}`);
+      }
+      await fs.symlink(requireNodeTool("npm"), path.join(npmBin, "npm"));
       const runner =
         runtime === "bun"
           ? await executable(
@@ -821,6 +835,12 @@ if (process.argv[2] !== 'install') {
           code: "ENOENT",
         });
       });
+      if (separateNpm) {
+        // This fixture owns no native service; never select the host Gateway's installation.
+        vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+          createMockGatewayService(),
+        );
+      }
       // A converted deferred update keeps its owner even after only the node service remains.
       if (nodeOnly) {
         vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
@@ -856,7 +876,10 @@ if (process.argv[2] !== 'install') {
         // Preparation owns these facts before the trial (or a later refusal) can settle.
         const preparedRun = await getUpdateRunAsync(run.runId);
         for (const name of ["pack", "install"]) {
-          expect(preparedRun?.steps.find(({ step }) => step === `prepare:${name}`)).toMatchObject({
+          expect(
+            preparedRun?.steps.find(({ step }) => step === `prepare:${name}`),
+            JSON.stringify(outcome),
+          ).toMatchObject({
             status: "completed",
             endedAtMs: expect.any(Number),
           });

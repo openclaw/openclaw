@@ -19,8 +19,10 @@ The next version is prepared beside the serving installation, not over it.
 Git installs build a detached worktree. For package installs under Node, npm
 installs the downloaded package into a private staging directory, preserving
 the dependencies bundled in the release. Before staging, the updater checks for
-npm beside the Node.js executable it will use. If that npm is missing, install
-it at the path shown and retry. An npm on your shell’s `PATH` does not replace it.
+npm beside the Node.js executable it will use, then on the updater’s `PATH` if
+there is no executable sibling npm. For updates started through the Gateway,
+this is the service’s `PATH`, not your interactive shell’s. If the check fails,
+install a working npm in one of those locations and retry.
 For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
