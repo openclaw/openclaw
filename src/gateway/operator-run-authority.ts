@@ -144,6 +144,8 @@ export function captureChannelOperatorRunAuthority(input: {
   openclawIdAccountIds?: readonly string[];
   recoveryReference?: UserChannelAuthorizationReference;
   channelOwner?: UserChannelIdentity;
+  /** The verified linked sender whose message admitted the run. */
+  channelPrincipal?: UserChannelIdentity;
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   assignedRole: string | null;
   githubLogin?: string | null;
@@ -179,6 +181,7 @@ export function captureChannelOperatorRunAuthority(input: {
       ? { reference: params.recoveryReference, modelPolicy }
       : undefined,
     channelOwner: params.channelOwner,
+    channelPrincipal: params.channelPrincipal,
     scopes: params.scopes,
     grant: decideTurnGrant(params.scopes),
     rolePolicy: prepareRunRolePolicy(sourceRolePolicy(role)),

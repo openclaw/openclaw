@@ -10,6 +10,13 @@ import {
   readChannelOperatorRefusal,
 } from "../../auto-reply/requester-profile.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { captureGatewayOperatorContinuation } from "../../gateway/operator-run-recovery.js";
+import type { GatewayClient } from "../../gateway/server-methods/types.js";
+import {
+  authorizeSessionSharingTarget,
+  resolveSessionSharingRole,
+} from "../../gateway/session-sharing-policy.js";
+import { createSessionListEntryFilter } from "../../gateway/session-sharing-read.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ingressInput, ingressMessage } from "./host-ingress.test-support.js";
 import {
@@ -34,6 +41,11 @@ const testRoles: typeof roles = {
       agents: "*",
       sessions: { others: "view" },
       accessPolicyPlugin: "access-policy-not-loaded",
+    },
+    private: {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "none" },
     },
   },
 };
@@ -131,6 +143,102 @@ it("refuses a linked sender whose access ended between ingress and the turn", ()
 
     expect(readChannelOperatorRefusal(turn)).toEqual({ text: operatorRefusalText("access-ended") });
     expect(prepareInternalGetReplyOptions(undefined, turn)?.operatorAuthority).toBeUndefined();
+  }));
+
+it("lets a linked member's run use its own direct chat and still hides everyone else's", () =>
+  withAdminIngress(async ({ admins, activatePolicy, ingress, buildContext, cfg, gateway }) => {
+    await activatePolicy({ roles: testRoles });
+    const member = expectDefined(admins[0], "private member");
+    const other = expectDefined(admins[1], "other person");
+    setUserProfileRole(member.profile.id, "private");
+    const sender = member.identity.senderId;
+    const ownKey = `agent:main:discord:direct:${sender}`;
+    const message = ingressMessage("discord", ownKey, sender, {
+      accountId: "team",
+      conversation: { kind: "direct", id: sender },
+    });
+    const channelIngress = await ingress.resolveStable(
+      ingressInput(message, { identity: { authentication: "verified" } }),
+    );
+    const authority = expectDefined(
+      prepareInternalGetReplyOptions(undefined, buildContext({ ...message, channelIngress }))
+        ?.operatorAuthority,
+      "linked member",
+    );
+
+    // In-process work from that run: its progress card, or a subagent completion waking it.
+    const run: GatewayClient = {
+      connect: {
+        minProtocol: 1,
+        maxProtocol: 1,
+        client: { id: "gateway-client", version: "test", platform: "test", mode: "backend" },
+        role: "operator",
+        scopes: [...authority.scopes],
+      },
+      internal: {
+        syntheticClient: true,
+        operatorRoleActor: { kind: "operator", profileId: member.profile.id },
+        operatorRunAuthority: authority,
+      },
+    };
+    // A subagent completion re-enters the requester through the same source's continuation.
+    const continuation = expectDefined(
+      await captureGatewayOperatorContinuation({ client: run, context: gateway }),
+      "completion continuation",
+    );
+    using _ = { [Symbol.dispose]: continuation.release };
+    const completion: GatewayClient = {
+      ...run,
+      internal: { ...run.internal, operatorRunAuthority: continuation.authority },
+    };
+    const web: GatewayClient = { ...run, internal: { ...run.internal } };
+    delete web.internal?.operatorRunAuthority;
+    const reach = (requestClient: GatewayClient, canonicalKey: string, creator: string) => {
+      const target = {
+        agentId: "main",
+        canonicalKey,
+        entry: {
+          sessionId: canonicalKey,
+          updatedAt: 1,
+          createdVia: "channel" as const,
+          createdActor: { type: "human" as const, source: "channel" as const, id: creator },
+        },
+        storeKey: canonicalKey,
+        storeKeys: [canonicalKey],
+        storePath: "/tmp/sessions.json",
+      };
+      const params = { cfg, client: requestClient, target };
+      return {
+        role: resolveSessionSharingRole(params, { value: "none" }),
+        hidden: authorizeSessionSharingTarget(params) !== null,
+        listed: createSessionListEntryFilter({ cfg, client: requestClient })?.(
+          canonicalKey,
+          target.entry,
+        ),
+      };
+    };
+    const own = { role: "owner", hidden: false, listed: true };
+    const foreign = { role: "viewer", hidden: true, listed: false };
+    for (const [requestClient, key, creator, expected] of [
+      [run, ownKey, sender, own],
+      [completion, ownKey, sender, own],
+      [run, `agent:main:discord:team:direct:${sender}`, sender, own],
+      [run, `${ownKey}:thread:t1`, sender, own],
+      [
+        run,
+        `agent:main:discord:direct:${other.identity.senderId}`,
+        other.identity.senderId,
+        foreign,
+      ],
+      [run, "agent:main:discord:channel:maintainers", sender, foreign],
+      [run, "agent:main:main", sender, foreign],
+      [run, `agent:main:slack:direct:${sender}`, sender, foreign],
+      [web, ownKey, sender, foreign],
+    ] as const) {
+      expect(reach(requestClient, key, creator), key).toEqual(expected);
+    }
+    expect(authority.channelPrincipal).toEqual(member.identity);
+    expect(continuation.authority.channelPrincipal).toEqual(member.identity);
   }));
 
 it.each(["discord", "slack"] as const)(

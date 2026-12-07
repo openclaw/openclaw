@@ -116,6 +116,7 @@ export function createAdmittedRunOperatorAuthority(
         })
       : undefined,
     channelOwner: source.channelOwner && Object.freeze({ ...source.channelOwner }),
+    channelPrincipal: source.channelPrincipal && Object.freeze({ ...source.channelPrincipal }),
     localOwner: source.localOwner,
     scopes: Object.freeze([...source.scopes]),
     grant: source.grant,

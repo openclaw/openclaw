@@ -52,6 +52,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   }>;
   /** Verified configured-owner sender; admission re-checks `commands.ownerAllowFrom` per start. */
   channelOwner?: Readonly<UserChannelIdentity>;
+  /** Verified chat account whose linked message admitted this run; never request data. */
+  channelPrincipal?: Readonly<UserChannelIdentity>;
   /** An authless local socket admitted by the Gateway; fresh starts require that auth mode. */
   localOwner?: true;
   scopes: readonly string[];

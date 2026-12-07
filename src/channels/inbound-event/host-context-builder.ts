@@ -227,7 +227,11 @@ export function createHostChannelInboundEventContextBuilder<
                 (linked &&
                 prepared?.state === "linked" &&
                 links.every((link) => link?.state === "linked" && link.isCurrent(config))
-                  ? { ...prepared.operatorProfile, recoveryReference: prepared.recoveryReference }
+                  ? {
+                      ...prepared.operatorProfile,
+                      recoveryReference: prepared.recoveryReference,
+                      channelPrincipal: sender,
+                    }
                   : undefined))
               : undefined;
           const operatorAuthority =

@@ -45,6 +45,7 @@ import {
   authorizeSessionSharingTarget,
   authorizeSessionAgentRun,
   canManageSessionSharing,
+  isAdmittedSenderDirectSession,
   isGatewayAdmin,
   isSessionSharingOwnerEquivalent,
   prepareSessionSharingRole,
@@ -685,10 +686,17 @@ export function createSessionListEntryFilter(
   const sessionCap = prepared
     ? prepared.sessionCap
     : params.cfg && operatorSessionCap(params.client, params.cfg);
-  return createProfileSessionEntryFilter(
+  const filter = createProfileSessionEntryFilter(
     { profileId: identity.id, sessionCap, membership: params.membership },
     isCreator,
   );
+  return (sessionKey, entry, isMember) =>
+    filter(sessionKey, entry, isMember) ||
+    (entry.incognito !== true &&
+      isAdmittedSenderDirectSession(params.client, identity.id, {
+        canonicalKey: sessionKey,
+        entry,
+      }));
 }
 
 export function createProfileSessionEntryFilter(

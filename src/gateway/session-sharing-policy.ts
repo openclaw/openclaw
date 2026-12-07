@@ -19,7 +19,11 @@ import { captureSessionEntryView } from "../config/sessions/session-entry-view.j
 import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
+import {
+  buildAgentPeerSessionKey,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
@@ -338,6 +342,50 @@ export function isSessionSharingOwnerEquivalent(
   );
 }
 
+/**
+ * A run admitted from a linked person's verified chat message owns that person's own direct
+ * conversation. Channel ingress creates it under the chat account, never under the profile, so
+ * the creator check alone would hide it from the person's own run. Group chats, shared DM
+ * scopes and every other session keep the ordinary creator rule.
+ */
+export function isAdmittedSenderDirectSession(
+  client: GatewayClient | null,
+  profileId: string,
+  target: { canonicalKey?: string; entry: Pick<SessionEntry, "createdActor"> },
+): boolean {
+  const authority = client?.internal?.operatorRunAuthority;
+  const sender = authority?.channelPrincipal;
+  const actor = target.entry.createdActor;
+  if (
+    !authority ||
+    !sender ||
+    authority.profileId !== profileId ||
+    actor?.type !== "human" ||
+    actor.source !== "channel" ||
+    actor.id !== sender.senderId ||
+    sessionCreatorProfileId(actor) !== undefined
+  ) {
+    return false;
+  }
+  assertAdmittedRunOperatorAuthority(authority);
+  const key = target.canonicalKey?.toLowerCase();
+  const agentId = key ? parseAgentSessionKey(key)?.agentId : undefined;
+  if (!key || !agentId) {
+    return false;
+  }
+  return (["per-channel-peer", "per-account-channel-peer"] as const).some((dmScope) => {
+    const direct = buildAgentPeerSessionKey({
+      agentId,
+      channel: sender.channelId,
+      accountId: sender.accountId,
+      peerKind: "direct",
+      peerId: sender.senderId,
+      dmScope,
+    });
+    return key === direct || key.startsWith(`${direct}:thread:`);
+  });
+}
+
 export function resolveSessionSharingRole(
   params: SessionSharingRoleParams,
   preparedCap?: { value: ReturnType<typeof operatorSessionCap> },
@@ -375,7 +423,10 @@ export function prepareSessionSharingRole(
     ? preparedCap.value
     : params.cfg && operatorSessionCap(params.client, params.cfg);
   return (target, isMember) => {
-    if (creatorMatches(target.entry.createdActor)) {
+    if (
+      creatorMatches(target.entry.createdActor) ||
+      isAdmittedSenderDirectSession(params.client, identity.id, target)
+    ) {
       return "owner";
     }
     if (
