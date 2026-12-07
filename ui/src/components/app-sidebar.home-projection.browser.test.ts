@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { patchSettings } from "../app/settings.ts";
+import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
 import {
   mountRoster,
   owners,
@@ -437,7 +438,7 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   }
 });
 
-it("recovers an off-window pinned child using Gateway involvement membership", async () => {
+it("retries a failed off-window pinned child lookup using Gateway involvement membership", async () => {
   const parent = "agent:main:saved-parent";
   const child = pinRow("agent:main:participated-child", {
     label: "Participated child",
@@ -455,7 +456,7 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
     [],
     [child, sibling],
   );
-  const filtered = Promise.withResolvers<SessionsListResult>();
+  let filtered = Promise.withResolvers<SessionsListResult>();
   const list = sessions.list.getMockImplementation()!;
   sessions.list.mockImplementation((query) =>
     query?.spawnedBy === parent && query.involvingMe ? filtered.promise : list(query),
@@ -479,19 +480,55 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
   await settleRoster(sidebar);
   expect(childRow(sibling.key)).toBeNull();
   expect(toggle()).toBeNull();
+  filtered.reject(new Error("Could not load child chats"));
+  const retry = await vi.waitFor(() =>
+    expectDefined(
+      sidebar.querySelector<HTMLButtonElement>(`${pins} [data-retry-child-sessions="${parent}"]`),
+      "Retry for the failed filtered lookup",
+    ),
+  );
+  expect(childRow(child.key)).toBeNull();
+  expect(childRow(sibling.key)).toBeNull();
+  filtered = Promise.withResolvers<SessionsListResult>();
+  retry.click();
+  await vi.waitFor(() =>
+    expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).toBeNull(),
+  );
   filtered.resolve({ ...result, sessions: [child], count: 1 });
 
-  await vi.waitFor(() => expect(toggle()).not.toBeNull());
-  if (toggle()!.getAttribute("aria-expanded") === "false") {
-    toggle()!.click();
-  }
+  await vi.waitFor(() => expect(toggle()?.getAttribute("aria-expanded")).toBe("true"));
   await vi.waitFor(() => expect(childRow(child.key)?.textContent).toContain("Participated child"));
   expect(childRow(sibling.key)).toBeNull();
+
+  filtered = Promise.withResolvers<SessionsListResult>();
+  const refresh = sessions.sessions.refreshList({
+    ...childSessionListQuery(parent),
+    involvingMe: true,
+  });
+  filtered.reject(new Error("Could not refresh child chats"));
+  await refresh;
+  await vi.waitFor(() =>
+    expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).not.toBeNull(),
+  );
+  expect(childRow(child.key)?.textContent).toContain("Participated child");
+  expect(childRow(sibling.key)).toBeNull();
+  filtered = Promise.withResolvers<SessionsListResult>();
+  sidebar
+    .querySelector<HTMLButtonElement>(`${pins} [data-retry-child-sessions="${parent}"]`)!
+    .click();
+  filtered.resolve({ ...result, sessions: [], count: 0 });
+  await vi.waitFor(() => {
+    expect(childRow(child.key)).toBeNull();
+    expect(toggle()).toBeNull();
+    expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).toBeNull();
+  });
   expect(
-    sessions.list.mock.calls.flatMap(([query]) =>
-      query?.involvingMe && query.spawnedBy ? [query.spawnedBy] : [],
+    new Set(
+      sessions.list.mock.calls.flatMap(([query]) =>
+        query?.involvingMe && query.spawnedBy ? [query.spawnedBy] : [],
+      ),
     ),
-  ).toEqual([parent]);
+  ).toEqual(new Set([parent]));
 });
 
 it("keeps an expanded pin's off-page grandchild only when it involves the viewer", async () => {

@@ -405,11 +405,17 @@ export function createSidebarPinnedSessions(
         }
         let paging = false;
         read.observation = sessions.observeList(query, (snapshot) => {
-          if (!isCurrent() || snapshot.loading) {
+          if (!isCurrent()) {
             return;
           }
           host.sessionData.requestSessionDataUpdate();
-          if (snapshot.result && snapshot.pagination?.hasMore && !paging) {
+          if (
+            !snapshot.loading &&
+            !snapshot.error &&
+            snapshot.result &&
+            snapshot.pagination?.hasMore &&
+            !paging
+          ) {
             paging = true;
             void fetchChildSessionRows({
               sessions,
@@ -462,11 +468,20 @@ export function createSidebarPinnedSessions(
     } else {
       branches.delete(rootKey);
     }
-    const pending = [...branch.values()].some((read) => {
+    let pending = false;
+    const childLoadErrors: NonNullable<SidebarRecentSession["childLoadErrors"]>[number][] = [];
+    for (const [parentKey, read] of branch) {
       const snapshot = read.observation && sessions?.listSnapshot(read.query);
-      return !snapshot?.result && !snapshot?.error;
-    });
-    return pending ? { ...session, loadingChildren: true } : session;
+      pending ||= !snapshot?.result && !snapshot?.error;
+      if (snapshot?.error) {
+        childLoadErrors.push({
+          parentKey,
+          error: snapshot.error,
+          retry: () => void read.observation?.refresh().catch(() => undefined),
+        });
+      }
+    }
+    return { ...session, loadingChildren: session.loadingChildren || pending, childLoadErrors };
   }
   function observedRow(key: string) {
     synchronizeSource();

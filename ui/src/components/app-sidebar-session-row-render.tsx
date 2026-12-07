@@ -443,8 +443,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   return row;
 }
-export function renderChildSessionLoadError(host: () => SessionListHost, parentKey: string) {
-  const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
+export function renderChildSessionLoadError(
+  host: () => SessionListHost,
+  parentKey: string,
+  recovery?: { error: string; retry: () => void },
+) {
+  const error = createMemo(
+    () => recovery?.error ?? host().sessionData.childSessionErrorsByParent.get(parentKey),
+  );
   return (
     <Show when={error()}>
       <InlineAlert
@@ -456,7 +462,9 @@ export function renderChildSessionLoadError(host: () => SessionListHost, parentK
             class="sidebar-session-tree__show-more"
             type="button"
             data-retry-child-sessions={parentKey}
-            onClick={() => host().sessionData.retryChildSessions(parentKey)}
+            onClick={() =>
+              recovery ? recovery.retry() : host().sessionData.retryChildSessions(parentKey)
+            }
           >
             {t("common.retry")}
           </button>
@@ -516,6 +524,9 @@ export function renderSessionTree(params: {
         listItem={false}
         icon={icon()}
       />
+      <For each={session().childLoadErrors}>
+        {(failure) => renderChildSessionLoadError(host, failure.parentKey, failure)}
+      </For>
       {expanded() ? (
         <div class="sidebar-session-tree__children">
           {visibleChildren().length > 0 ? (
