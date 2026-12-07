@@ -123,16 +123,16 @@ vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
 }));
 const serviceInstalled = vi.hoisted(() => ({ value: true }));
 // mock-isolation: the native service manager is external I/O; cases choose whether one is installed.
-vi.mock("../daemon/service.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../daemon/service.js")>();
-  return {
-    ...actual,
-    resolveGatewayService: () => ({
-      ...actual.resolveGatewayService(),
-      hasInstalledDefinition: async () => serviceInstalled.value,
-    }),
-  };
-});
+vi.mock("../daemon/service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/service.js")>()),
+  readGatewayServiceState: async () => ({
+    installed: serviceInstalled.value,
+    loadState: { status: serviceInstalled.value ? "loaded" : "not-loaded" },
+    running: false,
+    env: {},
+    command: null,
+  }),
+}));
 const runsGet = vi.hoisted(() => [] as Array<() => { run: Partial<UpdateRunRecord> | null }>);
 const restartReply = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 const useWireGateway = vi.hoisted(() => ({ enabled: false }));

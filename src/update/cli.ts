@@ -15,7 +15,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
-import { resolveGatewayService } from "../daemon/service.js";
+import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
   callGateway,
@@ -478,12 +478,14 @@ export async function runReleaseUpdateCli(
       defaultRuntime.error(overrideWarning);
     }
     // Nothing starts a prepared release on its own when no Gateway service is installed.
-    const noService =
-      !followedActivation &&
-      !expiredBeforeRestart &&
-      (await resolveGatewayService()
-        .hasInstalledDefinition?.({ env: process.env })
-        .catch(() => undefined)) === false;
+    // An inspection that fails or cannot tell keeps the existing wording.
+    const service =
+      followedActivation || expiredBeforeRestart
+        ? undefined
+        : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
+            () => undefined,
+          );
+    const noService = service?.installed === false && service.loadState.status === "not-loaded";
     defaultRuntime.log(
       noService
         ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
