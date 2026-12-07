@@ -125,7 +125,9 @@ function fullHtmlAlternative(part, alternative = false) {
     return root && inline.includes(root) ? fullHtmlAlternative(root, alternative) : "";
   }
   if (part.mimeType === "multipart/signed") {
-    return inline.includes(parts[0]) ? fullHtmlAlternative(parts[0], alternative) : "";
+    return parts.length === 2 && inline.includes(parts[0])
+      ? fullHtmlAlternative(parts[0], alternative)
+      : "";
   }
   if (part.mimeType === "multipart/mixed" && inline.length === 1) {
     return fullHtmlAlternative(inline[0], alternative);
