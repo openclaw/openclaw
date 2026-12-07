@@ -156,7 +156,7 @@ describe("running installation replacement", () => {
     pending = false;
     await owner.checkGatewayInstallationReplacement();
     expect(trial.ready).toHaveBeenCalledExactlyOnceWith("build-before", fixture.root, undefined);
-    expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before");
+    expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before", true);
   });
 
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {

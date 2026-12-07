@@ -13,10 +13,12 @@ import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js"
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
+import { isVerifiedSuccessfulUpdate } from "../commands/update-capture-cleanup.js";
 import {
   createGatewayReadyAnnouncer,
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
+import { createReadinessChecker } from "../gateway/server/readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
 import { registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
@@ -37,6 +39,8 @@ import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import * as pluginRuntime from "../plugins/runtime.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -164,11 +168,24 @@ async function seedDeadPreparationLock(runId: string) {
   await seedPreparationLock({ runId, pid: owner.pid!, deadlineMs: 60_000 });
 }
 
+async function bootReady(): Promise<void> {
+  const dispose = registerGatewayInstallationReplacementHandler(() => {});
+  try {
+    await logGatewayReady({
+      getReadiness: createPreparedReadinessFixture(),
+      log: { info: vi.fn() },
+    });
+  } finally {
+    dispose();
+  }
+}
+
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
 });
 afterEach(async () => {
   await Promise.all(backgroundWork.splice(0));
+  await pluginRuntime.clearActivePluginRegistry();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   vi.unstubAllEnvs();
@@ -179,14 +196,6 @@ afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
-
-async function bootReady(): Promise<void> {
-  const dispose = registerGatewayInstallationReplacementHandler(() => {});
-  await logGatewayReady({
-    getReadiness: createPreparedReadinessFixture(),
-    log: { info: vi.fn() },
-  }).finally(dispose);
-}
 
 it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
   "converges plugins on a ready boot without update history, deferring active trials (%s)",
@@ -202,16 +211,7 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
         termination: "exit",
       });
     } else if (phase) {
-      await writeTrial({
-        v: 2,
-        runId: "pending-update",
-        phase,
-        target: "releases/new/openclaw",
-        previous: "releases/old/openclaw",
-        version: VERSION,
-        attempts: 0,
-        createdAt: Date.now(),
-      });
+      await writeTrial({ ...trialFor("pending-update", phase), attempts: 0 });
     }
     await bootReady();
     await Promise.all(backgroundWork);
@@ -445,13 +445,34 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
 }, 15_000);
 
 it.each([
-  ["succeeded", undefined],
-  ["rolled-back", undefined],
-  ["rolled-back", false],
-  ["rolled-back", true],
+  { status: "succeeded", plugins: "healthy", reported: undefined },
+  { status: "succeeded", plugins: "error", reported: undefined },
+  { status: "succeeded", plugins: "unknown", reported: undefined },
+  { status: "rolled-back", plugins: "healthy", reported: undefined },
+  { status: "rolled-back", plugins: "healthy", reported: false },
+  { status: "rolled-back", plugins: "healthy", reported: true },
+  { status: "succeeded", plugins: "healthy", reported: true },
 ] as const)(
-  "settles a %s activation run at readiness (already settled: %s)",
-  async (status, reported) => {
+  "settles a $status activation run with $plugins plugin observations at core readiness (reported: $reported)",
+  async ({ status, plugins, reported }) => {
+    if (plugins === "unknown") {
+      vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(null);
+    } else {
+      const registry = createEmptyPluginRegistry();
+      if (plugins === "error") {
+        registry.diagnostics.push({ level: "error", message: "Synthetic plugin load failure" });
+      }
+      pluginRuntime.setActivePluginRegistry(registry);
+    }
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      getStartupPending: () => false,
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+    });
     await useState("openclaw-trial-");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
@@ -465,6 +486,20 @@ it.each([
       { trigger: "cli", origin: { releaseAdmission } },
       options,
     );
+    // An earlier healthy receipt must not qualify an unknown current registry.
+    if (plugins === "unknown") {
+      await writes.recordUpdateRunVerificationAsync(
+        run.runId,
+        {
+          serviceRunning: true,
+          versionMatch: true,
+          coreReady: true,
+          settled: true,
+          pluginErrors: [],
+        },
+        options,
+      );
+    }
     const trial: Trial = {
       ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
       reported,
@@ -482,8 +517,17 @@ it.each([
     const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    await work.run(bootReady);
-    expect(await readUpdateLock()).toBeNull();
+    const dispose = registerGatewayInstallationReplacementHandler(() => {});
+    try {
+      await work.run(() => logGatewayReady({ getReadiness, log: { info: vi.fn() } }));
+      const committed = await getUpdateRunAsync(run.runId, options);
+      expect(committed && isVerifiedSuccessfulUpdate(committed)).toBe(
+        status === "succeeded" && plugins === "healthy",
+      );
+      expect(await readUpdateLock()).toBeNull();
+    } finally {
+      dispose();
+    }
     await Promise.all(backgroundWork);
     await work.drain();
     const finished = await getUpdateRunAsync(run.runId, options);

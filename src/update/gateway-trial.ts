@@ -9,6 +9,7 @@ import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -162,7 +163,8 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
   process.channel?.unref();
 }
 
-async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
+async function settleRunFromTrial(trial: Trial | null, coreReady?: boolean): Promise<void> {
+  const prefix = resolvePrefix();
   // Ready releases prune by owned path; stale updater records do not gate preparation.
   void collectReleases(prefix).catch(() => undefined);
   // An app-published trial has no ledger run; its app reports the outcome.
@@ -187,12 +189,17 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     if (preparationLock?.dead) {
       await retireDeadUpdateLock(preparationLock, prefix);
     }
+    const pluginErrors = getActivePluginRegistry()
+      ?.diagnostics.filter((entry) => entry.level === "error")
+      .map((entry) => entry.message);
     const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,
       ...(buildId ? { runningBuildId: buildId } : {}),
       booted: true,
       serviceRunning: true,
-      coreReady: true,
+      coreReady,
+      settled: coreReady,
+      pluginErrors,
       ...(outcome.status === "succeeded" ? { versionMatch: true } : {}),
     });
     if (!finished) {
@@ -232,9 +239,9 @@ export async function observeLegacyTrialReadiness(
 }
 
 /** Called after the listener is serving, including the old release after a rollback. */
-export async function announceReady(buildId: string | null): Promise<void> {
+export async function announceReady(buildId: string | null, coreReady?: boolean): Promise<void> {
   if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send || !process.connected) {
-    return await settleRunFromTrial(await readTrial());
+    return await settleRunFromTrial(await readTrial(), coreReady);
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
@@ -259,7 +266,7 @@ export async function announceReady(buildId: string | null): Promise<void> {
       }
     });
     const confirmed = await promise;
-    await settleRunFromTrial(confirmed ?? (await readTrial()));
+    await settleRunFromTrial(confirmed ?? (await readTrial()), coreReady);
   } finally {
     process.off("message", onMessage);
     process.off("disconnect", onDisconnect);
