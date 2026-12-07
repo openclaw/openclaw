@@ -446,8 +446,7 @@ export async function resolveUpdateCommandTarget(
             }
           }
           if (switchToPackage && packageInstallTarget.packageRoot) {
-            // A switch from Git updates the package destination, which owns this update's
-            // lease and publication recovery; the installed target's continuation checks them.
+            // The retained dry-run route previews the package destination.
             if (
               packageInstallTarget.manager === "npm" &&
               managedServicePlan?.service &&
@@ -457,9 +456,6 @@ export async function resolveUpdateCommandTarget(
               managedServiceRoot ??= discoveredRoot;
             }
             root = packageInstallTarget.packageRoot;
-            if (!opts.dryRun) {
-              await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
-            }
           }
           const npmLifecycleGate = resolveNpmLifecyclePolicyGate(packageInstallTarget);
           if (npmLifecycleGate.error) {

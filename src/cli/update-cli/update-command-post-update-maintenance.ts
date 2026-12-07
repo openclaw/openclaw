@@ -15,7 +15,6 @@ import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
-import { retireStandaloneGitWrapper } from "./update-command-git.js";
 import {
   recordOwedUpdateStep,
   retryOwedPluginSteps,
@@ -287,29 +286,6 @@ export async function completePostUpdateMaintenance(
     warnOwedUpdateStep(result, step, recordOwedUpdateStep(run, step));
   }
   await retryOwedSteps(async () => completionFailure);
-  if (!params.installKindChanged || result.mode === "git") {
-    return;
-  }
-  const retirement = await retireStandaloneGitWrapper({
-    previousRoot: params.previousInstallRoot ?? params.root,
-    assertCurrent,
-  });
-  if (!retirement.error) {
-    return;
-  }
-  // The package install is kept. No later command knows which file to retry, so this is a
-  // warning and not an owed step. Ownership and authority refusals throw instead.
-  result.steps.push({
-    name: "git-wrapper-retirement",
-    command: "openclaw update",
-    cwd: context.root,
-    durationMs: 0,
-    exitCode: 0,
-    advisory: {
-      kind: "recoverable-maintenance",
-      message: `Could not finish removing the previous Git checkout's openclaw wrapper: ${retirement.error.replace(/\.$/u, "")}. The package install is kept. If \`openclaw\` still starts the old checkout, remove its wrapper from PATH.`,
-    },
-  });
 }
 
 export async function settlePostUpdateWindowsAutoStartFailure(

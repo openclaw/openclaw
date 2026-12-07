@@ -11,7 +11,7 @@ import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import {
   exposeGlobalPackageThroughRelease,
   resolveGitReleaseCheckout,
-  retireStandaloneGitWrapper,
+  pointStandaloneGitWrapperAtRelease,
 } from "./update-command-git.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -28,11 +28,18 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   const write = (contents: string) => fs.writeFile(wrapper, contents, { mode: 0o755 });
   await write(original);
   const retire = (searchDirs = [base], assertCurrent?: () => void) =>
-    retireStandaloneGitWrapper({ previousRoot: root, platform, searchDirs, assertCurrent });
+    pointStandaloneGitWrapperAtRelease({
+      previousRoot: root,
+      replacementRoot:
+        platform === "win32" ? "C:\\release\\openclaw" : path.join(base, "release", "openclaw"),
+      platform,
+      searchDirs,
+      assertCurrent,
+    });
   return { base, root, wrapper, original, write, retire };
 }
 
-describe("retireStandaloneGitWrapper", () => {
+describe("pointStandaloneGitWrapperAtRelease", () => {
   it.each([
     ...["replacement", "content change", "oversized file", "directory", "revoked finalizer"].map(
       (change) => ({ change, stage: "pkg inspection" }),
@@ -92,7 +99,7 @@ describe("retireStandaloneGitWrapper", () => {
       );
     }
     if (change !== "revoked finalizer") {
-      expect(result).toMatchObject({ error: expect.stringContaining("Could not retire") });
+      expect(result).toMatchObject({ error: expect.stringContaining("Could not update") });
     }
     expect(assertCurrent).toHaveBeenCalledTimes(change === "revoked finalizer" ? 1 : 0);
   });
@@ -108,34 +115,6 @@ describe("retireStandaloneGitWrapper", () => {
     );
     await expect(fs.readFile(wrapper, "utf8")).resolves.toBe(original);
   });
-  it("removes only the installer wrapper for the previous checkout", async () => {
-    const { base: home, root: oldRoot, wrapper, retire } = await fixture();
-    const unrelatedWrapper = path.join(home, "earlier", "openclaw");
-    const secondWrapper = path.join(home, "legacy", "bin", "openclaw");
-    await Promise.all(
-      [unrelatedWrapper, secondWrapper].map((file) =>
-        fs.mkdir(path.dirname(file), { recursive: true }),
-      ),
-    );
-    await fs.writeFile(unrelatedWrapper, "#!/usr/bin/env bash\necho unrelated\n", { mode: 0o755 });
-    await fs.writeFile(secondWrapper, installerWrapper(oldRoot), { mode: 0o755 });
-    await expect(
-      retire([unrelatedWrapper, wrapper, secondWrapper].map((file) => path.dirname(file))),
-    ).resolves.toEqual({});
-    await expect(fs.readFile(unrelatedWrapper, "utf8")).resolves.toContain("unrelated");
-    await expect(fs.stat(wrapper)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.stat(secondWrapper)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("removes only the exact PowerShell installer wrapper on Windows", async () => {
-    const { wrapper, write, retire } = await fixture("win32");
-    await expect(retire()).resolves.toEqual({});
-    await expect(fs.stat(wrapper)).rejects.toMatchObject({ code: "ENOENT" });
-
-    await write("@echo off\r\necho unrelated\r\n");
-    await expect(retire()).resolves.toEqual({});
-    await expect(fs.readFile(wrapper, "utf8")).resolves.toContain("unrelated");
-  });
 
   it("points the wrapper install.ps1 wrote, with its doubled backslash, at the release launcher", async () => {
     const { base, wrapper, write, root } = await fixture("win32");
@@ -145,7 +124,7 @@ describe("retireStandaloneGitWrapper", () => {
     // The updater spells Windows paths with path.win32, also on this test host.
     const prefix = path.win32.join(resolveGitReleasePrefix());
     const repoint = () =>
-      retireStandaloneGitWrapper({
+      pointStandaloneGitWrapperAtRelease({
         previousRoot: root,
         replacementRoot: path.win32.join(prefix, "openclaw"),
         platform: "win32",
@@ -164,11 +143,6 @@ describe("retireStandaloneGitWrapper", () => {
     // A later update recognizes the wrapper it wrote and leaves it alone.
     await expect(repoint()).resolves.toEqual({});
     await expect(fs.readFile(wrapper, "utf8")).resolves.toBe(repointed);
-    // A switch back to a package retires it.
-    await expect(
-      retireStandaloneGitWrapper({ previousRoot: root, platform: "win32", searchDirs: [base] }),
-    ).resolves.toEqual({});
-    await expect(fs.access(wrapper)).rejects.toThrow();
     vi.unstubAllEnvs();
   });
 
@@ -197,7 +171,7 @@ describe("retireStandaloneGitWrapper", () => {
     await publishGitRelease({ prefix, releaseRoot: await release("old"), trial: false });
     const slot = gitReleaseSlot(prefix);
     await expect(
-      retireStandaloneGitWrapper({
+      pointStandaloneGitWrapperAtRelease({
         previousRoot: checkout,
         replacementRoot: slot,
         searchDirs: [base],
@@ -219,11 +193,6 @@ describe("retireStandaloneGitWrapper", () => {
     expect(run("gateway", "--port", "18789")).toBe("new index.js\n");
     expect(run("--version")).toBe("new entry.js\n");
 
-    // A later switch back to npm retires the wrapper this install's launcher now runs.
-    await expect(
-      retireStandaloneGitWrapper({ previousRoot: checkout, searchDirs: [base] }),
-    ).resolves.toEqual({});
-    await expect(fs.access(wrapper)).rejects.toThrow();
     vi.unstubAllEnvs();
   });
 });
