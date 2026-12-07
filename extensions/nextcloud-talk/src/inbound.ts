@@ -315,7 +315,26 @@ export async function handleNextcloudTalkInbound(params: {
     return;
   }
 
-  const mentionRegexes = core.channel.mentions.buildMentionRegexes(config as OpenClawConfig);
+  // Per-agent mention gating: build the regex set from the ROUTED agent's config,
+  // falling back to the global patterns when that agent defines none. The legacy
+  // code built one global set pre-routing, which made every account in a
+  // multi-agent room gate on the first configured agent's mentionPatterns instead
+  // of its own (route.agentId is resolved again below for the context binding).
+  const scopedMentionRegexes = core.channel.mentions.buildMentionRegexes(
+    config as OpenClawConfig,
+    resolveAgentRoute({
+      cfg: config as OpenClawConfig,
+      channel: CHANNEL_ID,
+      accountId: account.accountId,
+      peer: {
+        kind: isGroup ? "group" : "direct",
+        id: isGroup ? roomToken : senderId,
+      },
+    }).agentId,
+  );
+  const mentionRegexes = scopedMentionRegexes.length
+    ? scopedMentionRegexes
+    : core.channel.mentions.buildMentionRegexes(config as OpenClawConfig);
   const wasMentioned = mentionRegexes.length
     ? core.channel.mentions.matchesMentionPatterns(message.mentionText ?? rawBody, mentionRegexes)
     : false;
