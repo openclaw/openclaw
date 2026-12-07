@@ -490,7 +490,7 @@ export function isTerminalResponse(bytes: Buffer): boolean {
       }
       offset = index + RESPONSE_PREFIX.length;
       suffix = TERMINAL_SUFFIXES.get(bytes[offset]);
-    } while (!suffix || bytes.indexOf(suffix, offset) !== offset);
+    } while (!suffix || !bytes.subarray(offset, offset + suffix.length).equals(suffix));
   }
   try {
     const event: unknown = JSON.parse(bytes.toString("utf8"));
