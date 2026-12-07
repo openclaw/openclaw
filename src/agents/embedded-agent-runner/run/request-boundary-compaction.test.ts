@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import type { OpenClawConfig } from "../../../config/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
@@ -267,6 +268,7 @@ async function fixture(
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
+    config?: OpenClawConfig;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -345,6 +347,7 @@ async function fixture(
             sessionKey: "agent:main:main",
             agentId: "main",
             sessionFile: "warm.sqlite",
+            ...(options.config ? { config: options.config } : {}),
           },
         });
   const submit = (prompt = "current request") =>
@@ -685,7 +688,9 @@ describe("idle summary held by keep-warm", () => {
     promptCacheKeepWarmState.held.clear();
   });
 
-  async function idleSession(options: { endedAt?: number; firstKeptEntryId?: string } = {}) {
+  async function idleSession(
+    options: { endedAt?: number; firstKeptEntryId?: string; config?: OpenClawConfig } = {},
+  ) {
     const manager = SessionManager.inMemory();
     await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
     // History above keepRecentTokens and below the threshold: only the held summary compacts.
@@ -711,7 +716,7 @@ describe("idle summary held by keep-warm", () => {
         tokensBefore: 150_000,
       },
     });
-    return { manager, ...(await fixture({ history: manager })) };
+    return { manager, ...(await fixture({ history: manager, config: options.config })) };
   }
 
   it("commits a held summary on a cold return without a summary request", async () => {
@@ -744,8 +749,14 @@ describe("idle summary held by keep-warm", () => {
     ["a model change", "model_change"],
     ["another route", "route"],
     ["kept history off the branch", "kept"],
+    ["keep-warm was turned off", "off"],
   ] as const)("discards a held summary after %s", async (_name, change) => {
-    const f = await idleSession(change === "kept" ? { firstKeptEntryId: "missing" } : {});
+    const f = await idleSession({
+      ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
+      ...(change === "off"
+        ? { config: { agents: { defaults: { promptCacheKeepWarm: false } } } }
+        : {}),
+    });
     if (change === "reply") {
       await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
       await f.manager.appendMessageAsync(

@@ -261,7 +261,9 @@ export function createRequestBoundaryCompaction(params: {
           ) ||
         model.provider !== idle.route.provider ||
         model.id !== idle.route.model ||
-        params.isToolBoundarySafe?.() !== true;
+        params.isToolBoundarySafe?.() !== true ||
+        // Turning keep-warm off also drops a summary held before the change.
+        params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false;
       if (stale || Date.now() <= idle.endedAt + idle.ttlMs) {
         log.debug(
           `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
