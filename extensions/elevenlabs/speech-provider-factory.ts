@@ -43,7 +43,6 @@ const ELEVENLABS_TTS_MODELS = [
   "eleven_flash_v2_5",
   "eleven_flash_v2",
   "eleven_turbo_v2_5",
-  "eleven_monolingual_v1",
 ] as const;
 
 type ElevenLabsTtsRequestParams = {
