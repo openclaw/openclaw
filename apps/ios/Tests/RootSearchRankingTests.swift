@@ -1,6 +1,8 @@
 import Foundation
+import Observation
 import OpenClawChatUI
 import Testing
+import XCTest
 @testable import OpenClaw
 
 @MainActor
@@ -71,6 +73,31 @@ struct RootSearchRankingTests {
         model.sessionKeys = []
         #expect(model.messages.isEmpty)
         #expect(model.archivedPhase == .loading && model.serverSearchID != searchID)
+    }
+
+    @Test(arguments: [false, true])
+    func `messages arrive before archived titles`(supersedeQuery: Bool) async {
+        let model = RootSearchModel()
+        model.query = "Orchid"
+        let published = XCTestExpectation(description: "Transcript matches appeared")
+        withObservationTracking { _ = model.messages } onChange: { published.fulfill() }
+
+        await model.runServerSearch(agentID: nil) { request in
+            if request.method == "sessions.search" {
+                return Data(#"""
+                {"sessions":[{"key":"a"},{"key":"b"}],"results":[
+                  {"sessionKey":"a","snippet":"Orchid","score":2},{"sessionKey":"b","snippet":"Orchid","score":1}]}
+                """#.utf8)
+            }
+            _ = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+            await MainActor.run {
+                #expect(model.messages.map(\.id) == ["a", "b"])
+                if supersedeQuery { model.query = "Tulip" }
+            }
+            return Data(#"{"sessions":[{"key":"a","label":"Orchid notes","archived":true}]}"#.utf8)
+        }
+        #expect(model.messages.map(\.id) == (supersedeQuery ? [] : ["b"]))
+        #expect(model.archived.map(\.key) == (supersedeQuery ? [] : ["a"]))
     }
 
     @Test func allResultsShowPagesThenSessionsThenMessages() {

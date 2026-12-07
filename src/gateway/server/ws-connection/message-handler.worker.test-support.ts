@@ -138,7 +138,7 @@ type InferenceSink = {
 };
 
 function createLogger() {
-  return { warn: vi.fn() };
+  return { warn: vi.fn(), debug: vi.fn() };
 }
 
 export function createRateLimiter(overrides: Partial<AuthRateLimiter> = {}): AuthRateLimiter {
