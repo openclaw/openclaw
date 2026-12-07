@@ -21,7 +21,11 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { listLanceDbImportSources, resolveMemoryImportFile } from "./memory-import-sources.js";
+import {
+  listDailyMemoryPaths,
+  listLanceDbImportSources,
+  resolveMemoryImportFile,
+} from "./memory-import-sources.js";
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
@@ -411,10 +415,12 @@ export function createKnowledgeService(
         );
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
-          observe(
+          await observe(
             result,
             input.operation === "complete" ? input.file : undefined,
             input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
+            input.operation === "check" ? input.files.map((file) => file.path) : undefined,
+            () => listDailyMemoryPaths(tool),
           );
         }
         return result;

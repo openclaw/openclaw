@@ -1,3 +1,5 @@
+import type { MemoryScribeSource } from "./knowledge-scribe-scope.js";
+
 type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
@@ -17,13 +19,22 @@ export class MemoryScribeWork {
   private nextLanceDbCursor?: string;
   private lanceDbStatus?: ImportProgress["lanceDbStatus"];
 
-  constructor(readonly includesLanceDb = false) {}
+  private readonly missingWorkspace = new Set<string>();
+  private dailyInventory?: Promise<void>;
 
-  observe = (
+  constructor(private readonly sources?: readonly MemoryScribeSource[]) {
+    if (sources?.includes("memory-md")) this.missingWorkspace.add("MEMORY.md");
+    if (sources?.includes("dreams")) this.missingWorkspace.add("DREAMS.md");
+    if (sources?.includes("daily-notes")) this.missingWorkspace.add("memory/");
+  }
+
+  observe = async (
     progress: ImportProgress,
     completedFile?: ImportFile,
     pageCursor?: string | null,
-  ): void => {
+    requestedPaths?: readonly string[],
+    listDaily?: () => Promise<string[] | undefined>,
+  ): Promise<void> => {
     // A null cursor starts the scan. Later pages only advance the continuation they answered.
     if (
       pageCursor === null ||
@@ -46,7 +57,29 @@ export class MemoryScribeWork {
       }
     } else if (progress.files) {
       if (pageCursor === undefined) {
-        this.workspaceChecked = true;
+        const paths = requestedPaths ?? progress.files.map((file) => file.path);
+        if (this.missingWorkspace.has("memory/") && listDaily) {
+          this.dailyInventory ??= listDaily()
+            .then((names) => {
+              if (names !== undefined) {
+                this.missingWorkspace.delete("memory/");
+                for (const name of names) this.missingWorkspace.add(name);
+              }
+            })
+            .catch((error) => {
+              this.dailyInventory = undefined;
+              throw error;
+            });
+          await this.dailyInventory;
+        }
+        this.workspaceChecked ||=
+          requestedPaths === undefined ||
+          paths.length > 0 ||
+          this.sources?.includes("daily-notes") === true;
+        for (const path of paths) this.missingWorkspace.delete(path);
+        // Only an isolated workspace still needs the caller's own directory listing.
+        if (!paths.length || paths.some((path) => path.startsWith("memory/")))
+          this.missingWorkspace.delete("memory/");
       }
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {
@@ -84,7 +117,14 @@ export class MemoryScribeWork {
       : "file";
     const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
     const morePages = this.nextLanceDbCursor !== undefined;
-    const uncheckedLanceDb = this.includesLanceDb && !this.lanceDbChecked;
+    const uncheckedLanceDb = this.sources?.includes("memory-md") && !this.lanceDbChecked;
+    const missing = [
+      this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
+      this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,
+      [...this.missingWorkspace].some((path) => path.startsWith("memory/"))
+        ? "daily notes"
+        : undefined,
+    ].filter(Boolean);
     const lanceDbIssue =
       this.lanceDbStatus === "failed"
         ? "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database."
@@ -94,7 +134,11 @@ export class MemoryScribeWork {
             ? "LanceDB memories were skipped in this conversation."
             : undefined;
     const issues = [
-      !this.workspaceChecked ? "This run did not check the selected Memory files." : undefined,
+      !this.workspaceChecked
+        ? "This run did not check the selected Memory files."
+        : missing.length
+          ? `This run did not finish checking ${missing.join(", ")}.`
+          : undefined,
       uncheckedLanceDb ? "This run did not check the selected LanceDB memories." : undefined,
       lanceDbIssue,
     ]
@@ -117,6 +161,7 @@ export class MemoryScribeWork {
     const summary = [counts, issues].filter(Boolean).join(" ");
     const needsRetry =
       !this.workspaceChecked ||
+      missing.length > 0 ||
       uncheckedLanceDb ||
       morePages ||
       this.lanceDbStatus === "failed" ||

@@ -42,7 +42,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   // Exercise the factories the host calls, not just the names in the manifest. Even
   // the old UI's exact run-ID format cannot select a Scribe on its own.
   const sessionKey = "agent:main:dock:scribe";
-  const listed = (scope?: string) =>
+  const listed = (scope?: unknown) =>
     [...factories.values()]
       .flatMap(
         (factory) =>
@@ -62,7 +62,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   }
   expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
   expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
-  expect(listed("memory-saved")).toEqual(listed("memory"));
+  expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(listed("memory"));
   expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
     "knowledge_grep",

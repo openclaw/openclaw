@@ -438,20 +438,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolBindings: memoryScribe
       ? {
           ...params.toolBindings,
-          ...(memoryScribe.includesLanceDb && memoryAudience?.kind === "owner-private"
-            ? {
-                knowledge_memory_import_lancedb: async (cursor?: string, signal?: AbortSignal) => {
-                  const { readLanceDbImportPage } =
-                    await import("../../knowledge-memory-import.js");
-                  return readLanceDbImportPage(
-                    params.config ?? {},
-                    memoryAudience.agentId,
-                    cursor,
-                    signal,
-                  );
-                },
-              }
-            : {}),
           knowledge_memory_import_progress: memoryScribe.observe,
           knowledge_memory_import_report: memoryScribe.formatReport,
         }

@@ -1,54 +1,70 @@
 import { expect, it } from "vitest";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 
-it("reports only the checkpoint outcomes observed during this Memory import", () => {
+it("reports only the checkpoint outcomes observed during this Memory import", async () => {
   const files = [
     { path: "MEMORY.md", sha256: "a" },
     { path: "memory/2026-10-01.md", sha256: "b" },
   ];
   const completed = files.map(({ path }) => path);
   const initial = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
-  initial.observe({ files, completed: [] });
-  initial.observe({ completed: [files[0]!.path] }, { ...files[0]!, sha256: "c" });
+  await initial.observe({ files, completed: [] });
+  await initial.observe({ completed: [files[0]!.path] }, { ...files[0]!, sha256: "c" });
   expect(initial.report()).toMatch(
     /^Scribe status: needs attention.*Could not confirm the import for 2 files.*Start the import again/,
   );
   for (const file of files) {
-    initial.observe({ completed: [file.path] }, file);
+    await initial.observe({ completed: [file.path] }, file);
   }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
-  initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
+  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
   expect(initial.report()).toMatch(/^Scribe status: done.*Could not confirm the import for 1 file/);
 
   const rerun = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
   const stale = "I saved seven claims.\n\n_Scribe status : done — 5 files read, 4 items saved_";
   expect(rerun.formatReport(stale)).toMatch(/^Scribe status: needs attention.*did not check/);
-  rerun.observe({ files, completed });
+  await rerun.observe({ files, completed });
   expect(rerun.formatReport(stale)).toMatch(/^Scribe status: done.*Nothing new to import.*2 files/);
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });
 
-it("requires a workspace check and the selected LanceDB pages, and reports the failed source", () => {
-  const work = createEmbeddedRunTerminalRetryState("memory-saved").completionCheck!.memoryScribe!;
-  work.observe({ files: [], completed: [], lanceDbStatus: "failed" }, undefined, null);
+it("requires a workspace check and the selected LanceDB pages, and reports the failed source", async () => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
+    .completionCheck!.memoryScribe!;
+  await work.observe({ files: [], completed: [], lanceDbStatus: "failed" }, undefined, null);
   expect(work.report()).toMatch(
     /needs attention.*did not check the selected Memory files.*Could not read LanceDB/,
   );
-  work.observe({ files: [], completed: [] }, undefined, null);
+  await work.observe({ files: [], completed: [] }, undefined, null);
   expect(work.report()).toMatch(/needs attention.*did not check the selected Memory files/);
-  work.observe({ files: [], completed: [] });
+  await work.observe({ files: [], completed: [] }, undefined, undefined, ["MEMORY.md"]);
   const row = { path: "lancedb:one", sha256: "a" };
-  work.observe({ files: [row], completed: [row.path], nextCursor: "one" }, undefined, null);
-  work.observe({ files: [], completed: [] }, undefined, "wrong");
+  await work.observe({ files: [row], completed: [row.path], nextCursor: "one" }, undefined, null);
+  await work.observe({ files: [], completed: [] }, undefined, "wrong");
   expect(work.report()).toMatch(/needs attention.*More LanceDB memories/);
-  work.observe({ files: [], completed: [] }, undefined, "one");
+  await work.observe({ files: [], completed: [] }, undefined, "one");
   expect(work.report()).toMatch(/done.*Already imported: 1 source/);
 });
 
-it("cannot report a file-only check as a completed saved-memory import", () => {
-  const work = createEmbeddedRunTerminalRetryState("memory-saved").completionCheck!.memoryScribe!;
-  work.observe({ files: [], completed: [] });
+it("cannot report a file-only check as a completed saved-memory import", async () => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
+    .completionCheck!.memoryScribe!;
+  await work.observe({ files: [], completed: [] }, undefined, undefined, ["MEMORY.md"]);
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
-  work.observe({ files: [], completed: [], lanceDbStatus: "unavailable" }, undefined, null);
+  await work.observe({ files: [], completed: [], lanceDbStatus: "unavailable" }, undefined, null);
   expect(work.report()).toMatch(/done.*LanceDB memories were skipped/);
+});
+
+it("requires each selected workspace source, including missing fixed files and every listed daily note", async () => {
+  const work = createEmbeddedRunTerminalRetryState({
+    kind: "memory",
+    sources: ["memory-md", "daily-notes", "dreams"],
+  }).completionCheck!.memoryScribe!;
+  const daily = ["memory/2026-12-01.md", "memory/2026-12-01-release.md"];
+  const checked = { files: [], completed: [] };
+  await work.observe(checked, undefined, null);
+  await work.observe(checked, undefined, undefined, [daily[0]!], async () => daily);
+  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md.*daily notes/);
+  await work.observe(checked, undefined, undefined, ["MEMORY.md", "DREAMS.md", daily[1]!]);
+  expect(work.report()).toMatch(/status: done/);
 });

@@ -8,6 +8,7 @@ import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
@@ -86,6 +87,29 @@ export function resolveOpenClawPluginToolInputs(params: {
   if (options?.memoryAudience) {
     assertMemoryAudienceSession(options.memoryAudience, sessionKey);
   }
+  // Both embedded tools and the CLI's Gateway bridge arrive here with their admitted audience.
+  // CLI grants carry only the source selection; the host binds the reader locally.
+  const scribe = options?.toolBindings?.knowledge_scribe;
+  const audience = options?.memoryAudience;
+  const toolBindings =
+    isMemoryScribeSelection(scribe) &&
+    scribe.sources.includes("memory-md") &&
+    audience?.kind === "owner-private" &&
+    !options?.sandboxed &&
+    !options?.sandbox?.enabled
+      ? {
+          ...options?.toolBindings,
+          knowledge_memory_import_lancedb: async (cursor?: string, signal?: AbortSignal) => {
+            const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
+            return readLanceDbImportPage(
+              resolvedConfig ?? options?.config ?? {},
+              audience.agentId,
+              cursor,
+              signal,
+            );
+          },
+        }
+      : options?.toolBindings;
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,
@@ -146,7 +170,7 @@ export function resolveOpenClawPluginToolInputs(params: {
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings: options?.toolBindings,
+      toolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,

@@ -101,7 +101,9 @@ checkpoint before processing any files.
 1. List only the files selected in the current settings. Never write, move,
    or delete Memory files, or run Memory commands.
 2. Call `knowledge_memory_import_progress` with `operation: "check"` and the
-   selected paths, in groups of up to 100. If saved memories are selected, check `MEMORY.md` even when it may be missing. It returns their SHA-256 hashes and
+   selected paths, in groups of up to 100. Check `MEMORY.md` or `DREAMS.md`
+   whenever selected, even if the file is missing. If listing the selected daily
+   notes found none, check an empty list. The tool returns available hashes and
    completed paths. Skip the completed paths before reading them. Supply hashes
    from the authorized workspace when the tool cannot read it, such as in a sandbox.
    If a hash is unavailable, process the file normally and leave its progress unmarked.

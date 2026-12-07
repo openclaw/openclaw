@@ -1,5 +1,6 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "../../knowledge-scribe-scope.js";
 
 export const MAX_BEFORE_AGENT_FINALIZE_REVISIONS = 3;
 
@@ -24,12 +25,15 @@ export type EmbeddedRunTerminalRetryState = {
 export function createEmbeddedRunTerminalRetryState(
   scribe?: unknown,
 ): EmbeddedRunTerminalRetryState {
+  const memoryScribe = isMemoryScribeSelection(scribe)
+    ? new MemoryScribeWork(scribe.sources)
+    : scribe === "memory"
+      ? new MemoryScribeWork()
+      : undefined;
   return {
     completionCheck: {
       unfinishedPlan: false,
-      ...(scribe === "memory" || scribe === "memory-saved"
-        ? { memoryScribe: new MemoryScribeWork(scribe === "memory-saved") }
-        : {}),
+      ...(memoryScribe ? { memoryScribe } : {}),
     },
     reasoningOnlyAttempts: 0,
     emptyResponseAttempts: 0,

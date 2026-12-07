@@ -1,10 +1,27 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
-import { openRootFile } from "openclaw/plugin-sdk/file-access-runtime";
+import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
-import { LanceDbImportPage, type CheckedMemorySource } from "./memory-import-progress-contract.js";
+import {
+  datedMemoryNote,
+  LanceDbImportPage,
+  type CheckedMemorySource,
+} from "./memory-import-progress-contract.js";
+
+/** A sandbox supplies its own workspace listing, just as it supplies its observed file hashes. */
+export async function listDailyMemoryPaths(
+  tool: OpenClawPluginToolContext,
+): Promise<string[] | undefined> {
+  const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+  if (!workspace || tool.sandboxed || tool.sandbox) return undefined;
+  const directory = await root(workspace);
+  if (!(await directory.exists("memory"))) return [];
+  return (await directory.list("memory", { withFileTypes: true }))
+    .filter((entry) => entry.isFile && datedMemoryNote.test(entry.name))
+    .map((entry) => `memory/${entry.name}`);
+}
 
 export async function resolveMemoryImportFile(
   file: { path: string; sha256?: string },

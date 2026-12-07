@@ -1,5 +1,6 @@
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
 import { contract } from "./contract.js";
 import { createKnowledgeService } from "./service.js";
@@ -39,11 +40,10 @@ const feature = defineFeaturePlugin({
       case "plan_conversations":
       case "finish_conversation":
         return toolBindings?.knowledge_scribe === "conversations";
-      case "memory_import_progress":
-        return (
-          toolBindings?.knowledge_scribe === "memory" ||
-          toolBindings?.knowledge_scribe === "memory-saved"
-        );
+      case "memory_import_progress": {
+        const scribe = toolBindings?.knowledge_scribe;
+        return scribe === "memory" || (isRecord(scribe) && scribe.kind === "memory");
+      }
       default:
         return true;
     }

@@ -1,7 +1,9 @@
 import { Type, type Static } from "typebox";
 
+const datedBasename = "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md";
+export const datedMemoryNote = new RegExp(`^${datedBasename}$`);
 const MemoryImportPath = Type.String({
-  pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
+  pattern: `^(?:MEMORY\\.md|DREAMS\\.md|memory/${datedBasename})$`,
 });
 const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const source = Type.Union([MemoryImportPath, Type.String({ pattern: `^lancedb:${uuid}$` })]);
@@ -24,7 +26,7 @@ export const LanceDbImportPage = Type.Object({
 
 export const MemoryImportProgressInput = Type.Union([
   Type.Object(
-    { operation: Type.Literal("check"), files: Type.Array(file, { minItems: 1, maxItems: 100 }) },
+    { operation: Type.Literal("check"), files: Type.Array(file, { maxItems: 100 }) },
     { additionalProperties: false },
   ),
   Type.Object(
