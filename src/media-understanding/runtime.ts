@@ -254,6 +254,19 @@ export async function prepareImageDescriptionInput(
   assertMediaExecutionCurrent(execution);
   const timeoutMs = resolveMediaRuntimeTimeoutMs(params.timeoutMs);
   const input = { ...params, timeoutMs };
+  const selected = params.modelOverride
+    ? resolveModelEntries({
+        cfg: params.cfg,
+        capability: "image",
+        providerRegistry: buildProviderRegistry(undefined, params.cfg),
+        modelOverride: params.modelOverride,
+      })[0]
+    : undefined;
+  const maxBytes = resolveMaxBytes({
+    cfg: params.cfg,
+    capability: "image",
+    entry: selected?.entry ?? {},
+  });
   const attachments = normalizeMediaAttachments(
     buildFileContext({ ...input, capability: "image" }),
   );
@@ -265,7 +278,7 @@ export async function prepareImageDescriptionInput(
   try {
     const media = await cache.getBuffer({
       attachmentIndex: 0,
-      maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+      maxBytes,
       timeoutMs,
       signal: execution?.signal,
     });
@@ -282,7 +295,7 @@ export async function prepareImageDescriptionInput(
     buffer: image.buffer,
     fileName: image.fileName,
     mime: image.mime,
-    maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+    maxBytes,
   });
   return {
     buffer: normalizedImage.buffer,
@@ -305,7 +318,7 @@ export async function describePreparedImageWithModel(
     providerRegistry,
     modelOverride: params,
   });
-  const { timeoutMs } = resolveEntryRunOptions({
+  const { maxBytes, timeoutMs } = resolveEntryRunOptions({
     capability: "image",
     cfg: params.cfg,
     entry: selected?.entry ?? {},
@@ -318,7 +331,7 @@ export async function describePreparedImageWithModel(
       : resolveDefaultAgentDir(params.cfg));
   const image = await optimizeImageDescriptionInput({
     ...params.image,
-    maxBytes: MEDIA_CAPABILITY_DEFAULTS.image.maxBytes,
+    maxBytes,
     modelPolicy: await resolveImageCompressionModelPolicy({
       cfg: params.cfg,
       provider: params.provider,
@@ -355,7 +368,7 @@ export async function describePreparedImageWithModel(
 
 /** Describes one image with an explicit provider/model, bypassing configured media model selection. */
 export async function describeImageFileWithModel(params: DescribeImageFileWithModelParams) {
-  const image = await prepareImageDescriptionInput(params);
+  const image = await prepareImageDescriptionInput({ ...params, modelOverride: params });
   return await describePreparedImageWithModel({
     ...params,
     image,
