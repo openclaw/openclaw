@@ -300,10 +300,20 @@ function createApprovalPage(
         state.requestError = "unavailable";
         return;
       }
+      const previousApproval = state.approval;
+      const sameSystemAgentProposal =
+        previousApproval?.status === "pending" &&
+        result.approval.status === "pending" &&
+        previousApproval.id === result.approval.id &&
+        previousApproval.presentation.kind === "system-agent" &&
+        result.approval.presentation.kind === "system-agent" &&
+        previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
       state.approval = result.approval;
-      state.systemAgentEvidence = null;
-      state.systemAgentEvidenceUnavailable = false;
+      if (!sameSystemAgentProposal) {
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
+      }
       if (result.approval.status === "pending") {
         state.resolutionOrigin = "observed";
       } else if (previousStatus === "pending" && state.resolutionOrigin === "observed") {
