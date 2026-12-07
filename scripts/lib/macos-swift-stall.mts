@@ -24,7 +24,14 @@ async function diagnostic(bin: string, args: string[], timeoutMs = 15_000): Prom
 
 async function snapshot(file: string, heading: string): Promise<void> {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, heading, { flag: "wx", mode: 0o600 });
+  try {
+    fs.writeFileSync(file, heading, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      return;
+    }
+    throw error;
+  }
   const ps = await diagnostic("/bin/ps", ["-axww", "-o", "pid=,ppid=,state=,%cpu=,comm="]);
   const rows = ps.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+\S+\s+\S+\s+(.+)$/u.exec(line);
@@ -93,11 +100,7 @@ export function watchSwiftTestStall(stream: string, runnerTemp: string): () => P
     const ids = Array.from(outstanding, ([id, cases]) =>
       cases ? `${id} (active cases: ${cases})` : id,
     );
-    const file = path.join(
-      runnerTemp,
-      "openclaw-native-test-logs",
-      `stall-${path.basename(path.dirname(stream))}.log`,
-    );
+    const file = path.join(runnerTemp, "openclaw-native-test-logs", "stall.log");
     capture = snapshot(
       file,
       [

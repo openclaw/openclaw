@@ -841,13 +841,10 @@ export async function runManagedCommand(options) {
         expect(fs.existsSync(ownedRoot)).toBe(true);
         expect(fs.statSync(ownedRoot).mode & 0o777).toBe(0o700);
         if (tool === "swift") {
-          const file = path.join(
-            f.env.RUNNER_TEMP,
-            "openclaw-native-test-logs",
-            `stall-${path.basename(ownedRoot)}.log`,
-          );
+          const logs = path.join(f.env.RUNNER_TEMP, "openclaw-native-test-logs");
+          await expect.poll(() => fs.readdirSync(logs), { timeout: 5000 }).toHaveLength(1);
           await expect
-            .poll(() => read(file), { timeout: 5000 })
+            .poll(() => read(path.join(logs, fs.readdirSync(logs)[0])), { timeout: 5000 })
             .toContain(`Last completed test or case: ${testID}`);
         }
         child.kill("SIGTERM");
@@ -863,6 +860,25 @@ export async function runManagedCommand(options) {
           expect(f.calls().some((call) => call.tool === "swift")).toBe(false);
         }
         expect(fs.existsSync(ownedRoot)).toBe(false);
+        if (tool === "swift") {
+          const logs = path.join(f.env.RUNNER_TEMP, "openclaw-native-test-logs");
+          const files = fs.readdirSync(logs);
+          const first = read(path.join(logs, files[0]));
+          const next = launchNamed(f, "fake-child-ready");
+          try {
+            await next.ready();
+            const nextRoot = path.dirname(f.calls().at(-1).env.HOME);
+            next.child.kill("SIGTERM");
+            expect((await next.completion)[0]).toBe(143);
+            expect(fs.readdirSync(logs)).toEqual(files);
+            expect(read(path.join(logs, files[0]))).toBe(first);
+            expect(next.stderr()).not.toContain("Stall snapshot failed");
+            expect(fs.existsSync(nextRoot)).toBe(false);
+          } finally {
+            next.child.kill("SIGTERM");
+            await next.completion;
+          }
+        }
       } finally {
         child.kill("SIGTERM");
         await completion;
