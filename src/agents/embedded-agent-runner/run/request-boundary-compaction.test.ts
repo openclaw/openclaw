@@ -140,6 +140,7 @@ async function fixture(
   options: {
     boundary?: boolean;
     history?: SessionManager;
+    model?: Model<"anthropic-messages">;
     systemPrompt?: string;
     runtimeContext?: string;
   } = {},
@@ -153,7 +154,7 @@ async function fixture(
     );
   }
   const { session } = await createTestSession({
-    model,
+    model: options.model ?? model,
     sessionManager,
     systemPrompt,
     settingsManager: SettingsManager.inMemory({
@@ -359,6 +360,21 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("routes to client compaction without sending a warm summary that leaves no room for output", async () => {
+    const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
+    await f.submit();
+    expect(requests).toHaveLength(0);
+    expect(f.onPrecheck).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        pressure: "maintenance",
+        route: "compact_only",
+        estimatedPromptTokens: expect.any(Number),
+      }),
+    );
+    expect(f.onPrecheck.mock.calls[0]?.[0].estimatedPromptTokens).toBeLessThan(12_000);
+    expect(completedCompactions(f.events)).toHaveLength(0);
   });
 
   it("forbids a tool call in the summary where tool_choice is outside the cache key", async () => {

@@ -60,6 +60,28 @@ function createCapturingStream(overflowAbove?: (prompt: string) => boolean): {
   return { streamFn, prompts };
 }
 
+it("sizes the first cold summary request for measured density without spending its output reservation", async () => {
+  const model = createModel(12_000);
+  const { streamFn, prompts } = createCapturingStream();
+  const stream = vi.fn(streamFn);
+  const result = await runSummarizationCompletion({
+    messages: Array.from({ length: 30 }, (_, i) =>
+      user(`row-${i}: ${"record field ".repeat(200)}`, i),
+    ),
+    model,
+    prompt: "Summarize the conversation.",
+    maxTokens: 2_000,
+    apiKey: undefined,
+    errorLabel: "summary",
+    streamFn: stream,
+    runtime: { completeSimple: vi.fn(), internalSummaryInputTokenScale: 2 },
+  });
+  expect(result).toEqual({ ok: true, value: "summary" });
+  expect(stream).toHaveBeenCalledTimes(1);
+  expect(stream.mock.calls[0]?.[2]?.maxTokens).toBe(2_000);
+  expect(estimateStringChars(conversationOf(prompts[0]!))).toBeLessThan(15_000);
+});
+
 function toolCallMessage(
   calls: Array<{ id: string; name: string; cmd: string }>,
   stopReason: "toolUse" | "aborted" = "toolUse",

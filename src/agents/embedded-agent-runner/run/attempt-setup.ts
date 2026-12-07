@@ -369,7 +369,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       sessionTarget: attempt.sessionTarget,
       sessionFile: attempt.sessionFile,
       tokenBudget: attempt.contextTokenBudget,
-      reserveTokens: () => settingsManager.getCompactionReserveTokens(),
       getSystemPrompt: input.getSystemPrompt,
       getTools: () => activeSession.agent.state.tools,
       modelId: attempt.modelId,
@@ -419,12 +418,13 @@ export function installEmbeddedAttemptContextGuards(input: {
         }),
       getAssemblyBudget: (transcript) => {
         // The newest measured response of this model anchors the price of the next request.
-        const anchor = resolvePersistedRequestAnchor(transcript, attempt.model);
+        const messages = convertToLlm(transcript);
+        const anchor = resolvePersistedRequestAnchor(messages, attempt.model);
         const pressure = estimateProjectedRequestTokenPressure({
           context: {
             systemPrompt: input.getSystemPrompt(),
             tools: activeSession.agent.state.tools,
-            messages: convertToLlm(transcript),
+            messages,
           },
           previousRequest: anchor,
           model: attempt.model,

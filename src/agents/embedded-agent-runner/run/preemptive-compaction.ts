@@ -337,9 +337,13 @@ export function estimateProjectedRequestTokenPressure(params: {
   const estimate = createFreshLlmBoundaryTokenEstimator({
     ...(anchor
       ? {}
-      : { ...context, retainCompletionUsage: true, fixedTokenPressure: params.fixedTokenPressure }),
-    // Maintenance owns headroom; hard admission prices the request itself.
-    safetyMargin: 1,
+      : {
+          ...context,
+          retainCompletionUsage: true,
+          fixedTokenPressure: params.fixedTokenPressure,
+          safetyMargin: 1,
+        }),
+    // A measured prefix needs no margin; only the estimated appended content carries it.
     estimateMessage: requestImagePressure(params.model).message,
   });
   return {

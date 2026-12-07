@@ -44,6 +44,7 @@ import {
   replayTokenBudget,
 } from "./compaction/request-budget.js";
 import { createCompactionRuntime } from "./compaction/runtime.js";
+import { createFreshLlmBoundaryTokenEstimator } from "./context-token-pressure.js";
 import type { WarmCompactionSummary } from "./extensions/compaction-events.types.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
@@ -385,6 +386,28 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         preparation.latestUnresolvedUserRequest,
       );
       const { warmSummary } = options;
+      const messages = this.agent.state.messages;
+      const measured = warmSummary ? undefined : estimateContextTokens(messages);
+      const measuredIndex = measured?.lastUsageIndex;
+      const measuredResponse = measuredIndex != null ? messages[measuredIndex] : undefined;
+      // Use a measurement only from this summarizer route and the history it covered.
+      const summaryInputTokenScale =
+        measured &&
+        measuredIndex != null &&
+        measuredResponse?.role === "assistant" &&
+        measuredResponse.provider === model.provider &&
+        measuredResponse.model === model.id &&
+        measuredResponse.api === model.api
+          ? Math.max(
+              1,
+              measured.usageTokens /
+                createFreshLlmBoundaryTokenEstimator({
+                  systemPrompt: this.agent.state.systemPrompt,
+                  tools: this.agent.state.tools,
+                  safetyMargin: 1,
+                })({ messages: messages.slice(0, measuredIndex + 1), prompt: "" }),
+            )
+          : 1;
       const runCoreCompaction = () =>
         warmSummary
           ? // One warm request covers the history and any split turn.
@@ -414,9 +437,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               options.signal,
               compactionThinkingLevel,
               this.agent.streamFn,
-              createCompactionRuntime((usage) =>
-                recordSessionModelUsage(this.sessionManager, usage),
-              ),
+              {
+                ...createCompactionRuntime((usage) =>
+                  recordSessionModelUsage(this.sessionManager, usage),
+                ),
+                internalSummaryInputTokenScale: summaryInputTokenScale,
+              },
             );
       let result = await runCoreCompaction();
       // Automatic core compaction owns one retry for invalid summary output.

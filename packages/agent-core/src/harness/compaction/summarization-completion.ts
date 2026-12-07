@@ -133,7 +133,7 @@ export async function runSummarizationCompletionFromSource(
   } else {
     const windowChars =
       ((contextWindow - completionTokens - SUMMARY_FRAMING_TOKENS) * CHARS_PER_TOKEN_ESTIMATE) /
-      SUMMARY_WINDOW_SAFETY_MARGIN;
+      (SUMMARY_WINDOW_SAFETY_MARGIN * (params.runtime?.internalSummaryInputTokenScale ?? 1));
     const available = Math.floor(
       windowChars -
         estimateStringChars(SUMMARIZATION_SYSTEM_PROMPT) -
