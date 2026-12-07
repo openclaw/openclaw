@@ -6,6 +6,7 @@ import {
   normalizeMessageClientSources,
   readMessageClientSources,
 } from "../../chat/message-client-source.js";
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import * as origin from "../../gateway/operator-run-recovery-source.codec.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import {
@@ -14,7 +15,10 @@ import {
 } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
-import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
+import {
+  cancelSelfSnoozeForUserInput,
+  isOriginalVisibleUserInput,
+} from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
@@ -267,6 +271,23 @@ export function stageSessionPendingInput(
     ...scope,
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
   };
+  const cancelRetries = captureChatRetryCancellation();
+  let acceptedTarget: { agentId?: string; sessionKey: string } | undefined;
+  const onAccepted = (
+    message: PersistedUserTurnMessage,
+    target: { agentId?: string; sessionKey: string },
+  ) => {
+    if (isOriginalVisibleUserInput(message)) {
+      acceptedTarget = { agentId: target.agentId, sessionKey: target.sessionKey };
+    }
+  };
+  const finish = async (staging: Promise<SessionPendingInputReceipt | undefined>) => {
+    const receipt = await staging;
+    if (acceptedTarget) {
+      await cancelRetries([acceptedTarget]);
+    }
+    return receipt;
+  };
   const preparedRequest = preparePendingInputRequest(options);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   if (
@@ -275,43 +296,55 @@ export function stageSessionPendingInput(
       authorize: options.assertCurrent,
     })
   ) {
-    return preparePendingInputStore(
-      captured,
-      options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
-    ).then((store) => {
-      const binding = store.sessionActor;
-      if (!binding) {
-        throw new Error("Incognito pending input omitted its actor");
-      }
-      return runWithSessionActorStorage(binding, () =>
-        stagePreparedPendingInput(
-          { ...captured, sessionActor: binding },
-          options,
-          preparedRequest,
-          lifecycleGeneration,
-          store,
-        ),
-      );
-    });
-  }
-  return getSessionInputActor(captured).then((inputActor) => {
-    const admission = inputActor ? undefined : resolveSqliteWriteAdmissionScope(captured);
-    const stage = async () => {
-      const store = await preparePendingInputStore(
+    return finish(
+      preparePendingInputStore(
         captured,
         options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
-        options.lifecycleAdmission,
-      );
-      const accept = () =>
-        stagePreparedPendingInput(captured, options, preparedRequest, lifecycleGeneration, store);
-      // Actor commands own the physical FIFO and check the admitted input's identity.
-      // Holding the legacy reservation here would make native acceptance queue behind itself.
-      return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
-    };
-    return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
-      : stage();
-  });
+      ).then((store) => {
+        const binding = store.sessionActor;
+        if (!binding) {
+          throw new Error("Incognito pending input omitted its actor");
+        }
+        return runWithSessionActorStorage(binding, () =>
+          stagePreparedPendingInput(
+            { ...captured, sessionActor: binding },
+            options,
+            preparedRequest,
+            lifecycleGeneration,
+            store,
+            onAccepted,
+          ),
+        );
+      }),
+    );
+  }
+  return finish(
+    getSessionInputActor(captured).then((inputActor) => {
+      const admission = inputActor ? undefined : resolveSqliteWriteAdmissionScope(captured);
+      const stage = async () => {
+        const store = await preparePendingInputStore(
+          captured,
+          options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
+          options.lifecycleAdmission,
+        );
+        const accept = () =>
+          stagePreparedPendingInput(
+            captured,
+            options,
+            preparedRequest,
+            lifecycleGeneration,
+            store,
+            onAccepted,
+          );
+        // Actor commands own the physical FIFO and check the admitted input's identity.
+        // Holding the legacy reservation here would make native acceptance queue behind itself.
+        return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
+      };
+      return admission
+        ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+        : stage();
+    }),
+  );
 }
 
 async function stagePreparedPendingInput(
@@ -320,6 +353,10 @@ async function stagePreparedPendingInput(
   preparedRequest: ReturnType<typeof preparePendingInputRequest>,
   lifecycleGeneration: string,
   store: Awaited<ReturnType<typeof preparePendingInputStore>>,
+  onAccepted: (
+    message: PersistedUserTurnMessage,
+    target: { agentId?: string; sessionKey: string },
+  ) => void,
 ): Promise<SessionPendingInputReceipt | undefined> {
   using phase = observeDiagnosticsTimelinePhases("persist.stage.read");
   let retained = false;
@@ -695,6 +732,7 @@ async function stagePreparedPendingInput(
             retained = true;
             if (fresh && !options.inputAlreadyAccepted) {
               cancelSelfSnoozeForUserInput(prepared, ownerScope);
+              onAccepted(prepared, ownerScope);
             }
             options.onCommitted?.(Object.assign(ownerReceipt(owner), completionMethods));
             assertPrepared(

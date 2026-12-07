@@ -1,3 +1,4 @@
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
@@ -37,6 +38,9 @@ export function createTalkRunCancel(params: {
     if (!active) {
       return false;
     }
+    const cancelRetries = captureChatRetryCancellation(
+      params.context.resolveGatewayContext?.()?.cron,
+    );
     // Subagent cancellation stays off the Talk module graph until a cancel needs it.
     const { stopExactClientRun } = await import("../server-methods/chat-abort-exact-run.js");
     const stopped = await stopExactClientRun({
@@ -50,6 +54,14 @@ export function createTalkRunCancel(params: {
     });
     if (stopped.failure) {
       throw stopped.failure.error;
+    }
+    if (stopped.aborted) {
+      await cancelRetries([
+        {
+          agentId: params.sessionTarget.agentId,
+          sessionKey: params.sessionTarget.canonicalKey,
+        },
+      ]);
     }
     return stopped.aborted;
   };

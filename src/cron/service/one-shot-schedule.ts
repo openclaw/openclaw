@@ -5,19 +5,42 @@ import { computeNextRunAtMs } from "../schedule.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { CronJob, CronRunStatus } from "../types.js";
 
-/** Only explicit conversation continuations can rearm a one-shot through next_check. */
-export function isCronOneShotContinuationJob(
-  job: Pick<CronJob, "schedule" | "payload" | "sessionTarget">,
+/** Chat recovery schedules one continuation, not a continuing automation. */
+export function isChatRetryJob(
+  job: Pick<CronJob, "declarationKey" | "schedule" | "payload" | "sessionTarget">,
 ): boolean {
   return (
+    job.declarationKey?.startsWith("chat-retry:") === true &&
     job.schedule.kind === "at" &&
     job.payload.kind === "agentTurn" &&
     resolveCronSessionTargetSessionKey(job.sessionTarget) !== undefined
   );
 }
 
+/** Only explicit conversation continuations can rearm a one-shot through next_check. */
+export function isCronOneShotContinuationJob(
+  job: Pick<CronJob, "declarationKey" | "schedule" | "payload" | "sessionTarget">,
+): boolean {
+  return (
+    !isChatRetryJob(job) &&
+    job.schedule.kind === "at" &&
+    job.payload.kind === "agentTurn" &&
+    resolveCronSessionTargetSessionKey(job.sessionTarget) !== undefined
+  );
+}
+
+/** Both scheduled runtime paths share the same next-check eligibility. */
+export function isCronNextCheckEnabled(
+  job: Pick<CronJob, "declarationKey" | "schedule" | "payload" | "sessionTarget" | "pacing">,
+): boolean {
+  return !isChatRetryJob(job) && (job.pacing !== undefined || isCronOneShotContinuationJob(job));
+}
+
 /** A finished one-shot can leave a separate retry or an explicit next check pending. */
 export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
+  if (isChatRetryJob(job)) {
+    return undefined;
+  }
   const { lastRunAtMs, nextRunAtMs, pacedNextRunAtMs } = job.state;
   return job.schedule.kind === "at" &&
     lastRunAtMs !== undefined &&
@@ -84,7 +107,11 @@ export function computeOneShotNextRunAtMs(job: CronJob, lastRunStatus: CronRunSt
   }
   const atMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
   // A consumed occurrence stays ended unless the schedule was moved past the last run.
-  if (job.state.oneShotEnded || lastRunStatus === "ok") {
+  if (
+    job.state.oneShotEnded ||
+    lastRunStatus === "ok" ||
+    (isChatRetryJob(job) && job.state.lastRunAtMs !== undefined)
+  ) {
     const startedAt = job.state.oneShotEnded
       ? (job.state.runningAtMs ?? job.state.lastRunAtMs)
       : job.state.lastRunAtMs;

@@ -7,6 +7,7 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.js";
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   getRpcSourceForGateway,
@@ -227,6 +228,14 @@ export function abortDormantSubagentSession(
         );
       }
     }
+    if (outcome.ok && isExplicitRunStopSource(params.stopSource)) {
+      await captureChatRetryCancellation(params.context.cron)([
+        {
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+        },
+      ]);
+    }
     return outcome;
   })();
 }
@@ -368,6 +377,14 @@ export async function abortChatRunsForSessionKeyWithPartials(
   }
   // Cancellation consumed these buffers before awaited descendant work could fail.
   await settleChatAbortPersistence(() => plan.finish(), failure);
+  if (!result.unauthorized && !result.error && params.announceRunStopped) {
+    await captureChatRetryCancellation(params.context.cron)([
+      {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+      },
+    ]);
+  }
   return {
     ...result,
     // Cancelling the stopped runs' leftover commands is not a stop of its own.

@@ -26,6 +26,7 @@ import {
 } from "./jobs-scheduling.js";
 import { cronNotificationJob, resolveCronNotificationQueueOwner } from "./notification-intents.js";
 import {
+  isChatRetryJob,
   isCronOneShotContinuationJob,
   resolveManualOneShotOccurrenceAtMs,
 } from "./one-shot-schedule.js";
@@ -335,7 +336,13 @@ export function applyJobResult(
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
     job.state.forcePreservedNextRunAtMs = previousScheduleState.forcePreservedNextRunAtMs;
   } else if (!shouldDelete) {
-    if (
+    if (isChatRetryJob(job) && !preserveOneShotSchedule) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      job.state.startupCatchupAtMs = undefined;
+      job.state.oneShotEnded = true;
+      terminalOneShot = runFailed;
+    } else if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
       (isPluginCommandCronJob(job) ||

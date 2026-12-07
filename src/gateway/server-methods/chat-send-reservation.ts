@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { resolveChatRunExpiresAtMs } from "../chat-abort.js";
@@ -78,7 +79,7 @@ export function createPendingChatSendReservationAccess(params: {
         params.context.dedupe.delete(key);
       }
     },
-    markInputAccepted: (unstaged: boolean) => {
+    markInputAccepted: async (unstaged: boolean) => {
       const accepted = params.context.dedupe.get("chat:" + runId);
       if (
         accepted?.ok !== true ||
@@ -100,6 +101,12 @@ export function createPendingChatSendReservationAccess(params: {
           sessionKey,
           storePath: params.session.storePath,
         });
+        await captureChatRetryCancellation(params.context.cron)([
+          {
+            agentId: params.session.agentId,
+            sessionKey,
+          },
+        ]);
       }
     },
   };

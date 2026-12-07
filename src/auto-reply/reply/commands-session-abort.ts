@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../../config/sessions.js";
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
 import {
@@ -68,6 +69,9 @@ function captureAbortTarget(params: Parameters<CommandHandler>[0], abortTarget: 
 
 async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   const abortTarget = resolveAbortTarget(params);
+  const cancelRetries = captureChatRetryCancellation(
+    readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx)?.()?.cron,
+  );
   const capture = captureAbortTarget(params, abortTarget);
   abortTarget.sessionId = capture.sessionId;
   const retirements: Promise<void>[] = [];
@@ -140,9 +144,11 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       }),
   });
   return await completeAbortRetirements(async () => {
+    const outcome = await stop.completed;
+    await cancelRetries(capture.stoppedSessions);
     return commandReply(
       formatAbortReplyText(
-        resolveAbortReplyOutcome(await stop.completed, params.ctx.CommandCancelledQueuedCount),
+        resolveAbortReplyOutcome(outcome, params.ctx.CommandCancelledQueuedCount),
       ),
     );
   }, retirements);

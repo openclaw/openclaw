@@ -22,6 +22,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -451,6 +452,7 @@ export async function executeFastAbortRequest(
   const resolveGatewayContext =
     readChannelContextGatewayContextResolver(ctx) ??
     getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  const cancelRetries = captureChatRetryCancellation(resolveGatewayContext?.()?.cron);
   const assertCurrent = () => {
     if (params.isCommandTargetCurrent?.sessionSource) {
       params.isCommandTargetCurrent.sessionSource();
@@ -676,6 +678,7 @@ export async function executeFastAbortRequest(
     if (!authorized || !executionOutcome) {
       return { handled: false, aborted: false };
     }
+    await cancelRetries(selectedCapture.stoppedSessions);
     // The kernel's stopChildren adapter returned this Stop's children result.
     return {
       handled: true,

@@ -16,6 +16,7 @@ import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { resolveExistingAgentSessionStoreTargetsAsync } from "../../config/sessions/targets-runtime.js";
+import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -339,6 +340,12 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       if (error) {
         respond(false, undefined, error);
       } else {
+        await captureChatRetryCancellation(context.cron)([
+          {
+            agentId: targetAgentId,
+            sessionKey: canonicalKey,
+          },
+        ]);
         respond(true, sessionAbortResult(aborted ? embeddedRun.runId : null, aborted));
       }
       if (aborted) {
