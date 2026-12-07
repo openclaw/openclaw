@@ -221,3 +221,64 @@ it("puts Replace on a key's row only when it is the provider's only key", () => 
     expect(actions(container, "openai")).toContainEqual(setKey);
   }
 });
+
+it("keeps connected providers first in the default and expanded Remote lists", async () => {
+  await i18n.setLocale("en");
+  const featured = ["anthropic", "google", "meta", "openai", "openrouter", "xai"];
+  const ids = [
+    ...featured,
+    "nonpopular",
+    "other",
+    ...Array.from({ length: 39 }, (_, n) => `fixture-${n}`),
+  ];
+  const inventory = (markFeatured: boolean) =>
+    ids.map((id) => ({
+      id,
+      label: id,
+      choices: [],
+      authProviders: [id],
+      apiKeyProviders: [id],
+      ...(markFeatured && featured.includes(id) ? { featured: true as const } : {}),
+    }));
+  const [providers, setProviders] = createSignal(inventory(true));
+  const { container } = mountSolid(() =>
+    createComponent(ProviderCatalog, {
+      get providers() {
+        return providers();
+      },
+      connected: new Set(["google", "meta", "openai", "xai", "nonpopular"]),
+      first: false,
+      loading: false,
+      disabled: false,
+      discoverDisabled: false,
+      onConnect: vi.fn(),
+      onDiscover: vi.fn(),
+      onManage: vi.fn(),
+      searchRef: vi.fn(),
+      renderLocal: () => undefined,
+    }),
+  );
+  const rows = () =>
+    [...container.querySelectorAll<HTMLElement>("[data-models-catalog-provider]")].map(
+      (el) => el.dataset.modelsCatalogProvider,
+    );
+  const toggle = () => {
+    container.querySelector<HTMLButtonElement>(".model-providers__catalog-more")!.click();
+    flush();
+  };
+  const connected = ["google", "meta", "openai", "xai", "nonpopular"];
+  const popular = [...connected, "anthropic", "openrouter"];
+  expect(rows()).toEqual(popular);
+  toggle();
+  expect(rows()).toEqual([...popular, "other", ...ids.slice(8)]);
+  toggle();
+  expect(rows()).toEqual(popular);
+  setProviders(inventory(false));
+  flush();
+  expect(rows()).toEqual([...popular, "other"]);
+  toggle();
+  setProviders(inventory(true));
+  flush();
+  toggle();
+  expect(rows()).toEqual(popular);
+});

@@ -177,14 +177,26 @@ export function ProviderCatalog(props: {
   });
   const query = () => draft() ?? (props.first ? routeQuery() : "");
   const [showAll, setShowAll] = createSignal(false);
+  const connectedId = (provider: LoginProvider) =>
+    [provider.id, ...provider.authProviders].find((id) =>
+      props.connected.has(canonicalModelAuthProviderId(id)),
+    );
+  const ranked = createMemo(() =>
+    props.providers.toSorted(
+      (a, b) => Number(Boolean(connectedId(b))) - Number(Boolean(connectedId(a))),
+    ),
+  );
   const popular = createMemo(() => {
     const featured = props.providers.filter((provider) => provider.featured);
-    return featured.length ? featured : props.providers.slice(0, POPULAR_FALLBACK_SIZE);
+    const defaults = new Set(
+      featured.length ? featured : props.providers.slice(0, POPULAR_FALLBACK_SIZE),
+    );
+    return ranked().filter((provider) => connectedId(provider) || defaults.has(provider));
   });
   const needle = () => query().trim().toLocaleLowerCase().normalize("NFC");
   const shown = createMemo(() =>
     needle()
-      ? props.providers.filter((provider) =>
+      ? ranked().filter((provider) =>
           [
             provider.id,
             provider.label,
@@ -194,13 +206,9 @@ export function ProviderCatalog(props: {
           ].some((text) => text.toLocaleLowerCase().normalize("NFC").includes(needle())),
         )
       : showAll()
-        ? props.providers
+        ? ranked()
         : popular(),
   );
-  const connectedId = (provider: LoginProvider) =>
-    [provider.id, ...provider.authProviders].find((id) =>
-      props.connected.has(canonicalModelAuthProviderId(id)),
-    );
   // First-run discovery keeps Connect as its add-another-account entry point.
   const manageId = (provider: LoginProvider) => props.renderLocal && connectedId(provider);
   const [localSettled, setLocalSettled] = createSignal(false);
