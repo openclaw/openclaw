@@ -39,6 +39,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -523,6 +524,16 @@ export const cronHandlers: GatewayRequestHandlers = {
             patch,
             capture: operatorCapture,
             context,
+          });
+        }
+        // Until detached delegation is supported, keep existing jobs on their original authority.
+        if (
+          !keepExecutionSource &&
+          operatorCapture.operatorSource?.snapshot.authPolicy?.delegation &&
+          !sealed?.source.snapshot.authPolicy?.delegation
+        ) {
+          throw new OperatorRefusalError("delegated-recovery-unavailable", {
+            action: "change this automation's execution authority",
           });
         }
       }

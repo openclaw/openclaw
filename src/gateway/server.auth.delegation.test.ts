@@ -53,7 +53,10 @@ test("delegated browsers retain profile identity and enforce scopes and current 
     {
       mode: "trusted-proxy",
       // A conflicting broad static grant must not widen a delegated operator.
-      identityScopes: { [`oce:v1:${"a".repeat(64)}`]: ["operator.admin"] },
+      identityScopes: {
+        [`oce:v1:${"a".repeat(64)}`]: ["operator.admin"],
+        "external@example.test": ["operator.admin"],
+      },
       trustedProxy: {
         userHeader: "x-occ-identity",
         allowLoopback: true,
@@ -192,6 +195,44 @@ test("delegated browsers retain profile identity and enforce scopes and current 
           scopes: ["operator.admin"],
         });
         expect(JSON.stringify(savedJob)).not.toContain(key);
+        // A browser admin must not replace a backend job's runnable authority when enabling it.
+        const backendWs = await openWs(port, {
+          "x-forwarded-for": "203.0.113.50",
+          "x-forwarded-proto": "https",
+          "x-occ-identity": "external@example.test",
+          "x-openclaw-scopes": "operator.admin",
+        });
+        sockets.push(backendWs);
+        const backend = await connectReq(backendWs, {
+          skipDefaultAuth: true,
+          role: "operator",
+          scopes: ["operator.admin"],
+          device: null,
+          client: { ...CONTROL_UI_CLIENT, id: "gateway-client", mode: "backend" },
+        });
+        expect(backend.ok, JSON.stringify(backend.error)).toBe(true);
+        const backendAdd = await rpcReq<{ id: string }>(backendWs, "cron.add", {
+          ...job,
+          name: "Existing disabled backend job",
+          enabled: false,
+        });
+        expect(backendAdd.ok, JSON.stringify(backendAdd.error)).toBe(true);
+        const readBackendJob = async () =>
+          (await loadCronStore(storePath)).jobs.find(
+            (entry) => entry.id === backendAdd.payload?.id,
+          );
+        const backendJob = await readBackendJob();
+        expect(backendJob?.enabled).toBe(false);
+        expect(backendJob?.operatorSource).toBeUndefined();
+        const enabled = await rpcReq(admin.ws, "cron.update", {
+          id: backendAdd.payload!.id,
+          patch: { enabled: true },
+        });
+        expect(enabled.ok).toBe(false);
+        expect(enabled.error?.message).toContain(
+          "cannot verify the original requester's Agent access",
+        );
+        expect(await readBackendJob()).toEqual(backendJob);
         expect((await rpcReq(admin.ws, "exec.approvals.get", {})).ok).toBe(true);
         expect(await listDevicePairing()).toEqual(before);
         // The first request for this person is HTTP, so profile creation cannot rely on WS connect.
