@@ -267,9 +267,9 @@ Plugin-owned capability split:
 
 [Inference.net](https://inference.net) exposes hosted open-weight models through OpenAI-compatible Chat Completions (`https://api.inference.net/v1`) and Anthropic-compatible Messages (`https://api.inference.net/v1/messages`) endpoints, with automatic prompt caching (up to 90% savings on cached input tokens) and Zero Data Retention (ZDR) by default.
 
-- Provider: `inference-net` (`api: "openai-completions"` or `api: "anthropic-messages"`)
+- Provider: `inference-net` (`api: "openai-completions"`, or `api: "anthropic-messages"` with `authHeader: true`)
 - Auth: `INFERENCE_API_KEY`
-- Endpoints: `https://api.inference.net/v1` (OpenAI-compatible) and `https://api.inference.net/v1/messages` (Anthropic Messages)
+- Endpoints: `https://api.inference.net/v1` (OpenAI-compatible) or `https://api.inference.net` with `api: "anthropic-messages"` and `authHeader: true` (the Anthropic adapter appends `/v1/messages` and requires `Authorization: Bearer` instead of `x-api-key`)
 - Live model catalog: [https://inference.net/models.json](https://inference.net/models.json)
 
 ```json5
