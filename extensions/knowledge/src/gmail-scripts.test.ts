@@ -111,10 +111,17 @@ it.each([
     expected: "Complete plain body",
   },
   {
-    name: "readable full HTML",
+    name: "readable full HTML in a MIME alternative",
     messageText: " ",
     html: "<p>Complete HTML body</p>",
     expected: "Complete HTML body",
+  },
+  {
+    name: "separate HTML section",
+    messageText: undefined,
+    html: "<p>Unrelated section</p>",
+    mixed: true,
+    expected: undefined,
   },
   {
     name: "preview only",
@@ -124,7 +131,7 @@ it.each([
   },
 ])(
   "uses only $name when the preferred Gmail body is undecodable",
-  async ({ messageText, html, expected }) => {
+  async ({ messageText, html, expected, mixed }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
     const output = path.join(dir, "messages.jsonl");
@@ -137,10 +144,23 @@ it.each([
           preview: { body: "Incomplete preview" },
           snippet: "Incomplete snippet",
           payload: {
+            mimeType: "multipart/mixed",
             parts: [
-              { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
-              ...undecodable.payload.parts,
-              { mimeType: "text/html", body: { data: b64(html) } },
+              ...(mixed ? undecodable.payload.parts : []),
+              {
+                mimeType: "multipart/alternative",
+                parts: [
+                  {
+                    mimeType: "multipart/mixed",
+                    parts: [
+                      { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
+                      ...(mixed ? [] : undecodable.payload.parts),
+                    ],
+                  },
+                  { mimeType: "text/html", body: { data: b64(html) } },
+                ],
+              },
+              { mimeType: "application/pdf", filename: "attachment.pdf", body: {} },
             ],
           },
         }),

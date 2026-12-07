@@ -99,6 +99,27 @@ function partText(part, mime) {
     .join("\n");
 }
 
+// With a known decode failure, require MIME structure to establish that HTML covers the
+// failed body. A separate inline section of a mixed message is not an alternative.
+function fullHtmlAlternative(part) {
+  const inline = (Array.isArray(part?.parts) ? part.parts : [])
+    .map(record)
+    .filter(
+      (child) =>
+        child &&
+        !child.filename &&
+        !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
+    );
+  if (part?.mimeType === "multipart/mixed" && inline.length === 1) {
+    return fullHtmlAlternative(inline[0]);
+  }
+  if (part?.mimeType === "multipart/alternative") {
+    const html = inline.filter((child) => child.mimeType === "text/html");
+    return html.length === 1 ? partText(html[0], "text/html") : "";
+  }
+  return "";
+}
+
 function allParts(part, out = []) {
   if (part) {
     out.push(part);
@@ -151,7 +172,9 @@ function bodyOf(message) {
   let decodeError;
   const read = (mime) => {
     try {
-      return partText(payload, mime);
+      return decodeError && mime === "text/html"
+        ? fullHtmlAlternative(payload)
+        : partText(payload, mime);
     } catch (error) {
       if (!(error instanceof MimeBodyDecodeError)) {
         throw error;
