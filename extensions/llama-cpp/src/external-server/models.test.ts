@@ -112,6 +112,33 @@ it("uses only a template argument that switches a thinking marker, including for
   expect(scalar?.config.compat?.defaultThinkingLevel).toBeUndefined();
 });
 
+it("offers only the reasoning efforts the chat template accepts", () => {
+  const mapped = mapLlamaServerModel(row("model"), {
+    chat_template_caps: {
+      supports_reasoning_effort: true,
+      reasoning_effort_levels: ["low", " High ", "xhigh", "low", 3],
+      reasoning_effort_rejected: ["minimal", "medium", "max"],
+    },
+  });
+  expect(mapped?.config.reasoning).toBe(true);
+  expect(mapped?.config.compat?.supportedReasoningEfforts).toEqual(["low", "high", "xhigh"]);
+  expect(mapped?.config.compat?.thinkingLevels).toEqual(["off", "low", "high", "xhigh"]);
+
+  const unlisted = mapLlamaServerModel(row("model"), {
+    chat_template_caps: { supports_reasoning_effort: true },
+  });
+  expect(unlisted?.config.compat?.supportedReasoningEfforts).toBeUndefined();
+  expect(unlisted?.config.compat?.thinkingLevels).toBeUndefined();
+
+  const configured = mapLlamaServerModel(
+    row("model"),
+    { chat_template_caps: { supports_reasoning_effort: true, reasoning_effort_levels: ["low"] } },
+    true,
+    new Set(["model"]),
+  );
+  expect(configured?.config.compat?.thinkingLevels).toBeUndefined();
+});
+
 it("rejects malformed and non-model rows", () => {
   expect(mapLlamaServerModel({ id: " " })).toBeNull();
   expect(mapLlamaServerModel({ id: "model", object: "collection" })).toBeNull();
