@@ -835,6 +835,37 @@ test("a matching error after reconnect replaces the connection warning", async (
   });
 });
 
+test.each([false, true])(
+  "a saved failure recovers with saved partial output: %s",
+  async (savedPartial) => {
+    const failure = {
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: "The request failed.",
+      openclawRunError: { runId: "reply", summary: "The request failed." },
+    };
+    const messages = savedPartial
+      ? [{ role: "assistant", content: "Saved partial" }, failure]
+      : [failure];
+    const harness = readyHarness("First question", { savedReply: { runId: "reply", messages } });
+    await acknowledge(harness, "reply");
+    harness.event("reply", "delta", { message: { content: "Partial" } });
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    harness.setGatewayUp();
+    await harness.drain();
+    expectState(harness, {
+      replyState: "Error",
+      replyError: "The request failed.",
+      replyText: savedPartial ? "Saved partial" : "Partial",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+    expect(harness.sendCount()).toBe(1);
+  },
+);
+
 test.each(["before", "after"])(
   "a silent final received %s Gateway readiness clears the warning and keeps the draft",
   async (timing) => {
