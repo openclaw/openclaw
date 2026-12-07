@@ -229,6 +229,9 @@ export async function installLaunchAgent(
     if (args.parkIdleLaunchAgent) {
       // kickstart would use the old registered command, and bootstrap would start a login job.
       // Keep the on-disk login policy and let the next start load the replacement command.
+      await (publication.kind === "local"
+        ? publication.files.assertCurrent()
+        : publication.hooks.beforeWrite());
       await assertNoSystemLaunchDaemonOwnership(label);
       await bootoutLaunchAgent(serviceTarget);
       await waitForLaunchAgentUnloaded(serviceTarget, [], assertGatewayServiceUpdateCurrent);
