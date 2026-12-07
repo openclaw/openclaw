@@ -267,10 +267,16 @@ cause and the runtime change needed. `runuser` from util-linux must be installed
 For an already-current package, the CLI skips a restart only when the unit is
 active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
-unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
-the CLI checks that systemd reports the unit active and prints the commands to
-inspect the service. It does not assume HTTP when TLS is configured only in the
-service's state: active does not prove that startup migration has completed.
+unavailable, the CLI restarts it unless you set `--no-restart`.
+
+After a restart, the CLI waits up to 20 minutes for one of the unit's processes
+to listen on a TCP port, without systemd restarting the unit meanwhile. It reads
+the listener from the system, not the service's state, so TLS settings do not
+matter. If the new package exits, crash-loops, or never listens, the CLI puts
+the previous package back, restarts the unit on it, and fails with the cause.
+The package rollback does not undo state the new version already migrated
+during its start; if the previous version then cannot start, restore the
+backup you made before updating.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
@@ -349,8 +355,9 @@ sudo systemctl list-timers openclaw-update.timer
 sudo journalctl -u openclaw-update.service
 ```
 
-Updates then follow the administrator's timer, not the Gateway's idle window,
-and this path does not roll back a bad beta.
+Updates then follow the administrator's timer, not the Gateway's idle window.
+A beta that does not start is rolled back to the previous package, but state it
+already migrated stays migrated.
 
 ### Older installed updaters
 

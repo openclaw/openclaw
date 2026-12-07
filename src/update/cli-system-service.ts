@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { satisfies } from "semver";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
@@ -13,6 +14,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
+import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
@@ -32,11 +34,98 @@ import {
   detectGlobalInstallManagerForRoot,
   resolveGlobalInstallTarget,
 } from "../infra/update-global.js";
+import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
+import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
 import { resolveTarget } from "./target.js";
+
+/** A TCP port the unit's main process or one of its children listens on, read from /proc. */
+async function findListenerPort(mainPid: string): Promise<string | undefined> {
+  const listening = new Map<string, string>();
+  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    const rows = await fs.readFile(table, "utf8").catch(() => "");
+    for (const row of rows.split("\n").slice(1)) {
+      const fields = row.trim().split(/\s+/u);
+      // State 0A is LISTEN; field 9 is the socket inode.
+      if (fields[3] === "0A" && fields[9] && fields[1]) {
+        listening.set(
+          fields[9],
+          String(Number.parseInt(fields[1].slice(fields[1].indexOf(":") + 1), 16)),
+        );
+      }
+    }
+  }
+  const children = await fs
+    .readFile(`/proc/${mainPid}/task/${mainPid}/children`, "utf8")
+    .catch(() => "");
+  for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
+    for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
+      const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
+      const port = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
+      if (port) {
+        return port;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Restart the unit, then wait until one of its processes listens on TCP without systemd
+ * restarting it. Readiness needs the service's TLS settings; a listener needs no state.
+ */
+async function restartUntilListening(
+  unitName: string,
+  remaining: () => number,
+): Promise<{ port: string } | { failure: string }> {
+  // systemctl waits for the stop/start job; RestartUnit alone only queues it.
+  const restarted = await execSystemctl(
+    ["--system", "restart", unitName],
+    process.env,
+    remaining(),
+  ).catch((error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }));
+  if (restarted.code !== 0) {
+    return {
+      failure: restarted.stderr.trim() || restarted.stdout.trim() || "systemctl restart failed",
+    };
+  }
+  const show = async () =>
+    parseKeyValueOutput(
+      (
+        await execSystemctl(
+          ["--system", "show", unitName, "--property=ActiveState,MainPID,NRestarts"],
+          process.env,
+          remaining(),
+        )
+      ).stdout,
+      "=",
+    );
+  const started = await show();
+  const deadline = Date.now() + Math.min(remaining(), TRIAL_BUDGET_MS);
+  for (;;) {
+    const unit = await show();
+    if (
+      unit.activestate !== "active" ||
+      unit.mainpid !== started.mainpid ||
+      unit.nrestarts !== started.nrestarts
+    ) {
+      return { failure: `${unitName} stopped during startup (${unit.activestate ?? "unknown"}).` };
+    }
+    const port = await findListenerPort(unit.mainpid ?? "");
+    if (port) {
+      return { port };
+    }
+    if (Date.now() >= deadline) {
+      return {
+        failure: `${unitName} did not listen within ${Math.round(TRIAL_BUDGET_MS / 60_000)} minutes.`,
+      };
+    }
+    await sleep(1_000);
+  }
+}
 
 /** The identified system unit owns boot and state; root replaces only its package. */
 export async function updateSystemServicePackage(
@@ -190,6 +279,7 @@ export async function updateSystemServicePackage(
     },
     installTarget,
   );
+  let listening: string | undefined;
   const installed = await runGlobalPackageUpdateSteps({
     installTarget,
     installSpec: target.spec,
@@ -210,13 +300,42 @@ export async function updateSystemServicePackage(
     workTimeoutMs: remaining(),
     env,
     resolveLifecycleNodeRunner: () => process.execPath,
+    // The swap still holds the previous package here and restores it when this step fails.
+    postVerifyStep:
+      opts.restart === false
+        ? undefined
+        : async (activeRoot) => {
+            const startedAt = Date.now();
+            const started = await restartUntilListening(unit.unitName, remaining);
+            listening = "port" in started ? started.port : undefined;
+            return {
+              name: "service-start",
+              command: `systemctl restart ${unit.unitName}`,
+              cwd: activeRoot,
+              durationMs: Date.now() - startedAt,
+              exitCode: "port" in started ? 0 : 1,
+              stderrTail: "failure" in started ? started.failure : null,
+            };
+          },
   });
+  const checks = `systemctl status ${unit.unitName}; journalctl -u ${unit.unitName}`;
   if (installed.failedStep) {
+    const start = installed.steps.find((step) => step.name === "service-start");
+    if (!start || !isFailedUpdateStep(start)) {
+      throw new Error(
+        installed.failedStep.stderrTail ?? `Package update failed: ${installed.failedStep.name}`,
+      );
+    }
+    if (installed.recovery.packageRollbackVerified !== true) {
+      throw new Error(
+        `openclaw ${target.version} did not start: ${start.stderrTail} The previous package could not be verified as restored; ${unit.unitName} needs manual recovery. Check: ${checks}`,
+      );
+    }
+    const restored = await restartUntilListening(unit.unitName, remaining);
     throw new Error(
-      installed.failedStep.stderrTail ?? `Package update failed: ${installed.failedStep.name}`,
+      `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} is listening on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
     );
   }
-  const checks = `systemctl status ${unit.unitName}; journalctl -u ${unit.unitName}`;
   const alreadyCurrent = installed.reason === "already-current";
   let unchanged = alreadyCurrent;
   if (unchanged && opts.restart !== false) {
@@ -253,34 +372,14 @@ export async function updateSystemServicePackage(
     ? `Package ${installed.afterVersion ?? target.version} is already current.`
     : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
   if (!unchanged && opts.restart !== false) {
-    try {
-      // systemctl waits for the stop/start job; RestartUnit alone only queues it.
-      const restarted = await execSystemctl(
-        ["--system", "restart", unit.unitName],
-        process.env,
-        remaining(),
-      );
-      if (restarted.code !== 0) {
-        throw new Error(restarted.stderr || restarted.stdout || "systemctl restart failed");
+    if (alreadyCurrent) {
+      const started = await restartUntilListening(unit.unitName, remaining);
+      if ("failure" in started) {
+        throw new Error(`${unit.unitName} did not start: ${started.failure} Check: ${checks}`);
       }
-    } catch (cause) {
-      throw new Error(
-        `Package installed, but ${unit.unitName} could not restart. Check: ${checks}`,
-        {
-          cause,
-        },
-      );
+      listening = started.port;
     }
-    const active = await execSystemctl(
-      ["--system", "is-active", "--quiet", unit.unitName],
-      process.env,
-      remaining(),
-    );
-    if (active.code !== 0) {
-      throw new Error(`Package installed, but ${unit.unitName} is not active. Check: ${checks}`);
-    }
-    // Port alone cannot identify HTTP versus configured TLS without opening service state.
-    message += " Unit active; readiness not verified.";
+    message += ` ${unit.unitName} is listening on port ${listening}.`;
   } else if (unchanged) {
     message += " Unit not restarted.";
   } else {
