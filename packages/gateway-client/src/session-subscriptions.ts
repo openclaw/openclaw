@@ -288,17 +288,20 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         ? entry.release
         : entry.release.catch(() => undefined).then(() => this.#release(entry, subscription));
     }
+    // A shared request in flight may already contain the canceled viewer's demand.
+    const waitForWire = !subscription && entry.wireRequest !== null;
     const remaining = [...entry.handles].filter((handle) => handle !== subscription);
     if (
       this.#retired ||
-      (remaining.length > 0 &&
+      (!waitForWire &&
+        remaining.length > 0 &&
         (entry.mode === "narration" || remaining.some((handle) => handle.mode !== "narration")) &&
         (!entry.includeLiveToolOutput || remaining.some((handle) => handle.includeLiveToolOutput)))
     ) {
       this.#finishRelease(entry, subscription);
       return Promise.resolve();
     }
-    if (entry.pending.size > 0) {
+    if (entry.pending.size > 0 || waitForWire) {
       // Keep the final live handle until every provisional owner commits or
       // fails; otherwise a rejected approval upgrade or acquire orphans it.
       const tracked = Promise.allSettled([

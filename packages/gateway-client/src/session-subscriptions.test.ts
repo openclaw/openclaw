@@ -281,6 +281,34 @@ it("drops a canceled history upgrade queued behind another viewer's request", as
   expectWire(request, "unsubscribe");
 });
 
+it("restores narration when a shared replay has already sampled a departing full viewer", async () => {
+  const { approval, coordinator, request } = pendingApprovalClient();
+  const sidebar = await coordinator.acquire("main", { mode: "narration" });
+  const view = new AbortController();
+  const replay = coordinator.acquire("main", { mode: "narration", includeApprovals: true });
+  // The replay dispatches before this viewer resumes from the shared admission.
+  queueMicrotask(() => view.abort());
+  const departed = expect(
+    coordinator.acquire("main", { signal: view.signal }),
+  ).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  await Promise.resolve();
+  expectWire(request, "subscribe", { includeApprovals: true });
+  approval.resolve({ key: "main", approvalReplay: { approvals: [] } });
+  const peer = await replay;
+  await departed;
+  expect(peer.mode).toBe("narration");
+  expectWireCalls(request, "subscribe", [
+    { mode: "narration" },
+    { includeApprovals: true },
+    { mode: "narration", includeApprovals: true },
+  ]);
+  await coordinator.release(peer);
+  await coordinator.release(sidebar);
+  expectWireCalls(request, "unsubscribe", [{}]);
+});
+
 it("settles the final plain release after a failed provisional output/approval admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const plain = await coordinator.acquire("main");
