@@ -21,6 +21,7 @@ import {
   readCronRunHistoryRecords,
 } from "../../cron/store/read-only.js";
 import { cronJobMatchesCallerScope, readCronCallerScope } from "./cron-caller-scope.js";
+import { isCronOwnerOnlyReader, isHumanCronJobOwner } from "./cron-human-owner.js";
 import {
   assertCronReadCurrent,
   resolveCronJobId,
@@ -39,6 +40,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
     return;
   }
   const p = params;
+  const ownerOnlyRead = isCronOwnerOnlyReader(client);
   const hasJobSelector = p.id !== undefined || p.jobId !== undefined;
   const jobId = resolveCronJobId(p);
   const scope = p.scope ?? (hasJobSelector ? "job" : "all");
@@ -86,18 +88,23 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
           }),
           p.agentId,
           defaultAgentId,
-        ).filter((job) => cronJobIsVisible(job, visibility, defaultAgentId));
+        ).filter(
+          (job) =>
+            isHumanCronJobOwner(client, job) ||
+            (!ownerOnlyRead && cronJobIsVisible(job, visibility, defaultAgentId)),
+        );
         const visibleIds = new Set(jobs.map((job) => job.id));
         return {
           storeKey,
           ...cronRunLogPageFilters(p),
           agentId: p.agentId,
           jobNameById: Object.fromEntries(jobs.map((job) => [job.id, job.name])),
-          entryFilter: visibility
-            ? (entry) =>
-                visibleIds.has(entry.jobId) &&
-                (!entry.sessionKey || visibility(entry.sessionKey, p.agentId))
-            : undefined,
+          entryFilter:
+            ownerOnlyRead || visibility
+              ? (entry) =>
+                  visibleIds.has(entry.jobId) &&
+                  (!entry.sessionKey || !visibility || visibility(entry.sessionKey, p.agentId))
+              : undefined,
         };
       }
       const job = context.cron.getJob(jobId!);
@@ -105,11 +112,12 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         job &&
         filterCronRunLogJobsByAgent([job], p.agentId, defaultAgentId).length > 0 &&
         cronJobMatchesCallerScope({ job, callerScope, defaultAgentId, allowCurrentJob: true }) &&
-        cronJobIsVisible(job, visibility, defaultAgentId)
+        (isHumanCronJobOwner(client, job) ||
+          (!ownerOnlyRead && cronJobIsVisible(job, visibility, defaultAgentId)))
           ? job
           : undefined;
       // Operator history survives deletion; scoped reads need a live matching owner.
-      if ((callerScope || p.agentId || visibility) && !matchedJob) {
+      if ((ownerOnlyRead || callerScope || p.agentId || visibility) && !matchedJob) {
         respondCronJobNotFound(respond, jobId!);
         return undefined;
       }

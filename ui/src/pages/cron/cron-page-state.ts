@@ -37,6 +37,7 @@ import {
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
+import { canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -86,6 +87,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const routeSelection = cronRoute.createCronRouteSelection();
   let pendingRunScroll = false;
   const runRows = new Map<HTMLElement, () => CronRunLogEntry>();
+  const canReadCron = () =>
+    canPresentGatewayMethod(context().gateway.snapshot, "cron.list", "operator.read", {
+      requireAdvertisement: false,
+    });
   const canCreateCron = () => readGatewayOperatorAccess(context().gateway.snapshot).canAdmin;
   const canManageJob = (job: CronJob): boolean => canManageCronJob(context().gateway, job);
   const canManageCron = (): boolean =>
@@ -181,7 +186,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (snapshot.phase === "connected" && !canManageCron()) {
         deliveryDirectory.clear();
       }
-      if (snapshot.phase === "connected" && !hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
+      if (snapshot.phase === "connected" && !canReadCron()) {
         resetGatewayState(snapshot);
         cron.cronJobsError = formatMissingOperatorReadScopeMessage("scheduled tasks");
       }
@@ -272,6 +277,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       connected,
     });
     nextCron.canRefresh = () => canRefreshCron(nextCron);
+    nextCron.canReadSchedulerStatus = () =>
+      hasOperatorReadAccess(context().gateway.snapshot.hello?.auth ?? null);
     nextCron.canRefreshRuns = () =>
       nextCron.cronEditingJob ? readingHistory() : !nextCron.cronCreateOpen && activityOpen();
     cron = nextCron;
@@ -286,7 +293,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       host().isConnected &&
       cron === current &&
       isGatewayAvailable(context().gateway.snapshot) &&
-      hasOperatorReadAccess(context().gateway.snapshot.hello?.auth ?? null) &&
+      canReadCron() &&
       document.visibilityState !== "hidden"
     );
   }

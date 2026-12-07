@@ -6,7 +6,9 @@ import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
 import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
+import { cronRunLogEntryToDetail } from "../../../src/cron/run-history-detail.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
+import { recordCronRun } from "../../../src/cron/store/run-history.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import { closeOpenClawStateDatabaseForTest } from "../../../src/state/openclaw-state-db.ts";
@@ -35,7 +37,245 @@ import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { openAutomation } from "./cron-fixtures.test-support.ts";
 import { createGatewayProxy, gatewayProxyRoute } from "./gateway-proxy.test-support.ts";
+
+let readOwnerProfile: string;
+let readAdminProfile: string;
+let readProofDir: string | undefined;
+const readUrls: string[] = [];
+const readSuite = createControlUiE2eSuite({
+  name: "Cron-only owner reads through the real Gateway",
+  startServerBeforeBrowser: true,
+  async startServer() {
+    const owner = await createOpenClawTestInstance({
+      name: "cron-owner-reads",
+      env: { VITEST: undefined, OPENCLAW_TEST_MINIMAL_GATEWAY: undefined },
+      config: {
+        gateway: {
+          controlUi: { enabled: true },
+          trustedProxies: ["127.0.0.1", "::1"],
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: {
+              allowLoopback: true,
+              allowUsers: ["roy@example.test", "steve@example.test"],
+              userHeader: "x-forwarded-user",
+              requiredHeaders: ["x-forwarded-proto"],
+              deviceAutoApprove: {
+                enabled: true,
+                scopes: [
+                  "operator.admin",
+                  "operator.read",
+                  "operator.cron",
+                  "operator.sessions.write",
+                ],
+              },
+            },
+            identityScopes: {
+              "roy@example.test": ["operator.cron", "operator.sessions.write"],
+              "steve@example.test": ["operator.admin"],
+            },
+          },
+        },
+        plugins: { allow: [] },
+        cron: { enabled: false },
+      },
+    });
+    readProofDir =
+      process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
+        ? createControlUiE2eArtifactDir("cron-owner-reads")
+        : undefined;
+    const servers: ViteDevServer[] = [];
+    const close = () =>
+      runQaGatewayFixture(
+        async () => {
+          if (readProofDir) {
+            await writeFile(path.join(readProofDir, "gateway.log"), owner.logs());
+          }
+        },
+        ...servers.map((server) => () => server.close()),
+        () => owner.cleanup(),
+      );
+    try {
+      readOwnerProfile = ensureProfileForEmail("roy@example.test", { env: owner.env }).id;
+      readAdminProfile = ensureProfileForEmail("steve@example.test", { env: owner.env }).id;
+      setDisplayName(readOwnerProfile, "Roy Owner", { env: owner.env });
+      setDisplayName(readAdminProfile, "Steve Administrator", { env: owner.env });
+      for (const [email, scopes] of [
+        ["roy@example.test", "operator.cron,operator.sessions.write"],
+        ["steve@example.test", "operator.admin"],
+        ["steve@example.test", "operator.read"],
+      ]) {
+        const route = gatewayProxyRoute(owner.port, email!);
+        const server = await createGatewayProxy(owner.state.workspaceDir, {
+          "/": { ...route, headers: { ...route.headers, "x-openclaw-scopes": scopes! } },
+        });
+        servers.push(server);
+        await server.listen();
+        readUrls.push(server.resolvedUrls!.local[0]!);
+      }
+      await withEnvAsync(owner.state.envVars, async () => {
+        const storeKey = path.join(owner.stateDir, "cron/jobs.json");
+        const jobs: CronStoredJob[] = [
+          ["owner-garden", "My garden reminder", readOwnerProfile],
+          ["foreign-garden", "Private garden reminder", readAdminProfile],
+        ].map(([id, name, ownerProfileId]) => ({
+          id: id!,
+          name: name!,
+          ownerProfileId,
+          pendingOwnerProfileId: id === "foreign-garden" ? readOwnerProfile : undefined,
+          agentId: "main",
+          enabled: false,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Check the garden." },
+          delivery: { mode: "none" },
+          state: {},
+        }));
+        try {
+          await saveCronStore(storeKey, { version: 1, jobs });
+          for (const jobId of ["owner-garden", "foreign-garden", "deleted-garden"]) {
+            const ts = Date.now();
+            await recordCronRun({
+              storeKey,
+              jobId,
+              runId: jobId + "-run",
+              startedAt: ts,
+              endedAt: ts,
+              status: "succeeded",
+              detail: cronRunLogEntryToDetail(
+                {
+                  jobId,
+                  runId: jobId + "-run",
+                  ts,
+                  action: "finished",
+                  status: "ok",
+                  summary: jobId + " history witness",
+                },
+                { storeKey },
+              ),
+            });
+          }
+        } finally {
+          closeOpenClawStateDatabaseForTest();
+        }
+      });
+      const config = JSON.parse(await readFile(owner.configPath, "utf8"));
+      delete config.gateway.auth.token;
+      config.gateway.controlUi.allowedOrigins = readUrls.map((url) => new URL(url).origin);
+      await owner.state.writeConfig(config);
+      await owner.startGateway();
+      return { baseUrl: readUrls[0]!, close };
+    } catch (error) {
+      return runQaGatewayFixture(async (): Promise<never> => {
+        throw error;
+      }, close);
+    }
+  },
+});
+
+readSuite.define(() => {
+  it("lists and opens only owned automations without broader read access", async () => {
+    const context = await readSuite.newBrowserContext(createControlUiE2eContextOptions());
+    const owner = await context.newPage();
+    await owner.goto(new URL("automations?job=owner-garden", readUrls[0]).toString());
+    await waitForControlUiGatewayReady(owner);
+    expect(
+      await evaluateControlUiContext(owner, (app) => app.gateway.snapshot.hello?.auth?.scopes),
+    ).toEqual(["operator.cron", "operator.sessions.write"]);
+    await rpc(owner, "cron.update", {
+      id: "owner-garden",
+      patch: { description: "Owner can edit" },
+    });
+    const observations: Record<string, unknown> = {};
+    for (const [label, method, params] of [
+      ["list", "cron.list", { includeDisabled: true, limit: 1 }],
+      ["get own", "cron.get", { id: "owner-garden" }],
+      ["runs own", "cron.runs", { id: "owner-garden" }],
+      ["runs all", "cron.runs", { scope: "all" }],
+      ["get foreign", "cron.get", { id: "foreign-garden" }],
+      ["runs foreign", "cron.runs", { id: "foreign-garden" }],
+      ["runs deleted", "cron.runs", { id: "deleted-garden" }],
+      ["status", "cron.status", {}],
+    ] as const) {
+      observations[label] = await rpc(owner, method, params).catch((error: unknown) => ({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
+    console.info("OWNER_READ_OBSERVATIONS", JSON.stringify(observations));
+    if (readProofDir) {
+      const artifacts = readProofDir;
+      await writeFile(
+        path.join(artifacts, "rpc-results.json"),
+        JSON.stringify(observations, null, 2),
+      );
+      const content = owner
+        .locator("openclaw-cron-page")
+        .getByText(/view scheduled tasks|My garden reminder/)
+        .first();
+      const frame = await takeControlUiScreenshotFrame(owner, owner.locator("body"), [content], {
+        viewport: { width: 1280, height: 900 },
+        animations: "disabled",
+      });
+      await writeFile(path.join(artifacts, "owner-page.png"), frame.png);
+    }
+    expect(observations.list).toMatchObject({
+      jobs: [{ id: "owner-garden" }],
+      total: 1,
+      hasMore: false,
+    });
+    expect(observations["get own"]).toMatchObject({ id: "owner-garden" });
+    for (const label of ["runs own", "runs all"]) {
+      expect(observations[label]).toMatchObject({ entries: [{ jobId: "owner-garden" }], total: 1 });
+    }
+    for (const label of ["get foreign", "runs foreign", "runs deleted"]) {
+      expect(observations[label]).toMatchObject({
+        error: expect.stringMatching(/not found|unknown cron job/i),
+      });
+    }
+    expect(observations.status).toMatchObject({ error: expect.stringContaining("operator.read") });
+    expect(
+      await rpc(owner, "cron.list", { includeDisabled: true, compact: true, query: "Private" }),
+    ).toMatchObject({ jobs: [], total: 0 });
+    await openAutomation(owner, "owner-garden");
+    expect(await owner.locator('.sidebar-automations a[href*="foreign-garden"]').count()).toBe(0);
+    await owner.locator('[data-test-id="cron-edit"]').click();
+    await owner.locator("fieldset.cron-editor").waitFor();
+    const reader = await context.newPage();
+    await reader.goto(new URL("automations", readUrls[2]).toString());
+    await waitForControlUiGatewayReady(reader);
+    expect(
+      await evaluateControlUiContext(reader, (app) => app.gateway.snapshot.hello?.auth?.scopes),
+    ).toEqual(["operator.read"]);
+    expect(await rpc(reader, "cron.list", { includeDisabled: true })).toMatchObject({ total: 2 });
+    expect(await rpc(reader, "cron.runs", { scope: "all" })).toMatchObject({ total: 3 });
+    const admin = await context.newPage();
+    await admin.goto(new URL("automations", readUrls[1]).toString());
+    await waitForControlUiGatewayReady(admin);
+    await rpc(admin, "cron.update", {
+      id: "owner-garden",
+      patch: { ownerProfileId: readAdminProfile },
+    });
+    expect(await rpc(owner, "cron.list", { includeDisabled: true })).toMatchObject({
+      jobs: [],
+      total: 0,
+    });
+    expect(await rpc(owner, "cron.runs", { scope: "all" })).toMatchObject({
+      entries: [],
+      total: 0,
+    });
+    await expect(rpc(owner, "cron.get", { id: "owner-garden" })).rejects.toThrow(
+      /not found|unknown cron job/i,
+    );
+    await expect(rpc(owner, "cron.runs", { id: "owner-garden" })).rejects.toThrow(
+      /not found|unknown cron job/i,
+    );
+  });
+});
 
 const people = [
   { name: "Administrator", email: "admin@example.test", role: "administrator" },
@@ -623,15 +863,15 @@ suite.define(() => {
     const ownerPicker = alice.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
     expect(await ownerPicker.textContent()).toContain("Alice Owner");
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      await alice.locator('[data-test-id="cron-advanced"]').click();
       const artifacts = createControlUiE2eArtifactDir("automation-owner-after");
-      const surface = alice.locator(".cron-page");
-      const frame = await takeControlUiScreenshotFrame(
-        alice,
-        surface,
-        [alice.locator("#cron-name"), ownerPicker],
-        { viewport: { width: 1440, height: 1000 }, animations: "disabled" },
-      );
+      const frame = await takeControlUiScreenshotFrame(alice, ownerPicker, [ownerPicker], {
+        viewport: { width: 1440, height: 1000 },
+        scrollTo: ownerPicker,
+        animations: "disabled",
+      });
       await writeFile(path.join(artifacts, "owner-editor.png"), frame.png);
+      await alice.locator('[data-test-id="cron-advanced"]').click();
     }
     await alice.locator("#cron-name").fill("Hourly ping edited by Alice");
     await alice.locator('[data-test-id="cron-submit"]').click();

@@ -14,6 +14,7 @@ type CronStatusState = Pick<
   | "client"
   | "connected"
   | "canRefresh"
+  | "canReadSchedulerStatus"
   | "cronAgentId"
   | "cronEditingJob"
   | "cronStatus"
@@ -86,9 +87,11 @@ export async function loadCronStatus(
       )
     : Promise.resolve();
   try {
-    const res = await readCronStatus(client);
-    if (isCurrent()) {
-      state.cronStatus = res;
+    if (state.canReadSchedulerStatus?.() !== false) {
+      const res = await readCronStatus(client);
+      if (isCurrent()) {
+        state.cronStatus = res;
+      }
     }
   } catch (err) {
     if (!isCurrent() || !request.reportErrors || (opts?.coalesce && request.queued)) {

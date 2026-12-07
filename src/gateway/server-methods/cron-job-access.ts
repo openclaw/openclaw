@@ -22,6 +22,7 @@ import {
 import {
   canHumanManageCronJob,
   cronTransferRecipient,
+  isCronOwnerOnlyReader,
   isHumanCronJobOwner,
   isHumanCronMutation,
 } from "./cron-human-owner.js";
@@ -221,6 +222,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       respondMissingCronJobId(respond, method);
       return;
     }
+    const ownerOnlyRead = method === "cron.get" && isCronOwnerOnlyReader(client);
     const visibilityRead = createCronSessionVisibility(client, context);
     const loaded = await context.cron.readJob(jobId);
     const prepareVisibility = scope.checkVisibility && visibilityRead.resolve() !== undefined;
@@ -236,6 +238,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
     if (
       !job ||
+      (ownerOnlyRead && !isHumanCronJobOwner(client, job)) ||
       (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
       (scope.checkVisibility &&
         !personalRead &&

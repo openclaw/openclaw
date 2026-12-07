@@ -40,6 +40,13 @@ export function isDirectCronOwnerClient(client: GatewayClient | null | undefined
   );
 }
 
+export function isCronOwnerOnlyReader(client: GatewayClient | null | undefined): boolean {
+  return (
+    isDirectCronOwnerClient(client) &&
+    !operatorScopeSatisfied("operator.read", client?.connect?.scopes ?? [])
+  );
+}
+
 export function isHumanCronJobOwner(
   client: GatewayClient | null | undefined,
   job: CronJob,

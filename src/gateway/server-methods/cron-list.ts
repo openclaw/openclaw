@@ -10,7 +10,11 @@ import {
   cronPersonalJobMatches,
   readCronCallerScope,
 } from "./cron-caller-scope.js";
-import { cronTransferRecipient, isHumanCronJobOwner } from "./cron-human-owner.js";
+import {
+  cronTransferRecipient,
+  isCronOwnerOnlyReader,
+  isHumanCronJobOwner,
+} from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -32,6 +36,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
     const p = params;
     const admittedScope = readCronCallerScope(client);
     const callerScope = admittedScope?.manageAll ? undefined : admittedScope;
+    const ownerOnlyRead = isCronOwnerOnlyReader(client);
     const requestedAgentId = p.agentId ? normalizeAgentId(p.agentId) : undefined;
     if (callerScope && requestedAgentId && requestedAgentId !== callerScope.agentId) {
       respondInvalidCronParams(respondToCaller, "cron.list", "agentId outside caller scope");
@@ -40,7 +45,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
     const release = (outcome: "returned" | "threw") => {
       diagnostics?.finish(outcome);
     };
-    const shareable = !callerScope && !visibilityRead.resolve();
+    const shareable = !ownerOnlyRead && !callerScope && !visibilityRead.resolve();
     diagnostics?.setRequestMode({
       compact: p.compact === true,
       previewsRequested: p.compact !== true && p.includeDeliveryPreviews !== false,
@@ -101,6 +106,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         diagnostics?.mark("listing");
         const selectedJobIds = new Set<string>();
         const matchesCurrentJob = (job: CronJob) =>
+          (!ownerOnlyRead || isHumanCronJobOwner(client, job)) &&
           matchesRequestScope(job) &&
           (cronPersonalJobMatches(job, callerScope) ||
             isHumanCronJobOwner(client, job) ||
@@ -140,7 +146,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           throw new Error("Cron list visibility changed; refresh the page");
         };
         let matchesJob: ((job: CronJob) => boolean) | undefined;
-        if (callerScope || cronVisibility || p.sessionKey) {
+        if (ownerOnlyRead || callerScope || cronVisibility || p.sessionKey) {
           diagnostics?.startScopeAttempt();
           matchesJob = (job) => {
             const matched = matchesCurrentJob(job);
