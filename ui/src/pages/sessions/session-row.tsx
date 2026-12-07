@@ -95,7 +95,7 @@ function SessionAgentAvatar(props: {
 }
 
 /** One fixed slot: running, failed, unread, else how long ago. */
-function SessionStateSlot(props: { row: GatewaySessionRow; idle: () => string }) {
+function SessionStateSlot(props: { row: GatewaySessionRow; idle: string }) {
   const state = createMemo(() => {
     const row = props.row;
     if (row.status === "queued" || isSessionRunStateActive(row)) {
@@ -124,7 +124,7 @@ function SessionStateSlot(props: { row: GatewaySessionRow; idle: () => string })
         <span class="session-row__unread" role="img" aria-label={t("sessionsView.unread")} />
       </Show>
       <Show when={state() === "idle"}>
-        <span class="session-row__time">{props.idle()}</span>
+        <span class="session-row__time">{props.idle}</span>
       </Show>
     </span>
   );
@@ -301,7 +301,7 @@ export function SessionRow(props: SessionRowProps) {
         <span class="session-row__end">
           <SessionStateSlot
             row={row()}
-            idle={() =>
+            idle={
               row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : ""
             }
           />
@@ -405,7 +405,7 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
         </Show>
       </a>
       <span class="session-row__end">
-        <SessionStateSlot row={row()} idle={duration} />
+        <SessionStateSlot row={row()} idle={duration()} />
       </span>
     </div>
   );

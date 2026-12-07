@@ -24,13 +24,14 @@ import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.t
 import { formatUiError } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
 import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
-import { projectSessionList, SessionList } from "./session-list.tsx";
+import { limitSessionList, projectSessionList, SessionList } from "./session-list.tsx";
 import { countActiveSessionFilters, SessionsAdvancedFilters } from "./sessions-filters.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
@@ -39,6 +40,8 @@ import type { SessionsProps } from "./view-types.ts";
 registerSessionMenuEnglish();
 
 const SKELETON_ROW_COUNT = 4;
+// Rows render in steps of the default server page, so a large limit never floods the DOM.
+const LIST_STEP = 50;
 // Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
@@ -104,7 +107,18 @@ export function SessionsView(props: SessionsProps) {
     }
     return null;
   });
+  const [shown, setShown] = createSignal(LIST_STEP);
+  // A new query starts from the first step again.
+  createEffect(
+    () => props.result === null,
+    (cleared) => {
+      if (cleared) {
+        setShown(LIST_STEP);
+      }
+    },
+  );
   const projection = createSessionsProjection(props);
+  const visible = createMemo(() => limitSessionList(projection(), shown()));
   const stopSelecting = () => {
     setSelecting(false);
     props.onDeselectAll();
@@ -127,8 +141,7 @@ export function SessionsView(props: SessionsProps) {
           stopSelecting();
         }
       };
-      document.addEventListener("keydown", onKeyDown);
-      return () => document.removeEventListener("keydown", onKeyDown);
+      return listen(document, "keydown", onKeyDown);
     },
   );
   return (
@@ -174,7 +187,7 @@ export function SessionsView(props: SessionsProps) {
           >
             <SelectionControls
               {...props}
-              rootKeys={projection().rootKeys}
+              rootKeys={visible().rootKeys}
               onStop={stopSelecting}
               onArchived={() => setSelecting(false)}
             />
@@ -186,8 +199,15 @@ export function SessionsView(props: SessionsProps) {
         <SessionsListArea
           {...props}
           readRoster={roster}
-          projection={projection()}
+          projection={visible()}
           selecting={selecting()}
+          onShowMore={() => {
+            const loadedAll = visible().hiddenCount === 0;
+            setShown((count) => count + LIST_STEP);
+            if (loadedAll) {
+              props.onLoadMore();
+            }
+          }}
         />
       </section>
     </SettingsPage>
@@ -324,7 +344,7 @@ function SessionsControls(
         archivedCount={props.archivedCount}
         phoneLayout={props.phoneLayout}
       />
-      <button type="button" class="btn btn--ghost sessions-select" onClick={props.onSelect}>
+      <button type="button" class="btn btn--ghost sessions-select" onClick={() => props.onSelect()}>
         {t("sessionsView.select")}
       </button>
       <Show when={application}>
@@ -416,8 +436,9 @@ function SelectionControls(
 function SessionsListArea(
   props: SessionsProps & {
     readRoster: () => RosterOutcome;
-    projection: ReturnType<typeof projectSessionList>;
+    projection: ReturnType<typeof limitSessionList>;
     selecting: boolean;
+    onShowMore: () => void;
   },
 ) {
   const empty = () => props.projection.groups.every((group) => group.rows.length === 0);
@@ -465,13 +486,18 @@ function SessionsListArea(
         <ListStatus />
       </Loading>
       <SessionList {...props} projection={props.projection} selecting={props.selecting} />
-      <Show when={props.result?.hasMore && props.result.nextOffset != null}>
+      <Show
+        when={
+          props.projection.hiddenCount > 0 ||
+          (props.result?.hasMore && props.result.nextOffset != null)
+        }
+      >
         <div class="sessions-load-more">
           <button
             type="button"
             class="btn btn--ghost"
             disabled={props.loading}
-            onClick={() => props.onLoadMore()}
+            onClick={() => props.onShowMore()}
           >
             {t("sessionsView.loadMore")}
           </button>

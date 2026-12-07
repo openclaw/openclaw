@@ -36,17 +36,9 @@ it.each([1280, 390])(
     const link = rows()[3]!.querySelector<HTMLAnchorElement>(".session-row__main")!;
     link.focus();
     const before = rows();
-    setCurrent((previous) => ({
-      ...previous,
-      result: {
-        ...result,
-        sessions: result.sessions.map((row, index) =>
-          index === 3
-            ? { ...row, unread: true, status: "running" as const, hasActiveRun: true }
-            : row,
-        ),
-      },
-    }));
+    const sessions = [...result.sessions];
+    sessions[3] = { ...sessions[3]!, unread: true, status: "running", hasActiveRun: true };
+    setCurrent((previous) => ({ ...previous, result: { ...result, sessions } }));
     flush();
     expect(rows()).toEqual(before);
     expect(document.activeElement).toBe(link);

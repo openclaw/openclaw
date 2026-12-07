@@ -144,6 +144,30 @@ export function projectSessionList(
   };
 }
 
+/** Keeps the DOM bounded: only the first `count` top-level rows render, in group order. */
+export function limitSessionList(
+  projection: SessionListProjection,
+  count: number,
+): SessionListProjection & { hiddenCount: number } {
+  let remaining = count;
+  const groups: SessionListGroup[] = [];
+  for (const group of projection.groups) {
+    if (remaining <= 0) {
+      break;
+    }
+    const rows = group.rows.slice(0, remaining);
+    remaining -= rows.length;
+    groups.push(rows.length === group.rows.length ? group : { ...group, rows });
+  }
+  const rootKeys = groups.flatMap((group) => group.rows.map((row) => row.key));
+  return {
+    groups,
+    subagents: projection.subagents,
+    rootKeys,
+    hiddenCount: projection.rootKeys.length - rootKeys.length,
+  };
+}
+
 export function SessionList(
   props: SessionsProps & { projection: SessionListProjection; selecting: boolean },
 ) {
