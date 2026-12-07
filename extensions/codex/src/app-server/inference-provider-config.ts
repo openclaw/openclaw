@@ -1,3 +1,4 @@
+import { isRouteBaseUrl } from "./inference-cache-route.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
