@@ -1,3 +1,4 @@
+import type { AcpRuntimeEvent } from "acpx/runtime";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
@@ -273,5 +274,134 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledTimes(1));
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: true });
+  });
+});
+
+describe("runAcpHarnessAttempt assistant segments", () => {
+  const chunk = (text: string, messageId?: string): AcpRuntimeEvent => ({
+    type: "text_delta",
+    stream: "output",
+    text,
+    ...(messageId ? { messageId } : {}),
+  });
+  const tool: AcpRuntimeEvent = {
+    type: "tool_call",
+    toolCallId: "read-1",
+    status: "completed",
+    text: "Read complete",
+  };
+  it.each([
+    {
+      name: "repeated silent segments",
+      events: [chunk("NO_REPLY"), tool, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "split silent segments",
+      events: [chunk("NO_"), chunk("REPLY"), tool, chunk("NO"), chunk("_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "visible segments",
+      events: [chunk("First."), tool, chunk("Second.")],
+      text: "First.Second.",
+      visible: "First.Second.",
+    },
+    {
+      name: "literal repeated token",
+      events: [chunk("NO_REPLYNO_REPLY")],
+      text: "NO_REPLYNO_REPLY",
+      visible: "NO_REPLYNO_REPLY",
+    },
+    {
+      name: "punctuated token",
+      events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
+      text: "NO_REPLY.Visible.",
+      visible: "NO_REPLY.Visible.",
+    },
+    {
+      name: "mixed text after a token",
+      events: [chunk("NO_REPLY"), tool, chunk("Visible.")],
+      text: "NO_REPLYVisible.",
+      visible: "NO_REPLYVisible.",
+    },
+    {
+      name: "mixed text before a token",
+      events: [chunk("Visible."), tool, chunk("NO_REPLY")],
+      text: "Visible.NO_REPLY",
+      visible: "Visible.NO_REPLY",
+    },
+    {
+      name: "punctuation after an anonymous interleaved tool update",
+      events: [chunk("NO_REPLY"), tool, chunk(".")],
+      text: "NO_REPLY.",
+      visible: "NO_REPLY.",
+    },
+    {
+      name: "identified message across a tool update",
+      events: [chunk("NO_REPLY", "one"), tool, chunk(" is literal.", "one")],
+      text: "NO_REPLY is literal.",
+      visible: "NO_REPLY is literal.",
+    },
+    {
+      name: "identified silent messages without tools",
+      events: [chunk("NO_REPLY", "one"), chunk("NO_REPLY", "two")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "partial token across anonymous tool updates",
+      events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
+      text: "NO_REPLY is literal.",
+      visible: "NO_REPLY is literal.",
+    },
+  ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of scenario.events) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([scenario.text]);
+    expect(result.lastAssistant?.content).toEqual([{ type: "text", text: scenario.text }]);
+    expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
+      scenario.visible,
+    );
+    expect(onPartialReply.mock.calls.at(-1)?.[0].text ?? "").toBe(scenario.visible);
+  });
+  it("does not flush a buffered prefix after Stop", async () => {
+    const controller = new AbortController();
+    const lateText: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent(chunk("NO_"));
+        controller.abort();
+        return { sawOutput: true, terminalStatus: "cancelled" };
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        abortSignal: controller.signal,
+        onAgentEvent: (event: { data: { text: string } }) => {
+          if (controller.signal.aborted) {
+            lateText.push(event.data.text);
+          }
+        },
+      }),
+    );
+    expect(result.terminal.kind).toBe("aborted");
+    expect(lateText).toEqual([]);
   });
 });
