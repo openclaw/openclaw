@@ -8,6 +8,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "../auth-profiles/runtime-snapshots.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import {
@@ -238,8 +239,8 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
   const backupProfileId = sameRoute ? "primary:backup" : "backup:default";
   const baseParams = await prepareCompactionParams();
   const agentDir = join(baseParams.workspaceDir, "agent");
-  const authStore = {
-    version: 1 as const,
+  const authStore: AuthProfileStore = {
+    version: 1,
     profiles: {
       "primary:default": createApiKeyCredential("primary", "test-primary-key"),
       [backupProfileId]: createApiKeyCredential(backupProvider, "test-backup-key"),
@@ -250,7 +251,7 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
       : {
           "primary:default": {
             cooldownUntil: Date.now() + 3_600_000,
-            cooldownReason: "rate_limit" as const,
+            cooldownReason: "rate_limit",
           },
         },
   };
