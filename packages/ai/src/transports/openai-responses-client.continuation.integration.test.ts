@@ -96,23 +96,24 @@ it("continues a session fork from its source's last response without taking the 
     headers: { "x-openclaw-session-id": sessionId },
     [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
   };
+  // The fork runs under its own session id and output limit; only its prompt is new.
+  const forkOptions = {
+    ...options,
+    sessionId: "fork-run",
+    headers: { "x-openclaw-session-id": "fork-run" },
+    maxTokens: 64,
+    [PROVIDER_STATE_SOURCE]: sessionId,
+  };
   const stream = createOpenAIResponsesTransportStreamFn();
   const firstUser = userMessage("writer question");
   const first = await (
     await stream(responsesLoopbackModel, { messages: [firstUser] }, writerOptions)
   ).result();
-  // The fork runs under its own session id and output limit; only its prompt is new.
   const fork = await (
     await stream(
       responsesLoopbackModel,
       { messages: [firstUser, first, userMessage("fork prompt", 2)] },
-      {
-        ...options,
-        sessionId: "fork-run",
-        headers: { "x-openclaw-session-id": "fork-run" },
-        maxTokens: 64,
-        [PROVIDER_STATE_SOURCE]: sessionId,
-      },
+      forkOptions,
     )
   ).result();
   expect(fork.stopReason).toBe("stop");
