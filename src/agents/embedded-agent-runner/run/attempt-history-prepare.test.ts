@@ -621,20 +621,57 @@ it.each([
   },
 );
 
-it("gives embedded pre-turn assembly the runtime context without transcript rewrites", async () => {
-  const fixture = createFixture();
-  const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
-    messages,
+it("assembles committed history with the read-only runtime context and preserves a pending tool exchange", async () => {
+  const { input, agent, messages, assertActive } = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const [previous] = messages;
+  const user = {
+    role: "user" as const,
+    content: "Read the file",
+    idempotencyKey: "turn",
+    timestamp: 1,
+  };
+  const call = createAssistantOutput(model);
+  call.content = [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }];
+  call.stopReason = "toolUse";
+  const result: AgentMessage = {
+    role: "toolResult",
+    toolCallId: "read-1",
+    toolName: "read",
+    content: [{ type: "text", text: "file contents" }],
+    isError: false,
+    timestamp: 2,
+  };
+  messages.push(user, call, result);
+  const summary = { role: "user" as const, content: "Earlier history", timestamp: 0 };
+  const assemble = vi.fn<ContextEngine["assemble"]>(async () => ({
+    messages: [summary],
     estimatedTokens: 0,
   }));
-  Object.assign(fixture.input, {
-    activeContextEngine: { info: { id: "probe", name: "probe" }, assemble },
+  Object.assign(input, {
+    activeContextEngine: {
+      info: {
+        id: "probe",
+        name: "probe",
+        transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1" },
+      },
+      assemble,
+    },
     agentDir: "/tmp/s11-hierarchy/agent",
     resolveActiveContextEnginePluginId: () => "probe-plugin",
   });
-  Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
-  Object.assign(fixture.input.attempt, { contextTokenBudget: 64_000 });
-  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  Object.assign(input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  Object.assign(input.attempt, {
+    contextTokenBudget: 64_000,
+    replayCurrentTranscript: true,
+    onContextEngineTurnCandidate: vi.fn(),
+    userTurnTranscriptRecorder: {
+      getAdmissionReceipt: () => ({ idempotencyKey: user.idempotencyKey }),
+    },
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(assemble.mock.calls[0]?.[0].messages).toEqual([previous]);
+  expect(agent.state.messages).toEqual([summary, user, call, expect.objectContaining(result)]);
   const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
   expect(runtimeContext).toMatchObject({
     cwd: "/tmp/s11-hierarchy/task",

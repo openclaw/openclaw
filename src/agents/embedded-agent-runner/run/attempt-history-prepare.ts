@@ -17,6 +17,9 @@ import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import type { AgentMessage } from "../../runtime/index.js";
+import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
+import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -268,11 +271,34 @@ export async function prepareEmbeddedAttemptHistory(
   }
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
-  const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
+  const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
+  const restored = activeSession.messages;
+  // A retry can restore the uncommitted turn from the transcript before the engine assembles.
+  const admittedKey =
+    (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) &&
+    attempt.onContextEngineTurnCandidate &&
+    activeContextEngine?.info.transcriptSemantics?.currentTurnFence ===
+      "before-current-turn-entry-v1"
+      ? admission?.idempotencyKey
+      : undefined;
+  const isAdmittedUser = (message: AgentMessage) =>
+    message.role === "user" &&
+    "idempotencyKey" in message &&
+    message.idempotencyKey === admittedKey;
+  const turnStart = admittedKey ? restored.findLastIndex(isAdmittedUser) : -1;
+  let pending = turnStart >= 0 ? restored.slice(turnStart) : undefined;
+  if (pending && transcriptPolicy.repairToolUseResultPairing) {
+    pending = sanitizeToolUseResultPairingForModel(pending, isOpenAIResponsesApi);
+  }
+  const {
+    messages: assembled,
+    systemPrompt,
+    ...prepared
+  } = await prepareHarnessContextEnginePrompt({
     ...attempt,
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
-    messages: activeSession.messages,
+    messages: pending ? restored.slice(0, turnStart) : restored,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
@@ -282,7 +308,9 @@ export async function prepareEmbeddedAttemptHistory(
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
-      prompt,
+      // In-place replay already carries the original prompt in the pending exchange.
+      prompt: pending && attempt.replayCurrentTranscript ? "" : prompt,
+      inputTokens: pending ? estimateVariableRequestTokens(pending, "") : undefined,
     },
     ...(activeContextEngine
       ? {
@@ -299,12 +327,20 @@ export async function prepareEmbeddedAttemptHistory(
       : {}),
     contextEngineHostSupport: OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
     providerId: attempt.provider,
-    transcriptReadFence: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+    transcriptReadFence: admission,
     ...(attempt.prompt !== undefined ? { prompt } : {}),
     repairToolUseResultPairing: transcriptPolicy.repairToolUseResultPairing,
     isOpenAIResponsesApi,
     warn: (message) => log.warn(message),
   });
+  let messages = assembled;
+  if (pending) {
+    // Compaction may have imported a keyed copy. Keep the host's complete turn in its place.
+    const imported = assembled.findIndex(isAdmittedUser);
+    messages = (imported < 0 ? assembled : assembled.slice(0, imported)).concat(pending);
+    prepared.unwindowedContextEngineMessagesForPrecheck =
+      prepared.unwindowedContextEngineMessagesForPrecheck?.concat(pending);
+  }
   input.setup.prepStages.mark("context-engine");
   // Seal restored model history once; transcript admission already seals retained messages.
   for (const message of messages) {
