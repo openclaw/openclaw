@@ -25,6 +25,7 @@ import { AppSidebarOnline } from "./app-sidebar-online.tsx";
 import { renderSidebarAgentCard, SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
+import { projectSessionTree } from "./app-sidebar-session-tree.ts";
 import { AppSidebarOwner, type AppSidebarElement } from "./app-sidebar.tsx";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
 import {
@@ -325,6 +326,85 @@ it("adds a ring for accepted child waits, not just busy visible descendants", ()
   flush();
   expect(ring()?.getAttribute("aria-label")).toBe("Active run");
   expect(dom.query('[aria-label="Waiting for a message"]')).toBeNull();
+});
+
+const unreadBranch = {
+  lead: "agent:main:dashboard:lead",
+  helper: "agent:main:dashboard:helper",
+  run: "agent:main:subagent:worker",
+  helperRun: "agent:main:subagent:helper-worker",
+};
+
+/** Lead with a visible helper and a hidden run; the helper has its own hidden run. */
+function projectUnreadBranch(fields: Record<string, Partial<GatewaySessionRow>>) {
+  const { lead, helper, run, helperRun } = unreadBranch;
+  const row = (key: string, spawnedBy?: string, childSessions?: string[]): GatewaySessionRow =>
+    Object.assign({ key, kind: "direct", updatedAt: 1, spawnedBy, childSessions }, fields[key]);
+  const parent = { ...row(lead, undefined, [helper, run]), label: "Lead" };
+  const rows = [parent, row(helper, lead, [helperRun]), row(run, lead), row(helperRun, helper)];
+  const [root] = projectSessionTree({
+    roots: [parent],
+    rowsByKey: new Map(rows.map((entry) => [entry.key, entry])),
+    loadingChildKeys: new Set(),
+    resolveAttention: () => ({ kind: "none" }),
+    toSidebarSession: (entry) => projectSidebarSession(entry),
+  });
+  return root!;
+}
+
+it("marks a collapsed parent when a finished visible child is unread", () => {
+  const { lead, helper, run } = unreadBranch;
+  const tree = projectUnreadBranch;
+  // A hidden run folds into the parent's own unread state, not into the child toggle.
+  const { host, container, dom } = createHost("chip");
+  const [current, setCurrent] = createSignal(tree({ [run]: { unread: true, status: "done" } }));
+  const update = mountObservedHost(host, container, (observed) => (
+    <SessionTree host={observed} session={current()} />
+  ));
+  const toggle = () => dom.query<HTMLButtonElement>(`[data-child-session-toggle="${lead}"]`)!;
+  const dot = () => toggle().querySelector(".session-unread-dot");
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(dot()).toBeNull();
+
+  setCurrent(tree({ [helper]: { unread: true, status: "done" } }));
+  flush();
+  expect(dot()).not.toBeNull();
+  expect(toggle().getAttribute("aria-label")).toBe("Show 1 child sessions for Lead, 1 unread");
+
+  // Expanded children carry their own dot; the toggle does not repeat it.
+  toggle().click();
+  update();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(dot()).toBeNull();
+  expect(dom.query(`[data-session-key="${helper}"] .session-unread-dot`)).not.toBeNull();
+});
+
+it.each<[string, Record<string, Partial<GatewaySessionRow>>]>([
+  ["running hidden work", { [unreadBranch.helperRun]: { hasActiveRun: true, status: "running" } }],
+  ["an accepted child wait", { [unreadBranch.helper]: { yieldWaitReasons: ["children"] } }],
+  [
+    "an accepted background-command wait",
+    { [unreadBranch.helper]: { yieldWaitReasons: ["background-command"] } },
+  ],
+])("leaves a collapsed parent unmarked while its unread child shows %s", (_state, fields) => {
+  const { lead, helper } = unreadBranch;
+  const unreadHelper = { unread: true, status: "done" as const };
+  const session = projectUnreadBranch({
+    ...fields,
+    [helper]: { ...unreadHelper, ...fields[helper] },
+  });
+  const { host, container, dom } = createHost("chip");
+  const update = mountObservedHost(host, container, (observed) => (
+    <SessionTree host={observed} session={session} />
+  ));
+  const toggle = () => dom.query<HTMLButtonElement>(`[data-child-session-toggle="${lead}"]`)!;
+  expect(toggle().querySelector(".session-unread-dot")).toBeNull();
+  expect(toggle().getAttribute("aria-label")).toBe("Show 1 child sessions for Lead");
+
+  // The expanded child row shows its work instead of an unread badge, matching the toggle.
+  toggle().click();
+  update();
+  expect(dom.query(`[data-session-key="${helper}"] .session-unread-dot`)).toBeNull();
 });
 
 it.each(["owner", "icon"] as const)(
