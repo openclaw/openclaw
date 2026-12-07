@@ -124,6 +124,20 @@ it.each([
     expected: "Complete related HTML body",
   },
   {
+    name: "readable HTML inside signed content",
+    messageText: undefined,
+    html: "<p>Complete signed HTML body</p>",
+    signed: true,
+    expected: "Complete signed HTML body",
+  },
+  {
+    name: "readable HTML after the most preferred alternative fails",
+    messageText: undefined,
+    html: "<p>Complete alternate HTML body</p>",
+    brokenHtml: true,
+    expected: "Complete alternate HTML body",
+  },
+  {
     name: "separate HTML section",
     messageText: undefined,
     html: "<p>Unrelated section</p>",
@@ -138,10 +152,49 @@ it.each([
   },
 ])(
   "uses only $name when the preferred Gmail body is undecodable",
-  async ({ messageText, html, expected, mixed, related }) => {
+  async ({ messageText, html, expected, mixed, related, signed, brokenHtml }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
     const output = path.join(dir, "messages.jsonl");
+    const payload = {
+      mimeType: "multipart/mixed",
+      parts: [
+        ...(mixed ? undecodable.payload.parts : []),
+        {
+          mimeType: "multipart/alternative",
+          parts: [
+            {
+              mimeType: "multipart/mixed",
+              parts: [
+                { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
+                ...(mixed ? [] : undecodable.payload.parts),
+              ],
+            },
+            related
+              ? {
+                  mimeType: "multipart/related",
+                  headers: [
+                    {
+                      name: "Content-Type",
+                      value: 'multipart/related; start="<body@example.com>"',
+                    },
+                  ],
+                  parts: [
+                    { mimeType: "image/png", body: { data: b64("inline image") } },
+                    {
+                      mimeType: "text/html",
+                      headers: [{ name: "Content-ID", value: "<body@example.com>" }],
+                      body: { data: b64(html) },
+                    },
+                  ],
+                }
+              : { mimeType: "text/html", body: { data: b64(html) } },
+            ...(brokenHtml ? [{ ...undecodable.payload.parts[0], mimeType: "text/html" }] : []),
+          ],
+        },
+        { mimeType: "application/pdf", filename: "attachment.pdf", body: {} },
+      ],
+    };
     await writeFile(
       input,
       JSON.stringify(
@@ -150,44 +203,12 @@ it.each([
           messageText,
           preview: { body: "Incomplete preview" },
           snippet: "Incomplete snippet",
-          payload: {
-            mimeType: "multipart/mixed",
-            parts: [
-              ...(mixed ? undecodable.payload.parts : []),
-              {
-                mimeType: "multipart/alternative",
-                parts: [
-                  {
-                    mimeType: "multipart/mixed",
-                    parts: [
-                      { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
-                      ...(mixed ? [] : undecodable.payload.parts),
-                    ],
-                  },
-                  related
-                    ? {
-                        mimeType: "multipart/related",
-                        headers: [
-                          {
-                            name: "Content-Type",
-                            value: 'multipart/related; start="<body@example.com>"',
-                          },
-                        ],
-                        parts: [
-                          { mimeType: "image/png", body: { data: b64("inline image") } },
-                          {
-                            mimeType: "text/html",
-                            headers: [{ name: "Content-ID", value: "<body@example.com>" }],
-                            body: { data: b64(html) },
-                          },
-                        ],
-                      }
-                    : { mimeType: "text/html", body: { data: b64(html) } },
-                ],
-              },
-              { mimeType: "application/pdf", filename: "attachment.pdf", body: {} },
-            ],
-          },
+          payload: signed
+            ? {
+                mimeType: "multipart/signed",
+                parts: [payload, { mimeType: "application/pgp-signature" }],
+              }
+            : payload,
         }),
       ),
     );

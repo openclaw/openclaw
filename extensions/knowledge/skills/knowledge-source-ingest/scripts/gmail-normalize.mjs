@@ -122,14 +122,25 @@ function fullHtmlAlternative(part, alternative = false) {
     const root = start ? (roots.length === 1 ? roots[0] : undefined) : parts[0];
     return root && inline.includes(root) ? fullHtmlAlternative(root, alternative) : "";
   }
+  if (part.mimeType === "multipart/signed") {
+    return inline.includes(parts[0]) ? fullHtmlAlternative(parts[0], alternative) : "";
+  }
   if (part.mimeType === "multipart/mixed" && inline.length === 1) {
     return fullHtmlAlternative(inline[0], alternative);
   }
   if (part.mimeType === "multipart/alternative") {
-    const html = inline.filter((child) =>
-      ["text/html", "multipart/related"].includes(child.mimeType),
-    );
-    return html.length === 1 ? fullHtmlAlternative(html[0], true) : "";
+    for (const child of inline.toReversed()) {
+      try {
+        const html = fullHtmlAlternative(child, true);
+        if (html.trim() && fromHtml(html).trim()) {
+          return html;
+        }
+      } catch (error) {
+        if (!(error instanceof MimeBodyDecodeError)) {
+          throw error;
+        }
+      }
+    }
   }
   return "";
 }
