@@ -378,17 +378,32 @@ describe("agents helpers", () => {
     ]);
   });
 
-  it("retains an explicitly requested default account beside a later scoped binding", () => {
+  it("matches sequential duplicate-default handling before an account upgrade", () => {
     const implicitDefault = { agentId: "main", match: { channel: "telegram" } };
     const explicitDefault = {
       agentId: "main",
       match: { channel: "telegram", accountId: "default" },
     };
     const scoped = { agentId: "main", match: { channel: "telegram", accountId: "work" } };
-    const result = applyAgentBindings({}, [implicitDefault, explicitDefault, scoped]);
-    expect(result.config.bindings).toStrictEqual([explicitDefault, scoped]);
-    expect(result.added).toStrictEqual([explicitDefault, scoped]);
-    expect(result.updated).toStrictEqual([]);
+    const inputs = [implicitDefault, explicitDefault, scoped];
+    const batch = applyAgentBindings({}, inputs);
+    let sequential: OpenClawConfig = {};
+    for (const input of inputs) {
+      sequential = applyAgentBindings(sequential, [input]).config;
+    }
+    expect(sequential.bindings).toStrictEqual([scoped]);
+    expect(batch.config.bindings).toStrictEqual([scoped]);
+    expect(batch.added).toStrictEqual([scoped]);
+    expect(batch.updated).toStrictEqual([]);
+    expect(batch.skipped).toStrictEqual([explicitDefault]);
+    const repeated = applyAgentBindings(batch.config, inputs);
+    expect(repeated.config.bindings).toStrictEqual([scoped]);
+    expect(repeated.added).toStrictEqual([]);
+    expect(repeated.updated).toStrictEqual([]);
+    expect(applyAgentBindings({}, [explicitDefault, scoped]).config.bindings).toStrictEqual([
+      explicitDefault,
+      scoped,
+    ]);
   });
 
   it("removeAgentBindings does not remove role-based bindings when removing channel-level routes", () => {

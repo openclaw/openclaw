@@ -65,10 +65,10 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
     const addedUpgradeIndex = accountId ? added.findIndex(canUpgrade) : -1;
     const addedUpgrade = added[addedUpgradeIndex];
     // Accepted routes participate in later scope upgrades before the batch is written.
-    if (addedUpgrade && (!existingAgentId || existingAgentId === agentId)) {
-      const previousKey = bindingMatchKey(addedUpgrade.match);
-      existingMatchMap.delete(previousKey);
-      if (existingAgentId && previousKey !== key) {
+    const previousKey = addedUpgrade ? bindingMatchKey(addedUpgrade.match) : undefined;
+    if (addedUpgrade && previousKey !== key && (!existingAgentId || existingAgentId === agentId)) {
+      existingMatchMap.delete(bindingMatchKey(addedUpgrade.match));
+      if (existingAgentId) {
         added.splice(addedUpgradeIndex, 1);
         skipped.push(binding);
       } else {
