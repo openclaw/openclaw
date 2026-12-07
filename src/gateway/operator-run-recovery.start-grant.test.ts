@@ -139,7 +139,7 @@ describe("saved requester start grant", () => {
       const allocation = () =>
         restoreWorkerProvisionOperator({ ...queued(fixture), committed: false });
       const command = () =>
-        restoreScheduledAutomationOperator({ ...queued(fixture), hostCommand: true });
+        restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
       (await allocation()).release();
       (await command()).release();
       setRole("scheduler");
@@ -152,7 +152,7 @@ describe("saved requester start grant", () => {
   it("refuses host commands when the requester now requires a sandbox", () =>
     withRequester("host-sandbox@example.test", "writer", async (fixture, setRole) => {
       const command = () =>
-        restoreScheduledAutomationOperator({ ...queued(fixture), hostCommand: true });
+        restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
       (await command()).release();
       setRole("sandboxWriter");
       await expect(command()).rejects.toMatchObject({ refusal: "sandbox-required" });

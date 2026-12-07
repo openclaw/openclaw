@@ -9,6 +9,7 @@ import { CronService } from "../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { applyJobPatch } from "../cron/service/jobs.js";
 import { loadCronStore } from "../cron/store.js";
+import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -29,6 +30,7 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { restoreCronOperatorSource } from "./cron-operator-source.js";
 import {
   createCronStreamWatcherFixture,
   exitResult,
@@ -144,7 +146,7 @@ it("requires fresh custody for historical host streams and preserves configured 
   });
 });
 
-it("refuses the next native process when its original requester now requires a sandbox", async () => {
+it("refuses the next native process while retaining sandbox stream payload admission", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const profile = ensureProfileForEmail("native-stream-requester@example.test");
     setUserProfileRole(profile.id, "host");
@@ -184,6 +186,39 @@ it("refuses the next native process when its original requester now requires a s
       await fixture.watchers.start(created);
       expect(fixture.fake.spawn).toHaveBeenCalledOnce();
       setUserProfileRole(profile.id, "isolated");
+      const sandboxJob = await cron.add(
+        {
+          ...job({ id: "sandbox-stream-job" }),
+          name: "Sandbox stream payload",
+          sessionTarget: "isolated",
+          payload: { kind: "agentTurn", message: "Handle sandbox output" },
+        },
+        {
+          operatorSource: source(captured.snapshot),
+          streamSandbox: makeCronStreamSandboxTarget({
+            operator: {
+              profileId: profile.id,
+              scopes: ["operator.write"],
+              assignedRole: "isolated",
+              githubLogin: null,
+              gatewayAccessGrant: null,
+            },
+          }),
+        },
+      );
+      const payload = expectDefined(
+        await restoreCronOperatorSource({
+          job: sandboxJob,
+          context,
+          deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+        }),
+        "sandbox stream payload admission",
+      );
+      try {
+        expect(payload.authority.rolePolicy?.sandboxRequired).toBe(true);
+      } finally {
+        payload.release();
+      }
       const run = expectDefined(fixture.fake.runs[0], "admitted native process");
       expect(run.cancel).not.toHaveBeenCalled();
       expectDefined(fixture.fake.exits[0], "native process exit")(exitResult());

@@ -271,7 +271,7 @@ it("keeps a local-owner's admitted scopes across equivalent saved starts", () =>
     const starts = [
       () => restoreGatewayQueuedOperatorRecovery(params),
       () => restoreScheduledAutomationOperator(params),
-      () => restoreScheduledAutomationOperator({ ...params, hostCommand: true }),
+      () => restoreScheduledAutomationOperator({ ...params, executionHost: "gateway" }),
       () => restoreWorkerProvisionOperator({ ...params, committed: false }),
     ];
     for (const start of starts) {
