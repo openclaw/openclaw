@@ -71,7 +71,9 @@ Session usage refreshes as its background projection publishes progress. Until a
 cold cache has any usage data, the page shows a loading placeholder instead of
 zero totals. Session rows without a usage summary show **—**, not zero; measured
 zero values remain visible as zero. Available partial totals stay visible; if a
-refresh fails, select **Refresh** to try again.
+refresh fails, select **Refresh** to try again. A refresh that exhausts worker
+memory leaves the affected totals incomplete and waits five minutes before
+accepting another refresh for the same sessions.
 
 In a selected session's conversation details, search ignores case and matches
 canonically equivalent composed and decomposed Unicode text. Filtering does not
