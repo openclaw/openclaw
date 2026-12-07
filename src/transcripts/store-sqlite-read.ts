@@ -348,6 +348,7 @@ export function readStoredTranscriptSummary(
   if (!row) {
     return {};
   }
+  // SAFETY: writeSummary serializes TranscriptsSummary and the legacy importer checks its shape.
   const summary = safeParseJsonRecord(row.summary_json ?? "") as TranscriptsSummary | undefined;
   return {
     ...(summary ? { summary } : {}),
