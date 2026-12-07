@@ -306,11 +306,20 @@ class SharedWorkerHost {
       return false;
     }
     const requested = endpoint.stopRequestWork;
-    if (!requested?.active) {
+    if (!requested) {
       return false;
     }
-    // The same work that held the thread when the stop was requested is still running.
-    if (Atomics.load(this.activeWork, 0) > 0 && this.workSequence() === requested.sequence) {
+    const current = this.currentWork();
+    if (!requested.active) {
+      if (!current.active) {
+        return false;
+      }
+      // Queued sibling work can enter before the separate control port delivers stop.
+      endpoint.stopRequestWork = current;
+      return true;
+    }
+    // The captured work still holds the thread; later work cannot renew this snapshot.
+    if (current.active && current.sequence === requested.sequence) {
       return true;
     }
     // It ended: allow one last full deadline for the acknowledgement, never more for progress alone.

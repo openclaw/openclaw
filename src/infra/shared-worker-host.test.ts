@@ -391,7 +391,7 @@ async function waitForActiveHostWork(endpoint: HostedWorkerEndpoint): Promise<vo
   );
 }
 
-it.runIf(process.platform === "linux").each(["healthy", "timer", "service"] as const)(
+it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "late-start"] as const)(
   "bounds a graceful sibling stop during synchronous SQLite work (%s)",
   async (mode) => {
     initializeGatewayResourceProfile({ profile: "lean" });
@@ -430,28 +430,64 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service"] as c
 
       // Hold a real SQLite exclusive lock so state-read blocks synchronously inside sqlite3_step.
       lockDb.exec("BEGIN EXCLUSIVE");
+      let releaseReadStart: (() => void) | undefined;
+      const readStart =
+        mode === "late-start"
+          ? new Promise<void>((resolve) => {
+              releaseReadStart = resolve;
+            })
+          : undefined;
+      const readInput = {
+        databasePath: busyFile,
+        location: busyFile,
+        context: { environment: { OPENCLAW_STATE_DIR: root } },
+        command: { type: "nodeHost.config" },
+        checkFreshAdmission: false,
+      };
       const activeRead = pool.run(
-        {
-          databasePath: busyFile,
-          location: busyFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
+        mode === "late-start"
+          ? async () => {
+              await readStart;
+              return readInput;
+            }
+          : readInput,
         {},
       );
       const readSettled = activeRead.then(
         (value) => ({ status: "fulfilled" as const, value }),
         (error: unknown) => ({ status: "rejected" as const, error }),
       );
-      // Wait until the worker actually enters the locked SQLite read before retiring the sibling.
-      await waitForActiveHostWork(sibling.endpoint);
+      if (mode !== "late-start") {
+        await waitForActiveHostWork(sibling.endpoint);
+      }
+      const host = (
+        sibling.endpoint as unknown as {
+          host: { send: (request: { type: "stop"; id: number }) => void };
+        }
+      ).host;
+      const originalSend = host.send.bind(host);
+      let queuedStop: { type: "stop"; id: number } | undefined;
+      const sendSpy =
+        mode === "late-start"
+          ? vi.spyOn(host, "send").mockImplementation((request) => {
+              queuedStop = request;
+            })
+          : undefined;
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       let stopOp: ReturnType<HostedWorkerEndpoint["stop"]>;
       try {
         sibling.endpoint.retiring("memory_pressure");
         stopOp = sibling.endpoint.stop();
+        if (mode === "late-start") {
+          expect(sibling.endpoint.stopRequestWork?.active).toBe(false);
+          expect(queuedStop).toEqual({ type: "stop", id: sibling.endpoint.id });
+          // Preparation releases queued work before the separate control port delivers stop.
+          releaseReadStart!();
+          await waitForActiveHostWork(sibling.endpoint);
+          sendSpy!.mockRestore();
+          originalSend(queuedStop!);
+        }
         // Cross the 10s deadline on the timer-driven path while state-read is synchronously busy.
         vi.advanceTimersByTime(10_500);
         expect(sibling.endpoint.executionStopped).toBe(false);
@@ -484,11 +520,13 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service"] as c
             deadlineClock.mockRestore();
           }
         }
-        if (mode !== "healthy") {
+        if (mode === "timer" || mode === "service") {
           expect(sibling.endpoint.stopDeadlineAt).toBeUndefined();
           expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:shared-state")).toBe(false);
         }
       } finally {
+        sendSpy?.mockRestore();
+        releaseReadStart?.();
         vi.useRealTimers();
       }
 
@@ -498,7 +536,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service"] as c
         readSettled,
         stopOp.result.then(() => sibling.exited),
       ]);
-      if (mode === "healthy") {
+      if (mode === "healthy" || mode === "late-start") {
         expect(readReply).toMatchObject({ status: "fulfilled", value: { ok: true } });
         expect(siblingOutcome).toEqual({ code: 0, error: undefined });
       } else {
@@ -511,7 +549,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service"] as c
       // Healthy retirement retains the isolate; expired retirement joins it before replacement.
       const replacement = carrier("sqlite-store:agent");
       await replacement.started;
-      if (mode === "healthy") {
+      if (mode === "healthy" || mode === "late-start") {
         expect(replacement.endpoint.threadId).toBe(hostThreadId);
       } else {
         expect(replacement.endpoint.threadId).not.toBe(hostThreadId);
