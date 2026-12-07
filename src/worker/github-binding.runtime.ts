@@ -20,6 +20,7 @@ import {
   parseWorkerGitHubLaunchBinding,
   type WorkerGitHubLaunchBinding,
 } from "./launch-descriptor.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const log = createSubsystemLogger("worker/github");
 
@@ -35,6 +36,7 @@ async function bindWorkerGitHubCheckout(
   baseEnv: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ) {
+  logWorkerStartupPhase("github-checkout-start");
   const git = (args: string[], timeoutMs = 5_000) =>
     executeGitCommand(cwd, args, {
       baseEnv,
@@ -67,18 +69,22 @@ async function bindWorkerGitHubCheckout(
       await requireGit(["update-ref", branch, "HEAD"]);
       await requireGit(["symbolic-ref", "HEAD", branch]);
     }
+    logWorkerStartupPhase("github-local-checkout-ready");
     // Reconciliation returns files, not commits. Fetch only the admitted origin;
     // fast-forward session commits without overwriting reconciled working bytes.
     if (!binding.remoteUrl || signal?.aborted) {
       return;
     }
+    logWorkerStartupPhase("github-fetch-start");
     const fetched = await git(["fetch", "--quiet", "origin", binding.branch], 60_000);
+    logWorkerStartupPhase("github-fetch-end");
     if (fetched.code !== 0) {
       if (fetched.stderr.includes("couldn't find remote ref")) {
         return;
       }
       throw new Error(`git fetch failed (exit ${fetched.code})`);
     }
+    logWorkerStartupPhase("github-reconcile-start");
     await requireGit(["update-ref", `refs/remotes/origin/${binding.branch}`, "FETCH_HEAD"]);
     // A tracked upstream lets a bare `git push` and `git status -sb` work on a fresh checkout.
     await requireGit(["branch", `--set-upstream-to=origin/${binding.branch}`, binding.branch]);
@@ -153,6 +159,8 @@ async function bindWorkerGitHubCheckout(
   } catch (error) {
     // Checkout metadata helps direct publication; a failure must not discard the coding turn.
     log.warn(`GitHub checkout binding failed: ${String(error).slice(0, 2_048)}`);
+  } finally {
+    logWorkerStartupPhase("github-checkout-end");
   }
 }
 
@@ -175,6 +183,7 @@ export async function prepareWorkerGitHubEnvironment(params: {
   signal?.throwIfAborted();
   registerSecretValueForRedaction(binding.token);
   const profileDir = path.join(stateDir, "github-profiles", sha256HexPrefixCore(turnId, 16));
+  logWorkerStartupPhase("github-profile-start");
   try {
     // Each turn owns its path; retained commands keep their existing credentials.
     await removeManagedGitHubProfile(profileDir);
@@ -196,6 +205,7 @@ export async function prepareWorkerGitHubEnvironment(params: {
       ["credential.https://github.com.helper", "!gh auth git-credential"],
     ],
   });
+  logWorkerStartupPhase("github-profile-ready");
   if (os.platform() === "win32") {
     const permissions = await inspectPathPermissions(profileDir);
     if (
