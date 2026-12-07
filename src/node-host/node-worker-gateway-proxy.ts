@@ -11,11 +11,14 @@ import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gate
 import { registerManagedProxyGatewayLoopbackBypass } from "../infra/net/proxy/proxy-lifecycle.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { rejectWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 import {
   resolveWorkerConnectionTarget,
   type WorkerConnectionEndpoint,
 } from "../worker/worker-connection-endpoint.js";
+
+const log = createSubsystemLogger("node/worker");
 
 /** Forward messages without changing their opcode or reading ahead of a blocked peer. */
 function forward(from: WebSocket, to: WebSocket) {
@@ -51,6 +54,7 @@ export async function openNodeWorkerGatewayProxy(
     return undefined;
   }
   registerManagedProxyGatewayLoopbackBypass(endpoint.url);
+  const proxyId = randomUUID();
   let pinError: GatewayWebSocketTlsPinError | undefined;
   const { url, options } = resolveWorkerConnectionTarget(endpoint, env);
   const wss = new WebSocketServer({
@@ -86,6 +90,11 @@ export async function openNodeWorkerGatewayProxy(
         reject(new Error("worker upstream closed before adoption"));
       });
       remote.once("open", () => {
+        log.debug("Worker Gateway proxy phase", {
+          proxyId,
+          phase: "upstream-open",
+          atMs: Date.now(),
+        });
         // Preserve any first frame until the worker's local handshake has an owner.
         remote.pause();
         resolve();
@@ -133,6 +142,11 @@ export async function openNodeWorkerGatewayProxy(
         return;
       }
       wss.handleUpgrade(req, socket, head, (local) => {
+        log.debug("Worker Gateway proxy phase", {
+          proxyId,
+          phase: "upstream-adopted",
+          atMs: Date.now(),
+        });
         // ws now owns both handshakes, including the parser's buffered first frame.
         socket.off("end", cancel);
         socket.off("close", cancel);
