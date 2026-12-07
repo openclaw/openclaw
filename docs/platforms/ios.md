@@ -48,6 +48,18 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 
 Open **Automations** in the sidebar to schedule a task for the selected agent. When the agent has none yet, the list offers a few examples, such as a morning briefing or a weekly review; tapping one opens **New automation** already filled in, and examples that need a tool the agent lacks are hidden. Describe what the agent should do, choose when it runs and the chat to run in, then tap **Create**; the Gateway names the automation from its prompt. Open an existing automation from this list, the agent profile, chat details, or an automation link in a chat to edit it, pause it, run it now, see its run history, or delete it. **Open in Dashboard** opens advanced settings for options such as delivery and event triggers.
 
+## Appearance
+
+Open **Settings → Device → Appearance** and choose **System**, **Light**, or
+**Dark**. System is the default. This preference stays on this device and works
+offline without Gateway admin access.
+
+Embedded Dashboard pages, including Automations and connected Settings, use
+native-aligned colors and sans-serif typography and follow the device appearance.
+Web Dashboard theme, accent, and font selections remain saved separately; opening
+a page in the iOS app does not change those selections. The web Appearance page
+still edits web preferences, not the app’s device appearance.
+
 ## Chat text size
 
 Chat text follows the system text styles, like Messages: message text is 17

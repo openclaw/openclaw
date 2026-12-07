@@ -20,6 +20,7 @@ import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js"
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import { createWorkerPlacementTools } from "../../worker/worker-placement-tools.js";
+import { prepareAgentRuntimeIdentityTokenSigner } from "../agent-runtime-identity-token.js";
 import { readGitHubPublicationFact } from "../github-publication-discovery.js";
 import { requireCurrentWorkerTurnEnvironment, StaleWorkerBuildError } from "./admission.js";
 import { workerInferencePlacement } from "./inference-placement.js";
@@ -318,6 +319,22 @@ export async function executeWorkerTurn(
           return false;
         }
       };
+      // These turn-local inputs do not depend on tools or prompt assembly. Keep fresh
+      // resource reads and credential preparation off the end of the serial launch path.
+      const identityTokenSigner = prepareAgentRuntimeIdentityTokenSigner();
+      const skillResourcePreparation = prepareSkillResourceDelivery(
+        turn.skillsSnapshot,
+        () => {
+          if (!isAuthorized()) {
+            throw new Error("Worker turn lost authority before skill resource delivery.");
+          }
+        },
+        turn.explicitSkillSelections,
+        turn.workspaceDir,
+      );
+      // Preserve the original error if another preparation fails before these are consumed.
+      void identityTokenSigner.catch(() => {});
+      void skillResourcePreparation.catch(() => {});
       // Worker turns author only the personal library, never Workshop.
       const skillLibraryAuthoring = turn.skillLibraryAuthoring && {
         ...turn.skillLibraryAuthoring,
@@ -520,16 +537,7 @@ export async function executeWorkerTurn(
         await releaseClaimIfOwned(params.placements, params.turnClaim);
         return blockedResult;
       }
-      const skillResources = await prepareSkillResourceDelivery(
-        turn.skillsSnapshot,
-        () => {
-          if (!isAuthorized()) {
-            throw new Error("Worker turn lost authority before skill resource delivery.");
-          }
-        },
-        turn.explicitSkillSelections,
-        turn.workspaceDir,
-      );
+      const skillResources = await skillResourcePreparation;
       if (
         skillResources &&
         !bootstrapReceipt.protocolFeatures.includes(SKILL_RESOURCE_PROTOCOL_FEATURE)
@@ -588,6 +596,7 @@ export async function executeWorkerTurn(
       const lastLiveEventAck = placement.lastLiveEventAckCursor ?? 0;
       const launchPlan = await fitLaunchDescriptorWithRuntimeIdentity({
         runtimeIdentity,
+        mintToken: async (identity) => (await identityTokenSigner)(identity),
         measure: (plan) => tunnel.measureLaunchTurn(plan, params.turnClaim),
         messages: initialMessagePlan.messages,
         build: (agentRuntimeIdentityToken, windowedMessages) =>

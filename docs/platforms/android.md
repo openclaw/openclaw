@@ -119,6 +119,8 @@ If you switch Gateways on the phone while typing or dictating on the watch, Send
 
 If a reply finishes silently, fails or times out before answering, or is stopped on another device, the watch may still show it as running. Refresh the chat. With both apps updated, you can send again once the phone confirms that reply has ended.
 
+If a reply sent from a watch notification fails, tap **Send again** to retry the same text without typing or dictating it again. **Reply** starts a new message instead. The original reply may still arrive.
+
 With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. The first message may still arrive.
 
 Type and Dictate also work with older versions of the phone app. An older phone cannot identify the original Gateway, so the watch uses the current chat when you press Send. Finish sending before switching Gateways if you want the message to stay in the original chat.
