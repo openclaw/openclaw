@@ -22,6 +22,7 @@ export type TranscriptPolicy = {
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks: boolean;
   dropReasoningFromHistory?: boolean;

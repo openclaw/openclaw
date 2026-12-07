@@ -217,6 +217,7 @@ describe("buildProviderReplayFamilyHooks", () => {
           sanitizeThoughtSignatures: {
             allowBase64Only: true,
             includeCamelCase: true,
+            keepEncryptedReasoningDetails: true,
           },
         },
         hasSanitizeReplayHistory: false,
@@ -311,6 +312,7 @@ describe("buildProviderReplayFamilyHooks", () => {
         sanitizeThoughtSignatures: {
           allowBase64Only: true,
           includeCamelCase: true,
+          keepEncryptedReasoningDetails: true,
         },
       },
     );
