@@ -24,6 +24,7 @@ import {
   captureChannelReadScope,
   withChannelReadAuthority,
 } from "../../shared/channel-read-authority.js";
+import { refuseAgentOutsideRole } from "./agent-id-shared.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
