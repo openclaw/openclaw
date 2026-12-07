@@ -92,6 +92,9 @@ export function createReplyInputAdmission(params: {
         return;
       }
       const deferToBeforeAgentRun = getGlobalHookRunner()?.hasHooks("before_agent_run") === true;
+      if (deferToBeforeAgentRun) {
+        bindDeferredUserTurnAdmission(recorder);
+      }
       if (!sessionKey || !storePath) {
         if (!deferToBeforeAgentRun) {
           await recorder.persistApproved();
