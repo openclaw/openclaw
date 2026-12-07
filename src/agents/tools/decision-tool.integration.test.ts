@@ -142,7 +142,7 @@ it("keeps capability guidance bound to catalog order, visibility and prepared pr
   }
 });
 
-it("reports undeclared decisionModel diagnostics when capabilities are missing", () => {
+it("reports undeclared decisionModel catalog hints alongside unsupported-input guidance when capabilities are missing", () => {
   const undeclared = decisionToolResult(
     { status: "unavailable", reason: "unsupported-input" },
     undefined,
@@ -156,7 +156,8 @@ it("reports undeclared decisionModel diagnostics when capabilities are missing",
     status: "unavailable",
     reason: "unsupported-input",
     guidance:
-      'Selected decisionModel "typesafe/decision" is not declared as a decision model by provider "typesafe" (declared: jev-latest, jev-preview, jev-1.13.0, kev-latest). Ask the operator to select a declared decisionModel or configure a provider entry with decision capabilities. No evidence was sent.',
+      "Shorten the state or rubric, reduce question counts, and check the selected model's declared limits. Host bounds are 256 questions for legacy input or 400 with contractVersion 2, 1 MiB of JSON, 20000 JSON nodes, and depth 32. No evidence was truncated or sent on a host-bound rejection. " +
+      'Catalog hint: selected decisionModel "typesafe/decision" is not declared as a decision model in provider "typesafe" catalog (declared: jev-latest, jev-preview, jev-1.13.0, kev-latest). If the selected model is not supported, ask the operator to select a declared decisionModel or configure a provider entry with decision capabilities.',
   });
   expect(Value.Check(DecisionEvaluateOutput, undeclared.details)).toBe(true);
 
@@ -169,6 +170,9 @@ it("reports undeclared decisionModel diagnostics when capabilities are missing",
       declaredModels: Array.from({ length: 14 }, (_, index) => `m-${index + 1}`),
     },
   );
+  expect(manyDeclared.details).toMatchObject({
+    guidance: expect.stringContaining("Shorten the state or rubric"),
+  });
   expect(manyDeclared.details).toMatchObject({
     guidance: expect.stringContaining("m-12, and 2 more"),
   });
@@ -439,12 +443,17 @@ it("returns rich native outcomes through the core tool, registered host and real
       status: "unavailable",
       reason: "unsupported-input",
       guidance: expect.stringContaining(
-        `Selected decisionModel "${id}/undeclared-custom" is not declared as a decision model by provider "${id}" (declared: native, other).`,
+        `Catalog hint: selected decisionModel "${id}/undeclared-custom" is not declared as a decision model in provider "${id}" catalog (declared: native, other).`,
       ),
     });
     expect(Value.Check(DecisionEvaluateOutput, undeclared.details)).toBe(true);
     expect(undeclared.content[0]).toMatchObject({
-      text: expect.not.stringContaining("Shorten the state or rubric"),
+      text: expect.stringContaining("Shorten the state or rubric"),
+    });
+    expect(undeclared.content[0]).toMatchObject({
+      text: expect.not.stringContaining(
+        "Ask the operator to select a declared decisionModel or configure a provider entry with decision capabilities. No evidence was sent.",
+      ),
     });
     expect(trace.calls).toBe(4);
   });

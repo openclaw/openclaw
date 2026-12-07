@@ -149,16 +149,16 @@ export type UndeclaredDecisionModelDiagnostic = {
   readonly declaredModels: readonly string[];
 };
 
-function undeclaredDecisionModelGuidance(diagnostic: UndeclaredDecisionModelDiagnostic): string {
+function undeclaredDecisionModelHint(diagnostic: UndeclaredDecisionModelDiagnostic): string {
   const listed = diagnostic.declaredModels.slice(0, 12);
   const suffix =
     diagnostic.declaredModels.length > listed.length
       ? `, and ${diagnostic.declaredModels.length - listed.length} more`
       : "";
   return (
-    `Selected decisionModel "${diagnostic.provider}/${diagnostic.modelId}" is not declared as a decision model by provider "${diagnostic.provider}"` +
+    `Catalog hint: selected decisionModel "${diagnostic.provider}/${diagnostic.modelId}" is not declared as a decision model in provider "${diagnostic.provider}" catalog` +
     ` (declared: ${listed.join(", ")}${suffix}). ` +
-    "Ask the operator to select a declared decisionModel or configure a provider entry with decision capabilities. No evidence was sent."
+    "If the selected model is not supported, ask the operator to select a declared decisionModel or configure a provider entry with decision capabilities."
   );
 }
 
@@ -173,12 +173,12 @@ export function decisionToolResult(
       ? {
           ...outcome,
           guidance:
-            outcome.reason === "unsupported-input" && !capabilities && undeclaredModel
-              ? undeclaredDecisionModelGuidance(undeclaredModel)
-              : unavailableGuidance[outcome.reason] +
-                (outcome.reason === "unsupported-input" && capabilities
-                  ? ` ${capabilityGuidance(capabilities)}`
-                  : ""),
+            unavailableGuidance[outcome.reason] +
+            (outcome.reason === "unsupported-input" && capabilities
+              ? ` ${capabilityGuidance(capabilities)}`
+              : outcome.reason === "unsupported-input" && !capabilities && undeclaredModel
+                ? ` ${undeclaredDecisionModelHint(undeclaredModel)}`
+                : ""),
         }
       : outcome;
   return textResult(JSON.stringify(details), details);
