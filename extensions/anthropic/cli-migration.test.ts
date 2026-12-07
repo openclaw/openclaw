@@ -152,6 +152,46 @@ describe("anthropic cli migration", () => {
     expect(result.configPatch?.agents?.defaults?.models?.["anthropic/gpt-5.2"]).toBeUndefined();
   });
 
+  it("rewrites fallback chain entries and keeps each entry's thinking level", () => {
+    const result = migrate(
+      {
+        primary: "anthropic/claude-opus-4-7",
+        fallbacks: [
+          "claude-cli/claude-opus-4-7",
+          { model: "claude-cli/claude-opus-4-7", thinking: "high" },
+          { model: "claude-cli/claude-opus-4-7@anthropic:work", thinking: "low" },
+        ],
+      },
+      {},
+    );
+
+    expect(result.configPatch?.agents?.defaults?.model).toEqual({
+      primary: "anthropic/claude-opus-4-7",
+      fallbacks: [
+        "anthropic/claude-opus-4-7",
+        { model: "anthropic/claude-opus-4-7", thinking: "high" },
+        { model: "anthropic/claude-opus-4-7@anthropic:work", thinking: "low" },
+      ],
+    });
+  });
+
+  it("keeps an unchanged chain entry by identity while rewriting a changed one", () => {
+    const unchanged = { model: "anthropic/claude-sonnet-4-6", thinking: "high" as const };
+    const changed = { model: "claude-cli/claude-opus-4-7", thinking: "low" as const };
+    const result = migrate(
+      { primary: "anthropic/claude-opus-4-7", fallbacks: [changed, unchanged] },
+      {},
+    );
+
+    const model = result.configPatch?.agents?.defaults?.model;
+    const fallbacks = typeof model === "object" ? model?.fallbacks : undefined;
+    expect(fallbacks).toEqual([{ model: "anthropic/claude-opus-4-7", thinking: "low" }, unchanged]);
+    // An unchanged entry must pass through by identity: a fresh copy would make the
+    // caller's `changed` comparison (rebuilt entry !== original entry) always true.
+    expect(fallbacks?.[1]).toBe(unchanged);
+    expect(fallbacks?.[0]).not.toBe(changed);
+  });
+
   it("writes migrated refs as own entries without invoking an inherited setter", () => {
     const convertedRef = "anthropic/claude-opus-4-7";
     const setter = vi.fn();

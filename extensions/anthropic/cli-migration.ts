@@ -58,7 +58,17 @@ function rewriteModelSelection(config: OpenClawConfig): {
     return { value: model, runtimeRefs, changed: false };
   }
   const primary = model.primary !== undefined ? rewrite(model.primary) : undefined;
-  const fallbacks = model.fallbacks?.map((entry) => rewrite(entry).value);
+  // A fallback entry is either a bare ref or the `{ model, thinking? }` chain form:
+  // rewrite the ref in both, but keep the object form so a per-entry reasoning level
+  // survives the migration instead of being dropped. Unchanged entries are returned
+  // by identity so the `changed` comparison below still detects real rewrites only.
+  const fallbacks = model.fallbacks?.map((entry) => {
+    if (typeof entry === "string") {
+      return rewrite(entry).value;
+    }
+    const value = rewrite(entry.model).value;
+    return value === entry.model ? entry : { ...entry, model: value };
+  });
   const changed =
     Boolean(primary?.changed) ||
     Boolean(fallbacks?.some((entry, index) => entry !== model.fallbacks?.[index]));
