@@ -230,13 +230,19 @@ export function sessionProgressCardsForGateway(
       error instanceof GatewayProtocolRequestError &&
       ((isRecord(error.details) && error.details.code === "SESSION_PARTICIPATION_REQUIRED") ||
         (method === "get" && error.gatewayCode === "FORBIDDEN"));
+    const rejectedRead =
+      method === "get" &&
+      error instanceof GatewayProtocolRequestError &&
+      error.gatewayCode === "INVALID_REQUEST" &&
+      !error.retryable;
     entry.error = accessDenied ? "access-denied" : "unavailable";
     entry.dirty = true;
-    if (accessDenied) {
+    if (accessDenied || rejectedRead) {
       entry.readRetry?.reset();
       entry.card = null;
     }
     notify();
+    return !accessDenied && !rejectedRead;
   };
   const remember = (key: string, entry: ProgressCardEntry) => {
     entries.delete(key);
@@ -280,6 +286,7 @@ export function sessionProgressCardsForGateway(
     }
     const current = () => entries.get(resolved.key) === entry && gateway.snapshot.client === client;
     entry.readRetry?.cancel();
+    let retryFailedRead = false;
     const request = client
       .request<ProgressCardGetResult>("progressCard.get", progressCardRequestTarget(entry.target))
       .then((response) => {
@@ -299,7 +306,7 @@ export function sessionProgressCardsForGateway(
       })
       .catch((error: unknown) => {
         if (current() && entry.load === request) {
-          recordRequestError(entry, error, "get");
+          retryFailedRead = recordRequestError(entry, error, "get");
         }
         throw error;
       })
@@ -313,6 +320,7 @@ export function sessionProgressCardsForGateway(
             if (needsRefresh && watchedTargets(true).has(resolved.key)) {
               void load(entry.target).catch(() => undefined);
             } else if (
+              retryFailedRead &&
               entry.error === "unavailable" &&
               available() &&
               watchedTargets(true).has(resolved.key)

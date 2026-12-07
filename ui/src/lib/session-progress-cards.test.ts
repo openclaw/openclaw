@@ -219,6 +219,37 @@ describe("session progress card read recovery", () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+
+  it.each([false, true])("honors an invalid read's retryable flag (%s)", async (retryable) => {
+    vi.useFakeTimers();
+    const { gateway, request, emitChange } = createGateway();
+    const cached = progress();
+    request.mockResolvedValueOnce({ card: cached });
+    const { store } = watchCards(gateway);
+    await store.load(target);
+    const failure = new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Session was not found.",
+      retryable,
+    });
+    request.mockRejectedValueOnce(failure);
+    emitChange(sessionKey, 2);
+    await expect(store.load(target)).rejects.toBe(failure);
+    expect(store.getError(target)).toBe("unavailable");
+    expect(store.get(target)).toEqual(retryable ? cached : null);
+
+    const restored = progress({ revision: 3 });
+    request.mockResolvedValue({ card: restored });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(request).toHaveBeenCalledTimes(retryable ? 3 : 2);
+    if (!retryable) {
+      emitChange(sessionKey, 3);
+      await store.getReadCompletion(target);
+    }
+    expect(store.get(target)).toEqual(restored);
+    expect(store.getError(target)).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("session progress card refresh", () => {
