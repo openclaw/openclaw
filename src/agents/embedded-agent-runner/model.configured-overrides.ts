@@ -33,12 +33,10 @@ import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
-import {
-  isSameNativeProviderEndpointRoute,
-  resolveProviderEndpoint,
-} from "../provider-attribution.js";
+import { resolveProviderEndpoint } from "../provider-attribution.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
+import { providerDeclaresEquivalentModelRoute } from "../provider-model-route.js";
 import {
   attachModelProviderRequestRouteFacts,
   attachModelProviderRequestTransport,
@@ -220,7 +218,12 @@ export function mergeCatalogInlineModel(
   }
   const routeMatches =
     modelTransportRoutesMatch(catalogModel, inlineModel) ||
-    isSameNativeProviderEndpointRoute(catalogModel, inlineModel);
+    providerDeclaresEquivalentModelRoute({
+      provider: inlineModel.provider || catalogModel.provider,
+      modelId: inlineModel.id,
+      catalogRoute: catalogModel,
+      configuredRoute: inlineModel,
+    });
   const compat = resolveCatalogOwnedModelCompat({
     catalogRoute: catalogModel,
     catalogCompat: catalogModel.compat,
@@ -550,7 +553,12 @@ export function applyConfiguredProviderOverrides(params: {
     target: { api?: unknown; baseUrl?: unknown },
   ) =>
     modelTransportRoutesMatch(catalog, target) ||
-    isSameNativeProviderEndpointRoute(catalog, target, params.providerMetadataOwners);
+    providerDeclaresEquivalentModelRoute({
+      provider: params.provider,
+      modelId,
+      catalogRoute: catalog,
+      configuredRoute: target,
+    });
   if (
     discoveredModel &&
     !params.staticCatalogModel &&

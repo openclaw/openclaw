@@ -1,5 +1,6 @@
 /** Generic core consumers for provider-owned model route facts. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
 import {
   findConfiguredProviderModel,
   projectModelProviderConfig,
@@ -25,9 +26,8 @@ import {
 } from "../plugins/provider-model-routes.js";
 import { listProviderPolicyOwners } from "../plugins/provider-policy-owners.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
+import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import { isSameNativeProviderEndpointRoute } from "./provider-attribution.js";
 
 /** Canonicalizes a model id only when its provider owns catalog equivalence. */
 export function canonicalizeProviderModelId(providerId: string, modelId: string): string {
@@ -107,6 +107,56 @@ function routeTupleMatches(
   );
 }
 
+/**
+ * True when the provider's unconfigured route policy explicitly declares both
+ * routes with the same API and auth requirement (e.g., regional `.ai`/`.cn`
+ * mirrors sharing one catalog and compatibility profile).
+ */
+export function providerDeclaresEquivalentModelRoute(params: {
+  provider?: string;
+  modelId?: string;
+  catalogRoute: { api?: unknown; baseUrl?: unknown };
+  configuredRoute: { api?: unknown; baseUrl?: unknown };
+  authRequirement?: ProviderModelRouteCandidate["authRequirement"];
+}): boolean {
+  const provider = params.provider ? normalizeProviderId(params.provider) : "";
+  if (!provider) {
+    return false;
+  }
+  const catalogApi = normalizeApi(params.catalogRoute.api);
+  const configuredApi = normalizeApi(params.configuredRoute.api) || catalogApi;
+  if (!catalogApi || configuredApi !== catalogApi) {
+    return false;
+  }
+  const resolution = resolveProviderModelRoutes({
+    provider,
+    ...(params.modelId ? { modelId: params.modelId } : {}),
+  });
+  if (resolution?.kind !== "routes" || resolution.routes.length < 2) {
+    return false;
+  }
+  const matchesCatalog = resolution.routes.filter(
+    (candidate) =>
+      (!params.authRequirement || candidate.authRequirement === params.authRequirement) &&
+      modelTransportRoutesMatch(candidate, params.catalogRoute),
+  );
+  if (matchesCatalog.length === 0) {
+    return false;
+  }
+  const matchesConfigured = resolution.routes.filter(
+    (candidate) =>
+      (!params.authRequirement || candidate.authRequirement === params.authRequirement) &&
+      modelTransportRoutesMatch(candidate, params.configuredRoute),
+  );
+  return matchesCatalog.some((catalogCandidate) =>
+    matchesConfigured.some(
+      (configuredCandidate) =>
+        configuredCandidate.api === catalogCandidate.api &&
+        configuredCandidate.authRequirement === catalogCandidate.authRequirement,
+    ),
+  );
+}
+
 /** True when materialized model metadata belongs to the selected provider route. */
 export function modelMatchesProviderModelRoute(params: {
   provider: string;
@@ -127,7 +177,14 @@ export function modelMatchesProviderModelRoute(params: {
     return false;
   }
 
-  if (isSameNativeProviderEndpointRoute(params, params.route)) {
+  if (
+    providerDeclaresEquivalentModelRoute({
+      provider: params.provider,
+      catalogRoute: params,
+      configuredRoute: params.route,
+      authRequirement: params.route.authRequirement,
+    })
+  ) {
     return true;
   }
 

@@ -90,3 +90,54 @@ it.each([
     },
   );
 });
+
+it("preserves explicit compat.codeMode on saved Z.AI coding-route model rows", async () => {
+  const bundledGlm53 = expectDefined(
+    staticProvider.models.find((model) => model.id === "glm-5.3"),
+    "bundled glm-5.3 row",
+  );
+  expect(bundledGlm53.compat).toMatchObject({ codeMode: "preferred" });
+  const codingEndpoint = "https://api.z.ai/api/coding/paas/v4";
+  const cfg: OpenClawConfig = {
+    ...config,
+    models: {
+      providers: {
+        zai: {
+          api: "openai-completions",
+          baseUrl: codingEndpoint,
+          models: [
+            {
+              ...bundledGlm53,
+              compat: { codeMode: "capable" },
+            },
+          ],
+        },
+      },
+    },
+  };
+  await withPluginRuntimeGenerationScope(
+    { metadataSnapshot, pluginRegistry: captured.registry },
+    async () => {
+      const authStorage = AuthStorage.inMemory({});
+      const modelRegistry = ModelRegistry.fromCapturedSources(authStorage, "/unused/models.json", {
+        modelsJsonContents: null,
+        pluginCatalogs: [],
+        pluginMetadataSnapshot: metadataSnapshot,
+        staticProviderConfigs: { zai: staticProvider },
+      });
+      const resolved = await resolveModelAsync("zai", "glm-5.3", "/unused-zai-agent", cfg, {
+        authStorage,
+        modelRegistry,
+        skipAgentDiscovery: true,
+        authProfileMode: "api_key",
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.model).toMatchObject({
+        id: "glm-5.3",
+        baseUrl: codingEndpoint,
+        api: "openai-completions",
+        compat: { codeMode: "capable" },
+      });
+    },
+  );
+});
