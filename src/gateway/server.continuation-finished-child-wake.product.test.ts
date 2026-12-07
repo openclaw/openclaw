@@ -34,6 +34,7 @@ import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { sleep } from "../utils/sleep.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import {
   createSubagentModelConfig,
@@ -507,7 +508,11 @@ it("returns a bare CONTINUE_WORK child's next-turn answer to its parent, running
 it("keeps a restricted operator's agent-RPC continue_work custody through its wake", async () => {
   const id = randomUUID().slice(0, 8);
   const scopes: OperatorScope[] = ["operator.read", "operator.write"];
-  const roleError = 'Your operator role cannot create sessions for agent "forbidden"';
+  // Upstream #205337: refusal text comes from the operator-refusal owner.
+  const roleError = operatorRefusalText(
+    "agent-not-in-role",
+    'start a session with agent "forbidden"',
+  );
   const gates = [
     "retained",
     "revoked",

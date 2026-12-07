@@ -192,8 +192,9 @@ describe("runEmbeddedAgent overflow recovery continuation", () => {
     mockOverflowRetrySuccess({
       runEmbeddedAttempt: mockedRunEmbeddedAttempt,
       compactDirect: mockedCompactDirect,
-      // A provider limit under the declared budget overflows before the built-in trigger.
-      overflowMessage: "prompt is too long: 135000 tokens > 134000 maximum",
+      // A provider limit under the declared budget overflows before the built-in trigger
+      // (upstream #204210: 85% of the 200k window), inside its first warning band.
+      overflowMessage: "prompt is too long: 155000 tokens > 154000 maximum",
       beforeCompact: () => {
         sawCanonicalPressureEvent = peekSystemEventEntries(
           overflowBaseRunParams.sessionTarget.sessionKey,
