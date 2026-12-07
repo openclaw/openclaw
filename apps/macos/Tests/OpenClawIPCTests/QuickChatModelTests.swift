@@ -586,7 +586,10 @@ struct QuickChatModelTests {
         #expect(model.sendState == .idle)
     }
 
-    @Test(arguments: [("", "retry"), ("Explain this", "retry"), ("Explain this", "edit"), ("Explain this", "target")])
+    @Test(arguments: [
+        ("", "retry"), ("", "cancelled"),
+        ("Explain this", "retry"), ("Explain this", "edit"), ("Explain this", "target"),
+    ])
     func `rejected screenshot keeps its payload for an unchanged retry`(
         _ draft: String,
         _ action: String) async throws
@@ -601,6 +604,13 @@ struct QuickChatModelTests {
             sentAttachments.append(attachments)
             sentKeys.append(key)
             if sentKeys.count == 1 {
+                if action == "cancelled" {
+                    throw GatewayResponseError(
+                        method: "chat.send",
+                        code: "INVALID_REQUEST",
+                        message: "Cancelled",
+                        details: ["reason": AnyCodable("chat-input-cancelled")])
+                }
                 throw GatewayResponseError(
                     method: "chat.send",
                     code: "UNAVAILABLE",
@@ -638,7 +648,7 @@ struct QuickChatModelTests {
         try #require(sentKeys.count == 2)
         #expect((sentKeys[0] == sentKeys[1]) == (action == "retry"))
         #expect(sentMessages[1] == (action == "edit" ? "Replacement" : sentMessages[0]))
-        #expect(sentAttachments[1] == (action == "retry" ? [attachment] : []))
+        #expect(sentAttachments[1] == (action == "retry" || action == "cancelled" ? [attachment] : []))
         #expect(sentSessions[1] == (action == "target" ? "agent:main:other" : "agent:main:main"))
     }
 

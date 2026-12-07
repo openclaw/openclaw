@@ -123,7 +123,7 @@ private struct RetryIdentity {
     let thinking: String?
     let route: OpenClawChatSessionTarget
     let attachments: [OpenClawChatAttachmentPayload]
-    let idempotencyKey: String
+    var idempotencyKey: String
 }
 
 @MainActor
@@ -953,6 +953,14 @@ final class QuickChatModel {
             self.sendState = .idle
             return false
         } catch {
+            if let response = error as? GatewayResponseError,
+               response.method == "chat.send", response.code == "INVALID_REQUEST",
+               response.detailsReason == "chat-input-cancelled",
+               self.retryIdentity?.idempotencyKey == idempotencyKey
+            {
+                // The Gateway has retired this ID. Keep the payload for the next explicit send.
+                self.retryIdentity?.idempotencyKey = UUID().uuidString
+            }
             self.sendState = self.text == draft ? .failed(error.localizedDescription) : .idle
             return false
         }
