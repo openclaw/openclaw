@@ -63,6 +63,7 @@ import {
   shouldBuildWorkerDeployBundle,
   WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
 } from "./scripts/lib/worker-deploy-build-plugin.mts";
+import { createWorkerDeployCodeSplitting } from "./scripts/lib/worker-deploy-chunks.mts";
 import { buildPackageDistEntriesFromExports } from "./scripts/lib/workspace-package-entries.mts";
 import {
   runtimeProcessDeployManifest,
@@ -391,7 +392,13 @@ function workerDeployBuildConfig(
                 ? portable.slice(dependency + 1)
                 : path.relative(repoRoot, id).split(path.sep).join("/");
             });
-            return `worker/worker-chunk-${createHash("sha256").update(JSON.stringify(modules.toSorted())).digest("hex")}.mjs`;
+            return `worker/worker-chunk-${createHash("sha256")
+              .update(
+                JSON.stringify(
+                  modules.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+                ),
+              )
+              .digest("hex")}.mjs`;
           }
         : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
@@ -1182,28 +1189,7 @@ const configs: UserConfig[] = [
             ],
           }
         : name === "worker"
-          ? {
-              // Keep optional imports lazy without resolving thousands of small chunks per turn.
-              groups: [
-                {
-                  // Preserve every dynamic target before grouping its static callers.
-                  debugName: "worker-lazy",
-                  name: (id, context) =>
-                    context.getModuleInfo(id)?.dynamicImporters.length
-                      ? `worker-lazy-${createHash("sha256").update(id).digest("hex")}`
-                      : null,
-                  includeDependenciesRecursively: false,
-                },
-                {
-                  name: "worker-bootstrap",
-                  test: /(?:^|[\\/])src[\\/]worker[\\/]worker-deploy-entry\.ts$/u,
-                },
-                {
-                  name: "worker-turn",
-                  test: /(?:^|[\\/])src[\\/]worker[\\/](?:embedded-agent|inference-stream)\.runtime\.ts$/u,
-                },
-              ],
-            }
+          ? createWorkerDeployCodeSplitting()
           : name === "sqlite-store.worker"
             ? {
                 groups: [
