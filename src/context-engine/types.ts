@@ -44,7 +44,7 @@ export type AssembleResult = {
 /**
  * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
  * starts no compaction from these numbers for an engine that owns compaction, but it
- * refuses to send an assembled view that cannot fit in the window with its output.
+ * refuses to send an assembled view over the context window.
  */
 export type ContextEngineAssembleBudget = {
   /** Context window the host budgets this run with. */

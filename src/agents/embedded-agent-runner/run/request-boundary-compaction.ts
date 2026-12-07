@@ -29,16 +29,15 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  * An engine that owns compaction compacts its own history. When its latest tool-loop
  * assembly asked for that, the boundary stops at a settled tool batch before sending the
  * request; run recovery then calls the engine's `compact()` and continues the turn.
- * Every other request is the engine's assembled view: one the provider cannot accept
- * (input plus requested output over the window) is refused here as a context overflow,
- * so overflow recovery compacts it through the engine instead of sending it. Reserve
- * pressure alone is the engine's to act on.
+ * Every other request is the engine's assembled view. Like the host boundary's own hard
+ * limit, a view over the window is refused here as a context overflow, so overflow
+ * recovery compacts it through the engine instead of sending it. Reserve pressure is the
+ * engine's to act on.
  */
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
   runId: string;
   contextTokenBudget: number;
-  maxOutputTokens?: number;
   isToolBoundarySafe: () => boolean;
   compactionRequested: () => boolean;
   onRequested: () => void;
@@ -49,7 +48,7 @@ export function createEngineRequestedCompactionBoundary(params: {
     _streamFn: unknown,
     model: Model,
     context: Context,
-    options?: Parameters<StreamFn>[2],
+    _options?: unknown,
     requestAnchor?: MeasuredRequestContext,
     fixedTokenPressure?: FixedRequestTokenPressure,
   ): Promise<void> => {
@@ -70,19 +69,11 @@ export function createEngineRequestedCompactionBoundary(params: {
       previousRequest: requestAnchor,
       fixedTokenPressure,
     });
-    const maxInputTokens =
-      (model.contextWindow ?? params.contextTokenBudget) -
-      resolveCompletionTokenReservation(
-        model,
-        options?.thinkingBudgets
-          ? model.maxTokens
-          : (options?.maxTokens ?? params.maxOutputTokens ?? model.maxTokens),
-        options?.reasoning,
-      );
-    if (estimatedPromptTokens > maxInputTokens) {
+    const window = model.contextWindow ?? params.contextTokenBudget;
+    if (estimatedPromptTokens > window) {
       throw new Error(
         `Context overflow: prompt is too long: ${estimatedPromptTokens} tokens > ` +
-          `${Math.max(0, maxInputTokens)} maximum (context engine view refused before sending)`,
+          `${window} maximum (context engine view refused before sending)`,
       );
     }
   };

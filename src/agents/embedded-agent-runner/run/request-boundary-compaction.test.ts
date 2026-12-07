@@ -758,9 +758,9 @@ describe("engine-requested compaction at the request boundary", () => {
 
 describe("context engine view admission", () => {
   it.each([
-    // The fixture window is 32,000 tokens with 512 output tokens.
-    ["sends a view over the reserve that still fits with its output", 30_000, 1],
-    ["refuses a view that cannot fit with its output", 31_600, 0],
+    // The fixture window is 32,000 tokens.
+    ["sends a view over the reserve that still fits the window", 30_000, 1],
+    ["refuses a view over the window", 33_000, 0],
   ] as const)("%s", async (_name, viewTokens, sent) => {
     const manager = SessionManager.inMemory();
     const f = await fixture({
@@ -797,13 +797,13 @@ describe("context engine view admission", () => {
     const failed = f.session.messages.findLast((message) => message.role === "assistant");
     const error = failed?.stopReason === "error" ? failed.errorMessage : undefined;
     expect(error).toEqual(
-      sent ? undefined : expect.stringMatching(/prompt is too long: \d+ tokens > 31488 maximum/),
+      sent ? undefined : expect.stringMatching(/prompt is too long: \d+ tokens > 32000 maximum/),
     );
     if (error) {
       // Recovery reads the refused size as an overflow and never records it as a serving window.
       expect(isLikelyContextOverflowError(error)).toBe(true);
       expect(isCompactionFailureError(error)).toBe(false);
-      expect(extractObservedOverflowTokenCount(error)).toBeGreaterThan(31_488);
+      expect(extractObservedOverflowTokenCount(error)).toBeGreaterThan(32_000);
       expect(extractObservedOverflowContextWindow(error)).toBeUndefined();
     }
   });

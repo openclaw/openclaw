@@ -423,7 +423,7 @@ export async function recoverEmbeddedRunOverflow(
 
 /**
  * A provider's overflow rejection triggers recovery, as does the host refusing a context
- * engine's assembled view the provider could not accept. Other local pressure never does.
+ * engine's assembled view over the window. Other local pressure never does.
  */
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
   if (input.aborted || input.signalOwnedInterruption) {
