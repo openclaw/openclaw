@@ -195,26 +195,49 @@ it("inventories live stores in place during the update check while a writer comm
   }
 });
 
-it("still inspects a database with a hot rollback journal through a private copy", async () => {
-  const root = dirs.make("state-boundary-hot-journal-");
-  const { files, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
-  stores[1].exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+it.each([false, true])(
+  "still inspects a hot rollback journal through a private copy (legacy-auth scan: %s)",
+  async (legacyAuthScan) => {
+    const root = dirs.make("state-boundary-hot-journal-");
+    const { files, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
+    if (legacyAuthScan) {
+      stores[0]
+        .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+        .run(JSON.stringify({ location: "legacy-main" }));
+      stores[1].exec(`
+      CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO auth_profile_state VALUES ('primary', '{"version":1}', 1);
+    `);
+      expected.set(path.join(root, "agents", "pending", "agent", "openclaw-agent.sqlite"), 0);
+    }
+    stores[1].exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
     INSERT INTO rig SELECT zeroblob(4096) FROM n`);
-  stores.forEach((db) => db.close());
-  // A writer killed mid-transaction after spilling pages leaves a hot journal.
-  const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(files[1])});
+    stores.forEach((db) => db.close());
+    // A writer killed mid-transaction after spilling pages leaves a hot journal.
+    const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(files[1])});
     db.exec("PRAGMA cache_size = 1; BEGIN; UPDATE rig SET b = randomblob(4096)");
     process.kill(process.pid, "SIGKILL");`;
-  spawnSync(process.execPath, ["-e", crash]);
-  const bytes = () => [files[1], `${files[1]}-journal`].map((file) => fs.readFileSync(file));
-  const before = bytes();
-  expect(before[1].length).toBeGreaterThan(0);
-  const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
-  const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
-  expect(prepare.mock.calls).toEqual([[files[1], { preserveSourceArtifacts: true }]]);
-  expect(new Map(targets.map((target) => [target.path, target.version]))).toEqual(expected);
-  expect(bytes()).toEqual(before);
-});
+    spawnSync(process.execPath, ["-e", crash]);
+    const bytes = () => [files[1], `${files[1]}-journal`].map((file) => fs.readFileSync(file));
+    const before = bytes();
+    expect(before[1].length).toBeGreaterThan(0);
+    const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+    const inventory = await preflightStateUpgrade(
+      { OPENCLAW_STATE_DIR: root },
+      legacyAuthScan ? { agents: { entries: { main: {}, pending: {} } } } : {},
+    );
+    expect(prepare.mock.calls.map(([file]) => file)).toEqual(
+      legacyAuthScan ? [files[1], files[1]] : [files[1]],
+    );
+    expect(new Map(inventory.targets.map((target) => [target.path, target.version]))).toEqual(
+      expected,
+    );
+    if (legacyAuthScan) {
+      expect(inventory.legacySources).toBe(true);
+    }
+    expect(bytes()).toEqual(before);
+  },
+);
 
 it("does not refuse an unrelated upgrade for a missing unconfigured retained registration", async () => {
   const root = dirs.make("state-boundary-missing-");

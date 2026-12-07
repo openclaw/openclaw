@@ -118,6 +118,10 @@ function readVersion(
   }
 }
 
+function hasRollbackJournal(pathname: string): boolean {
+  return (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+}
+
 export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
@@ -173,10 +177,7 @@ export async function discoverDatabases(
     };
     let image;
     try {
-      if (
-        isArtifactPreservingStateRead() ||
-        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-      ) {
+      if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
@@ -364,7 +365,9 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath);
+          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
+            artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+          });
           if (rows.store || rows.state) {
             hasLegacySource = true;
             break;
