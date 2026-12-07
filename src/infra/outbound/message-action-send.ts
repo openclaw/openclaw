@@ -463,6 +463,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
   if (outboundRoute) {
