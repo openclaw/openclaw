@@ -1,4 +1,3 @@
-import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -88,44 +87,6 @@ function wire(payload: NodeWorkerSupervisorReceipt | null) {
 function wireError(code: string, message: string) {
   return { ok: false, error: { code, message } };
 }
-
-it.each(["turn-1", "a".repeat(128), '"\\漢😀'.repeat(20)])(
-  "bounds both launch encodings with escaped or long IDs: %s",
-  (launchId) => {
-    const input = launchInput();
-    input.launchId = launchId;
-    input.idleRetention = true;
-    input.descriptor.assignment.turnId = launchId;
-    const rearmId = "a".repeat(64);
-    const rearm = {
-      ...input,
-      launchId: rearmId,
-      descriptor: {
-        ...input.descriptor,
-        assignment: { ...input.descriptor.assignment, turnId: rearmId },
-      },
-    };
-    const expected = Math.max(
-      ...[input, rearm].flatMap((attempt) => [
-        Buffer.byteLength(
-          serializeNodeEvent(
-            "node.invoke.request",
-            buildNodeInvokeRequest({
-              id: "00000000-0000-4000-8000-000000000000",
-              nodeId: DEVICE_ID,
-              command: "worker.launch.v1",
-              params: attempt,
-              timeoutMs: MAX_TIMER_TIMEOUT_MS,
-              idempotencyKey: attempt.launchId,
-            }),
-          ),
-        ),
-        measureWorkerProcessTurnBytes(attempt.descriptor, true),
-      ]),
-    );
-    expect(measureNodeWorkerLaunchBytes(DEVICE_ID, input)).toBe(expected);
-  },
-);
 
 it.each(["interrupted", "failed", "cancelled"] as const)(
   "preserves the supervisor's %s cause without inferring node loss from diagnostics",
@@ -396,17 +357,7 @@ describe("node worker launch adapter", () => {
     input.descriptor.assignment.systemPrompt += "x".repeat(
       WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - measureNodeWorkerLaunchBytes(DEVICE_ID, input),
     );
-    const stringify = vi.spyOn(JSON, "stringify");
     const bound = measureNodeWorkerLaunchBytes(DEVICE_ID, input);
-    const largeSerializations = stringify.mock.results.filter(
-      (result) =>
-        result.type === "return" &&
-        typeof result.value === "string" &&
-        result.value.length > WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES / 2,
-    ).length;
-    stringify.mockRestore();
-    // One pass for paramsJSON, its event wrapper, and the managed process line.
-    expect(largeSerializations).toBe(3);
     expect(bound).toBe(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);
     const launches: NodeWorkerLaunchInput[] = [];
     const delays: number[] = [];

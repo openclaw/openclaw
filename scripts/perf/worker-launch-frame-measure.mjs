@@ -1,10 +1,8 @@
 // Run from the checkout with an isolated OPENCLAW_STATE_DIR:
 // node --import ./scripts/tsx.mjs scripts/perf/worker-launch-frame-measure.mjs
 // --baseline-resources <base resources.ts> --baseline-payload <base worker-turn-payload.ts>
-// --baseline-adapter <base node-launch-adapter.ts> compares launch sizing work.
-// Acceptance for preparation changes: identical artifacts/prompt/frame and lower warm
-// median/p95 assembly and CPU; no repeated first-fit preparation. Five AB/BA pairs.
-// Wire changes additionally report frame bytes and injected transit. First use stays separate.
+// Acceptance: same decoded artifacts and prompt, smaller frame and injected transit;
+// no repeated first-fit preparation. Five warm AB/BA pairs after ordered first-use samples.
 // This exercises real resource preparation, launch fitting and node frame serialization.
 // It does not reproduce Gateway dispatch/admission or a real proxy/network connection.
 import assert from "node:assert/strict";
@@ -20,8 +18,6 @@ const { values } = parseArgs({
     "baseline-resources": { type: "string" },
     "baseline-payload": { type: "string" },
     "frame-output": { type: "string" },
-    "baseline-adapter": { type: "string" },
-    "plan-output": { type: "string" },
     "bytes-per-second": { type: "string", default: "1000000" },
     "one-way-ms": { type: "string", default: "85" },
   },
@@ -41,10 +37,6 @@ const baselineSources = new Map(
       source("src/gateway/worker-environments/worker-turn-payload.ts") + "?launchFrameBaseline",
       values["baseline-payload"],
     ],
-    [
-      source("src/gateway/worker-environments/node-launch-adapter.ts") + "?launchFrameBaseline",
-      values["baseline-adapter"],
-    ],
   ]
     .filter(([, file]) => file)
     .map(([url, file]) => [url, fs.readFileSync(file, "utf8")]),
@@ -56,21 +48,19 @@ registerHooks({
       ? nextLoad(url, context)
       : {
           format: "module",
-          source: stripTypeScriptTypes(text, { mode: "transform" }),
+          source: stripTypeScriptTypes(text),
           shortCircuit: true,
         };
   },
 });
 const { loadSkillRootRecords } = await import(source("src/skills/loading/skill-root-loader.ts"));
 const { formatSkillsForPromptCore } = await import(source("src/skills/loading/skill-contract.ts"));
-const { buildAgentSystemPrompt } = await import(source("src/agents/system-prompt.ts"));
-const { createWorkerPlacementTools } = await import(source("src/worker/worker-placement-tools.ts"));
 const { prepareSkillBundle } = await import(source("src/skills/library/bundle.ts"));
 const { parseWorkerLaunchPlan } = await import(source("src/worker/launch-descriptor.ts"));
 const { testWorkerDescriptor } = await import(
   source("src/node-host/node-worker-supervisor.test-support.ts")
 );
-const candidateAdapter = await import(
+const { measureNodeWorkerLaunchBytes } = await import(
   source("src/gateway/worker-environments/node-launch-adapter.ts")
 );
 const { buildNodeInvokeRequest, serializeNodeEvent } = await import(
@@ -91,17 +81,13 @@ const baselinePayload = values["baseline-payload"]
       source("src/gateway/worker-environments/worker-turn-payload.ts") + "?launchFrameBaseline"
     )
   : candidatePayload;
-const baselineAdapter = values["baseline-adapter"]
-  ? await import(
-      source("src/gateway/worker-environments/node-launch-adapter.ts") + "?launchFrameBaseline"
-    )
-  : candidateAdapter;
 const skills = loadSkillRootRecords({
   dir: path.resolve("skills"),
   source: "openclaw-bundled",
   rejectHardlinks: false,
 }).map(({ skill }) => skill);
-const contextFiles = [{ path: "AGENTS.md", content: fs.readFileSync("AGENTS.md", "utf8") }];
+const systemPrompt =
+  fs.readFileSync("AGENTS.md", "utf8") + "\n\n" + formatSkillsForPromptCore(skills);
 const snapshot = {
   prompt: formatSkillsForPromptCore(skills),
   skills: skills.map(({ name }) => ({ name })),
@@ -159,39 +145,10 @@ function composition(plan) {
     ),
   };
 }
-async function sample(resources, payload, adapter) {
+async function sample(resources, payload) {
   const start = performance.now();
-  const cpuStart = process.cpuUsage();
-  const tools = createWorkerPlacementTools({
-    policy: {
-      workspaceOnly: true,
-      readOnly: false,
-      applyPatchEnabled: true,
-      applyPatchWorkspaceOnly: true,
-      imageSanitization: {},
-    },
-    cwd: "/workspace/project",
-    containmentRoot: "/workspace/project",
-    execAuthority: { host: "gateway", security: "full", ask: "off" },
-    agentId: "main",
-    sessionKey: "agent:main:launch-frame-measure",
-    sessionId: "launch-frame-measure",
-    runId: operationalRunInstance.runId,
-  });
-  const toolNames = tools.map((tool) => tool.name);
-  const toolAssemblyMs = performance.now() - start;
-  const promptStart = performance.now();
-  const systemPrompt = buildAgentSystemPrompt({
-    workspaceDir: "/workspace/project",
-    toolNames,
-    contextFiles,
-    skillsPrompt: snapshot.prompt,
-    workerPlacement: true,
-  });
-  const promptMs = performance.now() - promptStart;
-  const resourceStart = performance.now();
   const delivery = await resources.prepareSkillResourceDelivery(snapshot, () => {});
-  const resourceMs = performance.now() - resourceStart;
+  const resourceMs = performance.now() - start;
   let builds = 0,
     measurements = 0;
   const fitStart = performance.now();
@@ -217,7 +174,7 @@ async function sample(resources, payload, adapter) {
         initialMessages,
         skillResources: delivery,
         toolAuthority: {
-          allowedToolNames: toolNames,
+          allowedToolNames: ["read", "write", "edit", "exec", "process"],
           exec: { host: "gateway", security: "full", ask: "off" },
         },
       });
@@ -225,7 +182,7 @@ async function sample(resources, payload, adapter) {
     },
     measure: (plan) => {
       measurements++;
-      return adapter.measureNodeWorkerLaunchBytes("synthetic-node", input(plan));
+      return measureNodeWorkerLaunchBytes("synthetic-node", input(plan));
     },
   });
   assert.equal(result.kind, "launch");
@@ -233,8 +190,6 @@ async function sample(resources, payload, adapter) {
   const serializeStart = performance.now();
   const wire = frame(result.plan);
   const serializeMs = performance.now() - serializeStart;
-  const assemblyMs = performance.now() - start;
-  const cpu = process.cpuUsage(cpuStart);
   // Inject a byte-clock sink: deterministic network service time, no timers/sleeps.
   let transitMs = latencyMs;
   const wireBytes = Buffer.from(wire);
@@ -243,13 +198,9 @@ async function sample(resources, payload, adapter) {
   }
   return {
     plan: result.plan,
-    toolAssemblyMs,
-    promptMs,
     resourceMs,
     fitMs,
     serializeMs,
-    assemblyMs,
-    cpuMs: (cpu.user + cpu.system) / 1000,
     transitMs,
     frameBytes: Buffer.byteLength(wire),
     builds,
@@ -258,28 +209,18 @@ async function sample(resources, payload, adapter) {
 }
 function summary(samples) {
   return Object.fromEntries(
-    [
-      "toolAssemblyMs",
-      "promptMs",
-      "resourceMs",
-      "fitMs",
-      "serializeMs",
-      "assemblyMs",
-      "cpuMs",
-      "transitMs",
-      "frameBytes",
-      "builds",
-      "measurements",
-    ].map((key) => {
-      const sorted = samples.map((entry) => entry[key]).toSorted((a, b) => a - b);
-      return [key, { median: sorted[2], p95: sorted[4], min: sorted[0] }];
-    }),
+    ["resourceMs", "fitMs", "serializeMs", "transitMs", "frameBytes", "builds", "measurements"].map(
+      (key) => {
+        const sorted = samples.map((entry) => entry[key]).toSorted((a, b) => a - b);
+        return [key, { median: sorted[2], p95: sorted[4], min: sorted[0] }];
+      },
+    ),
   );
 }
 try {
   const firstUse = {
-    baseline: await sample(baselineResources, baselinePayload, baselineAdapter),
-    candidate: await sample(candidateResources, candidatePayload, candidateAdapter),
+    baseline: await sample(baselineResources, baselinePayload),
+    candidate: await sample(candidateResources, candidatePayload),
   };
   if (values["frame-output"]) {
     fs.writeFileSync(values["frame-output"], frame(firstUse.candidate.plan));
@@ -291,7 +232,6 @@ try {
         await sample(
           side === "baseline" ? baselineResources : candidateResources,
           side === "baseline" ? baselinePayload : candidatePayload,
-          side === "baseline" ? baselineAdapter : candidateAdapter,
         ),
       );
     }
@@ -307,14 +247,11 @@ try {
     sides.candidate[0].plan.assignment.systemPrompt,
   );
   const times = ({ plan: _plan, ...rest }) => rest;
-  if (values["plan-output"]) {
-    fs.writeFileSync(values["plan-output"], JSON.stringify(sides.candidate[0].plan));
-  }
   console.log(
     JSON.stringify(
       {
         scope:
-          "synthetic first turn with all shipped skills and real coding-tool constructors, prompt renderer, resource preparation, identity mint, fitting and serializers; injected byte-clock transit, no live Gateway/network",
+          "synthetic first-turn descriptor with all shipped skills; real preparation, fitting, serializers; injected byte-clock transit, no live network",
         node: process.version,
         load: loadavg(),
         bandwidth,
@@ -325,9 +262,6 @@ try {
         ),
         baseline: summary(sides.baseline),
         candidate: summary(sides.candidate),
-        samples: Object.fromEntries(
-          Object.entries(sides).map(([side, samples]) => [side, samples.map(times)]),
-        ),
         composition: {
           baseline: composition(sides.baseline[0].plan),
           candidate: composition(sides.candidate[0].plan),

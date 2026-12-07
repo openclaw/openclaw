@@ -292,68 +292,41 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
-  let manifests: ReturnType<typeof readSkillLibrarySelectionManifests> | undefined;
-  let batchStart = 0;
-  let batch: PromiseSettledResult<SkillLibraryFile[] | null>[] = [];
+  let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
       break;
     }
-    if (index === batchStart + batch.length) {
-      batchStart = index;
-      // Do not retain the consumed batch across the next read.
-      batch.length = 0;
-      // Bound tree reads and join them before consuming results or leaving this turn.
-      // Limit the batch to free delivery slots, including when stale roots are skipped.
-      batch = await Promise.allSettled(
-        deliveredCandidates
-          .slice(index, index + Math.min(4, deliverySlots - skills.length))
-          .map(async (candidate) => {
-            const pin = snapshot.librarySelections?.find(
-              (selection) => selection.name === candidate.name,
-            );
-            try {
-              if (pin) {
-                library.assertCurrent();
-                manifests ??= readSkillLibrarySelectionManifests(pins, libraryOptions);
-                const manifest = (await manifests)?.[pins.indexOf(pin)];
-                library.assertCurrent();
-                if (!manifest) {
-                  throw new SkillLibraryError(
-                    "NOT_FOUND",
-                    "Selected skill revision is unavailable.",
-                  );
-                }
-                return await readSkillLibraryManifestTree(
-                  skillLibraryRevisionDir(
-                    pin.skillId,
-                    pin.revision,
-                    library.libraryContext?.environment,
-                  ),
-                  manifest.files_json,
-                  pin.revision,
-                );
-              }
-              return await getSourceReader(candidate).readSkillFiles(candidate, {
-                allowMissingRoot: !explicitSelections.some((selection) =>
-                  matchesExplicitSelection(candidate, selection),
-                ),
-              });
-            } catch (error) {
-              throw contextualizeSkillResourceError(candidate, error);
-            }
-          }),
-      );
-    }
-    library.assertCurrent();
-    const result = batch[index - batchStart]!;
-    if (result.status === "rejected") {
-      throw result.reason;
-    }
-    let files = result.value;
+    const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
     const explicitlySelected = explicitSelections.some((selection) =>
       matchesExplicitSelection(skill, selection),
     );
+    let files: SkillLibraryFile[] | null;
+    try {
+      if (pin) {
+        library.assertCurrent();
+        if (!manifests) {
+          manifests = await readSkillLibrarySelectionManifests(pins, libraryOptions);
+          library.assertCurrent();
+        }
+        const manifest = manifests?.[pins.indexOf(pin)];
+        if (!manifest) {
+          throw new SkillLibraryError("NOT_FOUND", "Selected skill revision is unavailable.");
+        }
+        files = await readSkillLibraryManifestTree(
+          skillLibraryRevisionDir(pin.skillId, pin.revision, library.libraryContext?.environment),
+          manifest.files_json,
+          pin.revision,
+        );
+      } else {
+        files = await getSourceReader(skill).readSkillFiles(skill, {
+          allowMissingRoot: !explicitlySelected,
+        });
+      }
+    } catch (error) {
+      throw contextualizeSkillResourceError(skill, error);
+    }
+    library.assertCurrent();
     if (files === null) {
       if (explicitlySelected) {
         throw contextualizeSkillResourceError(
