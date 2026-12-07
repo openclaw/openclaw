@@ -89,7 +89,9 @@ export async function prepareSessionsSendFollowup(params: {
       },
       { agentId: params.targetAgentId, sessionKey: params.targetSessionKey },
     ]) {
-      facts.push(await prepareSessionMutationFacts({ cfg, ...target }));
+      // Retained followup custody checks access, identity, membership, and archive state, not
+      // unrelated run/writer-handoff or client-capability mutations on either conversation.
+      facts.push(await prepareSessionMutationFacts({ cfg, ...target, sessionAccessOnly: true }));
       captured.assertCurrent();
     }
     const assertCurrent = () => {

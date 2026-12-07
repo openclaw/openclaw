@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { retainSessionEntryWorkerPublication } from "../../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
   createContext,
@@ -15,6 +16,8 @@ import {
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
 import {
@@ -24,9 +27,12 @@ import {
 import { runAnnounceAgentCall } from "../subagents/announce/subagent-announce-completion-delivery.js";
 import { loadRequesterSessionEntry } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { testing } from "../subagents/announce/subagent-announce-delivery.test-support.js";
+import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-registry.test-helpers.js";
 import { revokeRequesterCronAuthority } from "../subagents/requester-cron-authority.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js";
+import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
+import * as sendDelivery from "./sessions-send-tool.delivery.js";
 
 it.each([
   "unchanged",
@@ -220,3 +226,200 @@ it.each([
     }
   });
 });
+
+it.each(["writer-handoff", "archived", "membership", "visibility"] as const)(
+  "preserves waited child registry persistence during an active SQLite %s publication window",
+  async (windowKind) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = { commands: { ownerAllowFrom: ["telegram:synthetic-owner"] } };
+      setRuntimeConfigSnapshot(cfg);
+      const requesterSessionKey = "agent:main:requester-writer-handoff";
+      const targetSessionKey = "agent:main:subagent:visible-child-handoff";
+      const requester = { sessionId: "requester", lifecycleRevision: "before", updatedAt: 1 };
+      const child = {
+        sessionId: "child",
+        lifecycleRevision: "child",
+        spawnedBy: requesterSessionKey,
+        visibility: "shared" as const,
+        updatedAt: 1,
+      };
+      await replaceSessionEntry({ agentId: "main", sessionKey: requesterSessionKey }, requester);
+      await replaceSessionEntry({ agentId: "main", sessionKey: targetSessionKey }, child);
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      const client = createOperatorClient({
+        profileName: "synthetic-requester-retry",
+        scopes: ["operator.admin"],
+      });
+      const source = await prepareGatewayOperatorRunAuthority({ client, context });
+      if (!source) {
+        throw new Error("Requester completion requires admitted operator authority");
+      }
+      client.internal = { operatorRunAuthority: source.authority };
+      const capability = createCronCreatorAuthorityCapability(
+        "parent",
+        { kind: "unknown" },
+        { source: "channel-owner" },
+        () => true,
+      )!;
+      const { operationalRunInstance } = createTestAdmittedRunContext("parent");
+      const approvalAuthority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
+      runs.registerAgentRunContext("parent", {
+        agentId: "main",
+        sessionKey: requesterSessionKey,
+        sessionId: requester.sessionId,
+      });
+      const loadedChild = await loadRequesterSessionEntry(targetSessionKey, "main");
+      const database = openOpenClawAgentDatabase({ agentId: "main" });
+      const { identity } = readOpenClawAgentDatabaseIdentity(database);
+      if (typeof identity !== "string") {
+        throw new Error("Expected durable SQLite identity for child session");
+      }
+      let publication: ReturnType<typeof retainSessionEntryWorkerPublication> | undefined;
+      const activeDelivery = vi
+        .spyOn(sendDelivery, "trySessionsSendActiveRunDelivery")
+        .mockResolvedValue({});
+      const startRun = vi
+        .spyOn(sendDelivery, "startSessionsSendAgentRun")
+        .mockImplementation(async () => {
+          publication = retainSessionEntryWorkerPublication({
+            agentId: "main",
+            storePath: database.path,
+            databaseIdentity: identity,
+          });
+          publication.begin(
+            [targetSessionKey],
+            windowKind === "membership" ? [targetSessionKey] : [],
+            [],
+            [targetSessionKey],
+            undefined,
+            new Map([
+              [
+                targetSessionKey,
+                {
+                  ...child,
+                  lifecycleRunId: "child-run-handoff",
+                  activeWriterRunId: "child-writer-handoff",
+                  sessionStartedAt: 2,
+                  clientCapabilities: ["inline-reply"],
+                  ...(windowKind === "archived" ? { archivedAt: 2 } : {}),
+                  ...(windowKind === "visibility" ? { visibility: "draft" as const } : {}),
+                },
+              ],
+            ]),
+          );
+          return {
+            ok: true as const,
+            runId: "child-run-handoff",
+            targetDisposition: "queued" as const,
+            a2aSessionKey: targetSessionKey,
+          };
+        });
+      try {
+        const result = await withPluginRuntimeGatewayRequestScope(
+          {
+            client,
+            context,
+            resolveGatewayContext: context.resolveGatewayContext,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(
+              {
+                agentId: "main",
+                sessionKey: requesterSessionKey,
+                operationalRunInstance,
+                approvalAuthority,
+                receiptAuthority: () => {
+                  if (!runs.validateAgentRunDelegatedAuthority(approvalAuthority)) {
+                    throw new Error("agent tool caller authority is no longer active");
+                  }
+                },
+              },
+              () =>
+                runWithCronCreatorAuthorityCapability(capability, () =>
+                  dispatchSessionsSendFollowup(
+                    {
+                      cfg,
+                      callGateway: async () => {
+                        throw new Error("Unexpected transport call");
+                      },
+                      runId: "child-run-handoff",
+                      sessionKey: targetSessionKey,
+                      sessionStoreTarget: {
+                        agentId: "main",
+                        storePath: loadedChild.storePath!,
+                        canonicalKey: targetSessionKey,
+                      },
+                      sendParams: {
+                        agentId: "main",
+                        message: "waited reply",
+                        inputProvenance: {
+                          kind: "inter_session",
+                          sourceSessionKey: requesterSessionKey,
+                        },
+                        sourceReplyDeliveryMode: "message_tool_only",
+                      },
+                    },
+                    {
+                      requesterAgentId: "main",
+                      requesterSessionKey,
+                      targetSessionKey,
+                      targetAgentId: "main",
+                      callGateway: async () => {
+                        throw new Error("Unexpected transport call");
+                      },
+                      displayKey: targetSessionKey,
+                      replyTimeoutMs: 30000,
+                      replyMode: "one-way",
+                      requesterSession: {
+                        sessionId: requester.sessionId,
+                        lifecycleRevision: requester.lifecycleRevision,
+                      },
+                    },
+                    {
+                      message: "waited reply",
+                      ownChild: true,
+                      persistentChildAccess: true,
+                      nativeChild: true,
+                      requesterSessionKey,
+                      requesterAgentId: "main",
+                      requesterTurnRunId: "parent",
+                      targetSession: child,
+                      withRequesterAuthority: (work) => work(),
+                    },
+                  ),
+                ),
+            ),
+        );
+        if (windowKind === "writer-handoff") {
+          expect(result.start).toMatchObject({ ok: true });
+          expect(result.registryCompletion).toBe(true);
+        } else {
+          expect(result.start).toMatchObject({
+            ok: false,
+            result: {
+              details: {
+                status: "error",
+                sentBeforeError: true,
+                error: expect.stringMatching(
+                  /Session access facts are unavailable|Followup conversation changed/u,
+                ),
+              },
+            },
+          });
+          expect(result.registryCompletion).toBe(false);
+        }
+      } finally {
+        activeDelivery.mockRestore();
+        startRun.mockRestore();
+        publication?.settle(undefined, false);
+        await resetSubagentRegistryForTests({ persist: false });
+        revokeRequesterCronAuthority(requesterSessionKey);
+        runs.releaseAgentRunDelegatedAuthority(approvalAuthority);
+        runs.clearAgentRunContext("parent");
+        source.release();
+      }
+    });
+  },
+);
