@@ -267,6 +267,8 @@ function createResponsesTransportExecutor(config: {
           !params.previous_response_id
         ) {
           const identity = { apiKey, baseUrl: model.baseUrl, headers: httpHeaders };
+          // SAFETY: Responses SDK parameters are a continuation request with SDK-typed input.
+          const request = params as ResponsesContinuationRequest;
           const source = responsesOptions?.[PROVIDER_STATE_SOURCE];
           if (providerState) {
             const restoreRequest = () =>
@@ -274,18 +276,14 @@ function createResponsesTransportExecutor(config: {
             continuationClaim = claimOpenAIResponsesHttpContinuation({
               ...identity,
               scope: providerState,
-              request: params as ResponsesContinuationRequest,
+              request,
               restoreRequest,
             });
             // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
             params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
           } else if (source) {
             // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
-            params = (readOpenAIResponsesHttpContinuation({
-              ...identity,
-              sessionId: source,
-              request: params as ResponsesContinuationRequest,
-            }) ?? params) as typeof params;
+            params = (chained ?? params) as typeof params;
           }
         }
         const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
