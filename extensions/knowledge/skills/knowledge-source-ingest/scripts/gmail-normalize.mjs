@@ -99,77 +99,6 @@ function partText(part, mime) {
     .join("\n");
 }
 
-// Read complete parameters so semicolons inside quoted values aren't delimiters.
-function mimeParameter(part, name) {
-  const header = partHeader(part, "content-type") ?? "";
-  const values = [
-    ...header.matchAll(/;\s*([^=;\s]+)\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|([^;\s]+))/g),
-  ]
-    .filter(([, key]) => key.toLowerCase() === name)
-    .map(([, , quoted, bare]) => quoted ?? bare);
-  return new Set(values).size > 1 ? null : values[0];
-}
-
-// With a known decode failure, require MIME structure to establish that HTML covers the
-// failed body. A separate inline section of a mixed message is not an alternative.
-function fullHtmlAlternative(part, alternative = false) {
-  if (!part) {
-    return "";
-  }
-  if (part.mimeType === "text/html") {
-    return alternative ? partText(part, "text/html") : "";
-  }
-  const parts = (Array.isArray(part.parts) ? part.parts : []).map(record).filter(Boolean);
-  const inline = parts.filter((child) => {
-    const disposition = partHeader(child, "content-disposition")
-      ?.split(";", 1)[0]
-      .trim()
-      .toLowerCase();
-    return disposition !== "attachment";
-  });
-  if (part.mimeType === "multipart/related") {
-    const start = mimeParameter(part, "start");
-    if (start === null) {
-      return "";
-    }
-    const roots = start ? inline.filter((child) => partHeader(child, "content-id") === start) : [];
-    const root = start ? (roots.length === 1 ? roots[0] : undefined) : parts[0];
-    return root && inline.includes(root) ? fullHtmlAlternative(root, alternative) : "";
-  }
-  if (part.mimeType === "multipart/signed") {
-    const signature = parts[1]?.mimeType;
-    const protocol = mimeParameter(part, "protocol");
-    return parts.length === 2 &&
-      (protocol === undefined || protocol?.toLowerCase() === signature) &&
-      [
-        "application/pgp-signature",
-        "application/pkcs7-signature",
-        "application/x-pkcs7-signature",
-      ].includes(signature) &&
-      inline.includes(parts[0])
-      ? fullHtmlAlternative(parts[0], alternative)
-      : "";
-  }
-  if (part.mimeType === "multipart/mixed" && inline.length === 1) {
-    return fullHtmlAlternative(inline[0], alternative);
-  }
-  if (part.mimeType === "multipart/alternative") {
-    for (const child of inline.toReversed()) {
-      try {
-        const html = fullHtmlAlternative(child, true);
-        if (html.trim() && fromHtml(html).trim()) {
-          return html;
-        }
-      } catch (error) {
-        if (!(error instanceof MimeBodyDecodeError)) {
-          throw error;
-        }
-      }
-    }
-  }
-  return "";
-}
-
 function allParts(part, out = []) {
   if (part) {
     out.push(part);
@@ -216,46 +145,80 @@ const flatHtml = (html) =>
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 
-// The message body: plain text first, then Composio's text, then HTML, then the preview.
-function bodyOf(message) {
-  const payload = record(message.payload);
-  let decodeError;
-  const read = (mime) => {
+// After a decode failure, only an explicit alternative covering the entire body
+// can replace it. Do not infer coverage across mixed body sections or wrappers.
+function fullHtmlAlternative(payload) {
+  const bodyParts = (part) =>
+    (Array.isArray(part?.parts) ? part.parts : [])
+      .map(record)
+      .filter(
+        (child) =>
+          child && !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
+      );
+  let alternative = payload;
+  if (payload?.mimeType === "multipart/mixed") {
+    const parts = bodyParts(payload);
+    if (parts.length !== 1) {
+      return "";
+    }
+    [alternative] = parts;
+  }
+  if (alternative?.mimeType !== "multipart/alternative") {
+    return "";
+  }
+  for (const part of bodyParts(alternative).toReversed()) {
+    if (
+      part.mimeType !== "text/html" ||
+      part.filename ||
+      typeof record(part.body)?.data !== "string"
+    ) {
+      continue;
+    }
     try {
-      return partText(payload, mime);
+      const text = fromHtml(decode(part.body.data, charsetOf(part)));
+      if (text.trim() && !text.includes("\uFFFD")) {
+        return text;
+      }
     } catch (error) {
       if (!(error instanceof MimeBodyDecodeError)) {
         throw error;
       }
-      // Reject the whole representation, not just the damaged part of a multipart body.
-      decodeError ??= error;
-      return "";
     }
-  };
-  const plain = read("text/plain");
-  if (plain.trim()) {
-    return plain;
   }
-  if (
-    typeof message.messageText === "string" &&
-    message.messageText.trim() &&
-    (!decodeError || !message.messageText.includes("\uFFFD"))
-  ) {
-    return message.messageText;
-  }
-  if (!decodeError) {
-    const html = read("text/html");
+  return "";
+}
+
+// The message body: plain text first, then Composio's text, then HTML, then the preview.
+function bodyOf(message) {
+  const payload = record(message.payload);
+  const supplied = typeof message.messageText === "string" ? message.messageText : "";
+  try {
+    const plain = partText(payload, "text/plain");
+    if (plain.trim()) {
+      return plain;
+    }
+    if (supplied.trim() && !supplied.includes("\uFFFD")) {
+      return supplied;
+    }
+    const html = partText(payload, "text/html");
+    if (supplied.trim()) {
+      return supplied;
+    }
     if (html.trim()) {
       return fromHtml(html);
     }
-  }
-  // A snippet is not a complete body when we know decoding failed.
-  if (decodeError) {
+  } catch (error) {
+    if (!(error instanceof MimeBodyDecodeError)) {
+      throw error;
+    }
+    if (supplied.trim() && !supplied.includes("\uFFFD")) {
+      return supplied;
+    }
     const html = fullHtmlAlternative(payload);
     if (html) {
-      return fromHtml(html);
+      return html;
     }
-    throw decodeError;
+    throw error;
   }
   return String(record(message.preview)?.body ?? message.snippet ?? "");
 }

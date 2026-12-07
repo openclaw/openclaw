@@ -103,279 +103,101 @@ const mail = (id: string, message: Record<string, unknown>) => ({
   ],
 });
 
+const htmlPart = (text: string) => ({ mimeType: "text/html", body: { data: b64(text) } });
+const badPlain = undecodable.payload.parts[0]!;
+const badHtml = { ...badPlain, mimeType: "text/html" };
+const alternative = (...parts: unknown[]) => ({ mimeType: "multipart/alternative", parts });
+
 it.each([
   {
-    name: "supplied full plain text",
-    messageText: "Complete plain body",
-    html: "<p>Other HTML</p>",
-    expected: "Complete plain body",
+    name: "supplied full text",
+    supplied: "Complete supplied body",
+    payload: alternative(badPlain, htmlPart("Other complete body")),
+    expected: "Complete supplied body",
   },
   {
-    name: "readable full HTML in a MIME alternative",
-    messageText: " ",
-    html: "<p>Complete HTML body</p>",
-    expected: "Complete HTML body",
+    name: "whole HTML alternative",
+    payload: alternative(badPlain, htmlPart("<p>Complete HTML</p>")),
+    expected: "Complete HTML",
   },
   {
-    name: "readable full HTML with inline resources",
-    messageText: undefined,
-    html: "<p>Complete related HTML body</p>",
-    related: true,
-    expected: "Complete related HTML body",
+    name: "HTML after an HTML-first failure with damaged supplied text",
+    supplied: "Total: ��",
+    payload: alternative(htmlPart("<p>Readable HTML</p>"), badHtml),
+    expected: "Readable HTML",
   },
   {
-    name: "readable HTML inside signed content",
-    messageText: undefined,
-    html: "<p>Complete signed HTML body</p>",
-    signed: true,
-    expected: "Complete signed HTML body",
-  },
-  {
-    name: "readable HTML after the most preferred alternative fails",
-    messageText: undefined,
-    html: "<p>Complete alternate HTML body</p>",
-    brokenHtml: true,
-    expected: "Complete alternate HTML body",
-  },
-  {
-    name: "readable HTML when the first decode failure is HTML",
-    messageText: undefined,
-    html: "<p>Complete HTML-only body</p>",
-    brokenHtml: true,
-    htmlOnly: true,
-    expected: "Complete HTML-only body",
-  },
-  {
-    name: "separate HTML section",
-    messageText: undefined,
-    html: "<p>Unrelated section</p>",
-    mixed: true,
+    name: "reject preview and unreadable supplied text",
+    supplied: "Total: ��",
+    payload: alternative(badPlain, htmlPart("<style>ignored</style>")),
     expected: undefined,
   },
   {
-    name: "named inline body section is not an attachment",
-    messageText: undefined,
-    html: "<p>Incomplete HTML without the inline details</p>",
-    namedInline: true,
-    expected: undefined,
-  },
-  {
-    name: "malformed signed wrapper with extra inline content",
-    messageText: undefined,
-    html: "<p>Body without extra content</p>",
-    signed: true,
-    extraSignedPart: true,
-    expected: undefined,
-  },
-  {
-    name: "signed wrapper without signature data",
-    messageText: undefined,
-    html: "<p>Body without the second part</p>",
-    signed: true,
-    badSignature: true,
-    expected: undefined,
-  },
-  {
-    name: "conflicting signed protocol",
-    messageText: undefined,
-    html: "<p>Ambiguous signed body</p>",
-    signed: true,
-    wrongProtocol: true,
-    expected: undefined,
-  },
-  {
-    name: "conflicting related roots",
-    messageText: undefined,
-    html: "<p>Ambiguous related body</p>",
-    related: true,
-    conflictingRoots: true,
-    expected: undefined,
-  },
-  {
-    name: "unreadable supplied text with full HTML",
-    messageText: "Total: ��",
-    html: "<p>Readable alternate body</p>",
-    expected: "Readable alternate body",
-  },
-  {
-    name: "unreadable supplied text without full HTML",
-    messageText: "� �",
-    html: "",
-    expected: undefined,
-  },
-  {
-    name: "named text with unspecified disposition",
-    messageText: undefined,
-    html: "<p>Incomplete HTML</p>",
-    namedInline: true,
-    unspecifiedDisposition: true,
-    expected: undefined,
-  },
-  {
-    name: "preview only",
-    messageText: undefined,
-    html: "<style>p { color: red }</style>",
-    expected: undefined,
-  },
-])(
-  "uses only $name when the preferred Gmail body is undecodable",
-  async ({
-    messageText,
-    html,
-    expected,
-    mixed,
-    related,
-    signed,
-    brokenHtml,
-    htmlOnly,
-    namedInline,
-    extraSignedPart,
-    badSignature,
-    wrongProtocol,
-    conflictingRoots,
-    unspecifiedDisposition,
-  }) => {
-    const dir = tempDirs.make("gmail-body-fallback-");
-    const input = path.join(dir, "thread.json");
-    const output = path.join(dir, "messages.jsonl");
-    const payload = {
+    name: "reject a separate mixed HTML section",
+    payload: {
       mimeType: "multipart/mixed",
-      parts: [
-        ...(mixed ? undecodable.payload.parts : []),
-        {
-          mimeType: "multipart/alternative",
-          parts: [
-            ...(htmlOnly
-              ? []
-              : [
-                  {
-                    mimeType: "multipart/mixed",
-                    parts: [
-                      { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
-                      ...(mixed ? [] : undecodable.payload.parts),
-                    ],
-                  },
-                ]),
-            related
-              ? {
-                  mimeType: "multipart/related",
-                  headers: [
-                    {
-                      name: "Content-Type",
-                      value:
-                        'multipart/related; start="<body@example.com>"' +
-                        (conflictingRoots ? '; start="<other@example.com>"' : ""),
-                    },
-                  ],
-                  parts: [
-                    { mimeType: "image/png", body: { data: b64("inline image") } },
-                    {
-                      mimeType: "text/html",
-                      headers: [{ name: "Content-ID", value: "<body@example.com>" }],
-                      body: { data: b64(html) },
-                    },
-                    ...(conflictingRoots
-                      ? [
-                          {
-                            mimeType: "text/html",
-                            headers: [{ name: "Content-ID", value: "<other@example.com>" }],
-                            body: { data: b64("<p>Other body</p>") },
-                          },
-                        ]
-                      : []),
-                  ],
-                }
-              : { mimeType: "text/html", body: { data: b64(html) } },
-            ...(brokenHtml ? [{ ...undecodable.payload.parts[0], mimeType: "text/html" }] : []),
-          ],
-        },
-        ...(namedInline
-          ? [
-              {
-                mimeType: "text/plain",
-                filename: "details.txt",
-                headers: unspecifiedDisposition
-                  ? [{ name: "Content-Type", value: 'text/plain; name="details.txt"' }]
-                  : [{ name: "Content-Disposition", value: 'inline; filename="details.txt"' }],
-                body: { data: b64("Required inline details") },
-              },
-            ]
-          : []),
-        {
-          mimeType: "application/pdf",
-          filename: "attachment.pdf",
-          headers: [{ name: "Content-Disposition", value: "attachment" }],
-          body: {},
-        },
-      ],
-    };
-    await writeFile(
-      input,
-      JSON.stringify(
-        mail("18c0ffee00c4", {
-          sender: "Ann Lee <ann@acme.example>",
-          messageText,
-          preview: { body: "Incomplete preview" },
-          snippet: "Incomplete snippet",
-          payload: signed
-            ? {
-                mimeType: "multipart/signed",
-                ...(wrongProtocol
-                  ? {
-                      headers: [
-                        {
-                          name: "Content-Type",
-                          value: 'multipart/signed; protocol="application/pkcs7-signature"',
-                        },
-                      ],
-                    }
-                  : {}),
-                parts: [
-                  payload,
-                  badSignature
-                    ? undecodable.payload.parts[0]
-                    : { mimeType: "application/pgp-signature" },
-                  ...(extraSignedPart
-                    ? [{ mimeType: "text/plain", body: { data: b64("Extra body section") } }]
-                    : []),
-                ],
-              }
-            : payload,
-        }),
-      ),
-    );
-    const invoke = (command: string, args: string[] = []) =>
-      spawnSync(
-        process.execPath,
-        [
-          path.join(scripts, "gmail-normalize.mjs"),
-          command,
-          "--account",
-          "owner@example.com",
-          "--input",
-          input,
-          ...args,
-        ],
-        { encoding: "utf8" },
-      );
-    const triage = invoke("triage");
-    const messages = invoke("messages", ["--output", output]);
-    if (expected === undefined) {
-      expect(triage.status).toBe(1);
-      expect(JSON.parse(triage.stdout)).toMatchObject({
-        thread_id: "18c0ffee00c4",
-        error: expect.stringMatching(/x-made-up/),
-      });
-      expect(messages.status).toBe(1);
-      await expect(readFile(output, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      expect(triage.status).toBe(0);
-      expect(JSON.parse(triage.stdout).decision.state.value.messages[0].text).toBe(expected);
-      expect(messages.status).toBe(0);
-      expect(JSON.parse(await readFile(output, "utf8")).payload.content).toBe(expected);
-    }
+      parts: [badPlain, alternative(htmlPart("<p>Separate section</p>"))],
+    },
+    expected: undefined,
   },
-);
+  {
+    name: "reject unsupported wrapper after decode failure",
+    payload: {
+      mimeType: "multipart/signed",
+      parts: [
+        alternative(badPlain, htmlPart("<p>Wrapped body</p>")),
+        { mimeType: "application/pgp-signature" },
+      ],
+    },
+    expected: undefined,
+  },
+])("normalizes Gmail decode failures: $name", async ({ supplied, payload, expected }) => {
+  const dir = tempDirs.make("gmail-body-fallback-");
+  const input = path.join(dir, "thread.json");
+  const output = path.join(dir, "messages.jsonl");
+  await writeFile(
+    input,
+    JSON.stringify(
+      mail("18c0ffee00c4", {
+        sender: "Ann Lee <ann@acme.example>",
+        messageText: supplied,
+        payload,
+        preview: { body: "Incomplete preview" },
+        snippet: "Incomplete snippet",
+      }),
+    ),
+  );
+  const invoke = (command: string, args: string[] = []) =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(scripts, "gmail-normalize.mjs"),
+        command,
+        "--account",
+        "owner@example.com",
+        "--input",
+        input,
+        ...args,
+      ],
+      { encoding: "utf8" },
+    );
+  const triage = invoke("triage");
+  const messages = invoke("messages", ["--output", output]);
+  if (expected === undefined) {
+    expect(triage.status).toBe(1);
+    expect(JSON.parse(triage.stdout)).toMatchObject({
+      thread_id: "18c0ffee00c4",
+      error: expect.stringMatching(/x-made-up/),
+    });
+    expect(messages.status).toBe(1);
+    await expect(readFile(output, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    return;
+  }
+  expect(triage.status).toBe(0);
+  expect(JSON.parse(triage.stdout).decision.state.value.messages[0].text).toBe(expected);
+  expect(messages.status).toBe(0);
+  expect(JSON.parse(await readFile(output, "utf8")).payload.content).toBe(expected);
+});
 
 it("prefilters Gmail threads and asks the decision model about the rest", async () => {
   const dir = tempDirs.make("gmail-triage-");
