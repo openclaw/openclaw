@@ -375,7 +375,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     if (
       !spawn ||
       sibling ||
-      !isSameSubagentRunOwner(this.options.runs.get(spawn.runId), child) ||
+      spawn.runId !== (child.taskRunId ?? child.runId) ||
+      !isSameSubagentRunOwner(this.options.runs.get(child.runId), child) ||
       spawn.childSessionKey !== child.childSessionKey
     ) {
       return;
