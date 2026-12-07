@@ -166,4 +166,24 @@ describe("resolveGatewayCredentialsWithSecretInputs store refs", () => {
     expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
     expect(formatErrorMessage(error)).not.toContain(canary);
   });
+
+  it("reports a secret provider failure without credential replacement advice", async () => {
+    const canary = "violet-harbor-lantern-2048";
+    storeMocks.sqliteFailure = new Error(`Unexpected secret row: ${canary}`);
+
+    const error = await resolveGatewayCredentialsWithSecretInputs({
+      config: sqliteConfig,
+      env: {},
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+    const message = formatErrorMessage(error);
+    expect(message).not.toContain("OPENCLAW_GATEWAY_TOKEN");
+    expect(message).not.toContain("OPENCLAW_GATEWAY_PASSWORD");
+    expect(message).not.toContain("--token");
+    expect(message).not.toContain("--password");
+    expect(message).not.toContain(canary);
+    expect(message).toMatch(/secret provider/i);
+    expect(message).toContain("gateway.auth.token");
+  });
 });

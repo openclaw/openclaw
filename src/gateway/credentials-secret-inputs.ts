@@ -62,6 +62,10 @@ async function resolveConfiguredGatewaySecretInput(params: {
         if (maintenanceError) {
           throw maintenanceError;
         }
+        // Credentials cannot fix a provider this process cannot read; keep provider detail out of CLI output.
+        if (isSecretResolutionError(error) && error.code === "SECRET_PROVIDER_UNAVAILABLE") {
+          throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
+        }
         throw new GatewaySecretRefUnavailableError(params.path);
       },
     });
