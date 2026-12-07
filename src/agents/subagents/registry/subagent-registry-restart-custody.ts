@@ -113,13 +113,10 @@ async function settleOwnerlessContinuationChildren(): Promise<SubagentRunRecord[
         const completion = ensureCompletionState(entry);
         completion.resultText = null;
         completion.capturedAt = endedAt;
-        if (stoppedByRequester) {
-          entry.suppressCompletionDelivery = true;
-          ensureDeliveryState(entry).disposition = "intentional_non_delivery";
-        } else {
-          // Owed to the requester: pending, unless the row expects no completion.
-          ensureDeliveryState(entry);
-        }
+        // A requester's stop closes delivery; otherwise the outcome is owed to the requester:
+        // pending, unless the row expects no completion.
+        entry.suppressCompletionDelivery ||= stoppedByRequester;
+        ensureDeliveryState(entry);
         postimages.set(entry.runId, entry);
       }
       return { value: [...postimages.values()], postimages };
@@ -158,9 +155,7 @@ function owesRestartOutcome(entry: SubagentRunRecord): boolean {
     !entry.suppressCompletionDelivery &&
     entry.execution.status === "terminal" &&
     (error === SUBAGENT_GATEWAY_STOPPED_ERROR || error === SUBAGENT_RESTART_INTERRUPTED_ERROR) &&
-    (delivery?.status === "pending" ||
-      delivery?.status === "in_progress" ||
-      delivery?.disposition === "retryable")
+    (delivery?.status === "pending" || delivery?.status === "in_progress")
   );
 }
 
