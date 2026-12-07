@@ -35,6 +35,7 @@ import {
   pickCliSessionId,
   preferGeminiCliStreamJsonError,
   readClaudeAttributedSubagentProgressId,
+  readClaudePlanLimitResetAt,
   preferStreamedClaudeTextOverResult,
   readGeminiCliStreamJsonError,
   supportsCliJsonlToolEvents,
@@ -82,6 +83,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let diagnosticUsage: CliUsage | undefined;
   const observeUsage = createCliUsageObserver(params);
   let output: CliOutput | null = null;
+  let planLimitResetAt: number | undefined;
   let parseErrorText = "";
   let rawChars = 0;
   let rawLines = 0;
@@ -371,6 +373,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawTerminalResult = true;
     }
     observeSessionId(parsed);
+    if (claudeStreamJson && parsed.type === "rate_limit_event") {
+      // Subagent requests report here too, unmarked; the next served request replaces theirs.
+      planLimitResetAt = readClaudePlanLimitResetAt(parsed);
+    }
     ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     if (
       parsed.type === "assistant" &&
@@ -459,7 +465,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         delete result.errorText;
         delete result.terminalFailure;
       } else if (result.errorText) {
-        output = result;
+        output = { ...result, ...(planLimitResetAt ? { planLimitResetAt } : {}) };
         return;
       }
       if (claudeStreamJson && result.text) {

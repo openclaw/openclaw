@@ -9,6 +9,7 @@ import {
   isFailoverError,
   resolveFailoverStatus,
 } from "../failover-error.js";
+import { isPeriodicUsageLimitErrorMessage } from "../failover/message-patterns.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
@@ -82,6 +83,30 @@ export function recordCliStreamRefusalToolEffects(
   if (output && error instanceof FailoverError) {
     refusedStreamOutputs.set(error, { ...output, ...effects });
   }
+}
+
+// Cools down only the account that ran. `rateLimitResetAt` would also hold back scheduled
+// retries, which can run on the next account before this one resets.
+const planLimitResets = new WeakMap<FailoverError, number>();
+
+/** Keeps the plan reset when this failure is itself a usage-limit notice, not another 429. */
+export function recordCliPlanLimitReset(
+  error: FailoverError,
+  output: Pick<CliOutput, "planLimitResetAt"> | null | undefined,
+): FailoverError {
+  if (
+    output?.planLimitResetAt !== undefined &&
+    error.reason === "rate_limit" &&
+    isPeriodicUsageLimitErrorMessage(error.message)
+  ) {
+    planLimitResets.set(error, output.planLimitResetAt);
+  }
+  return error;
+}
+
+export function readCliPlanLimitRetryAfterMs(error: unknown): number | undefined {
+  const resetAt = error instanceof FailoverError ? planLimitResets.get(error) : undefined;
+  return resetAt === undefined ? undefined : resetAt - Date.now();
 }
 
 export function resolveCliResumeAtError(

@@ -74,6 +74,8 @@ export type CliOutput = {
     compactionTokensAfter?: number;
   };
   errorText?: string;
+  /** When the Claude plan limit last reported before this failed result resets (epoch ms). */
+  planLimitResetAt?: number;
   terminalFailure?: CliTerminalFailure;
   /** A caller interruption that ended the turn after usable assistant text was streamed. */
   terminalInterruption?: CliTerminalInterruption;

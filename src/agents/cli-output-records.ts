@@ -365,6 +365,35 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
   return parsed.parent_tool_use_id != null;
 }
 
+// Weekly windows are the longest plan limits; a later reset is not one of them.
+const MAX_CLAUDE_PLAN_WINDOW_MS = 8 * 24 * 60 * 60 * 1000;
+
+/** Reset time (epoch ms) of a plan limit that Claude Code reports as refusing requests. */
+export function readClaudePlanLimitResetAt(
+  event: Record<string, unknown>,
+  nowMs = Date.now(),
+): number | undefined {
+  const info = event.rate_limit_info;
+  if (
+    !isRecord(info) ||
+    info.status !== "rejected" ||
+    // Spend caps ("overage") are billing state, not a plan window.
+    typeof info.rateLimitType !== "string" ||
+    !/^(?:five_hour|seven_day)/.test(info.rateLimitType) ||
+    // Extra usage keeps serving requests past the plan window.
+    info.isUsingOverage === true ||
+    info.overageStatus === "allowed" ||
+    info.overageStatus === "allowed_warning" ||
+    typeof info.resetsAt !== "number"
+  ) {
+    return undefined;
+  }
+  const resetAtMs = info.resetsAt * 1000;
+  return resetAtMs > nowMs && resetAtMs <= nowMs + MAX_CLAUDE_PLAN_WINDOW_MS
+    ? resetAtMs
+    : undefined;
+}
+
 // A pause can reach the Stop hook without completing the turn. None of these
 // reasons is a rejection unless the hook supplies blocking feedback.
 export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
