@@ -15,19 +15,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { canChannelEnforcePluginReviewerPolicy } from "../infra/approval-channel-policy-support.js";
 import {
   doesApprovalRequestSelectChannelAccountFromDelivery,
+  type ApprovalRequestLike,
   type ApprovalRequestSessionDelivery,
 } from "../infra/approval-request-account-binding.js";
-import {
-  isPluginApprovalRequest,
-  type ApprovalRequestInput,
-  type ChannelApprovalKind,
-} from "../infra/approval-types.js";
+import { isApprovalRequestKind, type ChannelApprovalKind } from "../infra/approval-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 
 type PreparedApprovalChannelCustody = {
   resolverId: string;
-  authorizes: (request: ApprovalRequestInput) => Promise<boolean>;
-  isCurrent: (request: ApprovalRequestInput) => boolean;
+  authorizes: (request: ApprovalRequestLike) => Promise<boolean>;
+  isCurrent: (request: ApprovalRequestLike) => boolean;
   [Symbol.dispose]: () => void;
 };
 
@@ -84,7 +81,7 @@ export function prepareApprovalChannelCustody(params: {
     return null;
   }
   const prepared = new Map<
-    ApprovalRequestInput,
+    ApprovalRequestLike,
     {
       authorized: boolean;
       isCurrent: () => boolean;
@@ -106,6 +103,9 @@ export function prepareApprovalChannelCustody(params: {
         return active && configCurrent() && existing.authorized && existing.isCurrent();
       }
       assertCurrent();
+      if (!isApprovalRequestKind(request, params.approvalKind)) {
+        return false;
+      }
       const sessionKey = request.request.sessionKey?.trim() ?? "";
       const agentId =
         parseAgentSessionKey(sessionKey)?.agentId ?? request.request.agentId ?? "main";
@@ -157,31 +157,24 @@ export function prepareApprovalChannelCustody(params: {
             }
           });
         }
-        const pluginRequest =
-          params.approvalKind === "plugin" && isPluginApprovalRequest(request)
-            ? request
-            : undefined;
         const accountIds = plugin.config.listAccountIds(params.cfg);
-        const eligibleAccountIds =
-          params.approvalKind === "plugin" && !pluginRequest
-            ? []
-            : (
-                await Promise.all(
-                  accountIds.map(async (candidateAccountId) => {
-                    const result = await authorizeActorAction({
-                      cfg: params.cfg,
-                      accountId: candidateAccountId,
-                      senderId,
-                      action: "approve",
-                      approvalKind: params.approvalKind,
-                      request,
-                      conversationId: params.reviewer.conversationId,
-                      sessionDelivery: delivery,
-                    });
-                    return result.authorized ? candidateAccountId : undefined;
-                  }),
-                )
-              ).filter((value): value is string => value !== undefined);
+        const eligibleAccountIds = (
+          await Promise.all(
+            accountIds.map(async (candidateAccountId) => {
+              const result = await authorizeActorAction({
+                cfg: params.cfg,
+                accountId: candidateAccountId,
+                senderId,
+                action: "approve",
+                approvalKind: params.approvalKind,
+                request,
+                conversationId: params.reviewer.conversationId,
+                sessionDelivery: delivery,
+              });
+              return result.authorized ? candidateAccountId : undefined;
+            }),
+          )
+        ).filter((value): value is string => value !== undefined);
         assertCurrent();
         const authorized =
           eligibleAccountIds.includes(accountId) &&
