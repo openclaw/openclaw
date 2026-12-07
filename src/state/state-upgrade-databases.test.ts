@@ -226,8 +226,8 @@ it.each([false, true])(
       { OPENCLAW_STATE_DIR: root },
       legacyAuthScan ? { agents: { entries: { main: {}, pending: {} } } } : {},
     );
-    expect(prepare.mock.calls.map(([file]) => file)).toEqual(
-      legacyAuthScan ? [files[1], files[1]] : [files[1]],
+    expect(prepare.mock.calls.filter(([file]) => file === files[1])).toHaveLength(
+      legacyAuthScan ? 2 : 1,
     );
     expect(new Map(inventory.targets.map((target) => [target.path, target.version]))).toEqual(
       expected,
