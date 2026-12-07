@@ -265,6 +265,7 @@ function createFleet(
         activateGatewayAgentDatabaseStartup({
           admission,
           context,
+          defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
           preparationReady,
           waitForPostReadyWork: () => postReadyWork,
           scheduleSessionFactsBackfill: mocks.scheduleFacts,
