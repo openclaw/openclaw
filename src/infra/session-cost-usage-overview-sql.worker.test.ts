@@ -1,0 +1,83 @@
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { getRuntimeConfig } from "../config/config.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import * as sessionEntryJson from "../config/sessions/session-entry-json.js";
+import { writeUsage } from "../gateway/server-methods/usage.test-support.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
+import { QUARTER_MS } from "./session-cost-usage-quarters.js";
+import { USAGE_COST_UNPRICED_FINGERPRINT } from "./session-cost-usage-rollup-codec.js";
+import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
+
+it("decodes only the window's sessions, and only the fields the overview reads", async () => {
+  await withOpenClawTestState({ label: "usage-overview-scope" }, async (state) => {
+    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+    const now = Date.now();
+    // Session metadata the overview never reads; whole-entry decoding would carry it.
+    const unread = "unread-".repeat(64);
+    const target = (sessionId: string) => ({
+      agentId: "main",
+      sessionKey: `agent:main:dashboard:${sessionId}`,
+      sessionId,
+      storePath,
+    });
+    for (let index = 0; index < 3; index += 1) {
+      const scope = target(`active-${index}`);
+      await upsertSessionEntryCore(scope, {
+        sessionId: scope.sessionId,
+        updatedAt: now - 60_000,
+        label: `${unread}${index}`,
+      });
+      await writeUsage(scope, state.workspaceDir, 100, now - 60_000 - index * 1_000);
+    }
+    // Sessions without transcript activity in the range are outside the report population.
+    const idle = Array.from({ length: 12 }, (_, index) => `idle-${index}`);
+    for (const sessionId of idle) {
+      await upsertSessionEntryCore(target(sessionId), {
+        sessionId,
+        updatedAt: now - 60 * 86_400_000,
+        label: `${unread}${sessionId}`,
+      });
+    }
+    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+      await loadSessionCostSummary({
+        agentId: "main",
+        sessionId,
+        sessionFile,
+        config: getRuntimeConfig(),
+      });
+    }
+
+    const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
+    const parse = vi.spyOn(sessionEntryJson, "parseCanonicalSqliteSessionEntry");
+    try {
+      const result = await readUsageOverviewSqlInWorker({
+        operation: {
+          kind: "overview-sql",
+          startMs: endMs + 1 - 7 * 96 * QUARTER_MS,
+          endMs,
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+          grouping: "family",
+          page: { size: 50, sort: "recent", ascending: false, selected: [] },
+          pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
+        },
+        agentId: "main",
+        listFiles: async () => [],
+        sessionFileOf: (sessionId) => sessionId,
+        readCache: async (read) => read(openOpenClawAgentDatabase({ agentId: "main" }).db),
+        isCacheStore: () => true,
+      });
+      expect("report" in result && result.report.population).toBe(3);
+      const decoded = parse.mock.calls.map(([row]) => row.entry_json);
+      expect(decoded.length).toBeGreaterThan(0);
+      for (const json of decoded) {
+        expect(json).not.toContain("unread-");
+        expect(json).not.toMatch(/idle-/u);
+      }
+    } finally {
+      parse.mockRestore();
+    }
+  });
+});

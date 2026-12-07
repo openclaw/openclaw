@@ -5756,6 +5756,7 @@ class NodeRuntime internal constructor(
     event: String,
     payloadJson: String?,
   ) {
+    val wearGatewayRoute = if (event == "chat") operatorSession.currentEndpointStableId()?.let(::wearSha256Hex) else null
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
     }
@@ -5840,7 +5841,7 @@ class NodeRuntime internal constructor(
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()
-        ?.let { wearProxyBridge()?.publishChat(it) }
+        ?.let { wearProxyBridge()?.publishChat(it, gatewayRoute = wearGatewayRoute) }
     }
   }
 

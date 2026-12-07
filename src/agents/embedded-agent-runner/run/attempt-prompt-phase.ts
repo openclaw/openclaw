@@ -490,6 +490,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 compactBeforeRequest: createEngineRequestedCompactionBoundary({
                   session: activeSession,
                   runId: attempt.runId,
+                  contextTokenBudget: promptContext.contextTokenBudget,
                   isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                   compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
                   onRequested: () => {

@@ -645,7 +645,8 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
       checkFreshAdmission: false,
     } as const;
     expect(await pool.run(request, {})).toMatchObject({ ok: true, runs: [] });
-    expect(claimsSharedHostSlot(readUrl)).toBe(false);
+    // Every lane of a lean read pool runs in the shared host.
+    expect(claimsSharedHostSlot(readUrl)).toBe(true);
     expect(
       claimsSharedHostSlot(
         resolveRuntimeProcessEntrypointUrl("sqliteStore"),

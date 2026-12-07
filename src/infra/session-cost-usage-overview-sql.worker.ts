@@ -4,6 +4,7 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import { selectSessionEntryFieldRows } from "../config/sessions/session-accessor.sqlite-entry-query.js";
 import { parseCanonicalSqliteSessionEntry } from "../config/sessions/session-entry-json.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
@@ -193,6 +194,67 @@ type ReportRow = {
   duration_count: number;
 } & UsageTotalsColumns;
 
+/** Entry fields the overview and its ownership rule read; rows decode only these. */
+const OVERVIEW_ENTRY_FIELDS = [
+  "sessionId",
+  "updatedAt",
+  "usageFamilySessionIds",
+  "createdActor",
+  "delivery",
+  "modelProvider",
+  "providerOverride",
+  "model",
+] as const;
+
+type OverviewEntry = Pick<SessionEntry, (typeof OVERVIEW_ENTRY_FIELDS)[number]>;
+
+/**
+ * The stored sessions that can own a transcript of `sessionIds`, keyed by session key, or
+ * `undefined` when one needs migration. Ownership of those ids over these rows equals ownership
+ * over the whole store: every row recording history (`has_optional_references`, which its
+ * writer keeps for `usageFamilySessionIds`), and the rows whose current session is one of the
+ * ids or one that history claims. Each row decodes only the overview's fields through the
+ * canonical parser, as the resident projection reads them.
+ */
+function readOverviewEntries(
+  db: EngineConnection,
+  sessionIds: Iterable<string>,
+): Map<string, OverviewEntry> | undefined {
+  const entries = new Map<string, OverviewEntry>();
+  const rows = selectSessionEntryFieldRows({ db }, OVERVIEW_ENTRY_FIELDS);
+  const decode = (query: typeof rows) => {
+    for (const node of executeSqliteQuerySync(db, query).rows) {
+      let entry: OverviewEntry | null;
+      try {
+        entry = parseCanonicalSqliteSessionEntry(node);
+      } catch {
+        // Entries that need migration keep the per-session path and its own handling.
+        return false;
+      }
+      // The resident projection skips rows it cannot read; so does usage selection.
+      if (entry) {
+        entries.set(node.session_key, entry);
+      }
+    }
+    return true;
+  };
+  if (!decode(rows.where("has_optional_references", "=", 1))) {
+    return undefined;
+  }
+  const ids = new Set(sessionIds);
+  for (const entry of entries.values()) {
+    for (const id of entry.usageFamilySessionIds ?? []) {
+      ids.add(id);
+    }
+  }
+  const owned = rows
+    .where("has_optional_references", "=", 0)
+    .where(
+      /* kysely-allow-raw: indexed membership in one JSON-encoded id set. */ sql<boolean>`current_session_id IN ${sqliteStringSet([...ids])}`,
+    );
+  return decode(owned) ? entries : undefined;
+}
+
 /**
  * The unfiltered overview of `agentId` from report rows and session rows of this database in
  * the caller's read snapshot, or the reason the store needs per-session rows instead. The
@@ -201,6 +263,8 @@ type ReportRow = {
  * that owns it (`buildUsageSessionOwners`): its current session in instance grouping, also
  * its recorded history in family grouping, where a row also holds the owner's current
  * session. Session metadata comes from the stored entry, as the resident projection reads it.
+ * Session rows are read for the population's ids only, so the work follows the range rather
+ * than every session the store keeps.
  */
 function readUsageOverviewSqlInDatabase(
   db: EngineConnection,
@@ -251,30 +315,24 @@ function readUsageOverviewSqlInDatabase(
     }
   }
 
+  const windowIds = run<{ session_id: string }>(sql`SELECT w.session_id FROM ${windows}`).map(
+    (row) => row.session_id,
+  );
+  // Sources of deleted sessions with usage in the range.
+  const keptSources = readKeptUsageSourcesInDatabase(db, params, params.isCacheStore);
+  const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
   // Stored entries decode in JS through the canonical entry parser, as the resident session
   // projection reads them; SQL groups transcripts by the small row ids assigned here.
-  const kysely = getNodeSqliteKysely<OverviewDatabase>(db);
-  const store: Record<string, SessionEntry> = {};
-  const targets = new Map<string, { agentId: string }>();
-  for (const node of executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom("session_nodes")
-      .select(["session_key", "current_session_id", "entry_json", "updated_at"]),
-  ).rows) {
-    let entry: ReturnType<typeof parseCanonicalSqliteSessionEntry>;
-    try {
-      entry = parseCanonicalSqliteSessionEntry(node);
-    } catch {
-      // Entries that need migration keep the per-session path and its own handling.
-      return "unreadable-entries";
-    }
-    // The resident projection skips rows it cannot read; so does usage selection.
-    if (entry) {
-      store[node.session_key] = entry;
-      targets.set(node.session_key, { agentId: params.agentId });
-    }
+  const stored = readOverviewEntries(db, [
+    ...windowIds,
+    ...keptSources.map((source) => source.session_id),
+    ...fileIds,
+  ]);
+  if (!stored) {
+    return "unreadable-entries";
   }
+  const store = Object.fromEntries(stored);
+  const targets = new Map([...stored.keys()].map((key) => [key, { agentId: params.agentId }]));
   const owners = buildUsageSessionOwners(store, targets)[
     params.grouping === "family" ? "familyOwners" : "storeByIdentity"
   ];
@@ -291,9 +349,7 @@ function readUsageOverviewSqlInDatabase(
     }
     return id;
   };
-  for (const { session_id } of run<{ session_id: string }>(
-    sql`SELECT w.session_id FROM ${windows}`,
-  )) {
+  for (const session_id of windowIds) {
     const owner = owners.get(usageSessionIdentity(params.agentId, session_id));
     if (!owner) {
       // Unowned history is its own instance row with recorded attribution.
@@ -303,12 +359,9 @@ function readUsageOverviewSqlInDatabase(
       memberRows.set(session_id, rowOf(owner.key));
     }
   }
-  // Sources of deleted sessions with usage in the range.
-  const keptSources = readKeptUsageSourcesInDatabase(db, params, params.isCacheStore);
   // Discovery drops a file whose session has a SQLite transcript. The kept SQLite rows of a
   // session (a deleted session keeps its own) cover its archive too, so that archive never
   // counts a second time.
-  const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
   const covered = new Set([
     ...keptSources.map((source) => source.session_id),
     ...(fileIds.length === 0

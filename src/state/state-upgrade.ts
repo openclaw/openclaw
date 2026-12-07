@@ -6,6 +6,7 @@ import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
+import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { normalizeHeartbeatRepairSource } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { tryProjectRetiredHeartbeatConfig } from "../commands/doctor-heartbeat-legacy.js";
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
@@ -92,6 +93,14 @@ export type StateUpgradeResult =
 
 const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
 
+export function measureStateUpgradeStep<T, Args extends unknown[]>(
+  name: string,
+  run: (...args: Args) => T | Promise<T>,
+  ...args: Args
+): Promise<T> {
+  return measureGatewayBootstrapStep(`cli.bootstrap.state-upgrade.${name}`, () => run(...args));
+}
+
 /** The caller retains exclusive state ownership through migration and native close. */
 export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
@@ -103,17 +112,24 @@ export async function upgradeStateDirectory(params: {
   if (!fs.existsSync(stateDir)) {
     return { status: "current" };
   }
-  const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
-  const configIO = createConfigIO({
-    env,
-    configPath: selectedSnapshot.path,
-    observe: false,
-    pluginValidation: "core-only",
-  });
-  const { snapshot, writeOptions } = await configIO.readConfigFileSnapshotForWrite();
+  const { configIO, snapshot, writeOptions } = await measureStateUpgradeStep(
+    "config-read",
+    async () => {
+      const selectedSnapshot = await readConfigSnapshotBeforeEngineSelection(env);
+      const io = createConfigIO({
+        env,
+        configPath: selectedSnapshot.path,
+        observe: false,
+        pluginValidation: "core-only",
+      });
+      return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
+    },
+  );
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
-  const inventory = await withDatabaseEngineSelection(initialSelection, () =>
-    discoverDatabases(stateDir, snapshot.config, env),
+  const inventory = await measureStateUpgradeStep("database-inventory", () =>
+    withDatabaseEngineSelection(initialSelection, () =>
+      discoverDatabases(stateDir, snapshot.config, env),
+    ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
   let convergenceClean = true;
@@ -126,8 +142,10 @@ export async function upgradeStateDirectory(params: {
   let convergedBuild: string | undefined;
   if (snapshot.valid && buildId) {
     try {
-      convergedBuild = withDatabaseEngineSelection(initialSelection, () =>
-        readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
+      convergedBuild = await measureStateUpgradeStep("receipt-read", () =>
+        withDatabaseEngineSelection(initialSelection, () =>
+          readConfigMachineState<string>(CONVERGED_BUILD_KEY, { env }),
+        ),
       );
     } catch {
       // The ordinary schema/integrity admission below still owns refusal.
@@ -147,7 +165,9 @@ export async function upgradeStateDirectory(params: {
   let configRepair: AutomaticConfigRepairPlan | null = null;
   if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
     try {
-      configRepair = await planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory);
+      configRepair = await measureStateUpgradeStep("config-plan", () =>
+        planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory),
+      );
     } catch (error) {
       if (!snapshot.valid) {
         throw error;
@@ -165,15 +185,17 @@ export async function upgradeStateDirectory(params: {
     snapshot.includedPaths?.length
   ) {
     try {
-      const plan = await withArtifactPreservingStateReads(async () =>
-        planLegacyConfigWithPluginContracts(
-          await readPluginDoctorContracts({
-            config: snapshot.sourceConfig,
-            env,
-            surface: "configRepair",
-          }),
-          snapshot,
-          writeOptions,
+      const plan = await measureStateUpgradeStep("included-config-plan", () =>
+        withArtifactPreservingStateReads(async () =>
+          planLegacyConfigWithPluginContracts(
+            await readPluginDoctorContracts({
+              config: snapshot.sourceConfig,
+              env,
+              surface: "configRepair",
+            }),
+            snapshot,
+            writeOptions,
+          ),
         ),
       );
       includeRepair = plan?.changes.length ? plan : undefined;
@@ -245,7 +267,9 @@ export async function upgradeStateDirectory(params: {
       const planStartupMigrations = async () => {
         const dreaming = await planRequiredDreamingStartupMigration(env);
         try {
-          dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
+          dataMigrations = await measureStateUpgradeStep("automation-plan", () =>
+            planDoctorStartupMigrations({ cfg: config, env }),
+          );
         } catch (error) {
           dataPlanningFailed = true;
           dataMigrations = [];
@@ -266,7 +290,7 @@ export async function upgradeStateDirectory(params: {
       let bestEffortOnly = false;
       let restore: StateUpgradeRestore | undefined;
       try {
-        restore = await beginStateUpgradeRestore(env);
+        restore = await measureStateUpgradeStep("recovery-read", beginStateUpgradeRestore, env);
         const futureConfig = Boolean(
           restore &&
           snapshot.valid &&
@@ -278,7 +302,9 @@ export async function upgradeStateDirectory(params: {
         legacySources =
           mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
             ? inventory.legacySources
-            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory);
+            : await measureStateUpgradeStep("legacy-sources", () =>
+                hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory),
+              );
         bestEffortOnly =
           outdated.length === 0 &&
           snapshot.valid &&
@@ -350,7 +376,9 @@ export async function upgradeStateDirectory(params: {
         // A previous serving process may have stopped before its deferred unlink.
         // Reclaim space inline only on the existing maintenance path.
         if (!skipMigration || defer) {
-          await pruneGenerations(
+          await measureStateUpgradeStep(
+            "recovery-prune",
+            pruneGenerations,
             stateDir,
             restore?.generation ?? buildId ?? VERSION,
             () => [
@@ -384,10 +412,12 @@ export async function upgradeStateDirectory(params: {
             );
           }
         }
-        const completeRestore = await publishStateUpgradeRestore(restore, {
-          targets: restoreTargets,
-          config,
-        });
+        const completeRestore = await measureStateUpgradeStep(
+          "recovery-publish",
+          publishStateUpgradeRestore,
+          restore,
+          { targets: restoreTargets, config },
+        );
         if (skipMigration) {
           completeRestore?.();
           return { status: "current" };
@@ -488,33 +518,45 @@ export async function upgradeStateDirectory(params: {
                 heartbeatMigration ||
                 legacySources
               ) {
-                const legacySessionSurfaces = await prepareLegacySessionSurfaces({
-                  config: mandatoryConfig,
-                  env,
-                });
-                const legacyState = await detectLegacyStateMigrations({
-                  cfg: mandatoryConfig,
-                  env,
-                  doctorOnlyStateMigrations: true,
-                  legacySessionSurfaces,
-                });
+                const legacySessionSurfaces = await measureStateUpgradeStep(
+                  "legacy-session-surfaces",
+                  prepareLegacySessionSurfaces,
+                  {
+                    config: mandatoryConfig,
+                    env,
+                  },
+                );
+                const legacyState = await measureStateUpgradeStep(
+                  "legacy-plan",
+                  detectLegacyStateMigrations,
+                  {
+                    cfg: mandatoryConfig,
+                    env,
+                    doctorOnlyStateMigrations: true,
+                    legacySessionSurfaces,
+                  },
+                );
                 const legacyWork = hasRealLegacyWork(legacyState, env, inventory.targets);
                 upgraded ||= legacyWork;
                 // File imports retain their existing Doctor owner, not a subprocess or copy.
                 if (legacyWork) {
-                  const legacy = await autoMigrateLegacyState({
-                    reuseCleanCloseIntegrity: true,
-                    cfg: mandatoryConfig,
-                    env,
-                    doctorOnlyStateMigrations: true,
-                    configIncludedPaths: snapshot.includedPaths,
-                    legacySessionSurfaces,
-                  });
+                  const legacy = await measureStateUpgradeStep(
+                    "legacy-apply",
+                    autoMigrateLegacyState,
+                    {
+                      reuseCleanCloseIntegrity: true,
+                      cfg: mandatoryConfig,
+                      env,
+                      doctorOnlyStateMigrations: true,
+                      configIncludedPaths: snapshot.includedPaths,
+                      legacySessionSurfaces,
+                    },
+                  );
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
                   const { noteSessionTranscriptHealth } =
                     await import("../commands/doctor-session-transcripts.js");
-                  await noteSessionTranscriptHealth({
+                  await measureStateUpgradeStep("transcripts-apply", noteSessionTranscriptHealth, {
                     cfg: mandatoryConfig,
                     env,
                     shouldRepair: true,
@@ -584,7 +626,7 @@ export async function upgradeStateDirectory(params: {
             };
             // Invalid config and a trial's writer reconciliation must finish before startup.
             if (!snapshot.valid || futureConfig) {
-              await applyConfigRepairs();
+              await measureStateUpgradeStep("config-apply", applyConfigRepairs);
             }
             admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
             if (upgraded || heartbeatMigration || dataPlanningFailed) {
@@ -594,7 +636,7 @@ export async function upgradeStateDirectory(params: {
             // agent turn. Do not start the scheduler if exact-row retirement failed.
             for (const owner of dataMigrations.filter((entry) => entry.requiredBeforeServing)) {
               try {
-                const migrated = await owner.apply();
+                const migrated = await measureStateUpgradeStep("automation-apply", owner.apply);
                 logStateMigrationResult(migrated, log);
                 upgraded ||= migrated.changes.length > 0;
               } catch (error) {
@@ -612,7 +654,7 @@ export async function upgradeStateDirectory(params: {
             }
             try {
               if (snapshot.valid && !futureConfig) {
-                await applyConfigRepairs();
+                await measureStateUpgradeStep("config-apply", applyConfigRepairs);
               }
               for (const owner of dataMigrations) {
                 if (owner.pending === "none" || owner.requiredBeforeServing) {
@@ -623,7 +665,7 @@ export async function upgradeStateDirectory(params: {
                   log.warn(`${owner.id}: migration needs your choice. Run openclaw doctor.`);
                   continue;
                 }
-                const migrated = await owner.apply();
+                const migrated = await measureStateUpgradeStep("automation-apply", owner.apply);
                 logStateMigrationResult(migrated, log);
                 upgraded ||= migrated.changes.length > 0;
               }
@@ -645,7 +687,9 @@ export async function upgradeStateDirectory(params: {
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
               try {
-                await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env });
+                await measureStateUpgradeStep("receipt-write", () =>
+                  writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env }),
+                );
               } catch (error) {
                 warnMigration("converged build record", error);
               } finally {

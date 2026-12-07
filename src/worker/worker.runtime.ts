@@ -231,6 +231,10 @@ export async function runWorkerDescriptor(
     onConnectionFailure: (error) => {
       options.onConnectionFailure?.(error?.message);
     },
+    onHelloSent: () => {
+      void prepareTurn().catch(() => {});
+      void prepareGitHub()?.catch(() => {});
+    },
   });
   const abortFromCaller = () => {
     abortController.abort(options.signal?.reason);
@@ -258,6 +262,41 @@ export async function runWorkerDescriptor(
   });
   const inference = new WorkerInferenceProxyClient(connection);
   let turnRuntime: ReturnType<typeof loadWorkerTurnRuntime> | undefined;
+  let preparation:
+    | ReturnType<typeof import("./embedded-agent.runtime.js").prepareWorkerEmbeddedTurn>
+    | undefined;
+  const prepareTurn = () => {
+    turnRuntime ??= loadWorkerTurnRuntime();
+    return (preparation ??= turnRuntime.then(([{ prepareWorkerEmbeddedTurn }]) =>
+      prepareWorkerEmbeddedTurn({
+        skillResources: descriptor.assignment.skillResources,
+        systemPrompt: descriptor.assignment.systemPrompt,
+        sessionId: descriptor.admission.sessionId,
+        cwd: workspaceDir,
+        signal: abortController.signal,
+      }),
+    ));
+  };
+  let githubPreparation: Promise<typeof githubRefresh> | undefined;
+  const prepareGitHub = () => {
+    const binding = descriptor.assignment.github;
+    if (!binding) {
+      return undefined;
+    }
+    return (githubPreparation ??= (async () => {
+      logWorkerStartupPhase("github-import-start");
+      const { prepareWorkerGitHubEnvironment } = await import("./github-binding.runtime.js");
+      logWorkerStartupPhase("github-import-ready");
+      options.assertWorkspaceCurrent?.();
+      return prepareWorkerGitHubEnvironment({
+        binding,
+        stateDir,
+        turnId: descriptor.assignment.turnId,
+        cwd: workspaceDir,
+        signal: abortController.signal,
+      });
+    })());
+  };
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
     if (state.kind === "admitting" && !turnRuntime) {
@@ -316,6 +355,7 @@ export async function runWorkerDescriptor(
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
       await (turnRuntime ??= loadWorkerTurnRuntime());
     logWorkerStartupPhase("turn-runtime-imported");
+    const prepared = await prepareTurn();
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
     const stream =
       descriptor.assignment.inference === "runtime-local"
@@ -333,18 +373,10 @@ export async function runWorkerDescriptor(
             onCancelled: (reason) => abortController.abort(reason),
           });
     options.assertWorkspaceCurrent?.();
-    const github = descriptor.assignment.github
-      ? await import("./github-binding.runtime.js").then(({ prepareWorkerGitHubEnvironment }) => {
-          options.assertWorkspaceCurrent?.();
-          return prepareWorkerGitHubEnvironment({
-            binding: descriptor.assignment.github!,
-            stateDir,
-            turnId: descriptor.assignment.turnId,
-            cwd: workspaceDir,
-            signal: abortController.signal,
-          });
-        })
-      : undefined;
+    const github = await prepareGitHub();
+    if (descriptor.assignment.github) {
+      logWorkerStartupPhase("github-ready");
+    }
     githubRefresh = github;
     if (github) {
       githubGeneration = 0;
@@ -375,93 +407,99 @@ export async function runWorkerDescriptor(
             abortSignal: abortController.signal,
           },
           () =>
-            runWorkerEmbeddedTurn({
-              ...assignment,
-              observeToolAttempts,
-              nativeInference,
-              cwd: workspaceDir,
-              workerContainmentRoot,
-              stateDir,
-              ...(github ? { github } : {}),
-              sessionId: descriptor.admission.sessionId,
-              sessionKey: `worker:${descriptor.admission.sessionId}`,
-              allowedToolNames: toolAuthority.allowedToolNames,
-              toolSurface,
-              execAuthority: toolAuthority.exec,
-              // A turn with its own GitHub identity must never fall back to the node's Git helper,
-              // including when the worker cannot create a private identity profile.
-              nodeExecution:
-                descriptor.assignment.github && options.nodeExecution?.gitConfigFile
-                  ? { ...options.nodeExecution, gitConfigFile: undefined }
-                  : options.nodeExecution,
-              ...(computer
-                ? {
-                    computer: {
-                      contextEpoch: computerContextEpoch,
-                      descriptor: computer,
-                      requestComputer: (request) => connection.requestComputer(request),
-                    },
-                  }
-                : {}),
-              ...(options.browserRuntime ? { browserRuntime: options.browserRuntime } : {}),
-              inference: { stream },
-              observeModel:
-                nativeInference &&
-                hello.reportModelCalls &&
-                hello.protocolFeatures.includes(WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE)
-                  ? (event) => {
-                      connection.rpc.sendModelObservation({
-                        ...event,
-                        runEpoch: descriptor.admission.ownerEpoch,
-                        occurredAtMs: Date.now(),
-                      });
+            runWorkerEmbeddedTurn(
+              {
+                ...assignment,
+                observeToolAttempts,
+                nativeInference,
+                cwd: workspaceDir,
+                workerContainmentRoot,
+                stateDir,
+                ...(github ? { github } : {}),
+                sessionId: descriptor.admission.sessionId,
+                sessionKey: `worker:${descriptor.admission.sessionId}`,
+                allowedToolNames: toolAuthority.allowedToolNames,
+                toolSurface,
+                execAuthority: toolAuthority.exec,
+                // A turn with its own GitHub identity must never fall back to the node's Git helper,
+                // including when the worker cannot create a private identity profile.
+                nodeExecution:
+                  descriptor.assignment.github && options.nodeExecution?.gitConfigFile
+                    ? { ...options.nodeExecution, gitConfigFile: undefined }
+                    : options.nodeExecution,
+                ...(computer
+                  ? {
+                      computer: {
+                        contextEpoch: computerContextEpoch,
+                        descriptor: computer,
+                        requestComputer: (request) => connection.requestComputer(request),
+                      },
+                    }
+                  : {}),
+                ...(options.browserRuntime ? { browserRuntime: options.browserRuntime } : {}),
+                inference: { stream },
+                observeModel:
+                  nativeInference &&
+                  hello.reportModelCalls &&
+                  hello.protocolFeatures.includes(WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE)
+                    ? (event) => {
+                        connection.rpc.sendModelObservation({
+                          ...event,
+                          runEpoch: descriptor.admission.ownerEpoch,
+                          occurredAtMs: Date.now(),
+                        });
+                      }
+                    : undefined,
+                admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
+                  ? async (event, onWritten) => {
+                      logWorkerStartupPhase("turn-admit-sent");
+                      const response = await connection.rpc.request(
+                        "turn-admission",
+                        { ...event, runEpoch: descriptor.admission.ownerEpoch },
+                        undefined,
+                        // Hooks run sequentially with their own Gateway-enforced deadlines (15 s each),
+                        // so several plugins can exceed the 30 s RPC default; the Gateway always answers.
+                        WORKER_TURN_ADMISSION_TIMEOUT_MS,
+                        onWritten,
+                      );
+                      if (!response.ok) {
+                        throw new Error("Gateway rejected worker turn admission");
+                      }
+                      if (response.payload.outcome === "block") {
+                        return false;
+                      }
+                      transcript.admitInput(response.payload.baseLeafId);
+                      return true;
                     }
                   : undefined,
-              admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-                ? async (event) => {
-                    logWorkerStartupPhase("turn-admit-sent");
-                    const response = await connection.rpc.request(
-                      "turn-admission",
-                      { ...event, runEpoch: descriptor.admission.ownerEpoch },
-                      undefined,
-                      // Hooks run sequentially with their own Gateway-enforced deadlines (15 s each),
-                      // so several plugins can exceed the 30 s RPC default; the Gateway always answers.
-                      WORKER_TURN_ADMISSION_TIMEOUT_MS,
-                    );
-                    if (!response.ok) {
-                      throw new Error("Gateway rejected worker turn admission");
-                    }
-                    if (response.payload.outcome === "block") {
-                      return false;
-                    }
-                    transcript.admitInput(response.payload.baseLeafId);
-                    return true;
-                  }
-                : undefined,
-              transcript,
-              live: {
-                enqueuePreview: (event) => live.enqueuePreview(descriptor.assignment.runId, event),
-                emitTerminal: async (event) => {
-                  await live.emitTerminal(descriptor.assignment.runId, event);
-                  resultFenceAcked = true;
-                  githubGeneration = undefined;
+                transcript,
+                live: {
+                  enqueuePreview: (event) =>
+                    live.enqueuePreview(descriptor.assignment.runId, event),
+                  emitTerminal: async (event) => {
+                    await live.emitTerminal(descriptor.assignment.runId, event);
+                    resultFenceAcked = true;
+                    githubGeneration = undefined;
+                  },
                 },
+                gatewayTools: connection,
+                mcpTools: toolAuthority.mcpTools,
+                localMcp: options.localMcp,
+                createApprovalTransport: (toolCallId, signal) =>
+                  createWorkerExecApprovalTransport(
+                    connection,
+                    toolCallId,
+                    signal,
+                    observeToolAttempts,
+                  ),
+                signal: abortController.signal,
               },
-              gatewayTools: connection,
-              mcpTools: toolAuthority.mcpTools,
-              localMcp: options.localMcp,
-              createApprovalTransport: (toolCallId, signal) =>
-                createWorkerExecApprovalTransport(
-                  connection,
-                  toolCallId,
-                  signal,
-                  observeToolAttempts,
-                ),
-              signal: abortController.signal,
-            }),
+              prepared,
+            ),
         );
       };
       if (descriptor.assignment.inference === "runtime-local") {
+        logWorkerStartupPhase("native-runtime-start");
         const startup = options.nativeInference!;
         const { createNativeRuntime } = await import("./native-runtime.js");
         nativeRuntime = await createNativeRuntime(startup.config, startup.credentials);
@@ -477,6 +515,7 @@ export async function runWorkerDescriptor(
             },
           },
           async (native) => {
+            logWorkerStartupPhase("native-runtime-ready");
             if (native.workspacePath !== workspaceDir) {
               throw new Error("Node-local inference workspace binding changed");
             }
@@ -521,6 +560,9 @@ export async function runWorkerDescriptor(
       transcriptNextSeq: transcript.nextSeq,
     };
   } finally {
+    if (!turnStarted) {
+      abortController.abort();
+    }
     if (forcedStopTimer) {
       clearTimeout(forcedStopTimer);
     }
@@ -533,7 +575,14 @@ export async function runWorkerDescriptor(
     // The environment/command owner removes profiles after admitted background
     // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
-    await Promise.allSettled([turnRuntime]);
-    await environment?.close();
+    await Promise.allSettled([turnRuntime, githubPreparation]);
+    try {
+      await preparation?.then(
+        (value) => value.resources?.cleanup(),
+        () => {},
+      );
+    } finally {
+      await environment?.close();
+    }
   }
 }

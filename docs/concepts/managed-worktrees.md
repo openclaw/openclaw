@@ -834,8 +834,9 @@ shows a restore prompt in place of the message composer. Your chat history stays
 visible, and your draft returns with the composer. Choose **Restore workspace**
 to recover its snapshot, including saved uncommitted work. If the registry record
 has no snapshot, **Restore fresh checkout** recreates the recorded branch, or
-falls back to the recorded base if that branch is gone. When the registry record
-is missing but a valid managed checkout still exists on disk, OpenClaw re-adopts
+falls back to the recorded base if that branch is gone. OpenClaw checks for a
+missing registry record when you open or use its conversation. If a valid
+managed checkout still exists on disk, OpenClaw re-adopts
 the record without writing any checkout files and without recording an empty
 provisioned-files manifest, so cleanup cannot assume the checkout has no
 provisioned files. When both the registry record and checkout are missing,
@@ -978,6 +979,8 @@ A Git timeout records its removal stage, elapsed milliseconds, attempt count, an
 When cleanup recaptures a workspace created by an older build, current Git eligibility excludes ignored `dist/` and `.cache/openclaw-bun/` output even if an older capture accepted those paths. This retires capture membership without deleting files; tracked or explicitly admitted inputs remain eligible.
 
 A rejected local workspace checkpoint or archive overlay is terminal for automatic application. Accepted checkpoints can accumulate more data than one archive overlay permits; that rejection also preserves the checkout and records the byte count, limit, and largest new paths. Idle cleanup preserves its result reservation, any saved Git ref, and guest files, and records a cleanup deferral instead of retrying removal on a timer. The cleanup summary (`openclaw worktrees gc --json` or `worktrees.gc`) names the reserved result and guest path. Reduce the change and checkpoint the corrected workspace, or recover the files manually, then run `openclaw worktrees gc --retry-deferred`. The existing result byte and path limits remain enforced; an explicit retry does not reapply the rejected result.
+
+If removal reports a pending integration, finish the original `github_publish prepare_pr` or `refresh_base` action before archiving. If it names a file above the 64 MiB workspace result limit, move the file outside the workspace or reduce its size before retrying. Use `openclaw sandbox recover` when the error gives you the command for an eligible guest file.
 
 Missing or corrupt Git objects and permission failures retry after two hours, then four hours, and stop after the third failed attempt. Nested Git repositories stop automatic retries immediately: the outer snapshot cannot preserve the inner repository losslessly. The checkout remains on disk, with its typed refusal reason and attempt count in the existing cleanup receipt. Terminal preservation survives restarts and skips further snapshot work. It does not reclaim the retained disk space.
 

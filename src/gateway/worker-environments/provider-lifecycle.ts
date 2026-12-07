@@ -764,6 +764,7 @@ export function createWorkerProviderLifecycle(
         if (inspection?.status !== "active" || inspection.sharedHost) {
           throw new Error("Prepared worker lease is not confirmed active and dedicated");
         }
+        dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
       },
     }),
     readStartStatus: (record: WorkerEnvironmentPlacementFacts) => {
