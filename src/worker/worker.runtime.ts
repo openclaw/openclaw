@@ -352,8 +352,12 @@ export async function runWorkerDescriptor(
             onCancelled: (reason) => abortController.abort(reason),
           });
     options.assertWorkspaceCurrent?.();
+    if (descriptor.assignment.github) {
+      logWorkerStartupPhase("github-import-start");
+    }
     const github = descriptor.assignment.github
       ? await import("./github-binding.runtime.js").then(({ prepareWorkerGitHubEnvironment }) => {
+          logWorkerStartupPhase("github-import-ready");
           options.assertWorkspaceCurrent?.();
           return prepareWorkerGitHubEnvironment({
             binding: descriptor.assignment.github!,
@@ -364,6 +368,9 @@ export async function runWorkerDescriptor(
           });
         })
       : undefined;
+    if (descriptor.assignment.github) {
+      logWorkerStartupPhase("github-ready");
+    }
     githubRefresh = github;
     if (github) {
       githubGeneration = 0;
@@ -485,6 +492,7 @@ export async function runWorkerDescriptor(
         );
       };
       if (descriptor.assignment.inference === "runtime-local") {
+        logWorkerStartupPhase("native-runtime-start");
         const startup = options.nativeInference!;
         const { createNativeRuntime } = await import("./native-runtime.js");
         nativeRuntime = await createNativeRuntime(startup.config, startup.credentials);
@@ -500,6 +508,7 @@ export async function runWorkerDescriptor(
             },
           },
           async (native) => {
+            logWorkerStartupPhase("native-runtime-ready");
             if (native.workspacePath !== workspaceDir) {
               throw new Error("Node-local inference workspace binding changed");
             }
