@@ -67,16 +67,6 @@ export function resolveModelRoutes(
   if (configuredApi && configuredApi !== "openai-completions") {
     return null;
   }
-  if (
-    !configuredApi &&
-    context.observedRoutes &&
-    context.observedRoutes.length > 0 &&
-    context.observedRoutes.every(
-      (candidate) => candidate.api && candidate.api !== "openai-completions",
-    )
-  ) {
-    return null;
-  }
   const configuredModelBaseUrl =
     typeof context.configuredModel?.baseUrl === "string"
       ? context.configuredModel.baseUrl.trim()
@@ -94,12 +84,29 @@ export function resolveModelRoutes(
   });
   if (effectiveBaseUrl) {
     const nativeBaseUrl = normalizeNativeMoonshotBaseUrl(effectiveBaseUrl);
-    if (!nativeBaseUrl) {
+    return nativeBaseUrl ? { kind: "routes", routes: [route(nativeBaseUrl)] } : null;
+  }
+  if (context.observedRoutes && context.observedRoutes.length > 0) {
+    const compatibleObserved = context.observedRoutes.filter(
+      (candidate) => !candidate.api || candidate.api === "openai-completions",
+    );
+    if (compatibleObserved.length === 0) {
       return null;
     }
-    const alternateBaseUrl =
-      nativeBaseUrl === MOONSHOT_CN_BASE_URL ? MOONSHOT_BASE_URL : MOONSHOT_CN_BASE_URL;
-    return { kind: "routes", routes: [route(nativeBaseUrl), route(alternateBaseUrl)] };
+    const observedWithBaseUrl = compatibleObserved.filter(
+      (candidate) => typeof candidate.baseUrl === "string" && candidate.baseUrl.trim().length > 0,
+    );
+    if (observedWithBaseUrl.length > 0) {
+      const nativeObservedBaseUrls: string[] = [];
+      for (const candidate of observedWithBaseUrl) {
+        const nativeBaseUrl = normalizeNativeMoonshotBaseUrl(candidate.baseUrl);
+        if (nativeBaseUrl && !nativeObservedBaseUrls.includes(nativeBaseUrl)) {
+          nativeObservedBaseUrls.push(nativeBaseUrl);
+        }
+      }
+      const [first, ...rest] = nativeObservedBaseUrls;
+      return first ? { kind: "routes", routes: [route(first), ...rest.map(route)] } : null;
+    }
   }
   return {
     kind: "routes",

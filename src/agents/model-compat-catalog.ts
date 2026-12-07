@@ -99,11 +99,13 @@ export function resolveCatalogOwnedModelCompat(params: {
   catalogCompat?: ModelCompatConfig;
   configuredRoute?: ModelTransportRoute;
   configuredCompat?: ModelCompatConfig;
+  routeMatches?: boolean;
 }): ModelCompatConfig | undefined {
-  if (
-    !params.catalogRoute ||
-    !modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {})
-  ) {
+  const routeMatches =
+    params.routeMatches ??
+    (params.catalogRoute !== undefined &&
+      modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {}));
+  if (!params.catalogRoute || !routeMatches) {
     return params.configuredCompat;
   }
   const configured = params.configuredCompat;

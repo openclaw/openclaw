@@ -27,6 +27,7 @@ import { listProviderPolicyOwners } from "../plugins/provider-policy-owners.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { isSameNativeProviderEndpointRoute } from "./provider-attribution.js";
 
 /** Canonicalizes a model id only when its provider owns catalog equivalence. */
 export function canonicalizeProviderModelId(providerId: string, modelId: string): string {
@@ -124,6 +125,10 @@ export function modelMatchesProviderModelRoute(params: {
     !params.baseUrl.trim()
   ) {
     return false;
+  }
+
+  if (isSameNativeProviderEndpointRoute(params, params.route)) {
+    return true;
   }
 
   // Re-resolve through the owner only to canonicalize endpoint spelling.

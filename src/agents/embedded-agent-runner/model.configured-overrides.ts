@@ -33,7 +33,10 @@ import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
-import { resolveProviderEndpoint } from "../provider-attribution.js";
+import {
+  isSameNativeProviderEndpointRoute,
+  resolveProviderEndpoint,
+} from "../provider-attribution.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
@@ -215,11 +218,15 @@ export function mergeCatalogInlineModel(
   if (!catalogModel) {
     return inlineModel;
   }
+  const routeMatches =
+    modelTransportRoutesMatch(catalogModel, inlineModel) ||
+    isSameNativeProviderEndpointRoute(catalogModel, inlineModel);
   const compat = resolveCatalogOwnedModelCompat({
     catalogRoute: catalogModel,
     catalogCompat: catalogModel.compat,
     configuredRoute: inlineModel,
     configuredCompat: inlineModel.compat,
+    routeMatches,
   });
   const mediaInput = mergeModelMediaInput(catalogModel.mediaInput, inlineModel.mediaInput);
   const params = mergeModelParams(
@@ -236,10 +243,7 @@ export function mergeCatalogInlineModel(
     contextWindow: inlineModel.contextWindow ?? catalogModel.contextWindow,
     contextTokens: inlineModel.contextTokens ?? catalogModel.contextTokens,
     parameterCount:
-      inlineModel.parameterCount ??
-      (modelTransportRoutesMatch(catalogModel, inlineModel)
-        ? catalogModel.parameterCount
-        : undefined),
+      inlineModel.parameterCount ?? (routeMatches ? catalogModel.parameterCount : undefined),
     compat,
     ...(mediaInput ? { mediaInput } : {}),
     ...(params ? { params } : {}),
@@ -541,13 +545,19 @@ export function applyConfiguredProviderOverrides(params: {
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
+  const matchesCatalogTransport = (
+    catalog: { api?: unknown; baseUrl?: unknown },
+    target: { api?: unknown; baseUrl?: unknown },
+  ) =>
+    modelTransportRoutesMatch(catalog, target) ||
+    isSameNativeProviderEndpointRoute(catalog, target, params.providerMetadataOwners);
   if (
     discoveredModel &&
     !params.staticCatalogModel &&
-    !modelTransportRoutesMatch(discoveredModel, resolvedTransport)
+    !matchesCatalogTransport(discoveredModel, resolvedTransport)
   ) {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
-    if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
+    if (staticCatalogModel && matchesCatalogTransport(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
       hasCatalogOwnedModel = true;
     }
@@ -556,9 +566,10 @@ export function applyConfiguredProviderOverrides(params: {
     api: catalogModel?.api ?? configuredStaticCatalogModel?.api,
     baseUrl: catalogModel?.baseUrl ?? configuredStaticCatalogModel?.baseUrl,
   };
+  const catalogRouteMatches = matchesCatalogTransport(catalogRoute, resolvedTransport);
   const configuredCatalogCompat =
     configuredStaticCatalogModel &&
-    modelTransportRoutesMatch(configuredStaticCatalogModel, catalogRoute)
+    matchesCatalogTransport(configuredStaticCatalogModel, catalogRoute)
       ? configuredStaticCatalogModel.compat
       : undefined;
   const catalogCompat =
@@ -569,6 +580,7 @@ export function applyConfiguredProviderOverrides(params: {
     ...(hasCatalogOwnedModel
       ? {
           catalogRoute,
+          routeMatches: catalogRouteMatches,
         }
       : {}),
     catalogCompat,
@@ -649,12 +661,10 @@ export function applyConfiguredProviderOverrides(params: {
             (!discoveredModel ? configuredStaticCatalogModel?.contextTokens : undefined),
           parameterCount:
             metadataOverrideModel?.parameterCount ??
-            (discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
+            (discoveredModel && matchesCatalogTransport(discoveredModel, resolvedTransport)
               ? discoveredModel.parameterCount
               : undefined) ??
-            (catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
-              ? catalogModel.parameterCount
-              : undefined),
+            (catalogModel && catalogRouteMatches ? catalogModel.parameterCount : undefined),
           // An unknown wire cap stays omitted; the context window is not an output limit.
           ...(normalizedResolvedMaxTokens !== undefined
             ? {

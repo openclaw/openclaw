@@ -245,6 +245,49 @@ export function resolveProviderEndpoint(
   return { endpointClass: "custom", hostname: host };
 }
 
+/**
+ * True when two routes use the same API across native endpoints in the same
+ * provider endpoint class (for example, regional `.ai` and `.cn` mirrors).
+ */
+export function isSameNativeProviderEndpointRoute(
+  catalogRoute: { api?: unknown; baseUrl?: unknown },
+  configuredRoute: { api?: unknown; baseUrl?: unknown },
+  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps,
+): boolean {
+  const catalogApi = normalizeOptionalLowercaseString(
+    typeof catalogRoute.api === "string" ? catalogRoute.api : undefined,
+  );
+  const configuredApi =
+    normalizeOptionalLowercaseString(
+      typeof configuredRoute.api === "string" ? configuredRoute.api : undefined,
+    ) ?? catalogApi;
+  if (!catalogApi || configuredApi !== catalogApi) {
+    return false;
+  }
+  const catalogBaseUrl =
+    typeof catalogRoute.baseUrl === "string" ? catalogRoute.baseUrl.trim() : "";
+  const configuredBaseUrl =
+    typeof configuredRoute.baseUrl === "string" ? configuredRoute.baseUrl.trim() : "";
+  if (!catalogBaseUrl || !configuredBaseUrl) {
+    return false;
+  }
+  const catalogClass = resolveProviderEndpoint(
+    catalogBaseUrl,
+    providerMetadataOwners,
+  ).endpointClass;
+  if (
+    !isPluginProviderEndpointClass(catalogClass) ||
+    catalogClass === "vercel-ai-gateway" ||
+    catalogClass === "openrouter"
+  ) {
+    return false;
+  }
+  return (
+    resolveProviderEndpoint(configuredBaseUrl, providerMetadataOwners).endpointClass ===
+    catalogClass
+  );
+}
+
 function resolveKnownProviderFamily(
   provider: string | undefined,
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps,

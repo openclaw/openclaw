@@ -93,6 +93,10 @@ describe("Moonshot regional route resolution", () => {
     };
 
     for (const modelId of [defaultModelId, "kimi-k3.1-pro"]) {
+      const bundledRow = expectDefined(
+        staticProvider.models.find((row) => row.id === modelId),
+        `bundled ${modelId} row`,
+      );
       const resolved = await resolveMoonshotModel(modelId, cfg);
       expect(resolved.error).toBeUndefined();
       expect(resolved.model).toMatchObject({
@@ -102,24 +106,38 @@ describe("Moonshot regional route resolution", () => {
         baseUrl: cnEndpoint,
       });
       expect(resolved.model?.input).toEqual(expect.arrayContaining(["text", "image", "video"]));
+      expect(resolved.model?.compat).toMatchObject(
+        expectDefined(bundledRow.compat, `bundled ${modelId} compat`),
+      );
     }
   });
 
   it.each([
-    { label: "global .ai endpoint", baseUrl: globalEndpoint, expectedBaseUrl: globalEndpoint },
+    {
+      label: "global .ai endpoint",
+      baseUrl: globalEndpoint,
+      expectedBaseUrl: globalEndpoint,
+      expectNativeCompat: true,
+    },
     {
       label: "CN endpoint with trailing slash",
       baseUrl: `${cnEndpoint}/`,
       expectedBaseUrl: cnEndpoint,
+      expectNativeCompat: true,
     },
     {
       label: "custom proxy endpoint",
       baseUrl: "https://proxy.example.test/moonshot/v1",
       expectedBaseUrl: "https://proxy.example.test/moonshot/v1",
+      expectNativeCompat: false,
     },
   ])(
     "resolves bundled Kimi models on $label with empty models[]",
-    async ({ baseUrl, expectedBaseUrl }) => {
+    async ({ baseUrl, expectedBaseUrl, expectNativeCompat }) => {
+      const bundledDefault = expectDefined(
+        staticProvider.models.find((row) => row.id === defaultModelId),
+        "bundled default row",
+      );
       const cfg: OpenClawConfig = {
         ...basePluginConfig,
         models: {
@@ -141,6 +159,15 @@ describe("Moonshot regional route resolution", () => {
         api: "openai-completions",
         baseUrl: expectedBaseUrl,
       });
+      if (expectNativeCompat) {
+        expect(resolved.model?.compat).toMatchObject(
+          expectDefined(bundledDefault.compat, "bundled default compat"),
+        );
+      } else {
+        expect(resolved.model?.compat).not.toHaveProperty("codeMode");
+        expect(resolved.model?.compat).not.toHaveProperty("defaultThinkingLevel");
+        expect(resolved.model?.compat).not.toHaveProperty("supportsReasoningEffort");
+      }
     },
   );
 
@@ -225,6 +252,7 @@ describe("Moonshot regional route resolution", () => {
         if (routeResolution?.kind !== "routes") {
           throw new Error("Expected Moonshot CN route resolution");
         }
+        expect(routeResolution.routes).toHaveLength(1);
         const selectedRoute = routeResolution.routes[0];
         expect(selectedRoute).toMatchObject({
           api: "openai-completions",
