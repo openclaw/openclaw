@@ -282,6 +282,11 @@ function createResponsesTransportExecutor(config: {
             // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
             params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
           } else if (source) {
+            const chained = readOpenAIResponsesHttpContinuation({
+              ...identity,
+              sessionId: source,
+              request,
+            });
             // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
             params = (chained ?? params) as typeof params;
           }
