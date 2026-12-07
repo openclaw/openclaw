@@ -211,6 +211,8 @@ export type SessionForkRequest = {
   ownOutputLimit: boolean;
   /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
   cachePrewarm?: true;
+  /** One reply on the session's cached prefix; its prompt takes no cache checkpoint. */
+  cachedReply?: true;
 };
 
 /**
