@@ -27,6 +27,7 @@ import {
   publishObservedSessionLineage,
   publishObservedSessionRow,
   retainActiveSessionRow,
+  sessionLineageFailure,
   type SidebarChildSessionRead,
 } from "./app-sidebar-child-session-data.ts";
 
@@ -464,7 +465,9 @@ export class SessionLineageOwner {
                     { client: descriptorBinding.client },
                   )
                   .catch((error: unknown) => {
-                    descriptorBinding.refreshRequested = true;
+                    if (sessionLineageFailure(error) === "retryable") {
+                      descriptorBinding.refreshRequested = true;
+                    }
                     throw error;
                   });
                 if (!isCurrent()) {
@@ -524,7 +527,7 @@ export class SessionLineageOwner {
         return;
       }
       this.#request = null;
-      if (lineage.lookupFailed) {
+      if (lineage.lookupFailure === "retryable") {
         this.#retryTimer = globalThis.setTimeout(() => {
           this.#retryTimer = null;
           if (this.routeKey === key) {

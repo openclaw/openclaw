@@ -1,3 +1,4 @@
+import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -16,6 +17,14 @@ import {
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
+
+export function sessionLineageFailure(error: unknown): "rejected" | "retryable" {
+  return error instanceof GatewayProtocolRequestError &&
+    error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+    !error.retryable
+    ? "rejected"
+    : "retryable";
+}
 
 type SessionLineageObservation = {
   row: GatewaySessionRow;
@@ -73,14 +82,14 @@ export async function fetchSessionLineage(params: {
 }): Promise<{
   rowsByParent: Record<string, GatewaySessionRow[]>;
   topmostRow: GatewaySessionRow | null;
-  lookupFailed: boolean;
+  lookupFailure?: ReturnType<typeof sessionLineageFailure>;
   selectedObservation?: SessionLineageObservation;
 } | null> {
   const rowsByParent: Record<string, GatewaySessionRow[]> = {};
   let currentKey = params.sessionKey;
   let currentAgentId = parseAgentSessionKey(currentKey)?.agentId ?? null;
   let topmostRow: GatewaySessionRow | null = null;
-  let lookupFailed = false;
+  let lookupFailure: ReturnType<typeof sessionLineageFailure> | undefined;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
   try {
@@ -156,10 +165,10 @@ export async function fetchSessionLineage(params: {
         currentAgentId;
       currentKey = parentKey;
     }
-  } catch {
-    lookupFailed = true;
+  } catch (error) {
+    lookupFailure = sessionLineageFailure(error);
   }
-  return { rowsByParent, topmostRow, lookupFailed, selectedObservation };
+  return { rowsByParent, topmostRow, lookupFailure, selectedObservation };
 }
 
 function mergeChildSessionRows(
@@ -682,7 +691,7 @@ export function publishActiveSessionLineage(
         owner.context?.sessions.reconcile(row, defaults, options) ?? false);
     publishActiveSessionRow(owner, selectedRow, reconcile, inheritRow, isCurrent);
   } else {
-    owner.activeSessionLineageSelectedRow = lineage.lookupFailed ? previousSelectedRow : null;
+    owner.activeSessionLineageSelectedRow = lineage.lookupFailure ? previousSelectedRow : null;
   }
 }
 
