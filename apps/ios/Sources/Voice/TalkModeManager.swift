@@ -1835,7 +1835,8 @@ final class TalkModeManager {
             self.setStatus(
                 String(localized: "Talk stopped listening. Turn Talk off and on to try again."),
                 phase: .idle,
-                watchPresentation: .localized("Talk stopped listening. Turn Talk off and on to try again."))
+                watchPresentation: .localized("Talk stopped listening. Turn Talk off and on to try again."),
+                issue: .startFailed)
         }
     }
 
