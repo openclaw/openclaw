@@ -588,6 +588,12 @@ export async function uninstallScheduledTask({
   if (exists === null) {
     throw new Error(`Could not verify whether Scheduled Task ${taskName} exists.`);
   }
+  if (!exists && (await isStartupEntryInstalled(env))) {
+    const runtime = await resolveControllableFallbackRuntime(env);
+    if (runtime.status !== "stopped") {
+      throw new Error("Windows login item is still running; stop it before uninstalling.");
+    }
+  }
   if (exists) {
     const deletion = await execSchtasks(["/Delete", "/F", "/TN", taskName]);
     if (deletion.code !== 0) {

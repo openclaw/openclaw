@@ -10,7 +10,12 @@ import {
   stageScheduledTask,
   uninstallScheduledTask,
 } from "./schtasks-install.js";
-import { readScheduledTaskCommand, resolveTaskScriptPath } from "./schtasks-layout.js";
+import {
+  buildStartupLauncherScript,
+  readScheduledTaskCommand,
+  resolveStartupEntryPath,
+  resolveTaskScriptPath,
+} from "./schtasks-layout.js";
 import { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } from "./service-audit.js";
 import { buildServiceEnvironment } from "./service-env.js";
 
@@ -473,6 +478,19 @@ describe("installScheduledTask", () => {
       } catch {}
     }
     expect(remaining).toEqual([]);
+  });
+
+  it("preserves a Startup entry when its missing script prevents stop verification", async ({
+    profile: { env },
+  }) => {
+    schtasksResponses.push(okSchtasksResponse, missingTaskResponse, missingTaskResponse);
+    const startupPath = resolveStartupEntryPath(env);
+    const launcher = buildStartupLauncherScript({ scriptPath: resolveTaskScriptPath(env) });
+    await fs.mkdir(path.dirname(startupPath), { recursive: true });
+    await fs.writeFile(startupPath, launcher);
+
+    await expect(uninstallScheduledTask({ env, stdout: new PassThrough() })).rejects.toThrow();
+    expect(await fs.readFile(startupPath, "utf8")).toBe(launcher);
   });
 
   it("refreshes an existing Password task without discarding its stored credential or triggers", async ({
