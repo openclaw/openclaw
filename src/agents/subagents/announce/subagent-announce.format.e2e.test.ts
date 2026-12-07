@@ -487,6 +487,32 @@ describe("subagent announce formatting", () => {
     },
   );
 
+  it.each(["top-level parent", "failed child", "nested parent"] as const)(
+    "offers a quiet NO_REPLY ending only for a %s whose completion owes the user nothing",
+    async (name) => {
+      const nested = name === "nested parent";
+      const failed = name === "failed child";
+      const call = await expectAnnouncement({
+        childSessionKey: nested ? `${orchestratorKey}:subagent:worker` : childKey,
+        requesterSessionKey: nested ? orchestratorKey : requesterKey,
+        requesterOrigin: nested ? whatsappOrigin : undefined,
+        expectsCompletionMessage: nested,
+        terminalReply: { disposition: "visible", text: "late duplicate result" },
+        ...(failed ? { outcome: { status: "error" as const, error: "boom" } } : {}),
+      });
+      const message = getAgentCallContext(call);
+      if (name === "top-level parent") {
+        expect(message).toContain(
+          "If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly NO_REPLY: that settles this completion quietly.",
+        );
+      } else {
+        // A failed child's findings must reach the user; a nested requester's
+        // reply is the result its own parent receives.
+        expect(message).not.toContain(SILENT_REPLY_TOKEN);
+      }
+    },
+  );
+
   async function expectRealStoreUsage(
     entryPatch: Record<string, unknown>,
     expected: string,

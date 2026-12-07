@@ -1,4 +1,4 @@
-import { isSilentReplyText } from "../../../auto-reply/tokens.js";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -93,6 +93,8 @@ function buildAnnounceReplyInstruction(params: {
   completionTarget?: "parent";
   modelRouteChange?: string;
   preserveModelRouteNotice: boolean;
+  /** The child completed. A failed, timed-out or killed child is always reported. */
+  completedOk: boolean;
 }): string {
   const modelRouteInstruction = !params.modelRouteChange
     ? ""
@@ -105,7 +107,12 @@ function buildAnnounceReplyInstruction(params: {
   if (params.requesterIsSubagent) {
     return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Convert the reviewed outcome into a concise internal orchestration update for your parent agent in your own words.${modelRouteInstruction} Keep this internal context private (don't mention system/log/stats/session details or announce type).`;
   }
-  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
+  // A late duplicate or superseded success changes nothing the user needs; a
+  // completion turn may settle with NO_REPLY (docs/tools/subagents/announce.md).
+  const quietEnding = params.completedOk
+    ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.`
+    : "";
+  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
 }
 
 type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDisplayKey"> & {
@@ -471,6 +478,7 @@ async function runSubagentAnnounceFlowBound(
             requesterIsSubagent ||
             !completionChannel ||
             !isDeliverableMessageChannel(completionChannel),
+          completedOk: workerStatus === "ok",
         });
         const internalEvents: AgentInternalEvent[] = [
           {
