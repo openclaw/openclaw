@@ -680,18 +680,72 @@ export class AcpTranslatorPromptStream {
     });
   }
 
-  private readCommittedReply(pending: AcpPendingPrompt, result?: AcpAgentWaitResult) {
+  private async readCommittedReply(pending: AcpPendingPrompt, result?: AcpAgentWaitResult) {
     const signal =
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
       new AbortController().signal;
-    return recoverTerminalReply({
+    const tools = new Map<string, { result: unknown; isError: boolean }>();
+    const hasOpenTools = Boolean(pending.toolCalls?.size);
+    const noReply =
+      result?.terminalReply?.disposition === "silent" ||
+      result?.terminalReply?.disposition === "empty";
+    const reply = await recoverTerminalReply({
       runId: pending.idempotencyKey,
       scope: { sessionKey: pending.sessionKey },
-      result,
+      result: noReply && hasOpenTools ? undefined : result,
       request: (method, params, requestSignal) =>
         this.gateway.request(method, params, { signal: requestSignal }),
       signal,
+      onMessage: hasOpenTools
+        ? (message) => {
+            const blocks = message.role === "toolResult" ? [message] : message.content;
+            for (const block of Array.isArray(blocks) ? blocks : []) {
+              if (!isRecord(block)) {
+                continue;
+              }
+              const id = block.toolCallId ?? block.tool_use_id ?? block.id;
+              if (typeof id !== "string" || !pending.toolCalls?.has(id)) {
+                continue;
+              }
+              const type =
+                typeof block.type === "string"
+                  ? block.type.toLowerCase()
+                  : message.role === "toolResult"
+                    ? "toolresult"
+                    : undefined;
+              if (type === "toolcall" || type === "tool_use") {
+                // A later occurrence of the same ID must not inherit an earlier result.
+                tools.delete(id);
+              } else if (type === "tool_result" || type === "toolresult") {
+                tools.set(id, {
+                  isError: block.is_error === true || block.isError === true,
+                  result:
+                    type === "tool_result" && !Array.isArray(block.content)
+                      ? block.content
+                      : { content: block.content, details: block.details },
+                });
+              }
+            }
+          }
+        : undefined,
     }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
+    if (!reply.unavailable || noReply) {
+      for (const [toolCallId, data] of tools) {
+        if (
+          this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
+          !pending.toolCalls?.has(toolCallId)
+        ) {
+          continue;
+        }
+        await this.agentEvents.handleAgentEvent({
+          sessionKey: pending.sessionKey,
+          runId: pending.idempotencyKey,
+          stream: "tool",
+          data: { phase: "result", toolCallId, ...data },
+        });
+      }
+    }
+    return noReply ? { outputText: "" } : reply;
   }
 
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */

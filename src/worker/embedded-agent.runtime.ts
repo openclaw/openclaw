@@ -60,6 +60,7 @@ import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "./transcript-message
 import { createWorkerGatewayToolProxies } from "./worker-gateway-tools.js";
 import { createWorkerLocalMcpTool, type WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { createWorkerPlacementTools, WORKER_TOOL_CONFIG } from "./worker-placement-tools.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 function toWorkerAgentError(value: unknown, fallback: string): Error {
   return value instanceof Error ? value : new Error(fallback, { cause: value });
@@ -411,6 +412,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
         throw await disposeTools(toWorkerAgentError(error, "Worker agent setup failed."));
       }
     })();
+    logWorkerStartupPhase("prompt-tools-ready");
     session.agent.sessionId = params.sessionId;
     const guardNativeStream = params.nativeInference
       ? createNativeInferenceStreamGuard(params.nativeInference, params.observeModel)
@@ -428,18 +430,20 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           options?.signal,
         );
       }
-      const projected = toWorkerInferenceContext(context);
-      if (projected.kind === "provider-replay-unavailable") {
-        throw new Error(
-          `${WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE} (${projected.details.reason})`,
-        );
-      }
-      return params.inference.stream({
-        modelRef: params.modelRef,
-        context: projected.context,
-        options: params.inferenceOptions,
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
+      return transcriptRuntime.startInference((signal) => {
+        const projected = toWorkerInferenceContext(context);
+        if (projected.kind === "provider-replay-unavailable") {
+          throw new Error(
+            `${WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE} (${projected.details.reason})`,
+          );
+        }
+        return params.inference.stream({
+          modelRef: params.modelRef,
+          context: projected.context,
+          options: params.inferenceOptions,
+          ...(signal ? { signal } : {}),
+        });
+      }, options?.signal);
     };
 
     const completion = subscribeEmbeddedAgentSession({
@@ -504,10 +508,16 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       if (!inputAllowed) {
         liveRuntime.handleSessionEvent({ type: "agent_end", messages: [], willRetry: false });
       } else {
-        await session.agent.prompt([
-          { role: "user", content, timestamp: Date.now() },
-          ...(runtimeContext ? [runtimeContext] : []),
-        ]);
+        const prompt = () =>
+          session.agent.prompt([
+            { role: "user", content, timestamp: Date.now() },
+            ...(runtimeContext ? [runtimeContext] : []),
+          ]);
+        if (params.nativeInference) {
+          await prompt();
+        } else {
+          await transcriptRuntime.withPipelinedInput(prompt);
+        }
         await completion.waitForPendingEvents();
         params.signal?.throwIfAborted();
         let terminalAssistant = completion.getCurrentAttemptAssistant();

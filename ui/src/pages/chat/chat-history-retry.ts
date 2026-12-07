@@ -63,6 +63,9 @@ export async function retryChatHistoryRead<T>(options: {
         }
       }
     }
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
   } finally {
     clearTimeout(timeout);
   }

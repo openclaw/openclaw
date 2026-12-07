@@ -1245,6 +1245,32 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ]);
   });
 
+  it("keeps earlier DM history outside a batched request", async () => {
+    const messages = [
+      { text: "second", user: "U1", ts: "300.000002" },
+      { text: "first", user: "U1", ts: "300.000001" },
+      { text: "The project codename is ORCHID-742.", user: "U1", ts: "299.000000" },
+    ];
+    const { ctx, history, account } = dmHistoryFixture({ dmHistoryLimit: 1 }, messages);
+    history.mockImplementation(async ({ latest, inclusive, limit }) => ({
+      messages: messages
+        .filter(({ ts }) => !latest || ts < latest || (inclusive && ts === latest))
+        .slice(0, limit),
+    }));
+    const prepared = await prepareInbound(
+      ctx,
+      { text: "first\nsecond", ts: "300.000002" },
+      account,
+      { source: "message", sourceMessageIds: ["300.000001", "300.000002"] },
+    );
+
+    expect(prepared?.ctxPayload.InboundHistory).toEqual([
+      { sender: "Alice (user)", body: "The project codename is ORCHID-742.", timestamp: 299000 },
+    ]);
+    expect(prepared?.ctxPayload.Body).toContain("The project codename is ORCHID-742.");
+    expect(prepared?.ctxPayload.Body?.split("first")).toHaveLength(2);
+  });
+
   it("uses per-DM Slack history limits and skips existing DM sessions", async () => {
     const { ctx, history, account, storePath } = dmHistoryFixture(
       { dmHistoryLimit: 4, dms: { U1: { historyLimit: 1 } } },

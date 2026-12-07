@@ -17,6 +17,7 @@ import {
   createInitialCronState,
   invalidateCronMutation,
   invalidateCronRefresh,
+  isCronMutationBlocked,
   loadCronJobsPage,
   removeCronJob,
   runCronJob,
@@ -381,6 +382,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       }
       return;
     }
+    cron.cronActionFeedback.clear();
     cron.cronError = null;
     cron.cronNotice = null;
     if (routeData.jobId) {
@@ -462,7 +464,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       !canManageJob(job) ||
       !cron.connected ||
       !cron.client ||
-      cron.cronBusy
+      isCronMutationBlocked(cron, job.id)
     ) {
       return;
     }
@@ -479,7 +481,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       await toggleCronJob(state, selected, enabled);
       deliveryDirectory.reconcileRoute(state, scope, editorGeneration);
     });
-    void presentation.mutate(view, pending, { id: selected.id, enabled });
+    void presentation.mutate(view, pending);
   }
 
   function runCronAdminTask<T>(job: CronJob, task: (cronState: CronState) => Promise<T>): void {
@@ -624,7 +626,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         await loadCronRuns(current);
       }
     });
-    return presentation.mutate(view, pending);
+    await presentation.mutate(view, pending);
   }
 
   function closePanel() {
@@ -766,8 +768,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     context,
     inventories: { agents, channels, runtimeConfig },
     cron: projection.read,
-    saving: presentation.saving,
-    toggleSavingJobId: presentation.toggleSavingJobId,
     getActionRetired: () => presentation.retired,
     reads: presentation.reads,
     canManageCron,

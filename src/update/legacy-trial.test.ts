@@ -76,6 +76,36 @@ async function fixture(nestedSlot = false) {
   return { root, file, trial, runId: run.runId };
 }
 
+it.skipIf(process.platform === "win32").each([false, true])(
+  "attaches the installer wrapper after legacy readiness without a resident run or outcome (nested slot: %s)",
+  async (nestedSlot) => {
+    const f = await fixture(nestedSlot);
+    const prefix = resolvePrefix();
+    const home = path.dirname(prefix);
+    const checkout = path.join(home, "checkout");
+    const bin = path.join(home, ".local", "bin");
+    const wrapper = path.join(bin, "openclaw");
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(
+      wrapper,
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${JSON.stringify(path.join(checkout, "dist", "entry.js"))} "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", path.dirname(process.execPath));
+    const slotDirectory = nestedSlot ? path.join(prefix, "lib", "node_modules") : prefix;
+    f.trial.previous = path.relative(slotDirectory, checkout);
+    await fs.writeFile(f.file, JSON.stringify(f.trial));
+    const captured = await captureLegacyTrial(f.root, f.trial.buildId);
+
+    await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
+
+    expect(await fs.readFile(wrapper, "utf8")).toContain(
+      path.join(prefix, "openclaw-launcher.mjs"),
+    );
+  },
+);
+
 it.each(["repairing", "restarting"] as const)(
   "does not correlate a Git-targeted repair during %s with the original activation",
   async (phase) => {

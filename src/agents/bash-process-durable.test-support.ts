@@ -46,6 +46,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
+import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
   disposeDurableProcesses,
   initializeDurableProcesses,
@@ -63,6 +64,7 @@ import {
   setExitWakeRecorder,
   waitForExecSession,
 } from "./bash-process-registry.js";
+import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
@@ -70,6 +72,7 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
+import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -638,7 +641,10 @@ void it("keeps an expired memory-limit result until its chat database is ready",
       argv: ["/bin/sh", "-c", session.command],
       cwd: state.workspaceDir,
       env: process.env,
+      timeoutMs: 600_000,
     });
+    // The launch deadline bounds a one-shot run's sessions_yield on this command.
+    assert.equal(run.activity.deadlineAtMs, session.startedAt + 600_000);
     run.cancel("memory-limit");
     assert.equal((await run.wait()).reason, "memory-limit");
     // Reconstruct after the native result is durable but before caller settlement.
@@ -851,4 +857,41 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
     },
     { ordinaryExec: true },
   );
+});
+
+void it("wakes a restored hidden worker only when it yielded on the command", async () => {
+  await withOpenClawTestState({ label: "durable-yielded-worker" }, async (state) => {
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    openOpenClawStateDatabase({ env: state.env });
+    const agent = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    for (const [kind, pauseReason, wakes] of [
+      ["yielded", "sessions_yield", true],
+      ["running", undefined, false],
+    ] as const) {
+      const childSessionKey = `agent:main:subagent:${kind}`;
+      const childSessionIdentity = { sessionId: kind };
+      writeSessionEntry(agent, childSessionKey, {
+        ...childSessionIdentity,
+        updatedAt: Date.now(),
+        spawnDepth: 1,
+        spawnedBy: "agent:main:main",
+      });
+      seedSubagentRunForReadTest({
+        runId: `run-${kind}`,
+        childSessionKey,
+        childSessionIdentity,
+        requesterSessionKey: "agent:main:main",
+        requesterDisplayKey: "main",
+        task: "Wait for CI",
+        cleanup: "keep",
+        pauseReason,
+      });
+      const adopted = createProcessSessionFixture({ id: kind, backgrounded: true });
+      Object.assign(adopted, { agentId: "main", sessionKey: childSessionKey, notifyOnExit: true });
+      await prepareAdoptedDurableProcessNotification(adopted);
+      // The exit resumes the paused task through the yielded-run wake; otherwise no wake.
+      assert.equal(adopted.notifyOnExit, wakes, kind);
+      assert.equal(adopted.resumesYieldedRun === true, wakes, kind);
+    }
+  });
 });

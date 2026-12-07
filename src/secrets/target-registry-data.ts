@@ -154,6 +154,7 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "agents.entries.*.memory.search.remote.headers.*",
     "tools.media.image.request.headers.*",
     "tools.media.models[].request.headers.*",
+    "tools.media.models[].request.auth.token",
   ].map((pathPattern): SecretTargetRegistryEntry =>
     Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
       includeInPlan: false,

@@ -63,7 +63,7 @@ Behavior:
 - Request Stop also retires the ordinary command's queued or running completion turn, including after its retained process output expires. A stopped continuation cannot deliver a late reply or retry itself. Unrelated queued events and later human requests remain eligible to run.
 - If automatic completion wake is unavailable, or `tools.exec.notifyOnExitEmptySuccess=false` keeps silent successes quiet, poll with `process`.
 - Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
-- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run. Repeated `process poll` or `process log` calls with unchanged output count toward loop detection; elapsed idle time alone is not progress.
+- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling.
 - Don't emulate saved reminders, recurring work or cross-session follow-ups with `sleep` loops or repeated polling; use cron for those. A one-time wait in the current conversation is one background command.
 
 ### Env overrides
@@ -247,8 +247,10 @@ requester who started the command, admitted again against current access. If tha
 requester lost access, the saved outcome stays in the conversation, shown as not run
 with its cause. A record written by an older version has no saved requester and
 wakes under the session principal's current authority. Reset or archived
-sessions, incognito sessions, subagents, ended cron runs, and disabled completion
-notifications receive no restart wake. Empty successful outcomes follow the
+sessions, incognito sessions, ended cron runs, and disabled completion
+notifications receive no restart wake, and neither does a hidden subagent unless it is
+waiting in `sessions_yield`: then the exit resumes its paused task, as it would have
+without the restart. Empty successful outcomes follow the
 captured `notifyOnExitEmptySuccess` policy. The registry checks these conditions
 when it adopts the process and again when it exits. A still-running adopted
 process whose exit will wake its session says so in `process poll`. Before
