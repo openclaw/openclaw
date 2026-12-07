@@ -231,6 +231,7 @@ export async function discoverReceiptRecoveryRequest(
     jobs,
     client,
     plan?.candidate,
+    admission.request.inputs,
   );
   const requestId = randomUUID();
   let policyQualification;
@@ -519,13 +520,21 @@ export async function reconcileReceiptRecovery(path, client) {
       "recovery attempt changed during observation",
     );
   }
+  // The original command can advance after our phase read. A matching run always
+  // goes through the same authentication, even if this observer read "prepared".
+  const prepared = phase === "prepared" && !run;
+  const pendingAction = prepared ? "recovery-prepared" : "recovery-unconfirmed";
   return {
     requestAuthenticated,
     action: authenticated
       ? "recovery-authenticated"
       : requestAuthenticated
         ? "recovery-observed"
-        : "recovery-unconfirmed",
+        : pendingAction,
+    ...(prepared && {
+      guidance:
+        "No dispatch attempt was recorded when reconciliation started. Wait for the original command to exit, then reconcile again. If the request is still prepared with no matching run, resolve the original error before starting a fresh recovery with a new --request-file.",
+    }),
     authenticated,
     phase,
     requestId: request.requestId,
@@ -603,8 +612,14 @@ export async function dispatchReceiptRecovery(options, client) {
   await verifyReceiptRecoveryPolicy(request, originalAdmission, client);
   const ref = await client.getRef("refs/heads/main");
   requireValue(
-    ref.object?.type === "commit" && ref.object.sha === request.workflowSha,
-    "main moved from exact P; retained request was not sent",
+    ref.object?.type === "commit" && /^[a-f0-9]{40}$/u.test(ref.object.sha),
+    "cannot resolve exact P from main; retained request was not sent",
+  );
+  requireValue(
+    ref.object.sha === request.workflowSha,
+    "main moved from exact P; retained request was not sent. Fetch origin, then retry from trusted main with --workflow-sha " +
+      ref.object.sha +
+      " and a new --request-file; keep the original run and any policy admission unchanged.",
   );
   // A crash after this durable transition is uncertain, including before send.
   // An empty run inventory never proves non-execution.

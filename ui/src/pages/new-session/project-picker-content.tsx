@@ -13,20 +13,22 @@ import {
   useContext,
 } from "solid-js";
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, parentFolderDisplayName } from "./path.ts";
+import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
@@ -162,13 +164,13 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       );
     const projectAddAvailable =
       !props.nativeTerminal &&
-      // Remote and pasted repositories open through projectGitUrl; the Gateway
-      // keeps that write-scoped so restricted roles cannot use its GitHub identity.
-      readSessionMethodAccess(props.params.context?.gateway.snapshot, {
-        method: "sessions.create",
-        params: { projectGitUrl: "" },
-        sessionScope: true,
-      }).allowed;
+      // Pasted repositories clone through projectGitUrl with the Gateway's GitHub
+      // identity; restricted roles open only registered projects, listed above.
+      canCallGatewayMethod(
+        props.params.context?.gateway.snapshot,
+        "sessions.create",
+        "operator.write",
+      );
     return {
       folder,
       workspace,
@@ -267,16 +269,23 @@ export function ProjectPickerContent(props: ProjectChipProps) {
   const localProjects = createMemo(() => {
     // Retired catalogs clear immediately; a live refresh keeps local filtering responsive.
     const accepted = !props.nativeTerminal && projectsReady() ? projects() : [];
-    const query = view().query.toLowerCase().normalize("NFC");
+    const query = foldSearchCase(view().query).normalize("NFC");
     // Search only the display name and the identity projected by the Gateway, never origins or paths.
     return query
       ? accepted.filter((project) =>
-          [project.displayName, project.repositoryIdentity].some((value) =>
-            value?.toLowerCase().normalize("NFC").includes(query),
+          [project.displayName, project.repositoryIdentity].some(
+            (value) =>
+              value !== undefined && foldSearchCase(value).normalize("NFC").includes(query),
           ),
         )
       : accepted;
   });
+  const checkoutSuffixes = createMemo(() =>
+    disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, p.repositoryIdentity]), [
+      (p) => p.repoRoot,
+      (p) => p.id,
+    ]),
+  );
   const projectSearchRead = createMemo(() => props.params.place.browser.projectSearchRead);
   const projectSearchResult = createMemo(() => {
     const read = projectSearchRead();
@@ -321,8 +330,16 @@ export function ProjectPickerContent(props: ProjectChipProps) {
           !props.params.submitting &&
           !props.params.pendingPlacement
         ) {
-          props.params.place.browser.selectGatewayBrowser(
-            props.params.place.folder.trim() || view().workspace,
+          const place = props.params.place;
+          const projectRoot =
+            !props.nativeTerminal && !place.remotePlacement
+              ? place.browser.selectedProject()?.repoRoot
+              : undefined;
+          place.browser.selectGatewayBrowser(
+            projectRoot &&
+              (place.isAdmin() || isKnownWorkspacePath(place.knownWorkspaceRoots(), projectRoot))
+              ? projectRoot
+              : place.folder.trim() || view().workspace,
           );
         }
       }}
@@ -539,15 +556,28 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                   keyed={(project) => project.id}
                   fallback={
                     <Show when={projectsReady() && !projectCatalogError()}>
-                      <div class="new-session-page__menu-note new-session-page__empty">
-                        {view().query
-                          ? t("newSession.noLocalProjectMatches")
-                          : t("newSession.noLocalProjects")}
-                      </div>
+                      {/* Restricted roles see only shared projects, so say why none appear. */}
+                      {!props.params.place.canWrite() &&
+                      props.params.place.browser.projects.length === 0 ? (
+                        <div class="new-session-page__menu-note">
+                          {t("newSession.noSharedProjects")}
+                        </div>
+                      ) : (
+                        <div class="new-session-page__menu-note new-session-page__empty">
+                          {view().query
+                            ? t("newSession.noLocalProjectMatches")
+                            : t("newSession.noLocalProjects")}
+                        </div>
+                      )}
                     </Show>
                   }
                 >
-                  {(project) => {
+                  {(project, index) => {
+                    const subtitle = () => {
+                      const identity = project().repositoryIdentity;
+                      const suffix = checkoutSuffixes()[index()];
+                      return identity && suffix ? `${identity} · ${suffix}` : (identity ?? suffix);
+                    };
                     const icon = (
                       <ProjectRowIcon context={props.params.context} projectId={project().id} />
                     );
@@ -557,9 +587,9 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                           value: `project:${project().id}`,
                           label: project().displayName,
                           icon,
-                          sub: project().repositoryIdentity,
+                          sub: subtitle(),
                           checked: props.params.place.browser.projectId === project().id,
-                          title: project().repositoryIdentity ?? project().repoRoot,
+                          title: subtitle() ?? project().repoRoot,
                           onSelect: () => props.params.place.selectProjectId(project().id),
                         }}
                         submitting={props.params.submitting}
@@ -568,6 +598,19 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                   }}
                 </For>
               </Loading>
+              <Show when={props.params.place.isAdmin() ? props.params.context : undefined}>
+                {(context) => (
+                  <a
+                    class="new-session-page__menu-note new-session-page__manage-projects"
+                    href={pathForRoute("projects", context().basePath)}
+                    onClick={(event) =>
+                      handleNavigationClick(event, () => context().navigate("projects"))
+                    }
+                  >
+                    {t("newSession.manageProjects")}
+                  </a>
+                )}
+              </Show>
             </Show>
             {view().cloneInput && view().projectAddAvailable ? (
               <SessionMenuItem
@@ -651,15 +694,18 @@ export function ProjectPickerContent(props: ProjectChipProps) {
               <div class="new-session-page__menu-note">{t("newSession.projectsAdminHint")}</div>
             ) : undefined}
           </div>
-          <div class="new-session-page__picker-foot">
-            {view().browseNeedsAdmin ? (
-              <openclaw-tooltip prop:content={t("newSession.browseRequiresAdminTooltip")}>
-                {browseButton()}
-              </openclaw-tooltip>
-            ) : (
-              browseButton()
-            )}
-          </div>
+          {/* Gateway-host folder browsing needs operator.write; restricted roles pick shared projects. */}
+          <Show when={props.params.place.canWrite()}>
+            <div class="new-session-page__picker-foot">
+              {view().browseNeedsAdmin ? (
+                <openclaw-tooltip prop:content={t("newSession.browseRequiresAdminTooltip")}>
+                  {browseButton()}
+                </openclaw-tooltip>
+              ) : (
+                browseButton()
+              )}
+            </div>
+          </Show>
         </div>
       )}
     </>

@@ -80,7 +80,7 @@ async function fixture({
     },
   };
   const opts = { json: true, yes: true, run };
-  const reportingRow = { status: "running", origin: {} };
+  const reportingRow = { status: "running", origin: {}, verification: {}, steps: [] };
   const assertCurrent = () => run.executorFence.assertCurrent();
   const restartContext = {
     refreshGatewayServiceEnv: false,
@@ -304,7 +304,9 @@ async function fixture({
     "../../logging/diagnostic-support-key-check",
     "../../logging/redact",
     "../../logging/redact-linear-matchers",
+    "../../logging/redact-pairing",
     "../../logging/redact-pem",
+    "../../pairing/join-code",
     "../../security/config-regex",
     "../../security/safe-regex",
     "../../infra/map-size",
@@ -334,7 +336,6 @@ async function fixture({
     "../../shared/state-lease-loss-format",
     "../../shared/update-outcome",
     "../../state/openclaw-state-lease-error",
-    "../../infra/update-run-report",
     "../../infra/update-run-notice",
     "../quote-cli-arg",
     "../../infra/update-run-record",

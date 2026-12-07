@@ -32,6 +32,79 @@ const testBashExecPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 
 const ASSERTIONS_PATH = "scripts/e2e/lib/upgrade-survivor/assertions.mjs";
 
+it("requires durable legacy delivery recovery when the resident launcher bypasses the service shim", () => {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-resident-delivery-"));
+  try {
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: root,
+      OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+      OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+    };
+    const run = (...args: string[]) =>
+      spawnSync(testNodeExecPath, [ASSERTIONS_PATH, ...args], { env, encoding: "utf8" });
+    const sessionId = "legacy-pending-delivery";
+    const sessionKey = "agent:ops:legacy-pending-delivery";
+    mkdirSync(join(root, "agents/ops/sessions"), { recursive: true });
+    const seed = run("seed-legacy-operator-pending-delivery");
+    expect(seed.status, seed.stderr).toBe(0);
+    const storePath = join(root, "agents/ops/sessions/sessions.json");
+    const archivePath = join(root, "archived-sessions.json");
+    writeFileSync(archivePath, readFileSync(storePath));
+    mkdirSync(join(root, "session-sqlite-migration-runs"));
+    writeFileSync(
+      join(root, "session-sqlite-migration-runs/completed.json"),
+      JSON.stringify({
+        completedAt: new Date().toISOString(),
+        targets: [
+          {
+            validationBeforeArchive: "passed",
+            completedMoves: [{ kind: "legacy-store", sourcePath: storePath, archivePath }],
+          },
+        ],
+      }),
+    );
+    const database = join(root, "agents/ops/agent/openclaw-agent.sqlite");
+    mkdirSync(join(database, ".."), { recursive: true });
+    using db = new DatabaseSync(database);
+    db.exec(
+      "CREATE TABLE session_nodes (session_key TEXT, current_session_id TEXT, entry_json TEXT); CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT)",
+    );
+    db.prepare("INSERT INTO session_nodes VALUES (?, ?, ?)").run(
+      sessionKey,
+      sessionId,
+      JSON.stringify({ sessionId }),
+    );
+    const output = join(root, "update.log");
+    writeFileSync(output, "");
+    const verify = (...route: string[]) =>
+      run("assert-legacy-operator-pending-delivery", output, output, ...route);
+
+    expect(verify("resident").stderr).toContain(
+      "without retaining its saved reply in recovery input",
+    );
+    db.prepare("INSERT INTO transcript_events VALUES (?, 1, ?)").run(
+      sessionId,
+      JSON.stringify({
+        message: {
+          role: "user",
+          content: 'The interrupted final reply was captured: "Saved July reply"',
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "main_session_restart_recovery",
+            sourceSessionKey: sessionKey,
+          },
+        },
+      }),
+    );
+    const result = verify("resident");
+    expect(result.status, result.stderr).toBe(0);
+    expect(verify().stderr).toContain("legacy-operator-pending-delivery-before-start.json");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it.each(["(params) {", "(e) {", "(e){"])(
   "injects the upgrade deadline into a built plugin owner %s",
   (signature) => {
@@ -319,6 +392,38 @@ describe("upgrade recovery result assertions", () => {
       { step: "notice:activating", status: "skipped" },
     ],
   };
+  it("accepts already-current but not a claimed activation without a trial", () => {
+    const root = mkdtempSync(join(tmpdir(), "qa-update-status-"));
+    try {
+      const build = { version: lifecycle.after.version, buildId: "selected" };
+      const candidate = join(root, "candidate.json");
+      const receipt = join(root, "update.json");
+      writeJson(candidate, build);
+      const verify = () =>
+        runJsonAssertion(
+          "assert-status-json",
+          { rpc: { ok: true, server: build } },
+          candidate,
+          join(root, ".trial"),
+          receipt,
+        );
+      writeJson(receipt, { ...lifecycle, status: "skipped", reason: "already-current" });
+      expect(verify().status).toBe(0);
+      writeJson(receipt, lifecycle);
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, { status: "ok", run: lifecycle });
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, {
+        status: "ok",
+        mode: "npm",
+        steps: [{ name: "global install swap", exitCode: 0 }],
+        run: lifecycle,
+      });
+      expect(verify().status).toBe(0);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
   it.each([
     { name: "terminal success", patch: {}, status: 0 },
     { name: "prepared activation", patch: { phase: "activating", status: "running" }, status: 1 },
@@ -659,28 +764,9 @@ function writeMigratedSessionState(stateDir: string): undefined {
       INSERT INTO transcript_events (session_id, seq, event_json, created_at)
       VALUES (?, ?, ?, ?)
     `);
-    const migratedSessions = [
-      {
-        entry: {
-          skillsSnapshot: {
-            prompt: "legacy prompt survives as metadata",
-          },
-        },
-        sessionId: "upgrade-main-session",
-        sessionKey: "agent:main:main",
-      },
-      {
-        entry: {},
-        sessionId: "upgrade-direct-session",
-        sessionKey: "agent:main:+15551234567",
-      },
-      {
-        entry: {},
-        sessionId: "upgrade-group-session",
-        sessionKey: "agent:main:slack:channel:cupgrade",
-      },
-    ];
-    for (const { entry, sessionId, sessionKey } of migratedSessions) {
+    for (const [sessionKey, { sessionId, ...entry }] of Object.entries(
+      createMigratedSessionStore(),
+    )) {
       insertSession.run(sessionId, sessionKey, 1710000000000, 1710000000000);
       insertEntry.run(sessionKey, sessionId, JSON.stringify(entry), 1710000000000);
       insertTranscript.run(
@@ -695,19 +781,23 @@ function writeMigratedSessionState(stateDir: string): undefined {
   }
 }
 
-function createMigratedSessionFileStore(
-  options: { includePrompt?: boolean } = {},
-): Record<string, Record<string, unknown>> {
-  const main: Record<string, unknown> = { sessionId: "upgrade-main-session" };
-  if (options.includePrompt !== false) {
-    main.skillsSnapshot = {
-      prompt: "legacy prompt survives as metadata",
-    };
-  }
+function createMigratedSessionStore(options: { includePrompt?: boolean } = {}) {
   return {
-    "agent:main:main": main,
+    "agent:main:main": {
+      sessionId: "upgrade-main-session",
+      ...(options.includePrompt !== false && {
+        skillsSnapshot: { prompt: "legacy prompt survives as metadata" },
+      }),
+    },
     "agent:main:+15551234567": { sessionId: "upgrade-direct-session" },
     "agent:main:slack:channel:cupgrade": { sessionId: "upgrade-group-session" },
+    "agent:main:subagent:upgrade-policy-child": {
+      sessionId: "upgrade-policy-child",
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["message"],
+    },
   };
 }
 
@@ -717,12 +807,9 @@ function writeMigratedSessionFiles(
 ): void {
   const agentSessionsDir = join(stateDir, "agents", "main", "sessions");
   mkdirSync(agentSessionsDir, { recursive: true });
-  writeJson(join(agentSessionsDir, "sessions.json"), createMigratedSessionFileStore(options));
-  for (const sessionId of [
-    "upgrade-main-session",
-    "upgrade-direct-session",
-    "upgrade-group-session",
-  ]) {
+  const store = createMigratedSessionStore(options);
+  writeJson(join(agentSessionsDir, "sessions.json"), store);
+  for (const { sessionId } of Object.values(store)) {
     writeFileSync(
       join(agentSessionsDir, `${sessionId}.jsonl`),
       `${JSON.stringify({ type: "session", id: sessionId })}\n`,
@@ -753,7 +840,7 @@ function writeLegacyCacheSessionState(
     const insert = db.prepare(
       "INSERT INTO cache_entries (scope, key, value_json) VALUES (?, ?, ?)",
     );
-    for (const [key, entry] of Object.entries(createMigratedSessionFileStore(options))) {
+    for (const [key, entry] of Object.entries(createMigratedSessionStore(options))) {
       insert.run("session_entries", key, JSON.stringify(entry));
     }
   } finally {
@@ -778,12 +865,8 @@ function writeLegacySessionEntriesState(stateDir: string): void {
       INSERT INTO session_entries (session_key, session_id, entry_json, updated_at)
       VALUES (?, ?, ?, ?)
     `);
-    for (const [key, entry] of Object.entries(createMigratedSessionFileStore())) {
-      const sessionId = entry.sessionId;
-      if (typeof sessionId !== "string") {
-        throw new TypeError(`missing fixture session id for ${key}`);
-      }
-      insert.run(key, sessionId, JSON.stringify(entry), 1710000000000);
+    for (const [key, entry] of Object.entries(createMigratedSessionStore())) {
+      insert.run(key, entry.sessionId, JSON.stringify(entry), 1710000000000);
     }
   } finally {
     db.close();
@@ -940,6 +1023,7 @@ function assertConfiguredPluginState(params: { installPath?: string } = {}): voi
 function assertConfig(params: {
   acceptedIntents: string[];
   baselineVersion?: string;
+  baselineSkillLibraryToolSplit?: boolean;
   config: unknown;
   scenario: string;
   stage?: "baseline" | "survival";
@@ -953,6 +1037,7 @@ function assertConfig(params: {
     writeJson(coveragePath, {
       acceptedIntents: params.acceptedIntents,
       baselineVersion: params.baselineVersion,
+      baselineSkillLibraryToolSplit: params.baselineSkillLibraryToolSplit,
     });
 
     execFileSync(testNodeExecPath, [ASSERTIONS_PATH, "assert-config"], {
@@ -1121,6 +1206,8 @@ function assertCompanionPluginRecords(
       const isolatedScripts = join(root, "production-assertion-runtime", "scripts");
       const isolatedLib = join(isolatedScripts, "e2e", "lib");
       cpSync("scripts/e2e/lib", isolatedLib, { recursive: true });
+      const updateOracle = "extensions/qa-lab/update-oracle.ts";
+      cpSync(updateOracle, join(isolatedScripts, "..", updateOracle));
       mkdirSync(join(isolatedScripts, "lib"), { recursive: true });
       for (const file of [
         "release-version.mjs",
@@ -1245,6 +1332,10 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
                 "-v",
                 expect.stringMatching(
                   /openclaw-upgrade-scenario\.[^/]+:\/app\/scripts\/e2e\/lib\/upgrade-survivor:ro$/u,
+                ),
+                "-v",
+                expect.stringContaining(
+                  "/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro",
                 ),
                 "-v",
                 expect.stringMatching(
@@ -1556,6 +1647,26 @@ process.stdout.write(sessionDir + "\\n");
     );
   });
 
+  it("preserves an already stamped Skill Library policy without granting the new tool", () => {
+    const run = (config: unknown, stage: "baseline" | "survival" = "survival") =>
+      assertConfig({
+        acceptedIntents: ["skill-library-split"],
+        baselineVersion: "2026.11.10",
+        baselineSkillLibraryToolSplit: true,
+        config,
+        scenario: "base",
+        stage,
+      });
+    const meta = { migrations: { skillLibraryToolSplit: true } };
+    const tools = { allow: ["read", "skill_workshop"] };
+    expect(() => run({ meta, tools }, "baseline")).not.toThrow();
+    expect(() => run({ meta, tools })).not.toThrow();
+    expect(() => run({ tools })).toThrow(/marker/);
+    expect(() =>
+      run({ meta, tools: { allow: ["read", "skill_workshop", "skill_library"] } }),
+    ).toThrow(/exactly once/);
+  });
+
   it("allows token rotation and requires each reconnect to use the newest stored token", () => {
     const root = mkdtempSync(join(tmpdir(), "openclaw-mobile-pairing-evidence-"));
     const phases = ["baseline", "candidate-first", "candidate-restart", "final"];
@@ -1664,6 +1775,7 @@ process.stdout.write(sessionDir + "\\n");
         "agent:main:main",
         "agent:main:+15551234567",
         "agent:main:slack:channel:cupgrade",
+        "agent:main:subagent:upgrade-policy-child",
       ];
       expect(Object.keys(sessions)).toEqual(keys);
       const issues: Parameters<typeof readLegacySessionStoreEntries>[1] = [];
@@ -1679,6 +1791,7 @@ process.stdout.write(sessionDir + "\\n");
         "upgrade-main-session",
         "upgrade-direct-session",
         "upgrade-group-session",
+        "upgrade-policy-child",
       ]);
 
       for (const row of seededRows) {
@@ -2048,13 +2161,13 @@ process.stdout.write(sessionDir + "\\n");
         const env = seedSessionSourceFixture(stateDir, "acpx-openclaw-tools-bridge");
         const storePath = join(stateDir, "agents", "main", "sessions", "sessions.json");
         const legacy = JSON.parse(readFileSync(storePath, "utf8"));
-        const store = createMigratedSessionFileStore();
-        store["agent:main:slack:channel:cupgrade"] = {
-          ...store["agent:main:slack:channel:cupgrade"],
-          acp: legacy["agent:main:slack:channel:cupgrade"].acp,
-        };
+        const store = createMigratedSessionStore();
+        const groupKey = "agent:main:slack:channel:cupgrade";
         writeMigratedSessionFiles(stateDir);
-        writeJson(storePath, store);
+        writeJson(storePath, {
+          ...store,
+          [groupKey]: { ...store[groupKey], acp: legacy[groupKey].acp },
+        });
         if (shared) {
           mkdirSync(join(stateDir, "state"), { recursive: true });
           const db = new DatabaseSync(join(stateDir, "state", "openclaw.sqlite"));

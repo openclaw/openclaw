@@ -18,7 +18,11 @@ import {
 } from "../../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
 import { readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
-import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import {
+  extractToolCardsCached,
+  isRoutineWidgetReceipt,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
@@ -179,9 +183,21 @@ export function collectActivityGroup(
       return item && item.status !== "failed" && item.status !== "blocked" ? [item] : [];
     }),
   );
+  const visibleWidgetItems = new Set(
+    cards.flatMap((card) => {
+      const item = preparedByCard.get(card);
+      return item?.name === "show_widget" && !isRoutineWidgetReceipt(card) ? [item] : [];
+    }),
+  );
   const visibleActivity = activity.filter(
     (item) =>
       !hiddenActivity.has(item) &&
+      !(
+        item.name === "show_widget" &&
+        item.status !== "failed" &&
+        item.status !== "blocked" &&
+        !visibleWidgetItems.has(item)
+      ) &&
       !item.hideFromChannelProgress &&
       !item.suppressChannelProgress &&
       !(item.name === "agents_wait" && item.status === "completed" && !errorWaits.has(item)),
@@ -297,6 +313,7 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       (item.message?.operations.length === 1 ? item.message.operations[0] : undefined);
     const outcome = operation && resolveToolCardOutcome(operation.card, options.runActive);
     const launch = operation && resolveSessionLaunchPresentation(operation.card, outcome);
+    const stop = operation && readSubagentCancellation(operation.card);
     const permission =
       operation &&
       readNodePermissionRequest(asNullableRecord(operation.card.details)?.permissionMissing);
@@ -304,15 +321,17 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       ? undefined
       : launch?.kind === "subagent"
         ? ("launch" as const)
-        : operation && readSubagentCancellation(operation.card)
+        : stop
           ? ("stop" as const)
           : undefined;
     const previous = result.at(-1);
+    // An absorbed notice's name must remain visible even when other stops have no names.
     const coalescible =
-      (launch
+      !(stop && operation?.card.recordedStopName) &&
+      ((launch
         ? launch.phase === "running" || launch.phase === "succeeded"
         : outcome === "running") ||
-      Boolean(operation && readSubagentCancellation(operation.card)?.stopped);
+        Boolean(stop?.stopped));
     const action = operation && state.actionOrder.get(operation.card);
     const runId = operation && state.toolContexts.get(operation.card)?.runId;
     if (

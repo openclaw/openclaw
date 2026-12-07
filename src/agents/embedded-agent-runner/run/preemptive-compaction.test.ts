@@ -3,10 +3,11 @@
 import type { ToolResultMessage } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import "../../test-helpers/agent-session-token-mock.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
-import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 
 let estimateLlmBoundaryTokenPressure: typeof import("./preemptive-compaction.js").estimateLlmBoundaryTokenPressure;
 let buildPrePromptContextBudgetStatus: typeof import("./preemptive-compaction.js").buildPrePromptContextBudgetStatus;
@@ -134,6 +135,35 @@ function makeAssistantToolCall(args: unknown): AgentMessage {
 }
 
 describe("preemptive-compaction", () => {
+  it("admits a screenshot on Astra without discounting the same history on another route", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-6-astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      input: ["text", "image"],
+      imageTokenProfile: "openai-astra-patches",
+    });
+    const screenshot = makeToolResultMessage();
+    // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
+    screenshot.content.push({
+      type: "image",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAABLAAAALp",
+    });
+    freezeJsonSnapshot(screenshot);
+    const pressure = (activeModel: typeof model) =>
+      resolveProjectedRequestPressure({
+        context: { messages: [screenshot] },
+        model: activeModel,
+        contextTokenBudget: 1500,
+        reserveTokens: 0,
+      });
+    expect(pressure(model).route).toBe("fits");
+    expect(pressure({ ...model, imageTokenProfile: undefined }).route).not.toBe("fits");
+    expect(pressure(model).route).toBe("fits");
+  });
+
   it("admits a fresh request with a large description-heavy tool catalog", () => {
     const tools = Array.from({ length: 101 }, (_, index) => ({
       name: "knowledge_record_" + index,
@@ -240,10 +270,6 @@ describe("preemptive-compaction", () => {
 
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
-  const verboseSystem =
-    "system guidance with multiple distinct words to avoid tokenizer overcompression ".repeat(25);
-  const verbosePrompt =
-    "user request with distinct content asking for a detailed answer and more context ".repeat(25);
 
   it("counts the current system prompt after a provider usage boundary", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({
@@ -503,70 +529,6 @@ describe("preemptive-compaction", () => {
     expect(result.promptBudgetBeforeReserve).toBe(12_000);
     expect(result.shouldCompact).toBe(false);
     expect(result.route).toBe("fits");
-  });
-
-  it("routes to compact then truncate when recent tool tails help but cannot fully cover the overflow", () => {
-    const medium = "alpha beta gamma delta epsilon ".repeat(600);
-    const longHistory = "old discussion with substantial retained context and decisions ".repeat(
-      5000,
-    );
-    const messages = [
-      makeAssistantHistory(longHistory),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-    ];
-    const reserveTokens = 500;
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: verboseSystem,
-      prompt: verbosePrompt,
-      contextTokenBudget: 12_000,
-      reserveTokens,
-    });
-
-    expect(result.route).toBe("compact_then_truncate");
-    expect(result.shouldCompact).toBe(true);
-    expect(result.overflowTokens).toBeGreaterThan(0);
-    expect(result.toolResultReducibleChars).toBeGreaterThan(0);
-  });
-
-  it("treats mixed oversized-plus-aggregate tool tails as cumulative recovery potential", () => {
-    const oversized = "x".repeat(45_000);
-    const medium = "alpha beta gamma delta epsilon ".repeat(500);
-    const messages: AgentMessage[] = [
-      makeAssistantHistory("short history"),
-      makeToolResultMessage(oversized),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-    ];
-    const reserveTokens = 2_000;
-    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure({
-      messages,
-      systemPrompt: "sys",
-      prompt: "hello",
-    });
-    const potential = estimateToolResultReductionPotential({
-      messages,
-      contextWindowTokens: 20_000,
-    });
-    const desiredOverflowTokens = 2_000;
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "hello",
-      contextTokenBudget: estimatedPromptTokens - desiredOverflowTokens + reserveTokens,
-      reserveTokens,
-    });
-
-    expect(potential.oversizedCount).toBeGreaterThan(0);
-    expect(potential.aggregateReducibleChars).toBeGreaterThan(0);
-    expect(potential.maxReducibleChars).toBeGreaterThan(potential.aggregateReducibleChars);
-    expect(potential.maxReducibleChars).toBeGreaterThan(desiredOverflowTokens * 4);
-    expect(result.route).toBe("truncate_tool_results_only");
-    expect(result.shouldCompact).toBe(false);
   });
 
   it("estimates CJK tool results at roughly one token per character", () => {

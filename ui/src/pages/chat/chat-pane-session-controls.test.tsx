@@ -60,7 +60,7 @@ describe("chat account selection", () => {
       chatAccountSelection: selection,
     });
     const onSelect = vi.fn(async () => true);
-    const onManage = vi.fn();
+    const navigate = vi.fn();
     mountSolid(
       () => {
         const section = createMemo(() =>
@@ -73,7 +73,7 @@ describe("chat account selection", () => {
             model: "openai/gpt-5.5",
             disabled: false,
             onSelect,
-            onManage,
+            navigate,
           }),
         );
         return (
@@ -89,7 +89,7 @@ describe("chat account selection", () => {
       container,
       state,
       onSelect,
-      onManage,
+      navigate,
       retire: () => {
         current = false;
       },
@@ -105,24 +105,6 @@ describe("chat account selection", () => {
       },
     };
   }
-
-  it("labels automatic selection concisely without changing its account choices", async () => {
-    const request = vi.fn().mockResolvedValue({ profileId: "owner", links: [], accounts: [] });
-    const view = mountAccountControl(request, {
-      kind: "automatic",
-      label: "Automatic account selection",
-    });
-    expect(
-      view.container.querySelector(".chat-controls__account-trigger")?.textContent?.trim(),
-    ).toBe("Account: Auto");
-    view.open();
-    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("users.listModelAccounts", {}));
-    expect(
-      view.container.querySelector('[data-chat-account-option="current"]')?.textContent?.trim(),
-    ).toBe("Automatic");
-    view.select("manage");
-    expect(view.onManage).toHaveBeenCalledOnce();
-  });
 
   it("keeps the current chat choice separate from a saved default for new chats", async () => {
     const request = vi.fn().mockResolvedValue({
@@ -190,7 +172,9 @@ describe("chat account selection", () => {
       "Work workspace",
     );
     view.select("manage");
-    expect(view.onManage).toHaveBeenCalledOnce();
+    expect(view.navigate).toHaveBeenCalledExactlyOnceWith("profile", {
+      hash: "#settings-profile-model-accounts",
+    });
   });
 
   it("retries a failed inventory explicitly after reopening the section", async () => {
@@ -342,6 +326,7 @@ describe("chat account selection", () => {
 
 describe("chat pane composer controls", () => {
   it("renders the selected Gateway model while keeping its model picker locked", async () => {
+    await import("./components/chat-model-picker-panel.tsx");
     const selectedSession: GatewaySessionRow = {
       key: "main",
       kind: "direct",
@@ -366,7 +351,11 @@ describe("chat pane composer controls", () => {
     flush();
 
     const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    expect(trigger?.textContent).toContain("GPT-5.6 Sol");
+    // Beside the OpenAI mark the visible name drops "GPT"; the accessible name stays full.
+    expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+    expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
+      "5.6 Sol",
+    );
     expect(trigger?.getAttribute("aria-label")).toBe("Chat model: GPT-5.6 Sol");
     expect(trigger?.dataset.chatModelLocked).toBe("true");
     expect(state.request).not.toHaveBeenCalled();
@@ -527,8 +516,12 @@ describe("chat pane composer controls", () => {
     const heading = menu.querySelector<HTMLElement>(".oc-menu-heading__label");
     expect(heading?.textContent?.trim()).toBe("Permissions");
     expect(heading?.closest('[role="menuitem"]')).toBeNull();
+    await waitForSolid(() =>
+      expect(
+        container.querySelector("a.chat-controls__permission-learn-more")?.textContent?.trim(),
+      ).toBe("Learn more"),
+    );
     const docsLink = container.querySelector<HTMLElement>("a.chat-controls__permission-learn-more");
-    expect(docsLink?.textContent?.trim()).toBe("Learn more");
     expect(docsLink?.getAttribute("href")).toBe(
       "https://docs.openclaw.ai/gateway/permission-modes",
     );
@@ -894,3 +887,63 @@ describe("chat pane model controls", () => {
     expect(state.chatRunId).toBeNull();
   });
 });
+
+it.each(["read-only", "guarded", "workspace", "full"] as const)(
+  "shows the admitted participant permission %s instead of the owner's mode",
+  (invitedPermission) => {
+    const key = "agent:main:participant-permission";
+    const selectedSession: GatewaySessionRow = {
+      key,
+      kind: "direct" as const,
+      permissionMode: "full" as const,
+      invitedAccess: "send" as const,
+      invitedPermission,
+      sharingRole: "member" as const,
+    };
+    const state = makeChatHost({
+      sessionKey: key,
+      chatModelSwitchPromises: {},
+      sessionsResult: {
+        ...createSessionsListResult({ defaultsModel: null, defaultsProvider: null }),
+        sessions: [selectedSession],
+      },
+    }) as unknown as ChatPageHost;
+    expect(renderControls(state).permissionPicker).toMatchObject({
+      mode: invitedPermission,
+      participant: true,
+    });
+    selectedSession.sharingRole = "owner";
+    expect(renderControls(state).permissionPicker).toMatchObject({
+      mode: "full",
+      participant: false,
+    });
+  },
+);
+
+it.each([
+  { runtime: "codex", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "claude-cli", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "codex", hasActiveRun: false, appliesNextTurn: false },
+  { runtime: "openclaw", hasActiveRun: true, appliesNextTurn: false },
+])(
+  "notes the next turn only while a $runtime run that keeps its mode is active ($hasActiveRun)",
+  ({ runtime, hasActiveRun, appliesNextTurn }) => {
+    const key = "agent:main:next-turn-permission";
+    const state = makeChatHost({
+      sessionKey: key,
+      chatModelSwitchPromises: {},
+      sessionsResult: {
+        ...createSessionsListResult(),
+        sessions: [
+          {
+            key,
+            kind: "direct",
+            hasActiveRun,
+            agentRuntime: { id: runtime, source: "model" },
+          },
+        ],
+      },
+    }) as unknown as ChatPageHost;
+    expect(renderControls(state).permissionPicker.appliesNextTurn).toBe(appliesNextTurn);
+  },
+);

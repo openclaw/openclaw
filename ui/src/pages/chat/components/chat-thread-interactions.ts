@@ -11,6 +11,7 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -30,6 +31,7 @@ import type { InlineCommandPresentation } from "../chat-inline-command-presentat
 // Pane-local search, context menus, selection actions, and presentation resets.
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
+import type { ChatState } from "../chat-state-contract.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
@@ -102,6 +104,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
 
 type ReplyMessageAccess = {
   revision: number;
+  revealedMessageKeys?: ReadonlySet<string>;
   navigationId: string | null;
   read: (messageId: string) => unknown;
   /** How the Gateway answered a lookup without a message. */
@@ -162,6 +165,8 @@ export type ChatThreadProps = Omit<
     /** Existing pane owner, forwarded into the transcript's detached render root. */
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
+    /** Pane scope for transient sharing notices, separate from canonical history. */
+    historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
     stream: string | null;
@@ -172,6 +177,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
     showToolCalls: boolean;
@@ -227,6 +233,9 @@ export type ChatThreadProps = Omit<
       anchorRect: DOMRect,
       widget?: WidgetCommentEditorScope,
     ) => void;
+    resolveHomeAgentSelection?: (
+      sourceNode?: Node | null,
+    ) => ((selection: ChatSelectionSource) => void) | undefined;
     onCompanionSelection?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
     onNewSessionSelection?: (selection: ChatSelectionSource) => void;
     /** Shows one of the session's subagents. */
@@ -245,6 +254,7 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
 >;
@@ -334,13 +344,9 @@ export function resetThreadPresentation(paneId?: string, owner?: ParentNode) {
   resetChatThreadState(paneId);
 }
 
-/** Toggles transcript search and retains the shortcut origin for focus restoration. */
-export function toggleTranscriptSearch(
-  paneId: string,
-  triggerEvent?: Event,
-  restoreFocus?: () => void,
-): void {
-  getTranscriptState(paneId).search.toggle(triggerEvent, restoreFocus);
+/** Toggles transcript search and restores focus when it closes. */
+export function toggleTranscriptSearch(paneId: string, restoreFocus?: () => void): void {
+  getTranscriptState(paneId).search.toggle(restoreFocus);
 }
 
 let activeReplyContextMenu: {
@@ -375,7 +381,7 @@ function toggleTouchMessageMeta(event: PointerEvent, messageElements: Iterable<H
   ) {
     return;
   }
-  const group = target.closest(".chat-group--with-footer");
+  const group = target.closest(".chat-inter-session-message, .chat-group--with-footer");
   if (
     !(group instanceof HTMLElement) ||
     !transcript.contains(group) ||
@@ -501,15 +507,20 @@ export function handleTranscriptPointerUp(
   if (event.button !== 0 || event.ctrlKey || typeof props.onCompanionSelection !== "function") {
     return;
   }
+  const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
+    onAddToHomeAgent: props.resolveHomeAgentSelection?.(sourceNode),
     onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
 }
 
-function selectionIntersectsElement(selection: Selection | null, element: Element): boolean {
+function selectionIntersectsElement(
+  selection: Selection | null,
+  element: Element,
+): selection is Selection {
   if (!selection || selection.isCollapsed) {
     return false;
   }
@@ -576,13 +587,17 @@ export function handleTranscriptContextMenu(
   const contentCopy = resolveChatContextCopy(target);
   const selection = window.getSelection();
   const selectedText = selectionIntersectsElement(selection, bubble ?? target)
-    ? selection?.toString()
+    ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
     : "";
   // The menu and footer consume the same target, including attachment-only replies.
   const replyTarget = bubble?.messageActions?.replyTarget;
   const entryId = bubble?.dataset.entryId?.trim() ?? "";
   const messageId = bubble?.dataset.messageId?.trim() ?? "";
-  const isUserMessage = group?.classList.contains("user") && Boolean(entryId);
+  // Another session's message shares the peer bubble but is not a prompt to rewind or fork.
+  const isUserMessage =
+    group?.classList.contains("user") &&
+    !group.classList.contains("chat-group--inter-session") &&
+    Boolean(entryId);
   // Grouped rows can contain several bubbles. Match the clicked bubble to its
   // own action owner so copy never targets a sibling message.
   const actionOwner = group && getMessageActionElements(group, messageId);

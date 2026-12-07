@@ -20,7 +20,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
-  SettingsEmpty,
+  RetryAction,
   SettingsSection,
   SettingsStatus,
   SettingsToggleRow,
@@ -43,21 +43,10 @@ import {
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import type { ModelProviderCard } from "./data.ts";
+import { installedAgentStatus, type InstalledAgent } from "./installed-agent-status.ts";
+import { InstalledAgentsEmpty } from "./installed-agents-empty.tsx";
 
 const INSTALLED_AGENTS_METHOD = "acpx.agents.list";
-
-type InstalledAgent = {
-  id: string;
-  name: string;
-  runtimeId: string;
-  installation: "installed" | "missing" | "unverified";
-  enabled: boolean;
-};
-
-const INSTALLATION_STATUS = {
-  installed: { kind: "muted", labelKey: "modelProviders.installedAgents.status.installed" },
-  unverified: { kind: "warn", labelKey: "modelProviders.installedAgents.status.unverified" },
-} as const;
 
 type InstalledInventory = {
   agents: InstalledAgent[] | null;
@@ -90,6 +79,8 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     value: { agents: installed },
   };
   let finishListRead: ((outcome: InstalledInventory) => void) | undefined;
+  // A finished runtime setup can change what an app lists, such as after its own sign-in.
+  let rediscoverCatalog: (() => void) | undefined;
   const currentList = () =>
     listClient !== null &&
     listClient !== undefined &&
@@ -337,6 +328,9 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       await context.runtimeConfig.refresh();
       if (isCurrentEnablement(target)) {
         await load(target.client, target.epoch);
+        if (phase === "done") {
+          rediscoverCatalog?.();
+        }
       }
     } catch (error) {
       if (isCurrentEnablement(target)) {
@@ -458,33 +452,18 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
         enabling || (typeof configuredEnabled === "boolean" ? configuredEnabled : agent.enabled);
       const card = getCards().find((entry) => entry.id === agent.runtimeId);
       // Rows render only for detected apps; missing ones share one line below the list.
-      let status: { kind: "ok" | "muted" | "warn" | "danger"; labelKey: string } =
-        INSTALLATION_STATUS[agent.installation === "unverified" ? "unverified" : "installed"];
-      let hint = "";
-      if (agent.installation === "unverified") {
-        hint = t("modelProviders.installedAgents.unverifiedHint");
-      } else if (!enabled) {
-        hint = t("modelProviders.installedAgents.disabledHint");
-      } else if (card?.catalogStatus === "auth-rejected") {
-        status = { kind: "danger", labelKey: "modelProviders.installedAgents.status.signIn" };
-        hint = t("modelProviders.installedAgents.signInHint", { name: agent.name });
-      } else if (card?.catalogStatus === "unavailable") {
-        // An app on by default that lists nothing is just not set up yet; warn only after a choice.
-        if (typeof configuredEnabled === "boolean") {
-          status = { kind: "warn", labelKey: "modelProviders.status.modelsUnavailable" };
-        }
-        hint = t("modelProviders.installedAgents.discoveryHint", { name: agent.name });
-      } else if (card && card.availableModelCount > 0) {
-        status = { kind: "ok", labelKey: "modelProviders.installedAgents.status.modelsAvailable" };
-      } else if (!card?.checkingModels && !catalogDiscovering()) {
-        hint = t("modelProviders.installedAgents.signInHint", { name: agent.name });
-      }
+      const row = installedAgentStatus({
+        agent,
+        enabled,
+        configuredEnabled,
+        card,
+        discovering: catalogDiscovering,
+      });
       return {
         agent,
         pending: snapshot.pending.has(agent.id),
         enabled,
-        status,
-        hint,
+        ...row,
         blocked:
           blockedReason() !== null || modelProviderConfigBusy(context) || enablement !== null,
         message: snapshot.messages.get(agent.id),
@@ -523,6 +502,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     return (
       <div class="model-providers__installed-agent" data-installed-agent={props.agent.id}>
         <SettingsToggleRow
+          setting={`modelProviders.installedAgents.${props.agent.id}`}
           icon={
             <Show
               when={hasProviderBrandIcon(view().agent.id)}
@@ -557,6 +537,20 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
             return setEnabled(props.agent, checked, (...args) => presentToggle(display, ...args));
           }}
         />
+        {/* An app whose own CLI sign-in OpenClaw can run signs in through the setup dialog. */}
+        <Show when={view().canSignIn && !busy()}>
+          <button
+            type="button"
+            class="btn btn--sm model-providers__installed-agent-sign-in"
+            disabled={view().blocked}
+            onClick={() => {
+              const display = presentation();
+              setEnabled(props.agent, true, (...args) => presentToggle(display, ...args));
+            }}
+          >
+            {t("modelProviders.installedAgents.signIn", { name: view().agent.name })}
+          </button>
+        </Show>
         <Show when={view().message}>
           {(message) => (
             <InlineAlert
@@ -582,6 +576,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     retryDiscovery: () => void,
     catalogDiscovering: () => boolean,
   ) {
+    rediscoverCatalog = retryDiscovery;
     const AgentRow = (props: { agent: InstalledAgent }) =>
       renderAgent(props, getCards, catalogDiscovering);
     const InstalledAgents = () => {
@@ -634,10 +629,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
         const detected = createMemo(() =>
           (displayedInventory().agents ?? []).filter((agent) => agent.installation !== "missing"),
         );
-        const missingNames = () =>
-          (displayedInventory().agents ?? [])
-            .flatMap((agent) => (agent.installation === "missing" ? [agent.name] : []))
-            .join(", ");
         const outcome = createMemo(() => {
           const failure = displayedInventory().failure;
           if (failure) {
@@ -650,16 +641,14 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
             <Errored
               fallback={(error) => (
                 <Show when={!checking()}>
-                  <div class="settings-row">
+                  <div data-settings-info class="settings-row">
                     <div class="settings-row__text">
                       <span class="settings-row__desc provider-usage__error" role="alert">
                         {modelProviderErrorMessage(error())}
                       </span>
                     </div>
                     <div class="settings-row__control">
-                      <button class="btn btn--sm" onClick={() => void load()}>
-                        {t("common.retry")}
-                      </button>
+                      <RetryAction onRetry={() => void load()} />
                     </div>
                   </div>
                 </Show>
@@ -672,15 +661,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
               <For
                 each={detected()}
                 keyed={(agent) => agent.id}
-                fallback={
-                  <SettingsEmpty
-                    message={
-                      missingNames()
-                        ? t("modelProviders.installedAgents.notDetected", { names: missingNames() })
-                        : t("modelProviders.installedAgents.empty")
-                    }
-                  />
-                }
+                fallback={<InstalledAgentsEmpty apps={displayedInventory().agents ?? []} />}
               >
                 {(agent) => <AgentRow agent={agent()} />}
               </For>

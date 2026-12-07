@@ -312,12 +312,7 @@ export function prepareSessionTranscriptHydration(...args: Parameters<typeof sca
             skills: [],
             contextPruning: { mode: "off" },
             compaction: {
-              mode: "safeguard",
-              model: "scale/fixture",
               keepRecentTokens: 2048,
-              recentTurnsPreserve: 0,
-              identifierPolicy: "off",
-              qualityGuard: { enabled: false },
               postIndexSync: "off",
               memoryFlush: { enabled: false },
               maxActiveTranscriptBytes: 1024 * 1024,

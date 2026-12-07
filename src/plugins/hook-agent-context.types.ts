@@ -12,11 +12,15 @@ export type PluginHookContextWindow = {
   contextWindowReferenceTokens?: number;
 };
 
+export type PluginHookToolRoute = "direct" | "dispatch" | { readonly callableName: string };
+
 export type PluginHookToolAuthority = {
   /** Opaque host fingerprint for the exact turn, route, policy, and active tool surface. */
   readonly fingerprint: string;
   /** Checks whether the finalized turn surface contains this exact tool. */
   allows(toolName: string): boolean;
+  /** A verified route to a concrete tool registered by this plugin on the final surface. */
+  routeForPluginTool?(pluginId: string, toolName: string): PluginHookToolRoute | undefined;
   /** Lists only the frozen canonical tool names checked by allows(); absent on older hosts. */
   list?(): readonly string[];
   /** Rejects retained or timed-out capabilities after the host dispatch closes. */
@@ -47,6 +51,8 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   /** Whether this turn's tool/runtime surface is sandboxed. */
   sandboxed?: boolean;
   workspaceDir?: string;
+  /** Absolute source of the root memory note admitted to this prompt. */
+  workspaceMemoryPath?: string;
   /** Run-prepared repository identities; empty when the turn is outside a repository. */
   activeProjectKeys?: string[];
   modelProviderId?: string;

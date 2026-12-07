@@ -46,6 +46,19 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      - name: Prepare Git capabilities
+        shell: bash
+        run: bash .github/actions/setup-node-env/ensure-git.sh
+
+      - &crabbox_prepare_unzip_step
+        name: Prepare unzip for pinned Bun
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            sudo apt-get update --allow-releaseinfo-change-label
+            sudo apt-get install -y --no-install-recommends unzip
+          fi
+
       - name: Setup Node.js
         shell: bash
         run: |
@@ -102,14 +115,7 @@ jobs:
             echo "PNPM_CONFIG_PACKAGE_IMPORT_METHOD=${PNPM_CONFIG_PACKAGE_IMPORT_METHOD:-}"
           } >> "$GITHUB_ENV"
 
-          package_manager="$(node -e "const fs = require('node:fs'); const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')); process.stdout.write(pkg.packageManager || '')")"
-          case "$package_manager" in
-            pnpm@*) ;;
-            *)
-              echo "::error::Expected packageManager to pin pnpm, got '${package_manager:-<empty>}'"
-              exit 1
-              ;;
-          esac
+          package_manager="$(node .github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs --package-json package.json)"
           image_corepack_home="$(node .github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs "$package_manager")"
           if [[ -n "$image_corepack_home" ]]; then
             export COREPACK_HOME="$image_corepack_home"
@@ -132,7 +138,8 @@ jobs:
 
           node -v
           npm -v
-          pnpm -v
+          pnpm_version="$(pnpm -v)"
+          node .github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs "$pnpm_version"
 
           install_args=(
             install
@@ -259,6 +266,8 @@ jobs:
       - &crabbox_prepare_control_ui_e2e_step
         name: Prepare Control UI E2E environment
         shell: bash
+        env:
+          CRABBOX_JOB: ${{ inputs.crabbox_job }}
         run: |
           set -euo pipefail
           # SSH umask 002 leaves lease ancestry writable by the group, which private artifacts reject.
@@ -269,6 +278,10 @@ jobs:
           done
           mkdir -p .artifacts
           chmod go-w .artifacts
+          if [ "${CRABBOX_JOB:-hydrate}" = "hydrate-node" ]; then
+            echo "Node-only hydration: skipping browser installation"
+            exit 0
+          fi
           # Cached images can retain old repository labels; keep all other release checks.
           sudo apt-get update --allow-releaseinfo-change-label
           node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts --require-playwright-chromium
@@ -538,10 +551,8 @@ jobs:
           ) | ForEach-Object { Add-GitHubCommandLine $env:GITHUB_ENV $_ }
           Add-GitHubCommandLine $env:GITHUB_PATH $env:PNPM_HOME
 
-          $packageManager = (Get-Content package.json -Raw | ConvertFrom-Json).packageManager
-          if (-not $packageManager -or -not $packageManager.StartsWith("pnpm@")) {
-            Write-Error "Expected packageManager to pin pnpm, got '$packageManager'"
-          }
+          $packageManager = node .github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs --package-json package.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           corepack enable --install-directory $env:PNPM_HOME
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             corepack prepare $packageManager --activate
@@ -560,7 +571,10 @@ jobs:
 
           node -v
           npm -v
-          pnpm -v
+          $pnpmVersion = pnpm -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node .github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs $pnpmVersion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $installArgs = @(
             "install",
@@ -693,6 +707,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      - *crabbox_prepare_unzip_step
       - *crabbox_retire_dependency_link_step
 
       - name: Setup Node environment

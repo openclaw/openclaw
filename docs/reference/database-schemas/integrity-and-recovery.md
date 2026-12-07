@@ -32,6 +32,14 @@ process holding state. An "Internal state ownership error" instead means the
 current command lost its maintenance scope; retry the command and report the
 error if it persists.
 
+## Chat history projection recovery
+
+If a session fails with `Active transcript bounded message page is incomplete`,
+update OpenClaw and restart the Gateway. Startup maintenance detects missing
+leading projection rows and rebuilds them from the durable chat history.
+The rebuild preserves stored events and healthy sessions. Cold-archived sessions
+must be restored before this maintenance can rebuild their projection.
+
 ## Integrity checks
 
 Admission validates SQLite format, schema, required indexes, and required
@@ -70,6 +78,12 @@ opens record `deferred/pending`, log repaired index names, and leave full verifi
 owed without minting a verification timestamp or clean-close seal. Gateway startup
 can defer verification only for an exact read-ready schema with a live background
 verifier; pending schema/index repair retains foreground verification.
+
+Agent version-only upgrades check only the relations declared by the pending
+steps. They do not scan unchanged session tables for startup-additive repairs
+that the version phase does not run. Historical rebuilds and ordinary additive
+convergence retain their affected-table FULL checks. The Gateway startup owner
+still runs whole-file verification in a background worker after preparation.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
@@ -175,8 +189,14 @@ At startup, admission accepts the seal only when its JSON parses, its short
 checksum matches, and all of the following match the current database: device,
 inode, stable birthtime, byte size, nanosecond modification time, and schema
 identity. Metadata comes from the owner's retained file descriptor through
-`fstat`, not a database query. WAL and rollback-journal files must be absent or
-empty. The accepted verification must be no more than seven days old; clean
+`fstat`, not a database query. Before publishing or reusing a seal, the owner compares
+the catalog’s schema cookie with the checkpointed file header on that descriptor.
+A peer can create a first-use table after the catalog was captured. A mismatch leaves
+the next reader to admit the current catalog. SQLite can also create its own
+`sqlite_stat1` table during planner maintenance. Admission tracks `ANALYZE` and
+write-capable `PRAGMA optimize` calls so a clean close can seal that catalog.
+WAL and rollback-journal files must be absent or empty. The accepted verification
+must be no more than seven days old; clean
 close and seal reuse do not advance that timestamp. On Linux, where Node can
 substitute change time for unavailable birthtime, the existing physical-file
 identity policy uses a stable unknown birthtime value.
@@ -252,6 +272,37 @@ does not reseal the database, so repeating preflight alone repeats verification.
 `startup-not-ready` means no refusal was recorded but reusable startup admission
 was unavailable; `maintenance` identifies explicit maintenance inspection.
 These diagnostics do not weaken integrity checks or change the seal lifetime.
+
+### Version migrations keep full verification
+
+An agent database version migration rewrites only the relations it declares and
+checks them individually (`integrity_check` on the schema catalog and each declared table,
+plus `foreign_key_check` for each). The untouched pages of the same physical file
+keep their last full-verification time. When a seal is rejected only because its
+schema identity changed, and its saved catalog's `user_version` is older than the
+build's agent schema version, admission still records `schema-mismatch` and rejects the
+saved catalog and validation facts, but publishes the seal's full-verification time.
+All other seal preconditions still apply: checksum, file metadata from the retained
+descriptor, empty WAL and rollback journal, a full (not quick) verification, matching
+integrity policy and SQLite compile features, and the seven-day limit. The published
+value is the original verification time, so the seven-day limit still runs from the
+last full check. The next clean close writes a current-schema seal with that same
+time. A replaced file, a non-empty journal, an expired or quick-only verification,
+a policy or feature change, or a missing seal (for example after a crash) leaves full
+verification owed.
+
+Doctor's version prelude revokes cached facts before it checks the live source. It
+keeps a current full verification through that revocation, and its own pre-migration
+check still runs. A failed version step revokes admission, and restoring a scoped
+migration backup revokes the restored file's admission, so neither keeps the earlier
+time. Restoring a full-file backup replaces the physical file, which needs fresh
+admission. Same-version catalog changes (additive columns or indexes without a
+version step) and same-version Doctor repairs do not keep it; the Gateway's background
+check still runs after them.
+
+Accepted edge case: a migration that changes a table without declaring it leaves
+damage in that table unchecked until the next full verification. A start whose seal
+is more than seven days past that verification owes one.
 
 Worker admission checks current authority after lease cleanup and before opening
 the native agent database. A refusal at that boundary releases its unopened lease
@@ -366,7 +417,9 @@ requirements remain unchanged. Standalone Doctor's version prelude revokes prior
 before checking the live source, then preserves that receipt through its
 committed version and additive schema phases. Only a full source verification
 supplies full-verification facts; a quick migration leaves full verification
-owed. Ordinary post-migration opens use bounded admission and leave the scan to
+owed, except that a committed version step keeps an earlier full verification of the
+same file (see [version migrations keep full verification](#version-migrations-keep-full-verification)).
+Ordinary post-migration opens use bounded admission and leave the scan to
 Gateway background verification. Updater backups verify private
 images and do not supply a live full source receipt; inline quick migrations also
 retain that verification obligation.
@@ -390,26 +443,32 @@ owner and grant for the normal lease duration. A fence lasting longer than that
 duration produces a Doctor warning; a replaced owner still refuses settlement.
 Rollback releases the fence and restores ordinary expiry handling.
 
-| When                                                                                             | Check                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup with a matching, recent clean-close seal                                                 | Match checksum, schema identity, file metadata, and empty journals; reuse admitted facts without startup or post-ready scans                                                                                                                                      |
-| Gateway agent startup with an exact read-ready schema and no reusable seal                       | Native WAL recovery, exact schema/owner and bounded header sanity before admission; full integrity and foreign-key checks in the background, with immediate refusal on proven corruption                                                                          |
-| Shared-state startup, agent startup requiring schema/index repair, migration, or update canary   | Retain foreground validation and required integrity checks                                                                                                                                                                                                        |
-| Ordinary current-schema agent open/refresh without reusable proof; only non-unique index repairs | Bounded schema/owner and header admission; record pending verification, publish no seal, and defer full verification to the Gateway's background check. Explicit FULL policy retains its scan in the integrity child                                              |
-| Same-process reopen or new worker                                                                | Reuse live file-bound admission, including bounded admission after `checkpoint-incomplete`; retain current ownership and durable quarantine-row checks. A changed identity or foreign writer prevents local proof reuse; current-schema admission remains bounded |
-| Another live process already admitted the same file                                              | On Linux, macOS, and Windows, reuse that admission instead of a full scan when the peer's PID, start time, and lease provenance (including inode) still match; schema and index checks still run, and the borrower cannot publish a clean-close seal              |
-| Shared-state fast path while a live Gateway holds the file                                       | On Linux, macOS, and Windows, trust the live Gateway owner when PID, start time, and exact-file provenance match; skip only the integrity scan, retain schema, version, and legacy-repair checks, and never publish a clean-close seal                            |
-| Before a migration or other same-version repair                                                  | Run whole-database quick integrity, full integrity of affected tables, and existing foreign-key, role, schema, and index checks; `--full-integrity-check` requests full database integrity                                                                        |
-| After a migration or repair                                                                      | Verify changes and publish committed facts through the existing owner                                                                                                                                                                                             |
-| Explicit verification, Doctor recovery, and compaction                                           | Retain full checks before accepting or rewriting the database; ordinary Doctor migrations use the migration policy above                                                                                                                                          |
+| When                                                                                             | Check                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup with a matching, recent clean-close seal                                                 | Match checksum, schema identity, file metadata, and empty journals; reuse admitted facts without startup or post-ready scans                                                                                                                                                      |
+| Gateway agent startup with an exact read-ready schema and no reusable seal                       | Native WAL recovery, exact schema/owner and bounded header sanity before admission; full integrity and foreign-key checks in the background, with immediate refusal on proven corruption                                                                                          |
+| Shared-state startup, agent startup requiring schema/index repair, migration, or update canary   | Retain foreground validation and required integrity checks                                                                                                                                                                                                                        |
+| Ordinary current-schema agent open/refresh without reusable proof; only non-unique index repairs | Bounded schema/owner and header admission; record pending verification, publish no seal, and defer full verification to the Gateway's background check. Explicit FULL policy retains its scan in the integrity child                                                              |
+| Same-process reopen or new worker                                                                | Reuse live file-bound admission, including bounded admission after `checkpoint-incomplete`; retain current ownership and durable quarantine-row checks. A changed identity or foreign writer prevents local proof reuse; current-schema admission remains bounded                 |
+| Another live process already admitted the same file                                              | On Linux, macOS, and Windows, reuse that admission instead of a full scan when the peer's PID, start time, and lease provenance (including inode) still match; schema and index checks still run, and the borrower cannot publish a clean-close seal                              |
+| Shared-state fast path while a live Gateway holds the file                                       | On Linux, macOS, and Windows, trust the live Gateway owner when PID, start time, and exact-file provenance match; skip only the integrity scan, retain schema, version, and legacy-repair checks, and never publish a clean-close seal                                            |
+| Before a migration or other same-version repair                                                  | Run whole-database quick integrity, full integrity of affected tables, and existing foreign-key, role, schema, and index checks; an agent database version step checks only the schema catalog and its declared tables; `--full-integrity-check` requests full database integrity |
+| After a migration or repair                                                                      | Verify changes and publish committed facts through the existing owner                                                                                                                                                                                                             |
+| Explicit verification, Doctor recovery, and compaction                                           | Retain full checks before accepting or rewriting the database; ordinary Doctor migrations use the migration policy above                                                                                                                                                          |
 
 The migration default does not compare every untouched index with its table.
 An index/table mismatch outside the declared migration scope therefore needs
 `--full-integrity-check` to be detected. Structural corruption still refuses
-migration through the whole-database quick check, and a quick result never
-publishes full-verification facts. Recorded corruption still requires full
+migration through the whole-database quick check, except in an agent database
+version step: it reads only the schema catalog and the tables the step declares,
+and corruption there refuses the step. Damage confined to an untouched agent table
+does not hold a large store offline for a whole-file scan; a quick result never
+publishes full-verification facts, so unless the source's earlier full verification
+carries across the step (see
+[version migrations keep full verification](#version-migrations-keep-full-verification)),
+the next Gateway start runs the whole-database check in the background. Recorded corruption still requires full
 verification before its quarantine is cleared. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Within the same exclusive Doctor maintenance operation, a recovery-free raw
 backup can supply the pre-mutation QUICK proof once: capture must compare the
@@ -545,8 +604,12 @@ revoked while its original physical database custody remains held. That cleanup
 authority does not admit new ordinary work or a replacement database.
 After shutdown grace, cached native handles also retire through their normal idle
 eviction path as soon as their final borrower releases them, unless dependent
-resources remain for that path. The orderly close owner drains those readers
-before closing the final writer, allowing its checkpoint and seal to complete.
+resources remain for that path. A final active worker borrower waits for its own
+native connection to close and its lease to be released. If a reader blocked
+that writer's checkpoint, shutdown can perform a separate writable checkpoint
+on the same physical database after its readers drain. The reader does not
+publish the seal. An incomplete checkpoint or failed close leaves the database
+unsealed for normal admission at next startup.
 Once restart marker persistence settles or times out, independent idle handles
 do not wait for unrelated service teardown or the ordinary 30-minute idle window.
 Accepted cleanup can reopen through normal admission, which invalidates the seal again.
@@ -1518,6 +1581,13 @@ data. Retain them until the updated Gateway is verified and any needed payload
 has been recovered. Do not overwrite newer runtime state with this original
 copy. This recovery does not establish which writer created the orphan rows.
 
+### Workboard orphaned card rows
+
+With the Gateway stopped and Workboard enabled, `openclaw doctor --fix` backs up
+the Workboard SQLite database (including committed WAL data), then removes only
+supported child rows whose card is missing. Doctor prints the private backup path
+and refuses repair if the database also has unrelated foreign-key violations.
+
 ### Why you cannot go back after updating to 2026.7.2
 
 Every release through `v2026.7.1` used agent schema 1 and state schema 1. The 2026.7.2 release train (starting with `v2026.7.2-beta.1`) migrates your databases forward on first start. That migration is one-way: the data is rewritten into the newer schema, and installing an older OpenClaw afterwards does not undo it. The older build refuses to start with a `newer schema version` error that names the build that owns the database.
@@ -1547,6 +1617,12 @@ this version refusal even when the older build cannot read the newer catalog.
 Install a compatible newer build, or restore the backup matching the older build;
 `doctor --fix` cannot repair a newer schema. These refusals leave the database and
 its SQLite sidecars unchanged, including during `update status --json`.
+
+On macOS, `openclaw doctor --fix` also checks the running Gateway LaunchAgent.
+If it uses the same profile, config file and state database, the refusal ends
+with the exact command for the Gateway's own CLI, for example
+`Run: /path/to/node /path/to/openclaw.mjs doctor --fix`. Doctor does not run
+that CLI. If any of these checks fails, the refusal is unchanged.
 
 Config reads also save health fingerprints to this database. If that write fails,
 `Config health-state write failed` reports the first failure for that database

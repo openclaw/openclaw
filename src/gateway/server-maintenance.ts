@@ -519,7 +519,11 @@ export function startGatewayMaintenanceTimers(params: {
       return entry !== undefined && (entry.adapter.kind === "agent") === key.startsWith("agent:");
     };
     for (const [k, v] of params.dedupe) {
-      if (isActiveRunDedupeKey(k, v) || isPendingAcceptedRunDedupeKey(k, v)) {
+      if (
+        v.retainUntilSettled ||
+        isActiveRunDedupeKey(k, v) ||
+        isPendingAcceptedRunDedupeKey(k, v)
+      ) {
         continue;
       }
       if (now - v.ts > DEDUPE_TTL_MS) {
@@ -582,26 +586,26 @@ export function startGatewayMaintenanceTimers(params: {
     }
   });
 
-  const runManagedOutgoingMediaGc = async () => {
-    return await cleanupManagedOutgoingMediaRecords({
+  const runManagedOutgoingMediaGc = () =>
+    cleanupManagedOutgoingMediaRecords({
+      scheduledSweep: {
+        intervalMs: DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS,
+        signal: mediaScheduler.signal,
+      },
       hasActiveSessionRun: (sessionKey, agentId) => {
         const cfg = params.getRuntimeConfig();
-        const defaultAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
-        if (!agentId && !defaultAgentId) {
+        const ownerAgentId = agentId ?? tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+        if (!ownerAgentId) {
           return false;
         }
         return hasRegisteredChatRunForSessionKey({
-          storePath: resolveSessionStorePathCore(cfg.session?.store, {
-            agentId: agentId ?? defaultAgentId,
-          }),
+          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: ownerAgentId }),
           resolveGatewayContext: params.resolveGatewayContext,
           sessionKey,
-          agentId,
-          defaultAgentId,
+          agentId: ownerAgentId,
         });
       },
     });
-  };
   let mediaCleanupStarted = false;
   const startMediaCleanup = () => {
     if (mediaScheduler.signal.aborted || mediaCleanupStarted) {

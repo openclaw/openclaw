@@ -1,4 +1,5 @@
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import type { InternalSessionEntry } from "../../config/sessions.js";
 import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { isAbortError } from "../../infra/abort-signal.js";
@@ -22,21 +23,25 @@ import {
   resolveRunModelFallbacksOverride,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
+import { CLI_AUTH_EPOCH_VERSION, resolveCliAuthEpoch } from "../cli-auth-epoch.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import {
   CliExecutionAuthProfileError,
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
-import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
+import {
+  buildCliSessionForkRunParams,
+  persistCliCompactionCheckpoint,
+} from "../cli-session-store.js";
+import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
-import { coerceToFailoverError, hasModelFallbackStop } from "../failover-error.js";
+import { coerceToFailoverError } from "../failover-error.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { isFallbackSummaryError } from "../model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../model-selection-config.js";
-import { assertParticipationRuntime } from "../participation-ceiling.js";
 import { acquireAgentRunPreparedModelRuntime } from "../prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../prompt-projects.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
@@ -60,7 +65,6 @@ import {
   type PreparedCompactEmbeddedAgentSessionParams,
 } from "./direct-compaction-preparation.js";
 import { compactEmbeddedAgentSessionDirectOnce } from "./direct-compaction.js";
-import { log } from "./logger.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { resolveSharedPluginRuntimeWorkspace } from "./run/prepared-runtime-context.js";
 import type { EmbeddedAgentCompactResult, EmbeddedAgentMeta } from "./types.js";
@@ -73,8 +77,7 @@ export async function compactNativeCliSession(params: {
   replyOperation?: ReplyOperation;
   runtime: string | undefined;
   compactParams: CompactEmbeddedAgentSessionParams;
-  sourceAuthority?: import("../harness/host-source-authority.js").AgentHarnessCompactionSourceAuthority;
-  runControlOperation?: (run: () => Promise<void>) => Promise<void>;
+  runControlOperation?: (run: (entry?: InternalSessionEntry) => Promise<void>) => Promise<void>;
 }): Promise<EmbeddedAgentCompactResult | undefined> {
   const runtime = normalizeOptionalAgentRuntimeId(params.runtime);
   if (!runtime || params.compactParams.trigger !== "manual") {
@@ -86,10 +89,6 @@ export async function compactNativeCliSession(params: {
   if (!backend?.ownsNativeCompaction) {
     return undefined;
   }
-  assertParticipationRuntime(
-    params.sourceAuthority?.operatorAuthority?.participationCeiling,
-    "cli",
-  );
   const manualCompaction = backend.manualCompaction;
   if (!manualCompaction) {
     return buildCompactionFailureResult(
@@ -113,9 +112,15 @@ export async function compactNativeCliSession(params: {
   // The session pin names the model provider's credential (for example the auto-selected
   // "anthropic:default" API key). Reply turns convert it for the CLI child; compaction must too,
   // or the native session is compacted on the metered key instead of the backend's own login.
+  const config = params.compactParams.config ?? {};
+  const agentDir = params.compactParams.agentDir ?? resolveAgentDir(config, sessionAgentId);
+  const claudeBinding = backend.id === "claude-cli" ? cliSessionBinding : undefined;
+  const explicitClaudePin =
+    claudeBinding && params.compactParams.authProfileIdSource !== "auto"
+      ? params.compactParams.authProfileId
+      : undefined;
   let forwardedAuthProfileId = cliSessionBinding?.authProfileId;
-  if (!forwardedAuthProfileId && params.compactParams.authProfileId) {
-    const config = params.compactParams.config ?? {};
+  if ((!forwardedAuthProfileId || explicitClaudePin) && params.compactParams.authProfileId) {
     if (
       cliBackendAcceptsAuthProfileForwarding({
         provider: runtime,
@@ -128,7 +133,7 @@ export async function compactNativeCliSession(params: {
           cliExecutionProvider: runtime,
           authProfileProvider: params.compactParams.provider ?? DEFAULT_PROVIDER,
           config,
-          agentDir: params.compactParams.agentDir ?? resolveAgentDir(config, sessionAgentId),
+          agentDir,
           selected: {
             authProfileId: params.compactParams.authProfileId,
             authProfileIdSource: params.compactParams.authProfileIdSource,
@@ -153,17 +158,42 @@ export async function compactNativeCliSession(params: {
       forwardedAuthProfileId = params.compactParams.authProfileId;
     }
   }
+  // The successor ID can be durable before settlement replaces the parent's account.
+  if (claudeBinding && (claudeBinding.forkNextResume || explicitClaudePin)) {
+    const authEpoch = await resolveCliAuthEpoch({
+      provider: runtime,
+      agentDir,
+      authProfileId: forwardedAuthProfileId,
+    });
+    if (
+      resolveCliSessionAuthMismatch({
+        binding: claudeBinding,
+        authProfileId: forwardedAuthProfileId,
+        authEpoch,
+        authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+      })
+    ) {
+      return buildCompactionFailureResult(
+        claudeBinding.forkNextResume
+          ? "This fork uses a different Claude account from its parent. Send a message in this fork first, then run /compact again."
+          : "This Claude session belongs to a different account. Send a message with the selected account first, then run /compact again.",
+      );
+    }
+  }
+  // Native compaction is session maintenance: any member who may send can trigger it, and the
+  // triggering turn may already have ended. Its control operation refuses OpenClaw tool calls,
+  // so it runs as System work and lends no authority to whoever triggered it.
   const preparedRunAdmission = prepareSystemAgentRunAdmission(
     params.compactParams.config ?? {},
     runId,
     sessionAgentId,
     "agents.native-compaction",
-    params.sourceAuthority?.assertActive,
-    params.sourceAuthority?.operatorAuthority,
   );
   let compactedMeta: EmbeddedAgentMeta | undefined;
   try {
-    const runControlOperation = async () => {
+    const runControlOperation = async (entry?: InternalSessionEntry) => {
+      const target = params.compactParams.sessionTarget;
+      const forkOnResume = cliSessionBinding?.forkNextResume === true;
       const skillsSnapshot = await hydratePersistedCompactionSkillsSnapshot(
         params.compactParams,
         sessionAgentId,
@@ -187,6 +217,18 @@ export async function compactNativeCliSession(params: {
         timeoutMs: resolveCompactionTimeoutMs(params.compactParams.config),
         runId,
         cliSessionId,
+        forkCliSessionOnResume: forkOnResume,
+        ...(forkOnResume && target?.storePath && target.sessionKey
+          ? buildCliSessionForkRunParams({
+              agentId: sessionAgentId,
+              provider: runtime,
+              sessionKey: target.sessionKey,
+              storePath: target.storePath,
+              expectedSession: entry,
+              expectedCliSessionId: cliSessionId,
+              abortSignal: params.compactParams.abortSignal,
+            })
+          : {}),
         ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
         ...(params.compactParams.sessionEntry
@@ -217,6 +259,20 @@ export async function compactNativeCliSession(params: {
         abortSignal: params.compactParams.abortSignal,
       });
       compactedMeta = result.meta.agentMeta;
+      if (compactedMeta?.compactionCount === 0) {
+        return; // The transcript was not rewritten; its checkpoint is still current.
+      }
+      if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
+        await persistCliCompactionCheckpoint({
+          agentId: sessionAgentId,
+          provider: runtime,
+          storePath: target.storePath,
+          sessionKey: target.sessionKey,
+          expectedSession: entry,
+          binding: compactedMeta.cliSessionBinding,
+          assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
+        });
+      }
     };
     await (params.runControlOperation
       ? params.runControlOperation(runControlOperation)
@@ -231,6 +287,9 @@ export async function compactNativeCliSession(params: {
     );
   } finally {
     preparedRunAdmission.close();
+  }
+  if (compactedMeta?.compactionCount === 0) {
+    return { ok: true, compacted: false, reason: compactedMeta.compactionSkipReason };
   }
   // Sizes come from the backend's own compaction record, when it reports one.
   const tokensBefore = compactedMeta?.compactionTokensBefore;
@@ -342,11 +401,8 @@ export async function compactEmbeddedAgentSessionDirect(
     replyOperation:
       resolveSessionControllerOperationForSignal(paramsInput.abortSignal) ??
       getCurrentSessionControllerOwner(),
-    sourceAuthority: {
-      assertActive: assertReadCurrent,
-      operatorAuthority: requestedParams.pluginExecutionAuthority,
-    },
     runtime: runtimeSelection.selectedHarnessRuntime,
+    runControlOperation: (run) => run(entry),
     compactParams: {
       ...requestedParams,
       agentDir: requestedAgentDir,
@@ -473,7 +529,6 @@ export async function compactEmbeddedAgentSessionDirect(
       const compactPrepared = async () => {
         if (
           seedCompaction ||
-          params.config?.agents?.defaults?.compaction?.model?.trim() ||
           (
             resolveCompactionFallbacksOverride(params) ??
             resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model)
@@ -482,11 +537,9 @@ export async function compactEmbeddedAgentSessionDirect(
           return await compactEmbeddedAgentSessionDirectOnce(params);
         }
         const resolvedCompactionTarget = resolveEmbeddedCompactionTarget({
-          config: params.config,
           provider: params.provider,
           modelId: params.model,
           authProfileId: params.authProfileId,
-          modelSelectionLocked: params.modelSelectionLocked,
         });
         const primaryProvider = resolvedCompactionTarget.provider;
         const primaryModel = resolvedCompactionTarget.model;
@@ -521,16 +574,7 @@ export async function compactEmbeddedAgentSessionDirect(
         const resolvedPrimaryCandidate = candidates[0];
         const sameRoute = (left: Route, right: Route) =>
           left.provider === right.provider && left.model === right.model;
-        // A refusal is one route's decision: arm one summary retry on the next distinct route.
-        const refusalFallbackArmed = candidates.some(
-          (candidate) =>
-            resolvedPrimaryCandidate && !sameRoute(candidate, resolvedPrimaryCandidate),
-        );
-        let refusedRoute: Route | undefined;
-        const runCandidate = async (
-          { provider, model }: Route,
-          summaryRefusal: CompactionSummaryRefusalMode | undefined,
-        ) => {
+        const runCandidate = async ({ provider, model }: Route) => {
           const isPrimaryCandidate =
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
@@ -549,7 +593,6 @@ export async function compactEmbeddedAgentSessionDirect(
             // actual fallback may change runtime/auth class and must rebuild it.
             runtimeAuthPlan: isPrimaryCandidate ? params.runtimeAuthPlan : undefined,
             runtimePlan: isPrimaryCandidate ? params.runtimePlan : undefined,
-            summaryRefusal,
           });
         };
         const fallbackSessionKey =
@@ -576,11 +619,6 @@ export async function compactEmbeddedAgentSessionDirect(
             });
           },
           classifyResult: ({ result, provider, model }) => {
-            if (result.failure?.summaryRefused) {
-              // Not a route failure: no cooldown, and the retry below owns the next route.
-              refusedRoute = { provider, model };
-              return null;
-            }
             const reason = result.ok ? undefined : result.reason?.trim();
             if (!reason) {
               return null;
@@ -592,39 +630,9 @@ export async function compactEmbeddedAgentSessionDirect(
             const failoverError = coerceToFailoverError(failureError, { provider, model });
             return failoverError ? { error: failoverError } : null;
           },
-          run: async (provider, model) =>
-            await runCandidate({ provider, model }, refusalFallbackArmed ? "defer" : undefined),
+          run: async (provider, model) => await runCandidate({ provider, model }),
         });
-        const refused = refusedRoute;
-        if (!refused) {
-          return fallbackResult.result;
-        }
-        const refusedIndex = candidates.findIndex((candidate) => sameRoute(candidate, refused));
-        const next = candidates
-          .slice(refusedIndex + 1)
-          .find((candidate) => !sameRoute(candidate, refused));
-        if (next) {
-          log.warn(
-            `[compaction] summary refused by ${refused.provider}/${refused.model}; ` +
-              `retrying the summary once on ${next.provider}/${next.model}`,
-          );
-          // Setup can throw (for example, a harness that rejects the fallback model). Nothing
-          // was committed yet, so any non-terminal failure still owes the refusal floor.
-          const retry = await runCandidate(next, "fallback").catch((error: unknown) => {
-            if (params.abortSignal?.aborted || hasModelFallbackStop(error)) {
-              throw error;
-            }
-            return buildCompactionFailureResult(formatErrorMessage(error));
-          });
-          if (retry.ok || params.abortSignal?.aborted) {
-            return retry;
-          }
-          log.warn(
-            `[compaction] fallback summary route ${next.provider}/${next.model} failed; ` +
-              `committing the refusal floor: ${retry.reason ?? "unknown"}`,
-          );
-        }
-        return await runCandidate(refused, "floor");
+        return fallbackResult.result;
       };
       return await preparedModelRuntimeLease.run(() =>
         withPluginRuntimeGenerationScope(preparedModelRuntime, () => {

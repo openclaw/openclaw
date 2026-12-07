@@ -1,4 +1,4 @@
-import type { Locator, Page } from "playwright";
+import { devices, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -25,8 +25,7 @@ async function withComposer(
 ): Promise<void> {
   return suite.withPage(
     {
-      hasTouch: mobile,
-      isMobile: mobile,
+      ...(mobile && { hasTouch: true, isMobile: true, userAgent: devices["Pixel 7"].userAgent }),
       serviceWorkers: "block",
       viewport: wide ? { width: 1280, height: 900 } : { width: 393, height: 852 },
     },
@@ -118,7 +117,7 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
       await expectComposerFocus(page);
     }
     const runId = await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
-    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    const stop = page.getByRole("button", { name: "Stop generating", exact: true });
     await expect.poll(() => stop.isVisible()).toBe(true);
     await textarea.focus();
     if (touch) {

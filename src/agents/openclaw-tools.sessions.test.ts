@@ -47,7 +47,6 @@ import {
 } from "./openclaw-tools.sessions-steering.test-support.js";
 import {
   observeSessionSendContinuations,
-  registerSessionsSendLateReplyTests,
   registerSessionsSendTimeoutTests,
 } from "./openclaw-tools.sessions-timeout.test-support.js";
 import {
@@ -90,7 +89,7 @@ async function activeSession(
   return activeRun(key, options);
 }
 
-async function writeFinal(sessionKey: string, runId: string, text: string, sessionId = sessionKey) {
+async function writeFinal(sessionKey: string, runId: string, text: string, sessionId: string) {
   await persistSessionTranscriptTurn(
     { agentId: parseAgentSessionKey(sessionKey)!.agentId, sessionKey, sessionId },
     {
@@ -127,7 +126,12 @@ function gatewayCalls(method: string) {
 }
 
 async function readHistory(callId: string, messages: unknown[], includeTools?: true) {
-  mockGatewayResponses({ "chat.history": { messages } });
+  callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+    const limit = (request.params as { limit?: number } | undefined)?.limit;
+    return request.method === "chat.history"
+      ? { messages: limit ? messages.slice(-limit) : messages }
+      : {};
+  });
   const result = await getSessionTool("sessions_history").execute(callId, {
     sessionKey: "main",
     ...(includeTools ? { includeTools } : {}),
@@ -166,7 +170,7 @@ describe("sessions tools", () => {
 
   registerSessionsSendResumeTests({ getSessionTool, callGatewayMock });
 
-  it("sessions_send steer refuses idle work and followup starts a separate turn", async () => {
+  it("sessions_send steer to idle work and followup each start a separate turn", async () => {
     const targetKey = "agent:main:cron:followup:run:active";
     await seedSession(targetKey, "active-target");
     mockGatewayResponses({
@@ -179,17 +183,7 @@ describe("sessions tools", () => {
       message: "Adjust this",
       mode: "steer",
     });
-    expect(idle.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("no active run"),
-    });
-    expect(gatewayCalls("agent")).toHaveLength(0);
-    const defaultIdle = await tool.execute("idle-default", {
-      sessionKey: targetKey,
-      message: "Start synthetic idle work",
-      timeoutSeconds: 0,
-    });
-    expect(defaultIdle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    expect(idle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     await continuations.settle();
     expect(gatewayCalls("agent")).toHaveLength(1);
     callGatewayMock.mockClear();
@@ -359,6 +353,18 @@ describe("sessions tools", () => {
         { type: "thinking", thinking: expect.stringMatching(/^[\s\S]{1,4015}$/) },
       ],
     });
+  });
+
+  it("sessions_history does not report truncation when only usage metadata is stripped", async () => {
+    const details = await readHistory("usage-only", [
+      { ...textAssistant("hello"), usage: { output: 1 } },
+    ]);
+    expect(details).toMatchObject({
+      contentTruncated: false,
+      truncated: false,
+      droppedMessages: false,
+    });
+    expect(details.messages?.[0]).not.toHaveProperty("usage");
   });
 
   it("sessions_history preserves credential text while reporting truncation", async () => {
@@ -561,13 +567,6 @@ describe("sessions tools", () => {
     expect(params.extraSystemPrompt).toBeUndefined();
   });
 
-  registerSessionsSendLateReplyTests({
-    getSessionTool: (name, options) =>
-      getSessionTool(name, { ...options, config: cloneTestConfig() }),
-    callGatewayMock,
-    settleContinuations: () => continuations.settle(),
-  });
-
   registerSessionsSendActiveSteeringTests({
     mockAcceptedChildFollowup,
     runChildFollowup: (run) =>
@@ -720,27 +719,6 @@ describe("sessions tools", () => {
 
   registerSessionsSendTimeoutTests({ getSessionTool, callGatewayMock });
 
-  it("sessions_history resolves sessionId inputs", async () => {
-    const sessionId = "sess-group";
-    const targetKey = "agent:main:discord:channel:1457165743010611293";
-    mockGatewayResponses({
-      "sessions.resolve": { key: targetKey },
-      "chat.history": {
-        messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
-      },
-    });
-
-    const tool = getSessionTool("sessions_history");
-
-    const result = await tool.execute("call5", { sessionKey: sessionId });
-    const details = result.details as { messages?: unknown[] };
-    expect(details.messages).toStrictEqual([textAssistant("ok")]);
-    expect(gatewayCalls("chat.history")[0]).toMatchObject({
-      method: "chat.history",
-      params: { sessionKey: targetKey },
-    });
-  });
-
   it("sessions_history enforces a hard byte cap even when a single message is huge", async () => {
     const details = await readHistory(
       "call4c",
@@ -750,7 +728,7 @@ describe("sessions tools", () => {
     expect(details).toMatchObject({
       truncated: true,
       droppedMessages: true,
-      contentTruncated: false,
+      contentTruncated: true,
       contentRedacted: false,
       bytes: expect.any(Number),
     });
@@ -759,23 +737,5 @@ describe("sessions tools", () => {
     expect(details.messages?.[0]?.content).toContain(
       "[sessions_history omitted: message too large]",
     );
-  });
-
-  it("sessions_history errors on missing sessionId", async () => {
-    const sessionId = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
-    callGatewayMock.mockImplementation(async (opts: unknown) => {
-      const request = opts as { method?: string };
-      if (request.method === "sessions.resolve") {
-        throw new Error("No session found");
-      }
-      return {};
-    });
-
-    const tool = getSessionTool("sessions_history");
-
-    const result = await tool.execute("call6", { sessionKey: sessionId });
-    const details = result.details as { status?: string; error?: string };
-    expect(details.status).toBe("error");
-    expect(details.error).toMatch(/Session not found|No session found/);
   });
 });

@@ -35,7 +35,7 @@ import {
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-function makeRun(runId: string, overrides: Partial<SubagentRunFixture> = {}): SubagentRunRecord {
+function makeRun(runId: string, overrides: Partial<SubagentRunFixture>): SubagentRunRecord {
   return createCanonicalSubagentRunFixture({
     runId,
     childSessionKey: `agent:main:subagent:${runId}`,
@@ -229,7 +229,10 @@ describe("subagent registry persistence", () => {
 
   it("reloads waitable swarm collector completions after a gateway restart until retention expires", async () => {
     setRuntimeConfigSnapshot({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 1 } },
+        entries: { main: {}, worker: {} },
+      },
     });
     const completedAt = Date.now();
     const run = makeRun("run-swarm-restart", {

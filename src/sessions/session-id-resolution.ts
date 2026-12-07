@@ -1,5 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { SessionEntry } from "../config/sessions.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 

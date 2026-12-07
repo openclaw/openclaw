@@ -183,6 +183,8 @@ export function resolveStartupRestartMarker(
     selected.lifecycleRunId &&
     sameRunAsSnapshot &&
     selected.status === undefined &&
+    // Accepted limit: after a crash (kill -9) a running child is not resumed. It has no
+    // shutdown marker, and the registry sweep settles it once as interrupted.
     !skip &&
     !hasAgentRunContextExecutionOwner(selected.lifecycleRunId) &&
     (!selected.activeWriterRunId || !hasAgentRunContextExecutionOwner(selected.activeWriterRunId))
@@ -207,7 +209,7 @@ export function resolveStartupRestartMarker(
         selected.status === "interrupted" &&
         selected.updatedAt <= performance.timeOrigin &&
         selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-        ? createRestartResumeMarker({})
+        ? createRestartResumeMarker(orphanedRun ? { sourceRunId: orphanedRun } : {})
         : undefined));
   return { orphanedRun, stale, marker };
 }

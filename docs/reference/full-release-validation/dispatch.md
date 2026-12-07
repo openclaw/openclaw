@@ -93,6 +93,27 @@ compare actual operands: changing the command cannot turn normal admission into 
 
 ## Check the hosted npm source and package build
 
+For a **new publish-purpose all-group FRV**, add `-f preflight_first=true` to
+the `pnpm ci:full-release` command above to hold expensive validation until the
+candidate passes its hosted source and package build checks. Admission tooling
+(P) and qualification tooling (Q) must both support this input. The default
+starts independent jobs in parallel.
+
+**Prepare initial release npm artifacts** starts the usual npm producer once. On the
+first parent attempt it waits for the source aggregate and verified raw package
+descriptor before CI, plugin, Docker, performance, and other requested validation
+jobs can start. The parallel schedule’s **Prepare release npm artifacts** job shows as skipped.
+When existing publication artifacts pass their normal reuse checks, the npm
+preparation job returns them directly. SDK, dependency, and package qualification
+retain their existing checks and publication requirements.
+
+This ordering saves downstream runner time when source or packaging fails.
+For a healthy candidate those jobs start later. Changing this scheduling option
+keeps green evidence eligible under the existing coverage rules. On failure, inspect the source or package job, repair the
+candidate and start a fresh all-group request if the other children never
+started. Retrying the parent can recover previously dispatched children. It
+cannot turn a failed initial preflight into a successful one.
+
 An all-group Full Release Validation run already starts these checks in its
 **Prepare npm artifacts** child. Follow that child when one exists. Its
 `*-artifacts-npm-dispatch` artifact contains `dispatch.json`: match
@@ -219,6 +240,15 @@ new request is admitted:
 Both selections are frozen in P admission and the execution plan. Resume keeps
 them unchanged even when npm advances. The new parent must pass its own gates;
 selecting a failed historical parent never adopts its aggregate verdict.
+
+Ordinary `reuse_evidence=true` is not an explicit selection of a publication
+artifact source. For a candidate publish request with `rerun_group=all`, the
+helper warns in the preview and at dispatch if no
+`publication_artifact_source_json` was selected. The request can
+still qualify normally, but it will not be eligible for the
+[pinned recovery procedure](/reference/full-release-validation/continuation#pinned-aggregate-recovery).
+If that procedure is needed, select and verify the exact publication source
+before admission; it cannot be added to an existing run.
 
 The helper obtains P admission through `openclaw-release-prepare.yml`, then
 creates immutable `release-ci/*` at Q. Never create it or assemble admission
@@ -396,4 +426,8 @@ It does not relabel the publication bytes or inherit a prior aggregate verdict.
 Child-workload reuse is a separate decision: authenticate the producer tooling
 lineage, exact candidate and effective inputs, and live attempts, and apply the
 current admitted waiver policy. Set `reuse_evidence=false` to require fresh
-execution instead of selecting a historical publication source.
+execution instead of selecting a historical publication source. When reuse is
+enabled and the waiver policy has any grant for a child role, a reuse miss or
+lookup error fails that child instead of dispatching fresh work: the waiver
+exists to carry prior evidence forward, not to rerun it. To recover a
+failed FRV without rebuilding artifacts or rerunning any validation, use [receipt recovery with a later waiver ledger](/reference/full-release-validation/evidence#recover-with-a-later-waiver-ledger).

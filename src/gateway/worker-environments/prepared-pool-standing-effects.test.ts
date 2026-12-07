@@ -126,7 +126,11 @@ it.each(["disabled", "load-error", "disposed"] as const)(
     }
     f.developmentProfile.readyWorkers = 0;
     f.nowMs = expiresAtMs + 1;
-    await expect(service.setHumanPresence(false)).rejects.toThrow();
+    effects.warn.mockClear();
+    await expect(service.setHumanPresence(false)).resolves.toBeUndefined();
+    expect(effects.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Prepared worker maintenance will retry:"),
+    );
     expect(f.store.get("finite-1")?.state).toBe("destroyed");
     expect(f.store.get("finite-2")?.state).toBe("destroyed");
     expect(effects.destroy).toHaveBeenCalledTimes(2);
@@ -369,3 +373,94 @@ it("preserves standing IDs during restart reconstruction while expiry and reques
     "lease:expired",
   ]);
 });
+
+it.each(["load-error", "disabled", "intent-validation"] as const)(
+  "retains ready standing reserves through %s and recovery while independent cleanup runs",
+  async (failure) => {
+    const policy = installStandingPolicy(f.config);
+    f.developmentProfile.readyWorkers = 2;
+    const effects = lifecycle();
+    const service = effects.service();
+    await service.setHumanPresence(false);
+    const original = f.reserves().filter((record) => record.state === "ready");
+    expect(original).toHaveLength(2);
+    const source = original[0]!;
+    for (const [environmentId, expiresAtMs] of [
+      ["expired", f.nowMs + 1],
+      ["cancelled", f.nowMs + 10_000],
+    ] as const) {
+      await f.ready(
+        await f.store.createIntent({
+          environmentId,
+          provisionOperationId: "operation:" + environmentId,
+          providerId: source.providerId,
+          profileId: source.profileId,
+          profileSnapshot: source.profileSnapshot,
+          preparation: {
+            purpose: "reserve",
+            key: source.preparation!.key,
+            demandAtMs: f.nowMs,
+            expiresAtMs,
+          },
+        }),
+      );
+    }
+    const cancelled = f.store.get("cancelled")!;
+    await f.store.requestPreparedDestroy({
+      environmentId: cancelled.environmentId,
+      ownerEpoch: cancelled.ownerEpoch,
+      preparationKey: cancelled.preparation!.key,
+      reason: "invalidated",
+      assertCurrent: () => {},
+    });
+    const resolveTarget = f.provider.resolvePreparationTarget;
+    if (failure === "intent-validation") {
+      f.provider.resolvePreparationTarget = () => {
+        throw new Error("target resolution unavailable");
+      };
+    } else if (failure === "disabled") {
+      policy.record.enabled = false;
+    } else {
+      policy.record.status = "error";
+    }
+    f.nowMs += 2;
+    effects.warn.mockClear();
+    await expect(service.setHumanPresence(false)).resolves.toBeUndefined();
+    expect(effects.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Prepared worker maintenance will retry:"),
+    );
+    for (const record of original) {
+      expect(f.store.get(record.environmentId)).toMatchObject({
+        state: "ready",
+        destroyRequestedAtMs: null,
+        preparation: { expiresAtMs: record.preparation!.expiresAtMs },
+      });
+    }
+    expect(effects.allocate).toHaveBeenCalledTimes(2);
+    expect(effects.destroy.mock.calls.map(([lease]) => lease.leaseId).toSorted()).toEqual([
+      "lease:cancelled",
+      "lease:expired",
+    ]);
+
+    policy.record.enabled = true;
+    policy.record.status = "loaded";
+    f.provider.resolvePreparationTarget = resolveTarget;
+    await service.setHumanPresence(false);
+    expect(
+      f
+        .reserves()
+        .filter((record) => record.state === "ready")
+        .map((record) => record.environmentId)
+        .toSorted(),
+    ).toEqual(original.map((record) => record.environmentId).toSorted());
+    expect(effects.allocate).toHaveBeenCalledTimes(2);
+
+    // A confirmed replacement generation must still retire the old capacity.
+    f.developmentProfile.settings = { region: "changed" };
+    await service.setHumanPresence(false);
+    for (const record of original) {
+      expect(f.store.get(record.environmentId)?.state).toBe("destroyed");
+    }
+    expect(effects.destroy).toHaveBeenCalledTimes(4);
+  },
+);

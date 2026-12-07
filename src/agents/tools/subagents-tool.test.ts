@@ -12,9 +12,17 @@ import {
   type AgentToolPendingInput,
 } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tools.js";
+import { getAgentToolExecutionLocation } from "../agent-tool-metadata.js";
+import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "../subagents/registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import { settledCompletions } from "../subagents/registry/subagent-requester-settle-identity.js";
+import { createToolSurfacePresentationForTest } from "../tool-surface-plan.test-support.js";
 import { createSubagentsTool } from "./subagents-tool.js";
+
+type GatewayClient = Parameters<typeof createWorkerGatewayToolProxies>[1];
 const owner = vi.hoisted(() => ({
   runs: [] as SubagentRunRecord[],
   listeners: new Set<() => void>(),
@@ -168,6 +176,24 @@ describe("subagents native run contract", () => {
     expect(owner.listeners.size).toBe(0);
     expect(entry.delivery.status).toBe("pending");
   });
+  it("reports a stopped child as killed, as the sessions_yield completion does", async () => {
+    const pending = wait();
+    // The registry records a stop as an error outcome with the killed ended reason.
+    entry.endedReason = SUBAGENT_ENDED_REASON_KILLED;
+    entry.execution = {
+      status: "terminal",
+      endedAt: 100,
+      outcome: { status: "error", error: "subagent run terminated" },
+    };
+    publish();
+    const details = (await pending).details as { runs: Array<{ outcome?: unknown }> };
+    expect(details).toMatchObject({ reason: "completed", completed: [entry.runId] });
+    // A stop is not an error: no termination text rides along with killed.
+    expect(details.runs[0]?.outcome).toEqual({ status: "killed" });
+    expect(settledCompletions([entry])).toEqual([
+      expect.objectContaining({ runId: entry.runId, outcome: "killed" }),
+    ]);
+  });
   it("rechecks wait ownership without disclosing revoked results and reports suspended delivery", async () => {
     const pending = wait();
     entry.requesterSessionKey = "agent:other:main";
@@ -200,6 +226,45 @@ describe("subagents native run contract", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(owner.cancel).not.toHaveBeenCalled();
     expect(owner.listeners.size).toBe(0);
+  });
+  it("gives a worker's Gateway call enough time to outlive every wait it accepts", async () => {
+    const location = getAgentToolExecutionLocation(tool);
+    const invokeGatewayTool = vi.fn<GatewayClient["invokeGatewayTool"]>(async () => ({
+      type: "res",
+      id: "response-1",
+      ok: true,
+      payload: { content: [] },
+    }));
+    const [proxy] = createWorkerGatewayToolProxies(
+      {
+        generation: "generation-1",
+        presentation: createToolSurfacePresentationForTest(),
+        policy: prepareCoreToolPolicy({}),
+        tools: [
+          {
+            id: "tool-1",
+            execution: "gateway",
+            ...(location.kind === "gateway" && location.timeout
+              ? { timeout: location.timeout }
+              : {}),
+            definition: {
+              name: tool.name,
+              label: tool.label,
+              description: tool.description,
+              parameters: {},
+            },
+          },
+        ],
+      },
+      { invokeGatewayTool, cancelGatewayTool: vi.fn<GatewayClient["cancelGatewayTool"]>() },
+    );
+    for (const timeoutSeconds of [undefined, 60]) {
+      await proxy!.execute("wait", { action: "wait", runIds: ["run-1"], timeoutSeconds });
+    }
+    // Worker requests otherwise use a 30 s default, which a default wait races and longer waits lose.
+    const [byDefault, atMaximum] = invokeGatewayTool.mock.calls.map((call) => call[1]?.timeoutMs);
+    expect(byDefault).toBeGreaterThan(30_000);
+    expect(atMaximum).toBeGreaterThan(60_000);
   });
   it("never lets a revoked controller selection cancel after an await", async () => {
     owner.cancel.mockImplementation(

@@ -44,7 +44,11 @@ import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+  NativeAwareEmbeddedRunAttemptParams,
+} from "./types.js";
 
 // Internal turns publish the session's last human skill authoring shape with an expired grant.
 const resolveStableEmbeddedSkillAuthoring = createStableSkillAuthoring();
@@ -57,32 +61,19 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const { runInput, preparedRuntime, contextEngine, sessionPromptState, terminalRetryState } =
     input;
   const params = runInput.runParams;
-  const {
-    workspaceResolution,
-    workspaceDir,
-    bootstrapWorkspaceDir,
-    isCanonicalWorkspace,
-    agentDir,
-    resolvedSessionKey,
-    resolvedToolResultFormat,
-    startupStages,
-    emitStartupStageSummary,
-    lifecycleGeneration,
-  } = runInput;
-  const {
-    fastModeAutoOnSeconds,
-    fastModeAutoProgressState,
-    fastModeStartedAtMs,
-    maybeAnnounceFastModeAutoOff,
-    notifyExecutionPhase,
-    notifyRunProgress,
-    resolveAttemptFastModeParam,
-  } = runInput.progressController;
+  const { workspaceResolution, workspaceDir, bootstrapWorkspaceDir, isCanonicalWorkspace } =
+    runInput;
+  const { agentDir, resolvedSessionKey, resolvedToolResultFormat } = runInput;
+  const { startupStages, emitStartupStageSummary, lifecycleGeneration } = runInput;
+  const progress = runInput.progressController;
+  const { fastModeAutoOnSeconds, fastModeAutoProgressState, fastModeStartedAtMs } = progress;
+  const { maybeAnnounceFastModeAutoOff, notifyExecutionPhase, notifyRunProgress } = progress;
+  const { resolveAttemptFastModeParam } = progress;
   const {
     provider,
     modelId,
     requestedModelId,
-    expectedHarnessArtifact,
+    expectedHarnessArtifact: expectedArtifact,
     nativeModelOwned,
     authStorage,
     modelRegistry,
@@ -138,6 +129,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const runtimePlan = buildAgentRuntimePlan({
     provider,
     modelId,
+    preparedModelProfile: runtime.preparedModelProfile,
+    // Native startup owns the final model/provider; its prompt preparation selects the profile.
+    ...(preparedRuntime.nativeSessionRuntime?.auth === "native" ? { modelProfile: undefined } : {}),
     model: effectiveModel,
     harnessId: runtime.agentHarness.id,
     harnessRuntime: runtime.agentHarness.id,
@@ -149,7 +143,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     workspaceDir,
     agentDir,
     agentId: workspaceResolution.agentId,
-    thinkingLevel: mapThinkingLevelForProvider(runtime.thinkLevel, effectiveModel),
+    thinkingLevel:
+      runtime.thinking.kind === "native"
+        ? undefined
+        : mapThinkingLevelForProvider(runtime.thinking.level, effectiveModel),
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms: await readDispatchAccessPrograms(input, runtime, attemptAccessProgram),
   });
@@ -211,7 +208,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const toolAuthProfileStore = agentHarnessBuildsOpenClawTools(runtime.agentHarness.id)
     ? attemptAuthProfileStore
     : undefined;
-  const captureRuntimeArtifact = Boolean(params.onSuccessfulAuthBinding || expectedHarnessArtifact);
+  const captureRuntimeArtifact = Boolean(params.onSuccessfulAuthBinding || expectedArtifact);
   const beforeAgentFinalizeRevisionAttempts = terminalRetryState.beforeFinalizeRevisionAttempts;
   const fallbackActive =
     modelId !== requestedModelId ||
@@ -300,21 +297,29 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   }
   const admittedEntry = runInput.sessionAdmission?.entry;
   const entry = admittedEntry?.sessionId === sessionId ? admittedEntry : undefined;
-  const promptAdditions = await prepareAttemptSystemPromptAdditions({
-    entry,
-    senderIsOwner: params.senderIsOwner,
-    admittedRunContext: params.admittedRunContext,
-    agentId: workspaceResolution.agentId,
-    authProfileId: runtime.lastProfileId,
-    config: params.config,
-    extraSystemPrompt: params.extraSystemPrompt,
-    modelId,
-    provider,
-    sessionId,
-    sessionKey: params.sessionKey,
-    storePath: params.sessionTarget?.storePath,
-    toolsAllow: params.toolsAllow,
-  });
+  const promptAdditions =
+    !runtime.pluginHarnessOwnsTransport &&
+    params.sessionPersistence === "detached" &&
+    params.disableTools === true &&
+    (params.modelRun === true || params.promptMode === "none")
+      ? { extraSystemPrompt: params.extraSystemPrompt }
+      : await prepareAttemptSystemPromptAdditions({
+          workspaceDir,
+          cwd: params.cwd,
+          entry,
+          senderIsOwner: params.senderIsOwner,
+          admittedRunContext: params.admittedRunContext,
+          agentId: workspaceResolution.agentId,
+          authProfileId: runtime.lastProfileId,
+          config: params.config,
+          extraSystemPrompt: params.extraSystemPrompt,
+          modelId,
+          provider,
+          sessionId,
+          sessionKey: params.sessionKey,
+          storePath: params.sessionTarget?.storePath,
+          toolsAllow: params.toolsAllow,
+        });
   assertActiveRun();
   const { skillsSnapshot, skillReferencePaths } = await preparePluginHarnessSkills({
     assertCurrent: assertActiveRun,
@@ -353,35 +358,39 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onAbort: () => params.replyOperation?.abortByUser(),
   });
   const pluginRefresh = captureAgentPluginRuntimeRefresh();
-  const preparedSessionTarget =
+  const preparedSessionTargetBinding =
     (!sessionManager || params.sessionPersistence === "detached") &&
     resolvedSessionTarget?.agentId &&
     resolvedSessionTarget.sessionId &&
     resolvedSessionTarget.sessionKey &&
     resolvedSessionTarget.storePath
+      ? captureSessionTranscriptTargetBinding({
+          ...resolvedSessionTarget,
+          agentId: resolvedSessionTarget.agentId,
+          sessionId: resolvedSessionTarget.sessionId,
+          sessionKey: resolvedSessionTarget.sessionKey,
+          storePath: resolvedSessionTarget.storePath,
+        })
+      : undefined;
+  using preparedSessionTargetScope = preparedSessionTargetBinding
+    ? createPreparedSessionTargetAssertion({
+        runId: params.runId,
+        sessionId,
+        sessionPromptState,
+        selectedPromptTarget,
+        isAttemptCurrent: attemptControls.isAttemptCurrent,
+        assertActiveRun,
+      })
+    : undefined;
+  const preparedSessionTarget =
+    preparedSessionTargetBinding && preparedSessionTargetScope
       ? {
-          target: captureSessionTranscriptTargetBinding({
-            ...resolvedSessionTarget,
-            agentId: resolvedSessionTarget.agentId,
-            sessionId: resolvedSessionTarget.sessionId,
-            sessionKey: resolvedSessionTarget.sessionKey,
-            storePath: resolvedSessionTarget.storePath,
-          }),
-          assertCurrent: createPreparedSessionTargetAssertion({
-            runId: params.runId,
-            sessionId,
-            sessionPromptState,
-            selectedPromptTarget,
-            isAttemptCurrent: () => attemptControls.isAttemptCurrent(),
-            assertActiveRun,
-          }),
+          target: preparedSessionTargetBinding,
+          assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const attemptParams: EmbeddedRunAttemptInternalParams & {
-    agentId: string;
-    sessionKey: string;
-    agentHarnessId: string;
-  } = {
+  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
+  const attemptBase = {
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
@@ -397,6 +406,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     continuation: sessionPromptState.continuation,
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
+    onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,
@@ -423,8 +433,15 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     bootstrapUserProfileId: params.bootstrapUserProfileId,
     sessionUserProfileId: params.sessionUserProfileId,
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
+    mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: params.toolBindings,
+    toolBindings: memoryScribe
+      ? {
+          ...params.toolBindings,
+          knowledge_memory_import_progress: memoryScribe.observe,
+          knowledge_memory_import_report: memoryScribe.formatReport,
+        }
+      : params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -509,21 +526,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessId: runtime.agentHarness.id,
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
-    ...(nativeSessionRuntime
-      ? {
-          expectedSessionRuntimeOwnership: {
-            model: "native",
-            auth: nativeSessionRuntime.auth,
-            ...(nativeSessionRuntime.auth === "host"
-              ? { modelRef: nativeSessionRuntime.modelRef }
-              : {}),
-          },
-        }
-      : {}),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
-    ...(expectedHarnessArtifact?.artifact
-      ? { expectedRuntimeArtifact: expectedHarnessArtifact?.artifact }
-      : {}),
+    ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
       ? {
           agentHarnessCompletionScope: createAgentHarnessCompletionScope({
@@ -545,19 +549,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ),
     resolvedApiKey: resolvedAttemptApiKey,
     authProfileId: runtime.lastProfileId,
-    authProfileIdSource: params.authProfileBinding
-      ? params.authProfileIdSource
-      : explicitAuthProfile
-        ? "user"
-        : "auto",
-    authProfileBinding: params.authProfileBinding,
+    authProfileIdSource: explicitAuthProfile ? "user" : "auto",
     initialReplayState: input.replayState,
     authStorage,
     authProfileStore,
     toolAuthProfileStore,
     modelRegistry,
     agentId: workspaceResolution.agentId,
-    thinkLevel: runtime.thinkLevel,
     thinkingExplicit: params.thinkingExplicit,
     cyberAccessProgram: attemptAccessProgram,
     onToolOutcome: input.observeToolOutcome,
@@ -595,6 +593,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     shouldEmitToolOutput: params.shouldEmitToolOutput,
     onPartialReply: params.onPartialReply,
     onAssistantMessageStart: params.onAssistantMessageStart,
+    onCommentaryText: params.onCommentaryText,
     onBlockReply: params.onBlockReply,
     onBlockReplyFlush: params.onBlockReplyFlush,
     blockReplyBreak: params.blockReplyBreak,
@@ -629,6 +628,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     skillLibraryAuthoring: resolveStableEmbeddedSkillAuthoring(
       params.sessionKey,
       params.skillLibraryAuthoring,
+      runInput.sessionAdmission?.sessionKey === resolvedSessionKey ? entry : undefined,
     ),
     promptMode: params.promptMode,
     ownerNumbers: params.ownerNumbers,
@@ -681,7 +681,47 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     privateCompletion: params.privateCompletion,
     ...continuationRetryCount.capability,
+  } satisfies Omit<
+    EmbeddedRunAttemptInternalParams,
+    "thinkLevel" | "expectedSessionRuntimeOwnership"
+  > & {
+    agentId: string;
+    sessionKey: string;
+    agentHarnessId: string;
   };
+  const attemptParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
+    agentId: string;
+    sessionKey: string;
+    agentHarnessId: string;
+  } =
+    runtime.thinking.kind === "native"
+      ? {
+          ...attemptBase,
+          expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
+          ...(runtime.thinking.requestedLevel === undefined
+            ? {}
+            : { thinkLevel: runtime.thinking.requestedLevel }),
+        }
+      : {
+          ...attemptBase,
+          thinkLevel: runtime.thinking.level,
+          ...(runtime.pluginHarnessOwnsTransport &&
+          params.thinkLevel !== undefined &&
+          params.thinkingExplicit !== false
+            ? { requestedThinkLevel: params.thinkLevel }
+            : {}),
+          ...(nativeSessionRuntime
+            ? {
+                expectedSessionRuntimeOwnership: {
+                  model: "native",
+                  auth: nativeSessionRuntime.auth,
+                  ...(nativeSessionRuntime.auth === "host"
+                    ? { modelRef: nativeSessionRuntime.modelRef }
+                    : {}),
+                },
+              }
+            : {}),
+        };
   // Recovery changes execution IDs without changing the original admitted input source.
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
   let rawAttempt: EmbeddedRunAttemptResult;

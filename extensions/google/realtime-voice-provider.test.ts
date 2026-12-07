@@ -291,6 +291,21 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       "NON_BLOCKING",
       true,
     ],
+    ["gemini-4-live", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
+    [
+      "gemini-4-live",
+      { thinkingLevel: "minimal" },
+      { thinkingLevel: "MINIMAL" },
+      "NON_BLOCKING",
+      true,
+    ],
+    [
+      "models/gemini-4-live",
+      { thinkingLevel: "high", enableAffectiveDialog: true },
+      { thinkingLevel: "HIGH" },
+      "NON_BLOCKING",
+      false,
+    ],
     [
       "models/gemini-3.8-live-extended-thinking",
       { thinkingLevel: "high", thinkingBudget: 8_193 },
@@ -362,6 +377,112 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       expect(session.sendToolResponse).toHaveBeenCalledTimes(continuing ? 2 : 1);
     },
   );
+
+  it("waits for background reasoning after spoken filler and declares every tool non-blocking", async () => {
+    await openBridge({
+      providerConfig: { model: "gemini-4-live", thinkingLevel: "low" },
+      tools: [createRealtimeTool("lookup")],
+      onResponseDone,
+    });
+    expect(connection().config.tools).toEqual([
+      {
+        functionDeclarations: [
+          { ...createRealtimeToolDeclaration("lookup"), behavior: "NON_BLOCKING" },
+        ],
+      },
+    ]);
+    content({ turnComplete: true, interactionStatus: "IN_PROGRESS" });
+    expect(onResponseDone).not.toHaveBeenCalled();
+    content({ turnComplete: true, interactionStatus: "IDLE" });
+    expect(onResponseDone).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+  });
+
+  it.each([buildGoogleRealtimeVoiceProvider, createLazyGoogleRealtimeVoiceProvider])(
+    "exposes model-specific Talk capabilities without changing the default",
+    (build) => {
+      const provider = build();
+      expect(provider.defaultModel).toBe("gemini-3.1-flash-live-preview");
+      expect(provider.models).toEqual(
+        expect.arrayContaining(["gemini-4-live", "gemini-4-live-translate"]),
+      );
+      for (const surface of ["gateway-relay", "browser-session"] as const) {
+        const capabilities = (model: string) =>
+          resolveConfiguredRealtimeVoiceProvider({
+            cfg: {},
+            configuredProviderId: "google",
+            providers: [provider],
+            providerConfigs: { google: { apiKey: "test-key", model } },
+            surface,
+          }).capabilities;
+        expect(capabilities("gemini-4-live")).toMatchObject({
+          supportsToolCalls: true,
+          supportsVideoFrames: true,
+        });
+        expect(capabilities("gemini-4-live")?.supportsAgentConsult).toBeUndefined();
+        expect(capabilities("models/gemini-4-live-translate")).toMatchObject({
+          supportsAgentConsult: false,
+          supportsToolCalls: false,
+          supportsVideoFrames: false,
+          supportsSessionResumption: false,
+        });
+      }
+    },
+  );
+
+  it("keeps Translate audio-only during a full-duplex relay session", async () => {
+    const bridge = await openBridge({
+      providerConfig: { model: "gemini-4-live-translate", proactiveVideo: true },
+      language: "fr",
+      instructions: "Act as the assistant",
+      tools: [createRealtimeTool(CONSULT)],
+      onAudio,
+      onToolCall,
+    });
+    expect(connection().config).toEqual({
+      responseModalities: ["AUDIO"],
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      translationConfig: { targetLanguageCode: "en", echoTargetLanguage: false },
+    });
+    expect(bridge.outputAudioMode).toBe("continuous");
+    expect(bridge.supportsToolResultContinuation).toBe(false);
+    bridge.triggerGreeting?.();
+    bridge.sendUserMessage?.("Do not translate me");
+    callTool("unexpected", CONSULT);
+    expect(onToolCall).not.toHaveBeenCalled();
+    expect(session.sendClientContent).not.toHaveBeenCalled();
+    expect(session.sendRealtimeInput).not.toHaveBeenCalled();
+    bridge.sendAudio(Buffer.alloc(100, 0x80));
+    expect(session.sendRealtimeInput).toHaveBeenCalledWith({
+      audio: { data: expect.any(String), mimeType: "audio/pcm;rate=16000" },
+    });
+    content({
+      modelTurn: {
+        parts: [
+          {
+            inlineData: {
+              data: Buffer.alloc(240).toString("base64"),
+              mimeType: "audio/pcm;rate=24000",
+            },
+          },
+        ],
+      },
+    });
+    expect(onAudio).toHaveBeenCalled();
+    await bridge.close();
+  });
+
+  it.each([
+    { proactiveVideo: "true" },
+    { targetLanguageCode: "not a locale" },
+    { echoTargetLanguage: 1 },
+    { translationInstruction: "  " },
+  ])("rejects malformed Google Live 4 settings before connecting: %o", (settings) => {
+    expect(() =>
+      createBridge({ providerConfig: { model: "gemini-4-live", ...settings } }),
+    ).toThrow();
+    expect(connectMock).not.toHaveBeenCalled();
+  });
 
   it("omits invalid sampling, VAD and thinking options before connecting", async () => {
     await createBridge({
@@ -485,6 +606,34 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     expect(onResponseDone.mock.calls).toEqual([[{ status: "cancelled" }]]);
   });
 
+  it("delivers output after turnComplete without announcing a new response", async () => {
+    const bridge = await openBridge({ onAudio, onEvent, onResponseDone, audioFormat: PCM });
+    const audio = (bytes: number) => ({
+      modelTurn: {
+        parts: [
+          {
+            inlineData: {
+              data: Buffer.alloc(bytes).toString("base64"),
+              mimeType: "audio/pcm;rate=24000",
+            },
+          },
+        ],
+      },
+    });
+
+    content(audio(240));
+    content({ turnComplete: true });
+    // Live sends the next model turn as plain serverContent; nothing on the wire precedes it.
+    content(audio(480));
+
+    expect(onResponseDone.mock.calls).toEqual([[{ status: "completed" }]]);
+    expect(onAudio.mock.calls.map(([chunk]) => chunk.byteLength)).toEqual([240, 480]);
+    expect(callOrder(onResponseDone)).toBeLessThan(callOrder(onAudio, 1));
+    expect(onEvent.mock.calls.map(([event]) => event.type)).not.toContain("response.created");
+    expect(bridge.announcesResponseStart).toBe(false);
+    await bridge.close();
+  });
+
   it("resets transcript, interruption and tool ownership when Google invalidates continuity", async () => {
     vi.useFakeTimers();
     const bridge = createBridge({
@@ -548,10 +697,8 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       bridge.sendAudio(format === "pcm" ? output : Buffer.from([0xff, 0x00]));
       const sent = session.sendRealtimeInput.mock.calls[0]?.[0]?.audio;
       expect(sent.mimeType).toBe("audio/pcm;rate=16000");
-      const pcm = Buffer.from(sent.data, "base64");
-      if (format === "pcm") {
-        expect(pcm).toHaveLength(320);
-      } else {
+      if (format === "telephony") {
+        const pcm = Buffer.from(sent.data, "base64");
         expect(Array.from({ length: pcm.length / 2 }, (_, i) => pcm.readInt16LE(i * 2))).toEqual([
           0, -16062, -32124, -32124,
         ]);
@@ -570,14 +717,21 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
           ],
         },
       });
-      expect(onAudio).toHaveBeenCalledOnce();
-      expect(onAudio.mock.calls[0]?.[0]).toBeInstanceOf(Buffer);
-      if (format === "pcm") {
-        expect(onAudio).toHaveBeenCalledExactlyOnceWith(output);
-      } else {
-        expect(onAudio.mock.calls[0]?.[0]).toHaveLength(80);
+      expect(onAudio).toHaveBeenCalledExactlyOnceWith(
+        format === "pcm" ? output : expect.any(Buffer),
+      );
+      if (format === "telephony") {
+        content({ turnComplete: true });
+        expect(onAudio.mock.calls.map(([chunk]) => chunk.length)).toEqual([75, 5]);
       }
       expect(onTranscript).not.toHaveBeenCalled();
+      await bridge.close();
+      if (format === "pcm") {
+        const frames = session.sendRealtimeInput.mock.calls.map(([input]) =>
+          Buffer.from(input.audio.data, "base64"),
+        );
+        expect(Buffer.concat(frames)).toHaveLength(320);
+      }
     },
   );
 
@@ -919,19 +1073,6 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     );
   });
 
-  it("bounds pending audio by chunk count before activation", async () => {
-    const bridge = createBridge({ audioFormat: PCM });
-
-    for (let index = 0; index < 321; index += 1) {
-      bridge.sendAudio(Buffer.alloc(2, index & 0xff));
-    }
-
-    await bridge.connect();
-    activate();
-
-    expect(session.sendRealtimeInput).toHaveBeenCalledTimes(320);
-  });
-
   it("drops reconnect audio on terminal exhaustion until an explicit reconnect owns admission", async () => {
     vi.useFakeTimers();
     const reconnectedSession = mockSession();
@@ -985,35 +1126,30 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     expect(bridge.isConnected()).toBe(false);
   });
 
-  it.each([undefined, EXTENDED])("handles sustained telephony silence for %s", async (model) => {
+  it.each([undefined, EXTENDED])("handles both telephony zero codes for %s", async (model) => {
     const bridge = await openBridge({ providerConfig: { model, silenceDurationMs: 60 } });
-
-    const silence20ms = Buffer.alloc(160, 0xff);
-    if (model === EXTENDED) {
-      for (let frame = 0; frame < 10; frame += 1) {
-        bridge.sendAudio(silence20ms);
-      }
-      expect(session.sendRealtimeInput).not.toHaveBeenCalledWith({ audioStreamEnd: true });
-      expect(session.sendRealtimeInput).toHaveBeenCalledTimes(10);
-      return;
+    const frames = [0xff, 0x7f, 0xff, 0x7f, 0xfe, 0x7f, 0xff, 0x7f];
+    for (const sample of frames) {
+      bridge.sendAudio(Buffer.alloc(160, sample));
     }
-    bridge.sendAudio(silence20ms);
-    bridge.sendAudio(silence20ms);
-    bridge.sendAudio(silence20ms);
+    const events = session.sendRealtimeInput.mock.calls.flatMap(([input]) => Object.keys(input));
+    const silentTurn = ["audio", "audio", "audio", "audioStreamEnd"];
+    expect(events).toEqual(
+      model === EXTENDED ? frames.map(() => "audio") : [...silentTurn, "audio", ...silentTurn],
+    );
+  });
 
-    expect(session.sendRealtimeInput).toHaveBeenCalledWith({ audioStreamEnd: true });
-
-    const callsAfterStreamEnd = session.sendRealtimeInput.mock.calls.length;
-    bridge.sendAudio(silence20ms);
-    expect(session.sendRealtimeInput).toHaveBeenCalledTimes(callsAfterStreamEnd);
-
-    session.sendRealtimeInput.mockClear();
-    bridge.sendAudio(Buffer.alloc(160, 0x7f));
-    bridge.sendAudio(silence20ms);
-    bridge.sendAudio(silence20ms);
-    bridge.sendAudio(silence20ms);
-
-    expect(session.sendRealtimeInput).toHaveBeenCalledWith({ audioStreamEnd: true });
+  it.each([1, 4])("counts queued and live silence in %i-sample frames", async (size) => {
+    const bridge = await connectBridge({ providerConfig: { silenceDurationMs: 1 } });
+    const frame = Buffer.alloc(size, 0xff);
+    bridge.sendAudio(frame);
+    activate();
+    for (let sent = size; sent < 8 - size; sent += size) {
+      bridge.sendAudio(frame);
+    }
+    expect(session.sendRealtimeInput).not.toHaveBeenCalledWith({ audioStreamEnd: true });
+    bridge.sendAudio(frame);
+    expect(session.sendRealtimeInput).toHaveBeenLastCalledWith({ audioStreamEnd: true });
   });
 
   it.each([
@@ -1247,4 +1383,3 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -167,7 +167,10 @@ describe("sessions_send steering custody", () => {
                 if (!owned) {
                   expect((await sent).details).toMatchObject({
                     status: "error",
-                    error: "Session-scoped writes require your own session.",
+                    error:
+                      targetKind === "shared noncreator"
+                        ? "Session-scoped writes require your own session."
+                        : "session is shared for this connection",
                   });
                   expect(receiver.pendingCount()).toBe(0);
                   return;
@@ -237,24 +240,9 @@ describe("sessions_send steering custody", () => {
             if (outcome === "sender completed") {
               cfg.messages = { ...cfg.messages, queue: { allowCollaborativeSteering: true } };
               expect(await turn.steer(bob)).toMatchObject({ status: "accepted" });
-              const refused = await createSessionsSendTool({
-                config: cfg,
-                agentSessionKey: REQUESTER,
-              }).execute("selected-cross-session-steer", {
-                sessionKey: PARTICIPANT_SHARED,
-                user: bob.profileId,
-                message: "stop the current work",
-                mode: "steer",
-                timeoutSeconds: 0,
-              });
-              expect(refused.details).toMatchObject({
-                status: "error",
-                error: expect.stringContaining('mode: "followup"'),
-              });
-              expect(receiver.pendingCount()).toBe(0);
             }
             const existingLeases = new Set(turn.authorityLeases);
-            // Observe this send's custody; a refused earlier send releases its own.
+            // Observe this send's custody.
             custodyReleased = createDeferredCore();
             const sent = createSessionsSendTool({
               config: cfg,

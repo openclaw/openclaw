@@ -27,7 +27,6 @@ import {
 import type { QueuedSessionDelivery } from "../infra/session-delivery-queue.records.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { updateRunReportInputFromSentinel } from "../infra/update-run-report.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -50,7 +49,10 @@ import {
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
-import { appendUpdateRunFinishedNotice } from "./update-run-notice.runtime.js";
+import {
+  appendUpdateRunFinishedNotice,
+  createUpdateRunNotifier,
+} from "./update-run-notice.runtime.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
 const CONTROL_PLANE_UPDATE_PENDING_RETRY_DELAY_MS = 2_000;
@@ -154,10 +156,7 @@ async function loadRestartSentinelStartupTask(params: {
   const sessionKey = payload.sessionKey?.trim();
   const message = formatRestartSentinelMessage(payload);
   const updateRunId = updateRun?.runId;
-  let noticeMessage =
-    payload.kind === "update"
-      ? renderUpdateRunSummary(updateRun ?? updateRunReportInputFromSentinel(payload))
-      : message;
+  let noticeMessage = updateRun ? renderUpdateRunSummary(updateRun) : message;
   const summary = summarizeRestartSentinel(payload);
 
   const run = async () => {
@@ -222,6 +221,24 @@ async function loadRestartSentinelStartupTask(params: {
     }
 
     if (updateRun?.origin.noticeSurface === "app") {
+      await clearRestartSentinelIfRevision(sentinelRevision, env);
+      return { status: "ran" as const };
+    }
+    if (
+      updateRun?.steps.some((step) => step.step === "notice:ack" && step.status === "completed")
+    ) {
+      // Readiness and the sentinel share one completion delivery ID and queue owner.
+      const notify = await createUpdateRunNotifier(
+        updateRun,
+        getRuntimeConfig,
+        params.deps,
+        undefined,
+        noticeContext,
+      );
+      const result = await notify(updateRun, "finished");
+      if (!result.owned) {
+        return { status: "skipped" as const, reason: "update-notice-unowned" };
+      }
       await clearRestartSentinelIfRevision(sentinelRevision, env);
       return { status: "ran" as const };
     }

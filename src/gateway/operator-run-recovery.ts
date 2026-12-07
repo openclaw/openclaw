@@ -2,11 +2,11 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../infra/restart-recovery-errors.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
+import { retainGatewayDeviceRevocation } from "./device-revocation.js";
 import {
   decideChannelOwnerPrincipal,
   decideOperatorAdmission,
@@ -14,6 +14,7 @@ import {
   prepareOperatorAdmission,
   type OperatorAdmissionContext,
 } from "./operator-admission.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -33,7 +34,6 @@ export type RestoredGatewayOperatorAuthority = {
   authority: AdmittedRunOperatorAuthority;
   /** Only Gateway recovery reauthenticates a Control UI profile. */
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
-  automationAdmin: boolean;
   release: () => void;
 };
 
@@ -64,30 +64,65 @@ export async function restoreGatewayOperatorSource(params: {
  * A queued native launch reuses its original authenticated source, never profile attribution.
  * Chat-like starts need the grant a live chat.send needs: operator.sessions.write.
  */
-export async function restoreGatewayQueuedOperatorRecovery(params: QueuedRecoveryParams) {
-  return admitStart(params, "operator.sessions.write", "sending messages");
+export async function restoreGatewayQueuedOperatorRecovery(
+  params: QueuedRecoveryParams & { requiredQueuedStartScope?: "operator.write" },
+) {
+  return admitStart(
+    params,
+    params.requiredQueuedStartScope ?? "operator.sessions.write",
+    "run your queued request",
+  );
 }
 
 /** A queued Talk consult starts on the grant that created it: operator.talk, or write. */
 export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
-  return admitStart(params, "operator.talk", "using Talk");
+  return admitStart(params, "operator.talk", "run your queued Talk request");
 }
 
 /** Scheduled automations start on the grant that creates them: operator.cron, or write. */
-export async function restoreScheduledAutomationOperator(params: QueuedRecoveryParams) {
-  return admitStart(params, "operator.cron", "running this automation");
+export async function restoreScheduledAutomationOperator(
+  params: QueuedRecoveryParams & {
+    /** Schedule forms can require write even when their payload runs in a sandbox. */
+    requiredStartScope?: "operator.write";
+    /** Set only by an operation that is about to execute on the Gateway host. */
+    executionHost?: "gateway";
+  },
+) {
+  const admitted = await admitStart(
+    params,
+    params.executionHost === "gateway"
+      ? "operator.write"
+      : (params.requiredStartScope ?? "operator.cron"),
+    "run this automation",
+    "operator.cron",
+  );
+  if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
+    admitted.release();
+    throw new OperatorRefusalError("sandbox-required");
+  }
+  return admitted;
+}
+
+/** First allocation needs the create grant; an uncertain committed allocation is reconciled. */
+export async function restoreWorkerProvisionOperator(
+  params: QueuedRecoveryParams & { committed: boolean },
+) {
+  return params.committed
+    ? admitQueuedSource(params)
+    : admitStart(params, "operator.write", "create this worker");
 }
 
 /** Admission only narrows scopes; a start also needs its grant. Channel senders need none. */
 async function admitStart(
   params: QueuedRecoveryParams,
-  grant: "operator.sessions.write" | "operator.talk" | "operator.cron",
+  grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
   action: string,
+  originStartGrant?: "operator.cron",
 ): Promise<RestoredGatewayOperatorAuthority> {
-  const admitted = await admitQueuedSource(params);
+  const admitted = await admitQueuedSource(params, originStartGrant);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
-    !channelRecoverySource &&
+    (!channelRecoverySource || grant === "operator.write") &&
     !operatorScopeSatisfied(
       admitted.authority.participationCeiling && grant === "operator.sessions.write"
         ? "operator.sessions.read"
@@ -96,15 +131,14 @@ async function admitStart(
     )
   ) {
     admitted.release();
-    throw new GatewayOperatorRecoveryAuthorizationError(
-      `Your operator role no longer allows ${action}; ask an administrator to restore access.`,
-    );
+    throw new OperatorRefusalError("role-denies", { action });
   }
   return admitted;
 }
 
 async function admitQueuedSource(
   params: QueuedRecoveryParams,
+  originStartGrant = params.liveAuthority?.originStartGrant,
 ): Promise<RestoredGatewayOperatorAuthority> {
   params.assertCurrent();
   const captured = decodeQueuedOperatorRecoverySource(params.source);
@@ -117,17 +151,17 @@ async function admitQueuedSource(
     const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
     const principal = decideChannelOwnerPrincipal(getConfig(), captured.sender);
     if (!principal) {
-      throw new GatewayOperatorRecoveryAuthorizationError(
-        "This sender is no longer in commands.ownerAllowFrom, so its saved work cannot run. Send a new message.",
-      );
+      throw new OperatorRefusalError("owner-removed", { action: "run your saved work" });
     }
     live = captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: getConfig });
   }
   const capturedFacts = live ? ({ kind: "live", authority: live } as const) : captured;
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
-    throw new Error("Queued operator authority cannot be recovered; submit a new request.");
+    throw new OperatorRefusalError("requester-source-unavailable", {
+      action: "run your saved work",
+    });
   }
-  const facts = { ...capturedFacts, agentId: params.agentId };
+  const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant };
   const prepared = await prepareOperatorAdmission(facts, params.context);
   try {
     // This producer's custody fence checks the claim/occurrence, not requester policy.
@@ -150,31 +184,58 @@ async function admitQueuedSource(
   try {
     const context = params.context.resolveGatewayContext?.();
     if (!context) {
-      throw new GatewayOperatorRecoveryAuthorizationError(
-        "Participant continuation requires its original Gateway.",
-      );
+      throw new OperatorRefusalError("sign-in-ended");
     }
-    const revoked = new AbortController();
     const participation = await prepareRecoveredParticipation({
       context,
       authority: admitted.authority,
       ceiling,
-      revoke: (cause) => revoked.abort(cause),
     });
     return {
       ...admitted,
       ...retainGatewayOperatorInvocation(admitted, {
         participationCeiling: participation.ceiling,
-        assertCurrent: () => {
-          revoked.signal.throwIfAborted();
-          participation.assertCurrent();
-        },
-        signal: revoked.signal,
+        assertCurrent: participation.assertCurrent,
+        assertFenceCurrent: participation.assertCurrent,
         release: participation.release,
       }),
     };
   } catch (error) {
     admitted.release();
+    throw error;
+  }
+}
+
+/** A manual wake needs its actual submitter; missing authority cannot fall back to the destination. */
+export async function captureManualWakeRequester({
+  signal,
+  hasCurrentClientAuthority,
+  ...source
+}: Pick<
+  GatewayOperatorRunAdmissionInput,
+  "client" | "context" | "agentId" | "hasCurrentClientAuthority"
+> & { signal?: AbortSignal }) {
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    if (hasCurrentClientAuthority?.() === false) {
+      throw new OperatorRefusalError("requester-access-ended", { action: "run this system event" });
+    }
+  };
+  const release = retainGatewayDeviceRevocation(hasCurrentClientAuthority);
+  try {
+    const requester = await captureGatewayOperatorContinuation({
+      ...source,
+      hasCurrentClientAuthority,
+      invocationAuthority: { signal, assertCurrent, release },
+    });
+    if (!requester) {
+      throw new OperatorRefusalError("requester-source-unavailable", {
+        action: "start this system event",
+      });
+    }
+    return { ...requester, assertCurrent };
+  } catch (error) {
+    release?.();
     throw error;
   }
 }

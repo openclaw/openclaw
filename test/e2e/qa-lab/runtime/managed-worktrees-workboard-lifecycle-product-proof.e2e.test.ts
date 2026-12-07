@@ -1,18 +1,15 @@
 // QA Lab product proof for the Workboard-owned managed-worktree lifecycle.
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaLiveLaneGateway } from "../../../../extensions/qa-lab/runtime-api.js";
 import type { ManagedWorktreeRecord } from "../../../../src/agents/worktrees/types.js";
 import { withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
-
-const execFileAsync = promisify(execFile);
+import { git, initializeRepository } from "./managed-worktrees-product-proof-fixture.js";
 
 type WorkboardWorkspace = {
   kind: "worktree";
@@ -50,26 +47,17 @@ afterEach(async () => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trimEnd();
-}
-
-async function initializeRepository(root: string): Promise<string> {
-  const repo = path.join(root, "source");
+async function initializeRepositoryWithOrigin(root: string): Promise<string> {
   const remote = path.join(root, "origin.git");
-  await fs.mkdir(repo, { recursive: true });
-  await git(repo, "init", "-b", "main");
-  await git(repo, "config", "user.name", "OpenClaw Test");
-  await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-  await fs.writeFile(path.join(repo, "README.md"), "base\n");
-  await git(repo, "add", "README.md");
-  await git(repo, "commit", "-m", "initialize Workboard worktree fixture");
+  const { repo } = await initializeRepository(root, undefined, {
+    stagePath: "README.md",
+    commitMessage: "initialize Workboard worktree fixture",
+  });
   await git(root, "init", "--bare", remote);
   await git(repo, "remote", "add", "origin", remote);
   await git(repo, "push", "-u", "origin", "main");
   await git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
-  return await fs.realpath(repo);
+  return repo;
 }
 
 async function startHarness() {
@@ -314,7 +302,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
     async ({ signal }) => {
       const canonicalTmp = await fs.realpath(os.tmpdir());
       const fixtureRoot = tempDirs.make("openclaw-managed-worktree-workboard-", canonicalTmp);
-      const repo = await initializeRepository(fixtureRoot);
+      const repo = await initializeRepositoryWithOrigin(fixtureRoot);
       const activeHarness = await startHarness();
       const stateDir = path.join(await fs.realpath(activeHarness.gateway.tempRoot), "state");
       const boardId = "qa-worktree-clean";
@@ -370,7 +358,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
       });
       expect(removed).toMatchObject({
         id: activeRecord?.id,
-        snapshotRef: `refs/openclaw/snapshots/${activeRecord?.id}`,
+        snapshotRef: `refs/openclaw/snapshots/clean-v1/${activeRecord?.id}`,
         removedAt: expect.any(Number),
         runEndCleanup: {
           outcome: "removed-lossless",

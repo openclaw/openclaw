@@ -2141,6 +2141,7 @@ function Install-OpenClawFromGit {
     $RepoDir = Resolve-GitCheckoutPath -RepoDir $RepoDir
     $repoUrl = "https://github.com/openclaw/openclaw.git"
     Write-Host "[*] Installing OpenClaw from GitHub ($repoUrl)..." -ForegroundColor Yellow
+    Write-Host "[i] Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use -InstallMethod npm."
 
     Assert-GitCheckoutHasCommit -RepoDir $RepoDir
     if (-not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
@@ -2167,6 +2168,11 @@ function Install-OpenClawFromGit {
 
     Resolve-NodePackageEngine -RepoDir $RepoDir
     if (-not (Ensure-Node)) { return $false }
+    $memoryCheck = Join-Path $RepoDir "scripts/lib/tsdown-memory-admission.mts"
+    if (Test-Path -LiteralPath $memoryCheck -PathType Leaf) {
+        & node $memoryCheck
+        if ($LASTEXITCODE -ne 0) { return $false }
+    }
 
     $prevPnpmChildConcurrency = $env:PNPM_CONFIG_CHILD_CONCURRENCY
     $prevPnpmNetworkConcurrency = $env:PNPM_CONFIG_NETWORK_CONCURRENCY
@@ -2294,33 +2300,26 @@ function Run-Doctor {
     }
 }
 
-function Test-GatewayServiceLoaded {
-    try {
-        $statusJson = (Invoke-OpenClawCommand daemon status --json 2>$null)
-        if ([string]::IsNullOrWhiteSpace($statusJson)) {
-            return $false
-        }
-        $parsed = $statusJson | ConvertFrom-Json
-        if ($parsed -and $parsed.service -and $parsed.service.loaded) {
-            return $true
-        }
-    } catch {
-        return $false
-    }
-    return $false
-}
-
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
-    if (-not (Test-GatewayServiceLoaded)) {
+    try {
+        $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
+    } catch {
+        return
+    }
+    if (-not $status.service.loaded) {
         return
     }
 
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand gateway install --force | Out-Null
+        $installArgs = @("gateway", "install", "--force")
+        if ($status.gateway.portSource -eq "service args") {
+            $installArgs += @("--port", [string]$status.gateway.port)
+        }
+        Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
         Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
         return

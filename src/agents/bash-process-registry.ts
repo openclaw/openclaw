@@ -5,10 +5,12 @@
  */
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
+import type { ExecRequestOwner } from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -19,8 +21,17 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import {
+  finishPendingReplay,
+  type PendingStreams,
+  ProcessOutput,
+  renderPendingOutput,
+} from "./bash-process-output.js";
+import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
+
+export { tail } from "./bash-process-output.js";
 
 const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MIN_JOB_TTL_MS = 60 * 1000; // 1 minute
@@ -28,7 +39,6 @@ const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
-const EMPTY_OUTPUT = { order: 0, text: Buffer.alloc(0) };
 
 function clampTtl(value: number | undefined) {
   return clampWithDefault(value, DEFAULT_JOB_TTL_MS, MIN_JOB_TTL_MS, MAX_JOB_TTL_MS);
@@ -47,109 +57,19 @@ type ProcessStatus = "running" | "completed" | "failed" | "killed";
 /** Removes one queued notify-on-exit event, if it is still pending. */
 type NotifyOnExitRemoval = () => boolean;
 
-type PendingOutputChunk = {
-  order: number;
-  text: Buffer;
-};
+type PollOutput = { output: string; outputDropped: boolean };
 
-// UTF-16 bytes own their storage without round-tripping each append back to a
-// string. A head offset makes eviction independent of the retained log's size.
-class ProcessOutput {
-  private chunks: PendingOutputChunk[] = [];
-  private head = 0;
-  private offset = 0;
-  private finished: string | undefined;
-  length = 0;
-
-  append(chunk: PendingOutputChunk, cap: number, originalLength: number) {
-    // A pre-trimmed chunk replaces the old window even if a surrogate-safe
-    // boundary shortened its retained suffix by one additional code unit.
-    if (originalLength > cap) {
-      this.chunks = [];
-      this.head = 0;
-      this.offset = 0;
-      this.length = 0;
-    }
-    if (chunk.text.length === 0) {
-      return;
-    }
-    this.chunks.push(chunk);
-    this.length += chunk.text.length / 2;
-    let remove = Math.max(0, this.length - cap);
-    while (remove > 0) {
-      // Positive retained length guarantees an entry at the live head.
-      const first = this.chunks[this.head]!.text;
-      const count = Math.min(remove, first.length / 2 - this.offset);
-      const last = first.readUInt16LE((this.offset + count - 1) * 2);
-      this.offset += count;
-      this.length -= count;
-      remove -= count;
-      if (this.offset * 2 === first.length) {
-        this.chunks[this.head++] = EMPTY_OUTPUT;
-        this.offset = 0;
-      }
-      // Also handle a pair split across producer callbacks.
-      if (remove === 0 && this.length > 0 && last >= 0xd800 && last <= 0xdbff) {
-        const next = this.chunks[this.head]!.text.readUInt16LE(this.offset * 2);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          remove = 1;
-        }
-      }
-    }
-    if (this.head > 0 && this.head * 2 >= this.chunks.length) {
-      this.chunks = this.chunks.slice(this.head);
-      this.head = 0;
-    }
-  }
-
-  text(max = this.length): string {
-    if (this.finished !== undefined) {
-      return tail(this.finished, max);
-    }
-    let remaining = Math.min(max + 1, this.length);
-    const parts: Buffer[] = [];
-    for (let index = this.chunks.length - 1; index >= this.head && remaining > 0; index--) {
-      const chunk = this.chunks[index]!.text;
-      const start = Math.max(
-        index === this.head ? this.offset * 2 : 0,
-        chunk.length - remaining * 2,
-      );
-      parts.push(chunk.subarray(start));
-      remaining -= (chunk.length - start) / 2;
-    }
-    // Include the preceding code unit so a tail cut can recognize a surrogate
-    // pair even when its halves arrived in separate callbacks.
-    const text = Buffer.concat(parts.toReversed()).toString("utf16le");
-    return sliceUtf16Safe(text, Math.max(0, text.length - max));
-  }
-
-  freeze() {
-    this.finished = this.text();
-    this.chunks = [];
-    this.head = 0;
-    this.offset = 0;
-  }
-
-  entries(): PendingOutputChunk[] {
-    const entries = this.chunks.slice(this.head);
-    const first = entries[0];
-    if (first && this.offset > 0) {
-      entries[0] = { ...first, text: first.text.subarray(this.offset * 2) };
-    }
-    return entries;
-  }
-}
-
-type PendingPollDelivery = {
-  output: string;
-  outputDropped: boolean;
+type PendingPollDelivery = PollOutput & {
   scope: object;
+  /** Keep stream identity while live; freeze the combined alternative on exit. */
+  recovery?: PendingStreams | PollOutput;
 };
 
 /** One process record from execution through completed retention. */
 export interface ProcessSession {
   id: string;
   command: string;
+  title?: string;
   scopeKey?: string;
   sessionKey?: string;
   /** Runtime selected by the sandbox owner, including detached command cleanup. */
@@ -201,7 +121,7 @@ export interface ProcessSession {
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
   /** Live chunks become frozen text at completion, releasing the chunk graph. */
-  pendingOutput: { stdout: ProcessOutput; stderr: ProcessOutput } | string;
+  pendingOutput: PendingStreams | string;
   pendingStdoutChars: number;
   pendingStderrChars: number;
   /** Output was dropped from the pending poll buffers since their last drain. */
@@ -211,6 +131,8 @@ export interface ProcessSession {
   output: ProcessOutput;
   /** Every output chunk in order, beyond the in-memory caps; kept only when the agent needs it. */
   outputFile?: PrivateTempFileStream;
+  /** Existing supervisor log, while the durable process record retains it. */
+  logPath?: string;
   readonly aggregated: string;
   readonly tail: string;
   exitCode?: number | null;
@@ -232,12 +154,16 @@ export interface ProcessSession {
   backgrounded: boolean;
   /** Explicit `background: true` service. */
   independentService?: true;
+  /** An explicit service outlives ordinary Stop, but not its initiating person's access. */
+  accessLossOwners?: readonly ExecRequestOwner[];
   /** A process a completed command left running, tracked by identity instead of a run. */
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  /** Undefined for pipes; a terminal starts with bracketed paste disabled. */
+  bracketedPasteEnabled?: boolean;
 }
 
 /** Creates one output owner; string views are materialized only by readers. */
@@ -264,7 +190,8 @@ const finishedSessions = new Map<string, ProcessSession & { endedAt: number; exp
 // Display uses start chronology; retained records are evicted in completion order.
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
-const processInstanceIds = new WeakMap<ProcessSession, string>();
+// The digest can match a terminal reader, but cannot be used as the notification destination.
+const processInstances = new WeakMap<ProcessSession, { id: string; ownerDigest?: string }>();
 // Promotion stays live when process removal clears its presentation state.
 const activeExecSessions = new Map<
   string,
@@ -273,6 +200,7 @@ const activeExecSessions = new Map<
 let finishedSessionOutputChars = 0;
 
 let sweeper: NodeJS.Timeout | null = null;
+let sweeperDueAt = 0;
 let observeDurableProcesses: (() => Promise<void>) | undefined;
 
 /** Reuse the retention timer for bounded durable-unit observation. */
@@ -284,12 +212,56 @@ export function setDurableProcessObserver(observer: (() => Promise<void>) | unde
 type ExitWakeRecorder = {
   backgrounded: (session: ProcessSession) => void;
   exited: (session: ProcessSession) => void;
+  hasPendingWake?: (chat: { agentId: string; sessionKey: string }) => boolean;
 };
 let exitWakeRecorder: ExitWakeRecorder | undefined;
 
 /** The Gateway's durable store records wake-armed ordinary processes so a restart can report them. */
 export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
   exitWakeRecorder = recorder;
+}
+
+/** True while a restored durable or lost ordinary background exec still owes this chat a wake. */
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+  return exitWakeRecorder?.hasPendingWake?.(chat) === true;
+}
+
+/** A chat is its agent plus session key; a raw key such as `global` is shared across agents. */
+type ExecChat = { agentId: string; sessionKey: string };
+const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
+const processChat = (session: ProcessSession) =>
+  session.sessionKey && session.agentId
+    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
+    : undefined;
+
+/** Running commands this chat started, from any of its runs. */
+export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
+  const key = execChatKey(chat);
+  return listRunningSessions().filter((session) => processChat(session) === key);
+}
+
+/**
+ * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
+ * owns its commands, so a later run awaits commands an earlier run started.
+ */
+export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
+  if (!chat?.sessionKey) {
+    return [];
+  }
+  return listChatRunningSessions(chat).filter(
+    (session) => !session.cancellationRequested && hasExitWake(session),
+  );
+}
+
+/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
+export function hasExecYieldWake(chat: ExecChat): boolean {
+  if (hasPendingExitWake(chat) || listYieldAwaitableExecs(chat).length > 0) {
+    return true;
+  }
+  const key = execChatKey(chat);
+  return listFinishedSessions().some(
+    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
+  );
 }
 type ProcessChange = { sessionKey: string; agentId?: string };
 const changeListeners = new Set<(target: ProcessChange) => void>();
@@ -344,7 +316,10 @@ export function isProcessSessionIdTaken(id: string): boolean {
 /** Adds a running session; retention starts only after background completion. */
 export function addSession(session: ProcessSession) {
   processSessionStartOrders.set(session, nextProcessSessionStartOrder++);
-  processInstanceIds.set(session, randomUUID());
+  processInstances.set(session, {
+    id: randomUUID(),
+    ownerDigest: session.sessionKey ? sha256Hex(session.sessionKey) : undefined,
+  });
   runningSessions.set(session.id, session);
   activeExecSessions.set(session.id, { session, promoted: session.backgrounded });
   if (session.backgrounded) {
@@ -368,7 +343,7 @@ export function compareProcessSessionStartOrder(
 
 /** Stable while this exact process is retained, including after its friendly ID is reused. */
 export function processSessionInstanceId(session: ProcessSession): string {
-  const id = processInstanceIds.get(session);
+  const id = processInstances.get(session)?.id;
   if (!id) {
     throw new Error("Process is not registered");
   }
@@ -401,6 +376,7 @@ function deleteFinishedSession(id: string): boolean {
 export function deleteSession(id: string) {
   const session = runningSessions.get(id);
   runningSessions.delete(id);
+  session?.durable?.remove();
   if (session && (session.backgrounded || activeExecSessions.get(id)?.promoted)) {
     queueProcessChange(session);
   }
@@ -428,16 +404,18 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
   scheduleSweeper();
 }
 
+function pendingStreamCap(session: ProcessSession) {
+  return Math.min(
+    session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
+    session.maxOutputChars,
+  );
+}
+
 /** Appends process output while enforcing aggregate and pending-output caps. */
 export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
   if (!chunk || typeof session.pendingOutput === "string") {
     return;
   }
-  const streamChars = stream === "stdout" ? session.pendingStdoutChars : session.pendingStderrChars;
-  const pendingCap = Math.min(
-    session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
-    session.maxOutputChars,
-  );
   // Own only the retained suffix; producer strings may borrow a large callback.
   const ownedChunk = {
     order: session.totalOutputChars,
@@ -447,9 +425,9 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     ),
   };
   const pending = session.pendingOutput[stream];
-  pending.append(ownedChunk, pendingCap, chunk.length);
+  pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
   const pendingChars = pending.length;
-  if (pendingChars < streamChars + chunk.length) {
+  if (pending.dropped) {
     session.truncated = true;
     session.pendingOutputDropped = true;
   }
@@ -460,9 +438,8 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
   }
   session.totalOutputChars += chunk.length;
   session.outputFile?.write(chunk);
-  const previousLength = session.output.length;
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
-  session.truncated ||= session.output.length < previousLength + chunk.length;
+  session.truncated ||= session.output.dropped;
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
@@ -472,14 +449,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
 /** Drains pending chunks in producer callback order for a process poll. */
 function drainSession(session: ProcessSession) {
   const pending = session.pendingOutput;
-  const output =
-    typeof pending === "string"
-      ? pending
-      : Buffer.concat(
-          [...pending.stdout.entries(), ...pending.stderr.entries()]
-            .toSorted((a, b) => a.order - b.order)
-            .map((chunk) => chunk.text),
-        ).toString("utf16le");
+  const output = typeof pending === "string" ? pending : renderPendingOutput(pending);
   const outputDropped = session.pendingOutputDropped;
   // Draining a terminal record must not reopen it to late producer callbacks.
   session.pendingOutput =
@@ -492,10 +462,14 @@ function drainSession(session: ProcessSession) {
 
 /** Stages one poll result until the agent transcript acknowledges its attachment. */
 export function prepareSessionPoll(session: ProcessSession, scope: object | undefined) {
+  let delivery = session.pendingPollDelivery;
   if (!scope) {
+    // Direct readers drain only fresh bytes, not an outstanding transcript delivery.
+    if (delivery && typeof session.pendingOutput === "string") {
+      delivery.recovery = undefined;
+    }
     return { ...drainSession(session), acknowledge() {} };
   }
-  let delivery = session.pendingPollDelivery;
   if (delivery) {
     // The first retry claims the staged bytes for its turn. Parallel siblings then
     // observe that scope and cannot duplicate the recovery result.
@@ -503,19 +477,31 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       return { output: "", outputDropped: false, acknowledge() {} };
     }
     delivery.scope = scope;
+    const recovery = delivery.recovery;
+    if (recovery && "output" in recovery) {
+      // Only the retry can claim both windows. A late running receipt still owns just its bytes.
+      delivery.recovery = undefined;
+      drainSession(session);
+      session.truncated ||= recovery.outputDropped;
+      delivery = { ...recovery, scope };
+      session.pendingPollDelivery = delivery;
+    }
   } else {
+    const pending = session.pendingOutput;
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
       return { ...drained, acknowledge() {} };
     }
-    delivery = { ...drained, scope };
+    delivery = { ...drained, scope, recovery: typeof pending === "string" ? undefined : pending };
     session.pendingPollDelivery = delivery;
   }
+  const receipt = delivery;
   return {
-    output: delivery.output,
-    outputDropped: delivery.outputDropped,
+    output: receipt.output,
+    outputDropped: receipt.outputDropped,
     acknowledge() {
-      if (session.pendingPollDelivery === delivery) {
+      if (session.pendingPollDelivery === receipt) {
+        receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
       }
     },
@@ -585,6 +571,14 @@ export function markExited(
   session.noOutputTimedOut = noOutputTimedOut;
   // Finalizer diagnostics are already appended. Freeze output before retention
   // accounts for its size, and release the live per-callback chunk objects.
+  const delivery = session.pendingPollDelivery;
+  const staged = delivery?.recovery;
+  if (delivery && staged && "stdout" in staged && typeof session.pendingOutput !== "string") {
+    delivery.recovery =
+      session.pendingStdoutChars || session.pendingStderrChars || session.pendingOutputDropped
+        ? finishPendingReplay(staged, session.pendingOutput, pendingStreamCap(session))
+        : undefined;
+  }
   const pending = drainSession(session);
   session.pendingOutput = pending.output;
   session.pendingOutputDropped = pending.outputDropped;
@@ -593,8 +587,8 @@ export function markExited(
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
-    exitWakeRecorder?.exited(session);
   }
+  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }
@@ -646,13 +640,20 @@ export function recordNotifyOnExitRemoval(
   session.notifyOnExitRemoval = remove;
 }
 
-/** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
-  notifyOnExitRemoval?: NotifyOnExitRemoval;
-  terminalPollObserved?: boolean;
-}): void {
-  record.terminalPollObserved = true;
-  removeNotifyOnExit(record);
+/** Shared process visibility is not delivery to the chat that launched the command. */
+export function acknowledgeNotifyOnExitFrom(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): void {
+  const instance = processInstances.get(session);
+  if (
+    instance &&
+    session.agentId === reader?.agentId &&
+    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  ) {
+    session.terminalPollObserved = true;
+    removeNotifyOnExit(session);
+  }
 }
 
 /** Retire notification custody without claiming that retained output was observed. */
@@ -757,14 +758,6 @@ function moveToFinished(session: ProcessSession) {
   scheduleSweeper();
 }
 
-/** Returns the last `max` characters of text without adding ellipses. */
-export function tail(text: string, max = 2000) {
-  if (text.length <= max) {
-    return text;
-  }
-  return Buffer.from(sliceUtf16Safe(text, text.length - max), "utf16le").toString("utf16le");
-}
-
 /** Lists backgrounded running sessions visible to reconnect/poll callers. */
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
@@ -799,7 +792,6 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 }
 
 function scheduleSweeper() {
-  stopSweeper();
   const now = Date.now();
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
@@ -816,10 +808,18 @@ function scheduleSweeper() {
     nextExpiration = Math.min(nextExpiration, now + 5_000);
   }
   if (!Number.isFinite(nextExpiration)) {
+    stopSweeper();
     return;
   }
+  // Finishing another command must not postpone an already scheduled observation.
+  if (sweeper && sweeperDueAt <= nextExpiration) {
+    return;
+  }
+  stopSweeper();
+  sweeperDueAt = nextExpiration;
   sweeper = runInDetachedAsyncContext(() =>
     setTimeout(() => {
+      sweeper = null;
       const observation = observeDurableProcesses?.();
       if (observation) {
         void observation.then(scheduleSweeper, scheduleSweeper);

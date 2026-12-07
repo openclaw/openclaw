@@ -36,6 +36,7 @@ import {
   getCoreTtsToolResultMediaUrls,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessToolResultTelemetry,
+  readToolExecutionRefusal,
   runAgentHarnessToolInvocation,
   type AgentHarnessToolResultTelemetry,
   type AcceptedSessionSpawn,
@@ -56,10 +57,15 @@ import {
 } from "./computer-context.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
-import { finalizeCodexToolAvailability } from "./dynamic-tool-availability.js";
+import {
+  finalizeCodexToolAvailability,
+  isCodexDynamicToolCallable,
+} from "./dynamic-tool-availability.js";
 import {
   assertCodexDynamicToolInputMatchesSchema,
   createCodexDynamicToolSpecs,
+  dedupeQuarantinedDynamicTools,
+  omitUndeclaredTimeoutArguments,
   projectCodexDynamicTools,
   type CodexDynamicToolSchemaQuarantine,
   type CodexToolDescriptor,
@@ -115,6 +121,8 @@ type CodexToolResultHookContext = Pick<
 export type CodexDynamicToolBridge = {
   /** Final executable tools after schema projection and hook-wrapper quarantine. */
   availableTools: AnyAgentTool[];
+  /** Available tools this turn may call; a listed tool the turn refuses is left out. */
+  callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
   specs: CodexDynamicToolSpec[];
   resultContentSourceForTool: (toolName: string) => AnyAgentTool["resultContentSource"];
@@ -159,9 +167,7 @@ export function createCodexDynamicToolBridge(params: {
   directToolNames?: Iterable<string>;
 }): CodexDynamicToolBridge {
   const toolResultHookContext = toToolResultHookContext(params.hookContext);
-  const { maxChars: toolResultMaxChars, presentSkillResult } = createCodexToolResultPresentation(
-    params.hookContext,
-  );
+  const { presentSkillResult, resultBound } = createCodexToolResultPresentation(params.hookContext);
   const availableProjection = projectCodexExecutableDynamicToolSurface(
     params.tools,
     params.hookContext,
@@ -277,6 +283,9 @@ export function createCodexDynamicToolBridge(params: {
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
     availableTools: availableTools.map((entry) => entry.tool),
+    callableTools: availableTools
+      .map((entry) => entry.tool)
+      .filter((tool) => isCodexDynamicToolCallable(tool)),
     availableSpecs: inheritedSpecs
       ? inheritedSpecs.flatMap<CodexDynamicToolSpec>((spec) => {
           if (spec.type === "function") {
@@ -334,8 +343,9 @@ export function createCodexDynamicToolBridge(params: {
         });
       }
       const { tool, name: toolName } = toolEntry;
+      const callArguments = omitUndeclaredTimeoutArguments(toolEntry, call.arguments);
       const rawArguments =
-        toolName === "automations" ? resolveAutomationsToolsAllow(call.arguments) : call.arguments;
+        toolName === "automations" ? resolveAutomationsToolsAllow(callArguments) : callArguments;
       const args = asNonArrayRecord(rawArguments);
       const invocationStartedAt = Date.now();
       const signal = options?.signal
@@ -369,6 +379,7 @@ export function createCodexDynamicToolBridge(params: {
         signal,
         assertCurrent: params.assertCurrent,
         boundaries: executionBoundaries,
+        resultBound,
         retainExecutionSnapshot: options?.retainExecutionSnapshot,
         initialArguments: args,
         prepareArguments: (toolArgs, nativeArgumentsPrepared) => {
@@ -538,14 +549,16 @@ export function createCodexDynamicToolBridge(params: {
             observerResult,
             resultIsError,
           );
-          void runAgentHarnessAfterToolCallHook({
-            toolName,
-            toolCallId: call.callId,
-            ...toolResultHookContext,
-            startArgs: executedArgs,
-            result,
-            startedAt,
-          });
+          if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
+            void runAgentHarnessAfterToolCallHook({
+              toolName,
+              toolCallId: call.callId,
+              ...toolResultHookContext,
+              startArgs: executedArgs,
+              result,
+              startedAt,
+            });
+          }
           presentTerminal(toolName, result, resultIsError);
           const terminalType =
             resultFailureKind === "blocked"
@@ -553,7 +566,7 @@ export function createCodexDynamicToolBridge(params: {
               : resultIsError || resultFailureKind
                 ? "error"
                 : "completed";
-          const contentItems = convertToolContents(result.content, toolResultMaxChars);
+          const contentItems = convertToolContents(result.content);
           const deliveredFrameImages = contentItems.filter((item) => item.type === "inputImage");
           const finalFrameImageIdentity = computerFrameImageIdentity(result.content);
           if (
@@ -628,6 +641,7 @@ export function createCodexDynamicToolBridge(params: {
         },
         onError: ({
           error,
+          message: errorMessage,
           boundary: executionBoundary,
           executedArguments: executedArgs,
           startedAt,
@@ -645,10 +659,6 @@ export function createCodexDynamicToolBridge(params: {
             (signal.aborted
               ? resolveCodexToolAbortTerminalReason(signal)
               : resolveToolExecutionErrorKind(error));
-          const errorMessage = formatToolExecutionErrorMessage(
-            error,
-            "OpenClaw dynamic tool call failed.",
-          );
           const operatorHint = readToolOperatorHint(error);
           if (operatorHint) {
             embeddedAgentLog.error(`[tools] ${toolName} failed: ${operatorHint}`);
@@ -657,14 +667,16 @@ export function createCodexDynamicToolBridge(params: {
           const failedResult = failedToolResult(errorMessage, executionDisposition);
           presentTerminal(toolName, failedResult, true);
           notifyAgentToolResult(options?.onAgentToolResult, toolName, failedResult, true);
-          void runAgentHarnessAfterToolCallHook({
-            toolName,
-            toolCallId: call.callId,
-            ...toolResultHookContext,
-            startArgs: executedArgs,
-            error: errorMessage,
-            startedAt,
-          });
+          if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
+            void runAgentHarnessAfterToolCallHook({
+              toolName,
+              toolCallId: call.callId,
+              ...toolResultHookContext,
+              startArgs: executedArgs,
+              error: errorMessage,
+              startedAt,
+            });
+          }
           const replaySafe =
             !executionBoundary.didStartExecution ||
             executionBoundary.executionPrevented ||
@@ -752,15 +764,6 @@ function reportQuarantinedDynamicTools(params: {
   }
 }
 
-function dedupeQuarantinedDynamicTools(
-  tools: readonly CodexDynamicToolSchemaQuarantine[],
-): CodexDynamicToolSchemaQuarantine[] {
-  const byName = new Map<string, CodexDynamicToolSchemaQuarantine>();
-  for (const { tool, violations } of tools) {
-    byName.set(tool, { tool, violations });
-  }
-  return [...byName.values()];
-}
 function toToolResultHookContext(
   ctx: CodexDynamicToolHookContext | undefined,
 ): CodexToolResultHookContext {
@@ -778,4 +781,3 @@ function isAsyncStartedToolResult(result: AgentToolResult<unknown>): boolean {
   const details = result.details;
   return isRecord(details) && details.async === true && details.status === "started";
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

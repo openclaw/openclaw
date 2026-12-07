@@ -112,6 +112,8 @@ export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
 type UserTurnInputResolver = () => UserTurnInput | undefined | Promise<UserTurnInput | undefined>;
 
 export type CreateUserTurnTranscriptRecorderParams = {
+  /** The channel dispatch accepted this input before constructing its recorder. */
+  inputAlreadyAccepted?: boolean;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
@@ -247,6 +249,8 @@ export type UserTurnTranscriptRecorder = {
       retryIfUnpersisted?: boolean;
     },
   ) => Promise<UserTurnTranscriptPersistResult | undefined>;
+  /** Save input deferred to a model gate when a plugin answers without running the model. */
+  persistHandledReply?: () => Promise<UserTurnTranscriptPersistResult | undefined>;
   persistBlocked: (
     message: PersistedUserTurnMessage,
     params?: UserTurnPersistenceOptions,

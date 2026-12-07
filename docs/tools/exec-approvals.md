@@ -196,7 +196,8 @@ import, including when the config still needs repair. This does not relax
 validation of the current policy: other malformed fields or conflicting legacy
 policies remain preserved for operator recovery. The Gateway and node host start
 degraded with canonical SQLite approvals still authoritative; they never import
-conflicting policy or socket credentials. Without canonical policy, exec approvals
+conflicting policy or socket credentials. Doctor and updates report a retained
+conflict as a warning and continue their other repairs. Without canonical policy, exec approvals
 remain unavailable until migration succeeds. Status and Doctor report the retained
 startup warning, including the possibility that an older node host or external
 writer is still changing the legacy file. Stop those writers and reconcile the
@@ -505,6 +506,10 @@ Patterns can be resolved binary path globs or bare command-name globs.
 Bare names match only commands invoked through `PATH`, so `rg` can match
 `/opt/homebrew/bin/rg` when the command is `rg`, but **not** `./rg` or
 `/tmp/rg`. Use a path glob to trust one specific binary location.
+For `host=node`, the Gateway checks node allowlists without its own `PATH`, so a
+bare command such as `git push` never matches a node allowlist entry. Have the agent
+invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
+choose **Always allow here** on the approval card.
 
 Saved policies that still use the legacy `agents.default` key or `commandText`
 fields are not converted on load. OpenClaw refuses them until
@@ -733,9 +738,14 @@ native approval clients), see
 ## Control UI editing
 
 Use the **Control UI → Devices → Command approvals** card to edit defaults,
-per-agent overrides, and allowlists. Pick a scope (Defaults or an agent),
+per-agent overrides, and allowlists. Pick a scope (Host defaults or an agent),
 tweak the policy, add/remove allowlist patterns, then **Save**. The UI
 shows last-used metadata per pattern so you can keep the list tidy.
+
+With the Gateway selected, **Gateway command defaults** combines the saved
+Gateway configuration with the host’s saved approval defaults. It does not
+include agent or session overrides. Setting host security to **Full** does not
+allow commands that the Gateway configuration denies.
 
 The target selector chooses **Gateway** (local approvals) or a **Node**.
 Nodes must advertise `system.execApprovals.get/set` (macOS app or headless

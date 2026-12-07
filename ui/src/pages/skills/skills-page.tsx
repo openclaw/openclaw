@@ -528,7 +528,7 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function loadNextPage() {
-    const cursor = search.nextCursor();
+    const cursor = search.nextPage()?.cursor;
     if (cursor) {
       performSearch({
         query: local.clawhubSearchQuery,
@@ -612,7 +612,7 @@ export function SkillsPage(props: SkillsPageProps) {
             readCategories={() => categoryDirectory()()}
             onRetryCategories={() => void refresh(categoryDirectory())}
             onCategoryChange={selectCategory}
-            hasNextPage={Boolean(search.nextCursor())}
+            nextPage={search.nextPage()}
             onLoadMore={loadNextPage}
             clawhubSearchEpoch={gateway.epoch}
             surface={surface()}
@@ -634,6 +634,10 @@ export function SkillsPage(props: SkillsPageProps) {
             }
             pageMenu={surface() === "discovery" ? undefined : libraryPageMenu}
             showInventory={library.showWorkspace()}
+            workspaceInventoryVisible={library.state.list?.canManageWorkspace === true}
+            workspaceInventoryVisibilityPending={
+              library.state.list === null && library.state.loading
+            }
             canUpdate={canUpdateSkills()}
             canInstall={canInstallFromClawHub()}
             loading={
@@ -682,6 +686,8 @@ export function SkillsPage(props: SkillsPageProps) {
               }
             }}
             listHref={pageRoute.listHref()}
+            installedHref={pageRoute.installedHref}
+            clawHubHref={pageRoute.clawHubHref}
             onDetailOpen={pageRoute.openInstalled}
             onDetailClose={pageRoute.close}
             onSkillCardRetry={(skillKey) => void loadSkillCard(data, skillKey)}

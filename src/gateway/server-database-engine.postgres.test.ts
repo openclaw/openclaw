@@ -62,6 +62,9 @@ import { installGatewayDatabaseEngine } from "./server-database-engine.js";
 import { prepareGatewayServerBootstrap } from "./server-startup-bootstrap.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
 import { createWorkerStartupRuntime } from "./server-worker-environment-startup.runtime.test-support.js";
+import { startGatewayServer } from "./server.js";
+import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+import { startClaimedGateway } from "./test-helpers.listener.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -191,12 +194,18 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
 
   it("reports invalid config with exit 78 through gateway run on PostgreSQL and SQLite", async () => {
     const { current, snapshot } = await bootstrapped();
-    const agents = { entries: { main: {}, helper: {} } };
-    await current.writeConfig({ ...snapshot.sourceConfig, agents });
+    const agents = { ownership: "explicit", entries: { main: {}, helper: {} } };
+    await current.writeConfig({
+      ...snapshot.sourceConfig,
+      agents,
+      gateway: { ...snapshot.sourceConfig.gateway, port: "invalid" },
+    });
     const sqliteConfigPath = current.path("sqlite-invalid.json");
-    await fs.writeFile(sqliteConfigPath, JSON.stringify({ gateway: { mode: "local" }, agents }));
-    const diagnostic =
-      'agents.ownership: multi-agent rosters require agents.ownership="explicit" or one legacy default=true marker; add agents.ownership="explicit" or run openclaw doctor';
+    await fs.writeFile(
+      sqliteConfigPath,
+      JSON.stringify({ gateway: { mode: "local", port: "invalid" }, agents }),
+    );
+    const diagnostic = "gateway.port: Invalid input: expected number, received string";
     const nodeExecutable = resolveTestNodeExecPath();
     for (const engine of ["sqlite", "postgres"]) {
       const result = await runCliProcessChild({
@@ -611,6 +620,48 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       expect(deliveries).toHaveLength(1);
     },
   );
+
+  it("hot-reloads the agent roster with PostgreSQL shared state", async () => {
+    const current = await fixture();
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      await using resources = new AsyncDisposableStack();
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      const token = "postgres-bootstrap-synthetic-token";
+      const gateway = await startClaimedGateway(claim, () =>
+        startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token },
+          controlUiEnabled: false,
+          hotReloadRecovery: () => {
+            throw new Error("agent roster reload unexpectedly required a restart");
+          },
+        }),
+      );
+      resources.defer(() => gateway.close({ reason: "PostgreSQL reload test complete" }));
+      await gateway.startupSettled;
+      const gatewayClient = await connectGatewayClient({
+        url: `ws://127.0.0.1:${claim.port}`,
+        token,
+        scopes: ["operator.admin"],
+      });
+      resources.defer(() => disconnectGatewayClient(gatewayClient));
+      const { hash } = await gatewayClient.request<{ hash: string }>("config.get", {});
+      await gatewayClient.request("config.patch", {
+        baseHash: hash,
+        raw: JSON.stringify({
+          agents: {
+            ownership: "explicit",
+            entries: { main: {}, helper: { workspace: current.path("helper") } },
+          },
+        }),
+      });
+      const { agents } = await gatewayClient.request<{ agents: Array<{ id: string }> }>(
+        "agents.list",
+        {},
+      );
+      expect(agents.map(({ id }) => id)).toContain("helper");
+    });
+  }, 90_000);
 
   it("refuses existing SQLite data and directs the operator to the port command", async () => {
     const current = await fixture();

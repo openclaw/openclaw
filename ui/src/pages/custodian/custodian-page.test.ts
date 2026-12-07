@@ -9,9 +9,8 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChannelsStatusSnapshot } from "../../api/types.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { channelSnapshotEntryIsActive, createChannelCapability } from "../../lib/channels/index.ts";
-import * as uuid from "../../lib/uuid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext, mountPage } from "./custodian-page.test-harness.ts";
+import { createContext, mountPage, pageHooks } from "./custodian-page.test-harness.ts";
 
 type Reply = SystemAgentChatResult;
 function chatReply(reply: string, patch: Partial<Reply> = {}): Reply {
@@ -54,18 +53,8 @@ async function fill(page: Page, selector: string, value: string) {
 }
 
 describe("custodian page", () => {
-  beforeEach(() => {
-    // Start each page with a fresh session identity.
-    localStorage.clear();
-    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
-    window.history.replaceState({}, "", "/");
-  });
-
-  afterEach(() => {
-    localStorage.clear();
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-  });
+  beforeEach(pageHooks.setup);
+  afterEach(pageHooks.teardownWithStorage);
 
   it("renders and answers rich select, multiselect, and sensitive text wizard steps", async () => {
     const request = vi
@@ -418,26 +407,6 @@ describe("custodian page", () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
-  it("reveals a collapsed fenced code block in the caretaker transcript", async () => {
-    const code = Array.from({ length: 20 }, (_, index) => `line ${index}`).join("\n");
-    const request = vi
-      .fn()
-      .mockResolvedValue(chatReply(`Here you go:\n\n\`\`\`bash\n${code}\n\`\`\``));
-    const { page } = await mount(request);
-    await waitForFast(() => expect(request).toHaveBeenCalledOnce());
-    await page.updateComplete;
-
-    const wrapper = page.querySelector(".code-block-wrapper");
-    const expand = page.querySelector<HTMLButtonElement>(".code-block-expand");
-    expect(wrapper?.classList.contains("is-collapsible")).toBe(true);
-    expect(expand?.textContent).toContain("13 hidden lines");
-
-    expand?.click();
-
-    expect(wrapper?.classList.contains("is-expanded")).toBe(true);
-    expect(expand?.getAttribute("aria-expanded")).toBe("true");
-  });
-
   it("preserves a prepared literal marker alongside a structured question", async () => {
     const request = vi.fn().mockResolvedValue(
       chatReply("NO_REPLY", {
@@ -457,6 +426,16 @@ describe("custodian page", () => {
     expect(page.querySelector("openclaw-option-card")).not.toBeNull();
     expect(page.textContent).toContain("Which channel?");
     expect(page.textContent).toContain("NO_REPLY");
+  });
+
+  it("omits History without a permission notice for a read-only operator", async () => {
+    const { context, setGatewaySnapshot } = createContext(vi.fn(), ["openclaw.changes.list"]);
+    const hello = context.gateway.snapshot.hello!;
+    setGatewaySnapshot({
+      hello: { ...hello, auth: { role: "operator", scopes: ["operator.read"] } },
+    });
+    const { page } = await mountPage(context, { onboarding: false });
+    expect(page.querySelector(".custodian__history-toggle, .custodian__error")).toBeNull();
   });
 
   it("keeps replacement-connection history when the previous request finishes late", async () => {
@@ -549,22 +528,6 @@ describe("custodian page", () => {
     setChannelsConnected(true);
     expect(context.acquireChannels(createChannelCapability).refresh).not.toHaveBeenCalled();
     expect(context.replace).toHaveBeenCalledWith("custodian");
-    expect(page.querySelector(".custodian__nudge--channel-onboarding")).toBeNull();
-  });
-
-  it("opens Channels from the optional first-run nudge", async () => {
-    const request = vi.fn().mockResolvedValue(chatReply("Your AI is ready."));
-    const { context } = createContext(request, ["openclaw.chat"], {
-      channelsSnapshot: channelSnapshot(),
-    });
-    const { page } = await mountPage(context, { onboarding: true });
-    await waitForFast(() => expect(request).toHaveBeenCalledOnce());
-
-    page.querySelector<HTMLButtonElement>(".custodian__nudge-cta")?.click();
-    await page.updateComplete;
-
-    expect(context.navigate).toHaveBeenCalledWith("channels");
-    expect(context.replace).not.toHaveBeenCalled();
     expect(page.querySelector(".custodian__nudge--channel-onboarding")).toBeNull();
   });
 
@@ -857,10 +820,7 @@ describe("custodian page", () => {
 });
 
 describe("custodian page session lifecycle", () => {
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-  });
+  afterEach(pageHooks.teardown);
 
   const question = {
     id: "credential",

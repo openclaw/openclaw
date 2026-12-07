@@ -375,6 +375,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
         requesterSenderId: input.requesterSenderId,
         conversationReadOrigin: input.conversationReadOrigin,
         sessionKey: input.sessionKey,
+        sourceReplySessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         inboundEventKind: input.inboundEventKind,
         toolContext: input.toolContext,
@@ -451,6 +452,7 @@ export async function executeMessagePlugin(
     kind: "action" as const,
     channel,
     action,
+    ...(accountId ? { accountId } : {}),
     ...(ctx.resolvedTarget ? { to: ctx.resolvedTarget.to } : {}),
     dryRun,
   };

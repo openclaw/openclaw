@@ -92,7 +92,7 @@ it.each([
       "cron.get": (params) => {
         const id = (params as { id: string }).id;
         const job = id === linked.id ? linked : other;
-        return refreshed ? { ...job, name: `Fresh ${job.name}` } : job;
+        return refreshed ? { ...job, name: `Fresh ${job.name}`, configRevision: "refreshed" } : job;
       },
       "cron.runs": (params) => {
         runRequests.push(params);
@@ -167,7 +167,7 @@ it.each([
     expect(page.cron.cronJobsSnapshotRevision).not.toBeNull();
     expect(page.cron.cronEditingJob?.id ?? null).toBe(expected?.id ?? null);
     expect(page.querySelector(".cron-detail-title")?.textContent ?? null).toBe(
-      expected ? expected.name : null,
+      expected ? `Fresh ${expected.name}` : null,
     );
   });
   if (expected) {
@@ -179,6 +179,8 @@ it.each([
   expect(page.querySelector(".cron-run-entry--highlighted")?.textContent ?? null).toEqual(
     intent === "keep" ? expect.stringContaining("Linked run") : null,
   );
-  // The original link remains in the URL even after a newer local selection.
-  expect(page.routeSearch).toBe("?job=linked&run=target");
+  // Reconnection does not overwrite the destination chosen with Show all activity.
+  expect(page.routeSearch).toBe(
+    intent === "show all runs" ? "?job=linked" : "?job=linked&run=target",
+  );
 });

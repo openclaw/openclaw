@@ -3,8 +3,9 @@ import type { EmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
 /**
  * Per-call channel for phases with their own budget, such as managed local-service
  * readiness. Symbol keys never serialize into provider requests or tool payloads.
+ * The host and plugin SDK can evaluate this contract in separate module graphs.
  */
-export const EMBEDDING_DEADLINE_CONTROL: unique symbol = Symbol(
+export const EMBEDDING_DEADLINE_CONTROL: unique symbol = Symbol.for(
   "openclaw.memory-search-deadline-control",
 );
 

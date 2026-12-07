@@ -1,15 +1,19 @@
-import type { CronJob } from "../../api/types.ts";
+import type { CronCompactJob, CronJob } from "../../api/types.ts";
 import type { buildCronViewProps } from "./view-props.ts";
 
 type CronViewProps = ReturnType<typeof buildCronViewProps>;
 type OptionalViewProp =
+  | "sessions"
+  | "conversationAgentId"
+  | "canLinkReport"
   | "ownerOptions"
   | "reads"
   | "eventSource"
   | "channelLabels"
   | "channelMeta"
   | "highlightedRunId"
-  | "onRunMount";
+  | "onRunMount"
+  | "onAcceptTransfer";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
   Partial<Pick<CronViewProps, OptionalViewProp>> & {
@@ -19,6 +23,8 @@ export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
     listsJobs?: boolean;
     canManageJob?: (job: CronJob) => boolean;
     toggleSavingJobId?: string | null;
+    /** Automations running now, for the list of every automation's runs. */
+    runsInProgress?: CronCompactJob[];
   };
 
 export type CronPanelMode = "overview" | "create" | "job";

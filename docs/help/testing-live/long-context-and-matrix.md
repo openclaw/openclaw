@@ -6,90 +6,33 @@ read_when:
   - You want the curated modern/small model lists or a copy-ready live recipe
 ---
 
-## Live: OpenAI long context
+## Long-context hard oracles
 
-- Goal: validate exact-model embedded OpenClaw execution through a
-  process-owned isolated Gateway, cross the long-context pricing boundary,
-  observe a first-class OpenAI Responses compaction item, and prove opaque
-  replay plus prefix pruning on the next request.
-- Test: `src/gateway/gateway-openai-long-context.live.test.ts`
-- Enable: `OPENCLAW_LIVE_OPENAI_LONG_CONTEXT=1`
-- Profiles: `OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE=full` selects exact
-  `openai/gpt-5.6-luna` with a `1050000` total window, `922000` safe active
-  input, `128000` maximum output, and `700000` compaction threshold. `reduced`
-  reaches the same transport and persistence path with a smaller budget.
-- Metrics: `OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_METRICS=1` emits phase timing and
-  token observations. These measurements are informational, not pass/fail
-  latency targets.
-- Long output: `OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_OUTPUT=1` requires a
-  fixed-format response between 4000 and 8000 output tokens.
-- Optional raw read-tool stress:
-  `OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_TOOL_OUTPUT=1`. It is not part of the
-  default recipe because the effective tool surface may use Code Mode instead
-  of exposing the raw read tool.
+The full native recipe is a proof run, not a throughput benchmark. It fails
+unless the following runtime contracts hold:
 
-Full `922000` input-budget recipe:
-
-```bash
-OPENCLAW_LIVE_OPENAI_LONG_CONTEXT=1 \
-  OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE=full \
-  OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_METRICS=1 \
-  OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_OUTPUT=1 \
-  node --import tsx scripts/test-live.mts --quiet src/gateway/gateway-openai-long-context.live.test.ts
-```
-
-Reduced-budget recipe:
-
-```bash
-OPENCLAW_LIVE_OPENAI_LONG_CONTEXT=1 \
-  OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE=reduced \
-  OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_METRICS=1 \
-  OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_OUTPUT=1 \
-  node --import tsx scripts/test-live.mts --quiet src/gateway/gateway-openai-long-context.live.test.ts
-```
-
-### Long-context hard oracles
-
-The full embedded and native recipes are proof runs, not throughput
-benchmarks. They fail unless the following runtime contracts hold:
-
-- Runtime and model identity are exact: embedded OpenClaw or native Codex as
-  requested, both on `openai/gpt-5.6-luna`.
+- Runtime and model identity are exact: native Codex on `openai/gpt-5.6-luna`.
 - At least one provider request crosses `272000` input tokens and every call
   reports priority service.
-- Embedded OpenClaw receives and persists a first-class encrypted Responses
-  `compaction` item, replays the exact opaque item on the next request, and
-  prunes the earlier input prefix. The encrypted content must never appear in
-  display or diagnostics.
 - Native Codex reports an effective window of `875900`, grows beyond the
   `700000` total-scope threshold without a manual compact, and automatically
   compacts on the next turn.
-- Each runtime produces a fixed-format long response between 4000 and 8000
+- The runtime produces a fixed-format long response between 4000 and 8000
   output tokens and preserves a durable marker through compaction and a
   Gateway restart.
 
 Compaction duration, restart latency, turn latency, and total suite duration
 are emitted as informational metrics only.
 
-### Bounded compaction replay
+## Bounded compaction replay
 
-The bounded replay cases put a verification marker only in synthetic tool
-output, reopen the SQLite session, and require the model to recall that marker.
-Configure the corresponding provider API key before running either case;
-explicit provider failures are test failures.
+The bounded replay case puts a verification marker only in synthetic tool
+output, reopens the SQLite session, and requires the model to recall that marker.
+Configure the OpenAI API key before running it; explicit provider failures are
+test failures.
 
-Anthropic exercises streamed native compaction and the next request's replay.
-Its native threshold has a 50,000-token minimum:
-
-```bash
-OPENCLAW_LIVE_TEST=1 ANTHROPIC_LIVE_TEST=1 \
-  node scripts/run-vitest.mjs --config test/vitest/vitest.live.config.ts \
-  src/agents/anthropic-transport-stream.live.test.ts \
-  -t 'replays streamed native compaction from SQLite'
-```
-
-OpenAI exercises automatic client summarization through the managed runner with
-a smaller configured context budget, then replays its persisted summary:
+It exercises automatic compaction through the managed runner with a smaller
+configured context budget, then replays the persisted checkpoint:
 
 ```bash
 OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_OPENAI_COMPACTION=1 \
@@ -144,7 +87,7 @@ Docker notes:
   default 35-minute timeout by target count; any outer shell or CI timeout must
   allow the same total. Upstream CI keeps each GPT-5.6 target in a separate shard.
 
-### Recommended live recipes
+## Recommended live recipes
 
 Narrow, explicit allowlists are fastest and least flaky:
 

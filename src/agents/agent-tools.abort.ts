@@ -5,6 +5,7 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import { AsyncContext } from "../shared/async-context.js";
 /**
  * Combines per-call cancellation with run-level aborts while preserving
  * identity-backed metadata on wrapped tools.
@@ -13,13 +14,29 @@ import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
 import { markToolExecutionNotStarted as registerTrustedToolNoStartError } from "./tool-effect-receipt.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export type ToolTurnHandoff = { readonly code: "sessions_yield"; readonly turnHandoff: true };
-type ToolTurnHandoffReceipt = { status: "started"; async: true; yielded?: true; message: string };
+type ToolTurnHandoffReceipt = {
+  status: "started";
+  async: true;
+  yielded?: true;
+  message: string;
+};
 const acceptedHandoffs = new WeakMap<
   object,
-  { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt }
+  { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt; owner?: object }
 >();
+
+type ToolTurnHandoffContext = { owner: object; toolCallId: () => string };
+const toolTurnHandoffContext = new AsyncContext<ToolTurnHandoffContext>(
+  Symbol.for("openclaw.toolTurnHandoffContext"),
+);
+
+/** A Code Mode cell owns the row that carries a handoff accepted by one of its guest calls. */
+export function runWithToolTurnHandoffContext<T>(context: ToolTurnHandoffContext, run: () => T): T {
+  return toolTurnHandoffContext.run(context, run);
+}
 
 /** Host-only acceptance evidence; guest JSON and ordinary aborts cannot mint a handoff. */
 export function createToolTurnHandoff(
@@ -27,7 +44,12 @@ export function createToolTurnHandoff(
   receipt: ToolTurnHandoffReceipt,
 ): ToolTurnHandoff {
   const reason = { code: "sessions_yield", turnHandoff: true } as const;
-  acceptedHandoffs.set(reason, { toolCallId, receipt });
+  const context = toolTurnHandoffContext.getStore();
+  acceptedHandoffs.set(reason, {
+    toolCallId: context?.toolCallId() ?? toolCallId,
+    owner: context?.owner,
+    receipt,
+  });
   return reason;
 }
 
@@ -101,7 +123,11 @@ function isTurnYieldCall(tool: AnyAgentTool, args: unknown): boolean {
     (tool.name === "plugins" && input?.action === "reloadAndResume") ||
     (tool.name === "github_publish" &&
       (input?.action === "prepare_pr" ||
-        ((input?.action ?? "publish") === "publish" && typeof input?.workspacePath === "string")))
+        ((input?.action ?? "publish") === "publish" &&
+          // A participant's publication always hands off, even without a workspace path.
+          (typeof input?.workspacePath === "string" ||
+            getGatewayToolCallerIdentity()?.operatorAuthority?.participationCeiling !==
+              undefined))))
   );
 }
 

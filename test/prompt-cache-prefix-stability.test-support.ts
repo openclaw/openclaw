@@ -1,5 +1,5 @@
 // One Gateway session through every mid-session trigger: each provider request must extend the
-// previous one byte for byte, except at a compaction (explicit, or the provider's own). Triggers
+// previous one byte for byte, except at a compaction. Triggers
 // include a steer into a running tool call, a scheduled job that comes due in the chat, and an
 // unrelated chat that overflows its window and compacts while the target runs. Its hidden
 // subagent, which later receives a parent turn, must stay append-only too.
@@ -9,6 +9,8 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
@@ -71,57 +73,6 @@ function noisePng(side: number): Buffer {
   ]);
 }
 
-/** True when `current` is `previous` with each changed message passing `changed`, plus new ones. */
-function onlyMessagesChanged(
-  previous: WireRequest,
-  current: WireRequest,
-  changed: (before: string, after: string) => boolean,
-): boolean {
-  return (
-    previous.system === current.system &&
-    previous.tools === current.tools &&
-    current.messages.length >= previous.messages.length &&
-    previous.messages.every(
-      (message, index) =>
-        current.messages[index] === message || changed(message, current.messages[index]!),
-    )
-  );
-}
-
-type GeminiParts = { parts?: Array<{ functionResponse?: { response?: { output?: unknown } } }> };
-
-/** True when `after` is `before` with only shortened, truncation-marked tool outputs. */
-function outputTrimmed(before: string, after: string): boolean {
-  const original = JSON.parse(before) as GeminiParts;
-  const trimmed = JSON.parse(after) as GeminiParts;
-  let changed = false;
-  for (const [index, part] of (trimmed.parts ?? []).entries()) {
-    const response = part.functionResponse?.response;
-    const full = original.parts?.[index]?.functionResponse?.response?.output;
-    const output = response?.output;
-    // The kept text around the notice must be the original's head and tail. The notice itself
-    // can be cut short at the end of the output.
-    const notice =
-      typeof output === "string"
-        ? /\s*\[\.\.\. \d+ more characters truncated(?:[^\]]*\]\s*|[^\]]*$)/.exec(output)
-        : null;
-    if (
-      response &&
-      notice &&
-      typeof output === "string" &&
-      typeof full === "string" &&
-      output.length < full.length &&
-      full.startsWith(output.slice(0, notice.index)) &&
-      full.endsWith(output.slice(notice.index + notice[0].length))
-    ) {
-      // Restore the known change; everything else in the message must still match.
-      response.output = full;
-      changed = true;
-    }
-  }
-  return changed && JSON.stringify(trimmed) === before;
-}
-
 // Breaks that main still has. Each entry checks the whole request, so its known change cannot hide
 // another one. Remove an entry when its owner lands; the journey then fails until it goes.
 export const KNOWN_BREAKS: ReadonlyArray<{
@@ -129,15 +80,7 @@ export const KNOWN_BREAKS: ReadonlyArray<{
   chat: "target" | "other";
   accepts: (previous: WireRequest, current: WireRequest) => boolean;
   owner: string;
-}> = [
-  {
-    // The pre-request pressure check trims tool results that earlier requests already sent.
-    api: "google-generative-ai",
-    chat: "other",
-    accepts: (previous, current) => onlyMessagesChanged(previous, current, outputTrimmed),
-    owner: "https://github.com/openclaw/openclaw/pull/199530",
-  },
-];
+}> = [];
 
 /** Requests that do not extend the previous request in the same session, with the first change. */
 function prefixBreaks(
@@ -207,10 +150,15 @@ export function usePrefixStabilityJourney() {
     const script = (request: WireRequest): Reply => {
       const latest = lastMessage(request);
       const hasToolResult = containsToolResult(latest);
-      // Only a compaction summary request has no session of its own.
+      // Warm and cold checkpoint requests carry the session's own prompt; the one checkpoint
+      // instruction, never replayed, marks them.
+      if (latest.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
+        return { text: checkpointText({ Done: "- The session ran the probe journey." }) };
+      }
       const session = requestSession(request);
       if (!session) {
-        return { text: "Summary: the session ran the probe journey." };
+        unclassified.push("(no session)");
+        return { text: "unclassified" };
       }
       if (session === OTHER) {
         otherRequests.push(request);
@@ -296,9 +244,6 @@ export function usePrefixStabilityJourney() {
           args: { command: "sleep 1; echo exec-finished", background: true },
         };
       }
-      if (latest.includes("STEP-PROVIDER-COMPACT")) {
-        return { text: `ok ${targetRequests.length}`, compaction: true };
-      }
       if (latest.includes("STEP-SPAWN")) {
         return {
           tool: "sessions_spawn",
@@ -352,27 +297,7 @@ export function usePrefixStabilityJourney() {
           ...(typeof json.model === "string" ? { model: json.model } : {}),
         });
         if (result) {
-          // Replay omits provider item IDs. Keep the same shape and field order as the client.
-          const output = result.output.map((item) => {
-            if ("role" in item) {
-              return {
-                type: item.type,
-                role: item.role,
-                content: item.content,
-                status: item.status,
-              };
-            }
-            if ("call_id" in item) {
-              return {
-                type: item.type,
-                call_id: item.call_id,
-                name: item.name,
-                arguments: item.arguments,
-              };
-            }
-            return item;
-          });
-          storedResponses.set(result.id, { input: json.input as unknown[], output });
+          storedResponses.set(result.id, { input: json.input as unknown[], output: result.output });
         }
         if (targetRequests.at(-1) === wire) {
           targetResponses.push({ id: result?.id, previousResponseId });
@@ -405,9 +330,7 @@ export function usePrefixStabilityJourney() {
         provider,
         {
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
-            recentTurnsPreserve: 0,
             memoryFlush: { enabled: false },
           },
         },
@@ -743,17 +666,6 @@ export function usePrefixStabilityJourney() {
         await send(TARGET, "TARGET after skill");
         await fs.appendFile(path.join(fixture.workspaceDir, "AGENTS.md"), "- Prefer bullets.\n");
         await send(TARGET, "TARGET after workspace edit");
-        // The provider compacts on its own (Responses server-side compaction): its checkpoint
-        // replaces the history it summarized from the next request on, an allowed rebuild point.
-        const providerCompactionAt =
-          api === "openai-responses"
-            ? await (async () => {
-                await send(TARGET, "STEP-PROVIDER-COMPACT continue");
-                const at = targetRequests.length;
-                await send(TARGET, "TARGET after provider compaction");
-                return at;
-              })()
-            : undefined;
         // Explicit compaction is the one allowed rebuild point in this journey.
         step = "explicit compaction";
         await client.request("sessions.compact", { key: TARGET }, { timeoutMs: 65_000 });
@@ -791,7 +703,7 @@ export function usePrefixStabilityJourney() {
         for (const { at } of otherBreaks) {
           // The summary leads the rebuilt history (after the instructions item on Responses).
           expect(otherRequests[at]!.messages.slice(0, 2).join("\n"), otherMessage).toContain(
-            "compacted into the following summary",
+            "Compressed history from earlier turns",
           );
         }
         expect(unclassified).toEqual([]);
@@ -806,45 +718,12 @@ export function usePrefixStabilityJourney() {
         expect(
           breaks.map(({ at }) => at),
           JSON.stringify(breaks, null, 2),
-        ).toEqual(
-          providerCompactionAt === undefined
-            ? [compactionAt]
-            : [providerCompactionAt, compactionAt],
-        );
-        // A known break that no longer occurs has landed: remove its entry.
+        ).toEqual([compactionAt]);
         expect(
           KNOWN_BREAKS.filter((known) => known.api === api && !matched.has(known)).map(
             ({ chat, owner }) => `${chat}: ${owner}`,
           ),
         ).toEqual([]);
-        if (providerCompactionAt !== undefined) {
-          // The cache observer attributes the provider checkpoint to compaction, not to drift.
-          const trace = await fs.readFile(
-            path.join(fixture.stateDir, "logs", "cache-trace.jsonl"),
-            "utf8",
-          );
-          const attributed = trace
-            .split("\n")
-            .filter(Boolean)
-            .map(
-              (line) =>
-                JSON.parse(line) as {
-                  stage?: string;
-                  sessionKey?: string;
-                  options?: { changes?: Array<{ detail?: string }> | null };
-                },
-            )
-            .filter(
-              (event) =>
-                event.stage === "cache:result" &&
-                event.sessionKey === TARGET &&
-                event.options?.changes?.some(
-                  ({ detail }) =>
-                    detail === "provider compaction checkpoint replaced earlier history",
-                ),
-            );
-          expect(attributed).toHaveLength(1);
-        }
       } catch (error) {
         throw new Error(`${String(error)}\n${seen.join("\n")}`, { cause: error });
       }

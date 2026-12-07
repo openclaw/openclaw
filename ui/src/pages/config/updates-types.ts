@@ -1,3 +1,4 @@
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 import type { ApplicationUpdateOverlaySnapshot } from "../../app/overlays-types.ts";
 
@@ -13,6 +14,8 @@ export type UpdatesViewProps = {
   update: ApplicationUpdateOverlaySnapshot;
   statusRead: Promise<boolean> | null;
   commandScope?: object;
+  /** Present when this operator may read update history. */
+  historyClient?: GatewayBrowserClient | null;
   captureCommandPresentation: () => UpdatesCommandPresentation;
   nativeDeviceSettings?: NativeDeviceSettingsCapability | null;
   configObject: Record<string, unknown>;
