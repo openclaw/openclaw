@@ -288,9 +288,9 @@ describe("compareCronJobWithCheck", () => {
       fires: true,
       summary: "web-app failed",
     });
-    const check = async (output: string, state: unknown, now: number) =>
+    const check = async (output: string, state: unknown, now: number, exitCode = 0) =>
       (await vm.runInNewContext(`(async () => {\n${offer!.script}\n})()`, {
-        exec: async () => ({ status: "completed", exitCode: 0, aggregated: output }),
+        exec: async () => ({ status: "completed", exitCode, aggregated: output }),
         trigger: { state },
         Date: { now: () => now },
       })) as { fire: boolean; state?: unknown };
@@ -299,14 +299,19 @@ describe("compareCronJobWithCheck", () => {
     await expect(check("a", first.state, 60_000)).resolves.toEqual({ fire: false });
     await expect(check("b", first.state, 60_000)).resolves.toMatchObject({ fire: true });
     await expect(check("a", first.state, 86_400_000)).resolves.toMatchObject({ fire: true });
+    await expect(check("down", first.state, 60_000, 1)).resolves.toMatchObject({ fire: true });
   });
 
   it("makes no offer when unchanged output alerted or the instructions count time", () => {
     const repeatedAlert = runs.with(5, ["b", "web-app still failing"]);
     expect(compareCronJobWithCheck(builds, buildHistory(repeatedAlert))).toBeUndefined();
-    const message = `Run: ${command}. Tell me if a build is still failing after 2 days.`;
-    expect(
-      compareCronJobWithCheck({ ...builds, message }, buildHistory(runs, message)),
-    ).toBeUndefined();
+    for (const message of [
+      `Run: ${command}. Tell me if a build is still failing after 2 days.`,
+      `Run: ${command}. Notify me at 12:00 if a build failed. Otherwise reply NO_REPLY.`,
+    ]) {
+      expect(
+        compareCronJobWithCheck({ ...builds, message }, buildHistory(runs, message)),
+      ).toBeUndefined();
+    }
   });
 });

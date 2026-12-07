@@ -456,9 +456,9 @@ export function compareCronJobWithScript(
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Instructions that can expect an alert while the output stays the same ("still failing after 2 days"). */
+/** Instructions that can expect an alert while the output stays the same ("still failing after 2 days", "at 12:00"). */
 const ELAPSED_TIME =
-  /\b(?:\d+\s*(?:s|m|h|d|w)|(?:sec|second|min|minute|hour|hr|day|week|month|year)s?|still|again|remind(?:ers?)?|since|ago|anymore|longer|until|overdue|stale|today|tonight|tomorrow|yesterday|daily|weekly|hourly|monthly|morning|afternoon|evening|night|weekend)\b/i;
+  /\b(?:\d+\s*(?:s|m|h|d|w)|(?:sec|second|min|minute|hour|hr|day|week|month|year)s?|still|again|remind(?:ers?)?|since|ago|anymore|longer|until|overdue|stale|today|tonight|tomorrow|yesterday|daily|weekly|hourly|monthly|morning|afternoon|evening|night|weekend|noon|midnight|\d{1,2}(?::\d{2})?\s*[ap]m|\d{1,2}:\d{2}|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i;
 
 /**
  * Runs the agent's command and starts the agent when its output changed, or when the agent last
@@ -468,7 +468,7 @@ const ELAPSED_TIME =
 function buildCheckScript(args: Record<string, unknown>): string {
   return [
     `const result = await exec(${JSON.stringify(args)});`,
-    `if (result.status !== "completed" || result.exitCode !== 0) {`,
+    `if (result.status !== "completed") {`,
     `  throw new Error("The check command failed: " + String(result.aggregated ?? "").slice(-200));`,
     `}`,
     `const output = String(result.aggregated ?? "");`,
