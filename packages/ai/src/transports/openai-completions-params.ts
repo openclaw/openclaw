@@ -247,7 +247,8 @@ export function trackUnsentOffThinkingHeadroom(
     // A hook may return a replacement; a copied cap still holds the widened value.
     const carriesWidenedCap = payload === request || payload[entry.field] === entry.cap;
     if (!written && carriesWidenedCap && sendsThinkingOff(payload)) {
-      payload[entry.field] = entry.answerCap;
+      // Reflect.set leaves a frozen replacement unchanged instead of failing the completion.
+      Reflect.set(payload, entry.field, entry.answerCap);
     }
   };
 }

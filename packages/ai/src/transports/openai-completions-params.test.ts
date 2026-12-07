@@ -1151,6 +1151,17 @@ describe("unsent thinking-off headroom after payload hooks", () => {
     expect(replacement.max_completion_tokens).toBe(900);
   });
 
+  it("passes a frozen replacement payload through unchanged", () => {
+    const built = privateOffRequest();
+    const finish = trackUnsentOffThinkingHeadroom(built);
+    const replacement: Record<string, unknown> = Object.freeze({
+      ...built,
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    expect(() => finish(replacement)).not.toThrow();
+    expect(replacement.max_completion_tokens).toBe(240 + 1_024);
+  });
+
   it("keeps the room when a replacement payload does not switch thinking off", () => {
     const built = privateOffRequest();
     const finish = trackUnsentOffThinkingHeadroom(built);
