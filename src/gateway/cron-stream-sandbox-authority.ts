@@ -23,10 +23,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveCronSkillsSnapshot } from "../skills/runtime/cron-snapshot.js";
 import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
 import type { OperatorAdmissionContext } from "./operator-admission.js";
-import {
-  restoreScheduledAutomationOperator,
-  type RestoredGatewayOperatorAuthority,
-} from "./operator-run-recovery.js";
+import { restoreScheduledAutomationOperator } from "./operator-run-recovery.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import {
   authorizePreparedSessionMutation,
@@ -63,11 +60,11 @@ export async function prepareCronStreamSandboxAuthority(params: {
     throw new Error("Persistent sandbox stream target is unavailable; recreate this automation.");
   }
   const selections = structuredClone(params.job.skillLibrarySelections);
-  const config = (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)();
+  let config = (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)();
   const { operatorSource, ...sandboxTarget } = target;
   params.assertCurrent();
   params.signal?.throwIfAborted();
-  let requester: Pick<RestoredGatewayOperatorAuthority, "authority" | "release"> | undefined;
+  let requester: Awaited<ReturnType<typeof restoreScheduledAutomationOperator>> | undefined;
   const revoked = new AbortController();
   const subscriptions: Array<() => void> = [];
   let session: PreparedSession | undefined;
@@ -282,6 +279,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
       context: params.context,
       assertCurrent: assertAuthorityCurrent,
     });
+    config = requester.config;
     const operator = requester.authority;
     const client = createSyntheticPluginRuntimeClient({
       operatorRoleActor: { kind: "operator", profileId: operator.profileId },

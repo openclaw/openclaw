@@ -584,6 +584,25 @@ it("uses the original sign-in policy on a new sandbox process start", async () =
   });
 });
 
+it("uses the config selected by requester admission for sandbox start policy", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    const admittedConfig = structuredClone(fixture.config);
+    admittedConfig.tools = { deny: ["exec"] };
+    setRuntimeConfigSnapshot(admittedConfig);
+    let reads = 0;
+    await expect(
+      prepareCronStreamSandboxAuthority({
+        job: fixture.job,
+        context: {
+          getRuntimeConfig: () => (++reads === 1 ? fixture.config : admittedConfig),
+        },
+        assertCurrent() {},
+      }),
+    ).rejects.toThrow();
+    expect(mocks.sandbox).not.toHaveBeenCalled();
+  });
+});
+
 it("retains a historical target without inventing requester custody", async () => {
   await withAuthorityFixture(async (fixture) => {
     const { operatorSource: _source, ...target } = fixture.target;
