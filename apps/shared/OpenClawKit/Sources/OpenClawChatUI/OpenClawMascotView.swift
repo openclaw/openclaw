@@ -305,10 +305,16 @@ struct OpenClawMascotPose: Equatable {
 struct OpenClawMascotCanvas: View {
     let pose: OpenClawMascotPose
     let palette: OpenClawMascotPalette
+    @ScaledMetric(relativeTo: .caption2) var sleepMarkScale: CGFloat = 1
 
     var body: some View {
         Canvas { context, size in
-            Self.draw(context: &context, size: size, pose: self.pose, palette: self.palette)
+            Self.draw(
+                context: &context,
+                size: size,
+                pose: self.pose,
+                palette: self.palette,
+                sleepMarkScale: self.sleepMarkScale)
         }
         .accessibilityHidden(true)
     }
@@ -379,11 +385,20 @@ struct OpenClawMascotCanvas: View {
         return path
     }()
 
+    /// A vector sleep mark can change size and position without caching a glyph bitmap for each transform.
+    private static let sleepMarkPath = Path { path in
+        path.addLines([
+            CGPoint(x: -2, y: -2), CGPoint(x: 2, y: -2),
+            CGPoint(x: -2, y: 2), CGPoint(x: 2, y: 2),
+        ])
+    }
+
     private static func draw(
         context: inout GraphicsContext,
         size: CGSize,
         pose: OpenClawMascotPose,
-        palette: OpenClawMascotPalette)
+        palette: OpenClawMascotPalette,
+        sleepMarkScale: CGFloat)
     {
         let scale = min(size.width, size.height) / 120
         context.scaleBy(x: scale, y: scale)
@@ -442,7 +457,7 @@ struct OpenClawMascotCanvas: View {
         self.drawEye(context: context, center: self.leftEyeCenter, openness: pose.leftEyeOpenness, pose: pose)
         self.drawEye(context: context, center: self.rightEyeCenter, openness: pose.rightEyeOpenness, pose: pose)
         self.drawMouth(context: context, pose: pose)
-        self.drawEffect(context: context, pose: pose, palette: palette)
+        self.drawEffect(context: context, pose: pose, palette: palette, sleepMarkScale: sleepMarkScale)
     }
 
     private static func drawEye(
@@ -561,7 +576,8 @@ struct OpenClawMascotCanvas: View {
     private static func drawEffect(
         context: GraphicsContext,
         pose: OpenClawMascotPose,
-        palette: OpenClawMascotPalette)
+        palette: OpenClawMascotPalette,
+        sleepMarkScale: CGFloat)
     {
         switch pose.effect {
         case .none:
@@ -605,19 +621,15 @@ struct OpenClawMascotCanvas: View {
                     .truncatingRemainder(dividingBy: 1)
                 let alpha = phase < 0.2 ? phase / 0.2 : 1 - (phase - 0.2) / 0.8
                 guard alpha > 0.05 else { continue }
-                let position = CGPoint(
-                    x: 86 + 14 * phase + 2 * sin(phase * 4 * .pi),
-                    y: 24 - 20 * phase)
-                var text = context.resolve(
-                    Text("z")
-                        .font(OpenClawChatTypography.display(
-                            size: 6 + 4 * phase,
-                            weight: .bold,
-                            relativeTo: .caption2)))
-                text.shading = .color(self.eyeGlowColor)
+                let scale = (0.6 + 0.4 * phase) * sleepMarkScale
                 var zContext = context
                 zContext.opacity = Double(alpha * 0.9)
-                zContext.draw(text, at: position)
+                zContext.translateBy(x: 86 + 14 * phase + 2 * sin(phase * 4 * .pi), y: 24 - 20 * phase)
+                zContext.scaleBy(x: scale, y: scale)
+                zContext.stroke(
+                    self.sleepMarkPath,
+                    with: .color(self.eyeGlowColor),
+                    style: StrokeStyle(lineWidth: 1, lineJoin: .bevel))
             }
         case .sparks:
             for index in 0..<5 {
