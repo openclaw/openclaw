@@ -127,9 +127,9 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
     checkId: "core/doctor/model-references",
     severity: "info",
     target: "ollama",
-    message: "The ollama server at http://127.0.0.1:11599/ didn’t answer.",
+    message: "Model discovery is unavailable for ollama.",
     fixHint:
-      "Start the server or fix models.providers.ollama.baseUrl, then run openclaw models list --refresh.",
+      "Check provider credentials and models.providers.ollama.baseUrl (http://127.0.0.1:11599/). If you host the server, make sure it’s running. Then run openclaw models list --refresh.",
   });
   expect(call).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

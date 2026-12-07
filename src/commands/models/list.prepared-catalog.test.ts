@@ -9,6 +9,7 @@ import {
   createAuthProfileStoreFixture,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../../agents/model-runtime-choice.test-support.js";
+import { reportProviderCatalogSecretFailure } from "../../agents/models-config.providers.catalog-context.js";
 import * as catalog from "../../agents/prepared-model-catalog.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
@@ -19,6 +20,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as gateway from "../../gateway/call.js";
 import * as gatewayLock from "../../infra/gateway-lock.js";
 import * as proxyLifecycle from "../../infra/net/proxy/proxy-lifecycle.js";
+import type { ProviderCatalogOutcome } from "../../plugins/provider-catalog-outcome.js";
+import { SecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { modelsListCommand } from "./list.list-command.js";
 import type { ModelRow } from "./list.types.js";
@@ -251,10 +254,10 @@ describe("models list published transport", () => {
     expect(runtime.log).toHaveBeenCalledExactlyOnceWith("No models found.");
   });
 
-  it.each([
-    "http://127.0.0.1:11599",
-    "http://fixture-user:fixture-password@127.0.0.1:11599?access_token=fixture-token#fixture-fragment",
-  ])("names the stopped server and repair before retrying discovery (%s)", async (baseUrl) => {
+  const ollamaFixHint =
+    "Check provider credentials and models.providers.ollama.baseUrl (http://127.0.0.1:11599/). If you host the server, make sure it’s running. Then run openclaw models list --refresh.";
+
+  function configureOllamaEndpoint(baseUrl: string) {
     const config: OpenClawConfig = {
       ...cfg,
       models: { providers: { ollama: { baseUrl, models: [] } } },
@@ -262,34 +265,75 @@ describe("models list published transport", () => {
     vi.mocked(runtimeConfig.captureRuntimeConfigAsyncReader).mockReturnValue(
       Object.assign(async () => config, { assertCurrent() {} }),
     );
+  }
+
+  it("preserves published rows without blaming the server when a discovery secret is unavailable", async () => {
+    configureOllamaEndpoint("http://127.0.0.1:11599");
+    const failure = new SecretSurfaceUnavailableError({
+      ownerKind: "provider",
+      ownerId: "ollama",
+      state: "unavailable",
+      paths: ["models.providers.ollama.apiKey"],
+      refKeys: ["env:default:FIXTURE_OLLAMA_KEY"],
+      reason: "secret reference was not found",
+    });
+    const providerOutcomes: ProviderCatalogOutcome[] = [];
+    await reportProviderCatalogSecretFailure(failure, {
+      provider: { id: "ollama" },
+      reportCatalogOutcome: (outcome) => providerOutcomes.push(outcome),
+    });
+    const publishedModel = { ...model, provider: "ollama" };
+    vi.mocked(gateway.callGateway).mockResolvedValueOnce({
+      models: [publishedModel],
+      refreshFailed: true,
+      providerOutcomes,
+    });
+
+    await list({ json: true, refresh: true });
+
+    expect(runtime.error.mock.calls.flat()).toEqual([
+      `Model discovery is unavailable for ollama. ${ollamaFixHint}`,
+      "Model discovery could not refresh all providers. Showing the available published model list.",
+    ]);
+    expectModelRows([{ key: "ollama/Reader", available: true }], {
+      count: 1,
+      providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
+    });
+    expect(JSON.stringify(runtime.writeJson.mock.calls)).not.toContain(failure.message);
+
+    runtime.error.mockClear();
+    runtime.writeJson.mockClear();
+    vi.mocked(gateway.callGateway).mockResolvedValueOnce({
+      models: [publishedModel],
+      providerOutcomes: [{ provider: "ollama", status: "ready" }],
+    });
+    await list({ json: true, refresh: true });
+    expect(runtime.error).not.toHaveBeenCalled();
+    expectModelRows([{ key: "ollama/Reader", available: true }], {
+      count: 1,
+      providerOutcomes: [{ provider: "ollama", status: "ready" }],
+    });
+  });
+
+  it("names the affected profile and strips private endpoint details from discovery warnings", async () => {
+    configureOllamaEndpoint(
+      "http://fixture-user:fixture-password@127.0.0.1:11599?access_token=fixture-token#fixture-fragment",
+    );
     vi.mocked(gateway.callGateway).mockResolvedValue({
       models: [],
-      providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
+      providerOutcomes: [{ provider: "ollama", profileId: "ollama:local", status: "unavailable" }],
     });
 
     await list({ refresh: true });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-      "The ollama server at http://127.0.0.1:11599/ didn’t answer. Start the server or fix models.providers.ollama.baseUrl, then run openclaw models list --refresh.",
+      `Model discovery is unavailable for ollama (profile ollama:local). ${ollamaFixHint}`,
     );
     expect(JSON.stringify(runtime.error.mock.calls)).not.toContain("fixture-");
   });
 
   it("does not print an unparseable server URL", async () => {
-    const config: OpenClawConfig = {
-      ...cfg,
-      models: {
-        providers: {
-          ollama: {
-            baseUrl: "http://fixture-user:fixture-password@[bad]?token=fixture-token",
-            models: [],
-          },
-        },
-      },
-    };
-    vi.mocked(runtimeConfig.captureRuntimeConfigAsyncReader).mockReturnValue(
-      Object.assign(async () => config, { assertCurrent() {} }),
-    );
+    configureOllamaEndpoint("http://fixture-user:fixture-password@[bad]?token=fixture-token");
     vi.mocked(gateway.callGateway).mockResolvedValue({
       models: [],
       providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
