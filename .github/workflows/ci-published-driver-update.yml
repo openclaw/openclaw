@@ -20,6 +20,9 @@ on:
         description: Native service scope (system proves the 2026.11.12 manual hop then candidate root updater)
         default: user
         type: string
+      shell_installer_ref:
+        description: Run only the shell-installer lane against this selected source SHA
+        type: string
       target_context_ref:
         required: false
         type: string
@@ -53,6 +56,7 @@ permissions:
 jobs:
   update:
     name: Published driver update
+    if: inputs.shell_installer_ref == ''
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -262,3 +266,54 @@ jobs:
           name: published-driver-update
           path: .artifacts/published-driver-update
           retention-days: 7
+
+  shell-installer:
+    name: npm shell installer / native systemd
+    if: inputs.shell_installer_ref != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/e2e/install-cli-stopped-systemd.sh
+            scripts/lib/standalone-installers.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.shell_installer_ref }}
+          persist-credentials: false
+          path: installer-source
+          sparse-checkout: |
+            scripts/install.sh
+            scripts/install-policy.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.candidate_artifact_id }}
+          path: ${{ runner.temp }}/shell-installer-package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id || github.run_id }}
+          merge-multiple: true
+      - name: Upgrade running and stopped systemd snapshots
+        env:
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_FILE_NAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ && "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          package="$RUNNER_TEMP/shell-installer-package/$CANDIDATE_FILE_NAME"
+          printf '%s  %s\n' "$CANDIDATE_SHA256" "$package" | sha256sum --check
+          installer="$RUNNER_TEMP/shell-installer-package/install.sh"
+          node --input-type=module -e '
+            import { readStandaloneInstaller } from "./scripts/lib/standalone-installers.mjs";
+            process.stdout.write(readStandaloneInstaller("installer-source", "install.sh"));
+          ' > "$installer"
+          sudo env -i PATH="$PATH" bash scripts/e2e/install-cli-stopped-systemd.sh \
+            --vm "$package" "$installer"

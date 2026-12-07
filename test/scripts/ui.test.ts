@@ -714,7 +714,6 @@ require("node:module").syncBuiltinESMExports();
           args: ["build", "--mode", "fixture with spaces", "--outDir", staging],
         },
         { tool: "precompressed", out: staging, args: [staging] },
-        { tool: "performance", out: staging, args: ["--report-only", "--dist", staging] },
       ]);
     }
     if (publishDenials) {

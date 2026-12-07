@@ -457,6 +457,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-dispatch-conflict-lookup.test.ts",
   "src/gateway/worker-environments/placement-dispatch-continuity.test.ts",
   "src/gateway/worker-environments/placement-dispatch-device.test.ts",
+  "src/gateway/worker-environments/placement-dispatch-initial-owner.test.ts",
   "src/gateway/worker-environments/placement-dispatch-move-recovery.test.ts",
   "src/gateway/worker-environments/placement-dispatch-prepared.test.ts",
   "src/gateway/worker-environments/placement-dispatch-presence.test.ts",
