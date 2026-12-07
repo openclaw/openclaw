@@ -707,26 +707,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       const root = fs.realpathSync(createTempDir("openclaw-tsdown-setup-"));
       const sdkSpecifier = "openclaw/plugin-sdk/ssrf-runtime-internal";
       fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-      for (const [name, exports, source] of [
-        [
-          "openclaw",
-          { "./plugin-sdk/ssrf-runtime-internal": "./index.js" },
-          "export const identity = Symbol();",
-        ],
-        [
-          "setup-private-dependency",
-          { ".": "./index.js" },
-          'export const value = "bundled plugin dependency";',
-        ],
-      ] as const) {
-        const packageRoot = path.join(root, "node_modules", name);
-        fs.mkdirSync(packageRoot, { recursive: true });
-        fs.writeFileSync(
-          path.join(packageRoot, "package.json"),
-          JSON.stringify({ name, type: "module", exports }),
-        );
-        fs.writeFileSync(path.join(packageRoot, "index.js"), source);
-      }
+      const dependency = path.join(root, "node_modules/setup-private-dependency");
+      fs.mkdirSync(dependency, { recursive: true });
+      fs.writeFileSync(path.join(dependency, "package.json"), '{"exports":"./index.js"}');
+      fs.writeFileSync(
+        path.join(dependency, "index.js"),
+        'export const value = "bundled plugin dependency";',
+      );
       const entry = path.join(root, "setup-api.ts");
       fs.writeFileSync(
         entry,
@@ -764,10 +751,14 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             chunk.fileName.startsWith(`${path.dirname(entryName)}/.setup/`),
           ),
         ).toBe(true);
-        fs.rmSync(path.join(root, "node_modules/setup-private-dependency"), { recursive: true });
+        fs.rmSync(dependency, { recursive: true });
+        // No node_modules/openclaw: an installed release has none above it.
+        const sdkEntry = "./dist/plugin-sdk/ssrf-runtime-internal.js";
+        fs.mkdirSync(path.join(root, "dist/plugin-sdk"), { recursive: true });
+        fs.writeFileSync(path.join(root, sdkEntry), "export const identity = Symbol();");
         const script = `
         import assert from "node:assert/strict";
-        import { identity } from ${JSON.stringify(sdkSpecifier)};
+        import { identity } from ${JSON.stringify(sdkEntry)};
         import { probe } from "./dist/${entryName}.js";
         const [direct, lazy, value] = await probe();
         assert.equal(direct, identity);

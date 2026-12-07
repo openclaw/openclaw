@@ -123,7 +123,7 @@ private struct RetryIdentity {
     let thinking: String?
     let route: OpenClawChatSessionTarget
     let attachments: [OpenClawChatAttachmentPayload]
-    let idempotencyKey: String
+    var idempotencyKey: String
 }
 
 @MainActor
@@ -411,7 +411,7 @@ final class QuickChatModel {
         self.isPresentationActive = true
         self.setRoutingTarget(nil)
         self.frontmostAppName = self.frontmostAppNameProvider()
-        self.textContext = nil
+        self.clearTextContext()
         self.textContextCaptureMessage = nil
         self.cancelTextContextCapture()
         self.resetDictationState()
@@ -568,7 +568,17 @@ final class QuickChatModel {
 
     func clearTextContext() {
         self.textContext = nil
-        self.retryIdentity = nil
+        self.clearCapturedRetry()
+    }
+
+    private func clearCapturedRetry() {
+        // Keep the key with the plain-text draft. Dispatch checks its destination when the user retries.
+        if let retryIdentity,
+           !retryIdentity.attachments.isEmpty ||
+           retryIdentity.message != Self.assembleMessage(draft: retryIdentity.draft, context: nil)
+        {
+            self.retryIdentity = nil
+        }
     }
 
     /// Holds the send state for the whole capture pipeline so typing/Return cannot race
@@ -814,7 +824,7 @@ final class QuickChatModel {
         let previousTarget = self.routingTarget
         self.setRoutingTarget(target)
         if previousTarget != target {
-            self.retryIdentity = nil
+            self.clearCapturedRetry()
             self.invalidateModelChoices()
             // Explicit overrides survive target changes, but the target's underlying
             // session state must be read again before the compact control claims a value.
@@ -943,6 +953,14 @@ final class QuickChatModel {
             self.sendState = .idle
             return false
         } catch {
+            if let response = error as? GatewayResponseError,
+               response.method == "chat.send", response.code == "INVALID_REQUEST",
+               response.detailsReason == "chat-input-cancelled",
+               self.retryIdentity?.idempotencyKey == idempotencyKey
+            {
+                // The Gateway has retired this ID. Keep the payload for the next explicit send.
+                self.retryIdentity?.idempotencyKey = UUID().uuidString
+            }
             self.sendState = self.text == draft ? .failed(error.localizedDescription) : .idle
             return false
         }

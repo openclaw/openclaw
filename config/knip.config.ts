@@ -1317,6 +1317,8 @@ const config = {
     "src/gateway/plugin-command-scheduled-run.ts": ["exports"],
     // Cron regression fixtures reset the process-wide provider backoff between cases.
     "src/cron/service/provider-backoff.ts": ["exports"],
+    // Session-state tests seed explicit watch cursors directly; spawns seed them in production.
+    "src/sessions/session-state-events.ts": ["exports"],
     // Cookie and plugin-route tests exercise the authorization step directly.
     "src/gateway/http-auth-plugin-cookie.ts": ["exports"],
     // Post-ready release tests drive the lean deferral clock with these bounds.

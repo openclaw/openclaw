@@ -222,7 +222,7 @@ export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
 }
 
 /** True while a restored durable or lost ordinary background exec still owes this chat a wake. */
-export function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
 }
 
@@ -306,6 +306,14 @@ function queueProcessChange(session: ProcessSession) {
       }
     }, 5_000).unref(),
   );
+}
+
+/** Mark the command as a continuation of a yielded chat, not just detached work. */
+export function markProcessAwaitedByYield(session: ProcessSession) {
+  if (!session.resumesYieldedRun) {
+    session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
 }
 
 /** Return whether a process session id is live, retained, or reserved for notification. */

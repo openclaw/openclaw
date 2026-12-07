@@ -31,8 +31,9 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const sessionKey = `agent:main:dashboard:reply-reveal-${sourceId}`;
       const settledRunId = "museum-inventory-run";
+      // Keep the target more than one viewport deep even with compact work rows.
       const earlierWork = deepWork
-        ? Array.from({ length: 32 }, (_, index) => ({
+        ? Array.from({ length: 64 }, (_, index) => ({
             role: index % 2 === 0 ? "assistant" : "toolResult",
             ...(index % 2 === 0
               ? { ...openAiAuthor, phase: "commentary" }

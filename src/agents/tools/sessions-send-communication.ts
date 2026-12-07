@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
-import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
@@ -61,7 +60,6 @@ export async function prepareSessionsSendCommunication(params: {
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
-    watch?: boolean;
     requesterOwned?: boolean;
     authorizationTargetSessionKey?: string;
     expectedSessionId?: string;
@@ -292,7 +290,6 @@ export async function prepareSessionsSendCommunication(params: {
       for (const { scope, visibility, a2aPolicy } of accessPolicies) {
         const decision = await resolveSessionToolAccess({
           action: "send",
-          watch: params.access?.watch,
           requesterAgentId: params.source.agentId,
           requesterSessionKey: params.source.sessionKey,
           mainSessionKey: scope.mainSessionKey,
@@ -608,7 +605,6 @@ export async function prepareSessionsSendCommunication(params: {
       return dispatch();
     };
     return {
-      admissionConfig: captureRuntimeConfig(currentConfig),
       assertCurrent,
       refresh,
       callGateway,

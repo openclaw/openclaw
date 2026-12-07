@@ -1052,7 +1052,7 @@ extension RootTabs {
     }
 
     private func hasExistingGatewayConfig() -> Bool {
-        self.hasRuntimeOrLegacyGatewayConfig || GatewaySettingsStore.activeGatewayEntry() != nil
+        self.hasRuntimeOrLegacyGatewayConfig || self.appModel.hasSavedActiveGateway
     }
 
     private var hasRuntimeOrLegacyGatewayConfig: Bool {

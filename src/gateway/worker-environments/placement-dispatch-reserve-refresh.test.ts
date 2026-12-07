@@ -150,6 +150,63 @@ async function refreshFixture(failRefresh = false) {
 describe("ready reserve refresh during dispatch", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
+  it.each([1, 2, 3, 4, 5])(
+    "yields READY reserve inspection to exact dispatch (sample %s)",
+    async () => {
+      const entered = createDeferred();
+      const release = createDeferred();
+      let inspectionSignal: AbortSignal | undefined;
+      let providerElapsedMs = 0;
+      let adoptionWaitMs: number | undefined;
+      const inspect = vi.fn<WorkerProvider["inspect"]>(async (lease) => {
+        if (inspect.mock.calls.length === 2) {
+          inspectionSignal = lease.signal;
+          entered.resolve();
+          await release.promise;
+          // Replay the recorded reserveExact stall without a timer or live provider.
+          providerElapsedMs += 3_724;
+        }
+        return { status: "active", sharedHost: false };
+      });
+      const f = await preparedHarness({
+        provider: support.createProvider({
+          requiresNodeEnrollment: true,
+          supportedExecutionModes: ["worker-turn"],
+          inspect,
+        }),
+      });
+      onTestFinished(() => release.resolve());
+      await f.workerService.reconcileEnvironment(f.ready.environmentId);
+      const maintenance = f.workerService.reconcileEnvironment(f.ready.environmentId);
+      await entered.promise;
+      let yielded = false;
+      f.harness.environments.refreshPreparedEnvironment = (request) => {
+        const startedAtMs = providerElapsedMs;
+        const adoption = f.workerService.refreshPreparedEnvironment(request).then((record) => {
+          adoptionWaitMs = providerElapsedMs - startedAtMs;
+          return record;
+        });
+        yielded = inspectionSignal?.aborted === true;
+        if (!yielded) {
+          release.resolve();
+        }
+        return adoption;
+      };
+
+      const active = await f.harness.service.dispatch(f.request);
+      await maintenance;
+      release.resolve();
+      console.info("reserve inspection replay", { providerBudgetMs: 3_724, adoptionWaitMs });
+
+      expect(active).toMatchObject({ state: "active", environmentId: f.ready.environmentId });
+      expect(f.harness.environments.createWithRequest).not.toHaveBeenCalled();
+      expect(inspect).toHaveBeenCalledTimes(2);
+      expect(yielded).toBe(true);
+      expect(adoptionWaitMs).toBe(0);
+      expect(f.store.get(f.ready.environmentId)?.preparation?.consumedAtMs).not.toBeNull();
+    },
+  );
+
   it("confirms custody again when a ready reserve's provider instance changes", async () => {
     const observed = vi.fn(async () => ({ status: "active" as const, sharedHost: false }));
     const replaced = vi.fn(async () => ({ status: "active" as const, sharedHost: false }));

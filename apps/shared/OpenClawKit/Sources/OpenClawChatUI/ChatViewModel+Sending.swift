@@ -118,7 +118,9 @@ extension OpenClawChatViewModel {
         async -> Bool
     {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, self.isCurrentSession(session), !self.usesWebConversation,
+        guard !trimmed.isEmpty,
+              let attachment = await self.imageAttachmentForComment(attachment, in: session),
+              self.isCurrentSession(session), !self.usesWebConversation,
               !self.isSubmittingDraft, !self.isSending, !self.isSwitchingSessionBranch,
               !self.hasBlockingRunActivity || self.canSendDuringRun else { return false }
         var draft = SendDraft(

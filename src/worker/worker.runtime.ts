@@ -33,6 +33,7 @@ import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 const WORKER_REMOTE_CANCEL_GRACE_MS = 1_000;
 const WORKER_TURN_ADMISSION_TIMEOUT_MS = 10 * 60_000;
@@ -256,8 +257,14 @@ export async function runWorkerDescriptor(
     initialAckedSeq: descriptor.assignment.liveEvents.ackedSeq,
   });
   const inference = new WorkerInferenceProxyClient(connection);
+  let turnRuntime: ReturnType<typeof loadWorkerTurnRuntime> | undefined;
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
+    if (state.kind === "admitting" && !turnRuntime) {
+      // Queue hello first; rejected admission still joins these imports before cleanup.
+      turnRuntime = Promise.resolve().then(loadWorkerTurnRuntime);
+      void turnRuntime.catch(() => {});
+    }
     if (state.kind === "ready") {
       wasAdmitted = true;
     } else if (state.kind === "fenced") {
@@ -307,7 +314,8 @@ export async function runWorkerDescriptor(
       hello.observeToolAttempts === true &&
       hello.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE);
     const [{ runWorkerEmbeddedTurn }, { createWorkerInferenceStreamAdapter }] =
-      await loadWorkerTurnRuntime();
+      await (turnRuntime ??= loadWorkerTurnRuntime());
+    logWorkerStartupPhase("turn-runtime-imported");
     const computerContextEpoch: ComputerContextEpoch = { value: 0 };
     const stream =
       descriptor.assignment.inference === "runtime-local"
@@ -411,6 +419,7 @@ export async function runWorkerDescriptor(
                   : undefined,
               admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                 ? async (event) => {
+                    logWorkerStartupPhase("turn-admit-sent");
                     const response = await connection.rpc.request(
                       "turn-admission",
                       { ...event, runEpoch: descriptor.admission.ownerEpoch },
@@ -524,6 +533,7 @@ export async function runWorkerDescriptor(
     // The environment/command owner removes profiles after admitted background
     // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
+    await Promise.allSettled([turnRuntime]);
     await environment?.close();
   }
 }

@@ -124,6 +124,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         resumed.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
     }
+    if (
+      load?.phase === "committed" &&
+      this.routeMessageId &&
+      !this.history.olderError &&
+      document.visibilityState !== "hidden"
+    ) {
+      // Visibility interruptions keep the route; real errors still require manual Retry.
+      void this.openReplyMessage(this.routeMessageId, new URL(window.location.href));
+    }
   }
 
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
