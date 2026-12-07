@@ -65,9 +65,7 @@ suite.define(() =>
       await mainRow.waitFor({ state: "visible", timeout: 10_000 });
       await researchRow.waitFor({ state: "visible", timeout: 10_000 });
 
-      await ui.button(page, "Filters").click();
-      const filters = page.locator(".sessions-filter-popover:popover-open");
-      const rosterFilter = filters.getByRole("searchbox");
+      const rosterFilter = page.getByRole("searchbox", { name: "Search sessions…" });
       await rosterFilter.fill("Research");
       await gateway.waitForRequest("sessions.list", { match: { search: "Research" } });
       await expect

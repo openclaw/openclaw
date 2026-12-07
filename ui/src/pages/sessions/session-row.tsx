@@ -167,6 +167,7 @@ export function SessionRow(props: SessionRowProps) {
     const actor = row().createdActor ?? row().owner?.actor;
     return actor?.type === "human" ? actor : null;
   });
+  const factsId = createMemo(() => "session-facts-" + encodeURIComponent(row().key));
   const selected = createMemo(() => props.selectedKeys.has(row().key));
   const menuOpen = createMemo(() => props.sessionMenu?.key === row().key);
   const link = useSessionLink(props, row);
@@ -262,6 +263,8 @@ export function SessionRow(props: SessionRowProps) {
           role={props.selecting || !link.canLink() ? "button" : undefined}
           tabindex={props.selecting || !link.canLink() ? 0 : undefined}
           aria-pressed={props.selecting ? (selected() ? "true" : "false") : undefined}
+          aria-label={title()}
+          aria-describedby={facts().length > 0 ? factsId() : undefined}
           onClick={(event: MouseEvent) => {
             if (props.selecting) {
               event.preventDefault();
@@ -287,7 +290,7 @@ export function SessionRow(props: SessionRowProps) {
             {title()}
           </span>
           <Show when={facts().length > 0}>
-            <span class="session-row__facts">
+            <span class="session-row__facts" id={factsId()}>
               <For each={facts()} keyed={(fact) => fact.key}>
                 {(fact) => (
                   <span class={["session-row__fact", { "session-row__fact--mono": fact().mono }]}>
@@ -392,6 +395,7 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
       <a
         class="session-row__main"
         href={link.href()}
+        aria-label={title()}
         onClick={(event: MouseEvent) =>
           handleNavigationClick(event, () => props.onNavigateToChat(row().key))
         }
