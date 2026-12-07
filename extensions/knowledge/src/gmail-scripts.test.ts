@@ -117,6 +117,13 @@ it.each([
     expected: "Complete HTML body",
   },
   {
+    name: "readable full HTML with inline resources",
+    messageText: undefined,
+    html: "<p>Complete related HTML body</p>",
+    related: true,
+    expected: "Complete related HTML body",
+  },
+  {
     name: "separate HTML section",
     messageText: undefined,
     html: "<p>Unrelated section</p>",
@@ -131,7 +138,7 @@ it.each([
   },
 ])(
   "uses only $name when the preferred Gmail body is undecodable",
-  async ({ messageText, html, expected, mixed }) => {
+  async ({ messageText, html, expected, mixed, related }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
     const output = path.join(dir, "messages.jsonl");
@@ -157,7 +164,25 @@ it.each([
                       ...(mixed ? [] : undecodable.payload.parts),
                     ],
                   },
-                  { mimeType: "text/html", body: { data: b64(html) } },
+                  related
+                    ? {
+                        mimeType: "multipart/related",
+                        headers: [
+                          {
+                            name: "Content-Type",
+                            value: 'multipart/related; start="<body@example.com>"',
+                          },
+                        ],
+                        parts: [
+                          { mimeType: "image/png", body: { data: b64("inline image") } },
+                          {
+                            mimeType: "text/html",
+                            headers: [{ name: "Content-ID", value: "<body@example.com>" }],
+                            body: { data: b64(html) },
+                          },
+                        ],
+                      }
+                    : { mimeType: "text/html", body: { data: b64(html) } },
                 ],
               },
               { mimeType: "application/pdf", filename: "attachment.pdf", body: {} },

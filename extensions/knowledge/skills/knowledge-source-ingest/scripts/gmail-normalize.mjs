@@ -101,21 +101,35 @@ function partText(part, mime) {
 
 // With a known decode failure, require MIME structure to establish that HTML covers the
 // failed body. A separate inline section of a mixed message is not an alternative.
-function fullHtmlAlternative(part) {
-  const inline = (Array.isArray(part?.parts) ? part.parts : [])
-    .map(record)
-    .filter(
-      (child) =>
-        child &&
-        !child.filename &&
-        !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
-    );
-  if (part?.mimeType === "multipart/mixed" && inline.length === 1) {
-    return fullHtmlAlternative(inline[0]);
+function fullHtmlAlternative(part, alternative = false) {
+  if (!part) {
+    return "";
   }
-  if (part?.mimeType === "multipart/alternative") {
-    const html = inline.filter((child) => child.mimeType === "text/html");
-    return html.length === 1 ? partText(html[0], "text/html") : "";
+  if (part.mimeType === "text/html") {
+    return alternative ? partText(part, "text/html") : "";
+  }
+  const parts = (Array.isArray(part.parts) ? part.parts : []).map(record).filter(Boolean);
+  const inline = parts.filter(
+    (child) =>
+      !child.filename &&
+      !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
+  );
+  if (part.mimeType === "multipart/related") {
+    const [, quoted, bare] =
+      /;\s*start\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(partHeader(part, "content-type") ?? "") ?? [];
+    const start = quoted ?? bare;
+    const roots = start ? inline.filter((child) => partHeader(child, "content-id") === start) : [];
+    const root = start ? (roots.length === 1 ? roots[0] : undefined) : parts[0];
+    return root && inline.includes(root) ? fullHtmlAlternative(root, alternative) : "";
+  }
+  if (part.mimeType === "multipart/mixed" && inline.length === 1) {
+    return fullHtmlAlternative(inline[0], alternative);
+  }
+  if (part.mimeType === "multipart/alternative") {
+    const html = inline.filter((child) =>
+      ["text/html", "multipart/related"].includes(child.mimeType),
+    );
+    return html.length === 1 ? fullHtmlAlternative(html[0], true) : "";
   }
   return "";
 }
