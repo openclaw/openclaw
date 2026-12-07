@@ -17,6 +17,7 @@ const { values } = parseArgs({
   options: {
     "baseline-resources": { type: "string" },
     "baseline-payload": { type: "string" },
+    "frame-output": { type: "string" },
     "bytes-per-second": { type: "string", default: "1000000" },
     "one-way-ms": { type: "string", default: "85" },
   },
@@ -221,6 +222,9 @@ try {
     baseline: await sample(baselineResources, baselinePayload),
     candidate: await sample(candidateResources, candidatePayload),
   };
+  if (values["frame-output"]) {
+    fs.writeFileSync(values["frame-output"], frame(firstUse.candidate.plan));
+  }
   const sides = { baseline: [], candidate: [] };
   for (let index = 0; index < 5; index++) {
     for (const side of index % 2 ? ["candidate", "baseline"] : ["baseline", "candidate"]) {
