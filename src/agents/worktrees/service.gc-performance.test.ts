@@ -773,6 +773,42 @@ describe("worktree Git maintenance", () => {
     },
   );
 
+  it("folds affordable neighbors around a pack whose index exceeds the memory budget", async () => {
+    const logs = captureWarnings("worktree-pack-memory-neighbors");
+    const repo = await initRepo(tempDirs.make("worktree-pack-memory-neighbors-"));
+    const { objects, packs } = await packBlobs(repo, ["a", "bb", "ccc"], true);
+    await git(repo, "prune-packed");
+    await register(repo, "pack-memory-neighbors", { branch: "main" });
+    const directory = packsPath(repo);
+    const stat = fs.stat;
+    const [small, middle, large] = await Promise.all(
+      packs.map(async (stem) => (await stat(path.join(directory, `${stem}.pack`))).size),
+    );
+    expect(small).toBeLessThan(middle!);
+    expect(middle).toBeLessThan(large!);
+    expect(large).toBeLessThan(2 * small!);
+    const excludedIndex = path.join(directory, `${packs[1]}.idx`);
+    using sizes = vi.spyOn(fs, "stat");
+    sizes.mockImplementation(async (...args) => {
+      const result = await stat(...args);
+      if (result && String(args[0]) === excludedIndex) {
+        result.size = 9 * 1024 * 1024;
+      }
+      return result;
+    });
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
+    const progress = new WorktreeGcProgress();
+    await createWorktreeGitMaintenance(env)({ progress });
+    expect(progress.result.gitMaintenance).toMatchObject({ stage: "completed", packsAfter: 2 });
+    const remaining = await packNames(repo);
+    expect(remaining).toContain(`${packs[1]}.pack`);
+    expect(remaining).not.toContain(`${packs[0]}.pack`);
+    expect(remaining).not.toContain(`${packs[2]}.pack`);
+    expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
+    expect(await logs.findText("memory budget; excluded inputs retained")).toBeDefined();
+  });
+
   it.each(["verify-pack", "openclaw-consolidate"])(
     "suspends a memory-rejected fold without retiring or retrying it (%s)",
     async (command) => {

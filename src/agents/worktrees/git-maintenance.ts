@@ -432,7 +432,9 @@ async function consolidatePacks(
         overBudget ||= bytes > PACK_BATCH_MEMORY_BYTES;
         return bytes <= PACK_BATCH_MEMORY_BYTES;
       };
-      const candidates = packs.filter((pack) => pack.promisor === promisor);
+      const candidates = packs.filter(
+        (pack) => pack.promisor === promisor && fits(pack.memoryBytes),
+      );
       const start = candidates.findIndex(
         (pack, i) =>
           i > 0 &&
