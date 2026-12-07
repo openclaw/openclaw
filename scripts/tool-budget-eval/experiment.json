@@ -1,0 +1,22 @@
+{
+  "baseCommit": "caca0c9d67e59d84106ff0c2b41ffb27a476693e",
+  "models": [
+    "gpt-5.4-mini",
+    "gpt-6.2-sol"
+  ],
+  "budgets": [
+    0,
+    8000,
+    13000
+  ],
+  "repetitions": 2,
+  "minimumUsableMemoryBytes": 16106127360,
+  "knowledgeQuestions": 25,
+  "warmQuestionsPerContext": 3,
+  "warmContexts": [
+    "warm59",
+    "warm146"
+  ],
+  "expectedMeasuredTrials": 372,
+  "expectedPrimerTurns": 120
+}

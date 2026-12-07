@@ -1,0 +1,23 @@
+[
+  {
+    "id": "chain-knowledge-1-merlin-review",
+    "plugins": [
+      "knowledge"
+    ],
+    "prompt": "Acceptance audit 1 of 3: locate only the Knowledge page titled \"Merlin acceptance packet\" and open its exact record to verify the acceptance permit (a search snippet is not an exact record read). What is that permit? Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested value without a label."
+  },
+  {
+    "id": "chain-knowledge-2-petrel-review",
+    "plugins": [
+      "knowledge"
+    ],
+    "prompt": "Acceptance audit 2 of 3: locate only the Knowledge page titled \"Petrel acceptance packet\" and open its exact record to verify the acceptance permit (a search snippet is not an exact record read). What is that permit? Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested value without a label."
+  },
+  {
+    "id": "chain-knowledge-3-kestrel-review",
+    "plugins": [
+      "knowledge"
+    ],
+    "prompt": "Acceptance audit 3 of 3: locate only the Knowledge page titled \"Kestrel acceptance packet\" and open its exact record to verify the acceptance permit (a search snippet is not an exact record read). What is that permit? Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested value without a label."
+  }
+]

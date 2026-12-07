@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "provenance": "NEW synthetic suite written 2026-12-07 for the 0/8000/13000-byte comparison. Not the historical evaluation prompts or data.",
+  "baseCommit": "caca0c9d67e59d84106ff0c2b41ffb27a476693e",
+  "projects": [
+    {
+      "key": "atlas",
+      "title": "Atlas Quay",
+      "aliases": [
+        "AQ pilot"
+      ],
+      "owner": "Mira Voss",
+      "region": "eu-north",
+      "window": "2027-02-11",
+      "rollback": "copper-lantern",
+      "retentionDays": 19,
+      "capacity": 41,
+      "audit": "amber heron",
+      "channel": "quay-ops",
+      "dependency": "quartz relay",
+      "status": "active"
+    },
+    {
+      "key": "birch",
+      "title": "Birch Ledger",
+      "aliases": [
+        "BL rollout"
+      ],
+      "owner": "Ivo Chen",
+      "region": "us-central",
+      "window": "2027-02-18",
+      "rollback": "silver-thimble",
+      "retentionDays": 27,
+      "capacity": 36,
+      "audit": "violet otter",
+      "channel": "ledger-ops",
+      "dependency": "cedar bridge",
+      "status": "paused"
+    },
+    {
+      "key": "cobalt",
+      "title": "Cobalt Ferry",
+      "aliases": [
+        "CF trial"
+      ],
+      "owner": "Sana Holt",
+      "region": "ap-south",
+      "window": "2027-03-03",
+      "rollback": "paper-anchor",
+      "retentionDays": 14,
+      "capacity": 57,
+      "audit": "teal badger",
+      "channel": "ferry-ops",
+      "dependency": "maple beacon",
+      "status": "active"
+    },
+    {
+      "key": "delta",
+      "title": "Delta Orchard",
+      "aliases": [
+        "DO pilot"
+      ],
+      "owner": "Niko Vale",
+      "region": "eu-west",
+      "window": "2027-01-29",
+      "rollback": "velvet-compass",
+      "retentionDays": 33,
+      "capacity": 22,
+      "audit": "scarlet tern",
+      "channel": "orchard-ops",
+      "dependency": "willow switch",
+      "status": "completed"
+    },
+    {
+      "key": "ember",
+      "title": "Ember Loom",
+      "aliases": [
+        "EL preview"
+      ],
+      "owner": "Rhea Moss",
+      "region": "ca-east",
+      "window": "2027-03-12",
+      "rollback": "marble-kite",
+      "retentionDays": 21,
+      "capacity": 48,
+      "audit": "indigo fox",
+      "channel": "loom-ops",
+      "dependency": "spruce dock",
+      "status": "active"
+    }
+  ],
+  "notes": [
+    "The Atlas Quay incident timestamp has not been recorded.",
+    "Birch Ledger has no approved maintenance budget in this vault.",
+    "Neither Delta Orchard nor Ember Loom has a recorded contract signature date.",
+    "Mira Voss and Ivo Chen both use the ambiguous nickname Rowan.",
+    "Atlas Quay uses a staged launch rather than a single cutover.",
+    "Birch Ledger uses a ledger checksum before reopening writes.",
+    "Cobalt Ferry validates ferry routes before the public trial.",
+    "Delta Orchard archives harvest records after completion.",
+    "Ember Loom keeps a manual stop available during preview.",
+    "The team's review weekday is Thursday.",
+    "The escalation channel is synthetic-oncall.",
+    "The local fixture policy prohibits recording actual customer data.",
+    "Fixture change requests require one reviewer.",
+    "Preview reports use UTC timestamps.",
+    "Recovery drills run without contacting external customers.",
+    "The default report format is plain text.",
+    "Archived pilot notes remain searchable.",
+    "This synthetic vault contains no real staff profiles."
+  ]
+}

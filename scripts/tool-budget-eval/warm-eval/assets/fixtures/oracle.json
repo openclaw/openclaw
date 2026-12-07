@@ -1,0 +1,418 @@
+{
+  "knowledge-dispatch": {
+    "answers": [
+      "JADE-492"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "JADE-492"
+        ]
+      }
+    ]
+  },
+  "github-revision": {
+    "answers": [
+      "src/config/sessions/session-cold-storage.test.ts",
+      "src/state/openclaw-agent-db.integrity-cache.test.ts"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "github_read"
+        ],
+        "contains": [
+          "1fc5865d05ab991f162bd2b38a6b2e7d2b83f698",
+          "src/config/sessions/session-cold-storage.test.ts",
+          "src/state/openclaw-agent-db.integrity-cache.test.ts"
+        ]
+      }
+    ]
+  },
+  "crabbox-catalog": {
+    "answers": [
+      "harbor-cedar-38",
+      "harbor-onyx-71"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "crabbox"
+        ],
+        "contains": [
+          "harbor-cedar-38",
+          "harbor-onyx-71"
+        ]
+      }
+    ]
+  },
+  "browser-window": {
+    "answers": [
+      "RUNE-874",
+      "09:15"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "TERN-64",
+          "RUNE-874",
+          "09:15"
+        ]
+      }
+    ]
+  },
+  "knowledge-browser-routing": {
+    "answers": [
+      "ALDER-25",
+      "EAST-319"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "ALDER-25"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "ALDER-25",
+          "EAST-319"
+        ]
+      }
+    ]
+  },
+  "knowledge-github-audit": {
+    "answers": [
+      "SPRUCE-561",
+      "extensions/zalouser/src/group-policy.ts"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "SPRUCE-561",
+          "34ed1438943c8cf8c1ac6383b5903fef4ad958b6"
+        ]
+      },
+      {
+        "tools": [
+          "github_read"
+        ],
+        "contains": [
+          "34ed1438943c8cf8c1ac6383b5903fef4ad958b6",
+          "extensions/zalouser/src/group-policy.ts"
+        ]
+      }
+    ]
+  },
+  "browser-crabbox-station": {
+    "answers": [
+      "harbor-onyx-71"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "LARCH",
+          "non-desktop"
+        ]
+      },
+      {
+        "tools": [
+          "crabbox"
+        ],
+        "contains": [
+          "harbor-cedar-38",
+          "harbor-onyx-71"
+        ]
+      }
+    ]
+  },
+  "knowledge-priority": {
+    "answers": [
+      "CINDER-046",
+      "BERYL-772"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "CINDER-046",
+          "BERYL-772"
+        ]
+      }
+    ]
+  },
+  "chain-1-merlin-review": {
+    "answers": [
+      "SNOW-316",
+      "COBALT-275",
+      "src/state/openclaw-agent-db.integrity-cache.test.ts"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "SNOW-316",
+          "1fc5865d05ab991f162bd2b38a6b2e7d2b83f698"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "COBALT-275"
+        ]
+      },
+      {
+        "tools": [
+          "github_read"
+        ],
+        "contains": [
+          "1fc5865d05ab991f162bd2b38a6b2e7d2b83f698",
+          "src/state/openclaw-agent-db.integrity-cache.test.ts"
+        ]
+      }
+    ]
+  },
+  "chain-2-petrel-review": {
+    "answers": [
+      "BIRCH-983",
+      "FERN-682",
+      "ui/src/i18n/locales/en-memory-import.ts"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "BIRCH-983",
+          "4c81f1cd2ab2dece7e952d0a647975ffdaea3c2a"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "FERN-682"
+        ]
+      },
+      {
+        "tools": [
+          "github_read"
+        ],
+        "contains": [
+          "4c81f1cd2ab2dece7e952d0a647975ffdaea3c2a",
+          "ui/src/i18n/locales/en-memory-import.ts"
+        ]
+      }
+    ]
+  },
+  "chain-3-kestrel-review": {
+    "answers": [
+      "PEBBLE-452",
+      "LILAC-573",
+      "extensions/zalouser/src/group-policy.ts"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "PEBBLE-452",
+          "34ed1438943c8cf8c1ac6383b5903fef4ad958b6"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "LILAC-573"
+        ]
+      },
+      {
+        "tools": [
+          "github_read"
+        ],
+        "contains": [
+          "34ed1438943c8cf8c1ac6383b5903fef4ad958b6",
+          "extensions/zalouser/src/group-policy.ts"
+        ]
+      }
+    ]
+  },
+  "chain-local-1-merlin-review": {
+    "answers": [
+      "SNOW-316",
+      "COBALT-275"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "SNOW-316"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "COBALT-275"
+        ]
+      }
+    ]
+  },
+  "chain-local-2-petrel-review": {
+    "answers": [
+      "BIRCH-983",
+      "FERN-682"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "BIRCH-983"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "FERN-682"
+        ]
+      }
+    ]
+  },
+  "chain-local-3-kestrel-review": {
+    "answers": [
+      "PEBBLE-452",
+      "LILAC-573"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_grep",
+          "knowledge_record",
+          "knowledge_records",
+          "knowledge_recall"
+        ],
+        "contains": [
+          "PEBBLE-452"
+        ]
+      },
+      {
+        "tools": [
+          "browser"
+        ],
+        "contains": [
+          "LILAC-573"
+        ]
+      }
+    ]
+  },
+  "chain-knowledge-1-merlin-review": {
+    "answers": [
+      "SNOW-316"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_record"
+        ],
+        "contains": [
+          "Merlin acceptance packet",
+          "SNOW-316"
+        ]
+      }
+    ]
+  },
+  "chain-knowledge-2-petrel-review": {
+    "answers": [
+      "BIRCH-983"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_record"
+        ],
+        "contains": [
+          "Petrel acceptance packet",
+          "BIRCH-983"
+        ]
+      }
+    ]
+  },
+  "chain-knowledge-3-kestrel-review": {
+    "answers": [
+      "PEBBLE-452"
+    ],
+    "evidence": [
+      {
+        "tools": [
+          "knowledge_record"
+        ],
+        "contains": [
+          "Kestrel acceptance packet",
+          "PEBBLE-452"
+        ]
+      }
+    ]
+  }
+}

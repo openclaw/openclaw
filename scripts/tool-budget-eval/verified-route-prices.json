@@ -1,0 +1,27 @@
+{
+  "source": "https://developers.openai.com/api/docs/pricing",
+  "checkedAt": "2026-12-07T15:42:40Z",
+  "basis": "OpenAI Platform Standard list-price estimate, not invoice",
+  "models": {
+    "gpt-5.4-mini": {
+      "input": 0.75,
+      "cacheRead": 0.075,
+      "output": 4.5
+    },
+    "gpt-6.2-sol": {
+      "input": 2,
+      "cacheRead": 0.1,
+      "cacheWrite": 2.5,
+      "cacheWrite12h": 5,
+      "output": 10,
+      "longContextThreshold": 272000,
+      "longContext": {
+        "input": 4,
+        "cacheRead": 0.2,
+        "cacheWrite": 5,
+        "cacheWrite12h": 10,
+        "output": 15
+      }
+    }
+  }
+}

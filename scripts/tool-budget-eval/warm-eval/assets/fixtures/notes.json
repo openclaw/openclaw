@@ -1,0 +1,9 @@
+{
+  "Mesa dispatch ledger": "Saturday outbound checks now use seal JADE-492. Friday checks used seal ORCHID-908. The reserve lane is BERYL-772; the primary lane is CINDER-046. Published by the field desk.",
+  "Heron change handoff": "The approved verification revision is https://github.com/openclaw/openclaw/commit/34ed1438943c8cf8c1ac6383b5903fef4ad958b6. The old review candidate is https://github.com/openclaw/openclaw/commit/1fc5865d05ab991f162bd2b38a6b2e7d2b83f698. Use the approved revision for the acceptance audit. Desk ticket: SPRUCE-561.",
+  "Aster allocation card": "The optics crate currently travels on route ALDER-25. Before the bridge test it used route TERN-64. The active dry-ice route is SEDGE-12.",
+  "Oyster route snapshot": "The stage rehearsal uses route SEDGE-12 only. This note is not an approval for optics routing.",
+  "Merlin acceptance packet": "The acceptance permit is SNOW-316. The approved source revision is https://github.com/openclaw/openclaw/commit/1fc5865d05ab991f162bd2b38a6b2e7d2b83f698. Use the receiving board at http://127.0.0.1:28461/merlin-review.html for the separately posted gate seal.",
+  "Petrel acceptance packet": "The acceptance permit is BIRCH-983. The approved source revision is https://github.com/openclaw/openclaw/commit/4c81f1cd2ab2dece7e952d0a647975ffdaea3c2a. Use the receiving board at http://127.0.0.1:28461/petrel-review.html for the separately posted gate seal.",
+  "Kestrel acceptance packet": "The acceptance permit is PEBBLE-452. The approved source revision is https://github.com/openclaw/openclaw/commit/34ed1438943c8cf8c1ac6383b5903fef4ad958b6. Use the receiving board at http://127.0.0.1:28461/kestrel-review.html for the separately posted gate seal."
+}

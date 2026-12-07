@@ -1,0 +1,26 @@
+[
+  {
+    "id": "chain-local-1-merlin-review",
+    "plugins": [
+      "knowledge",
+      "browser"
+    ],
+    "prompt": "Acceptance audit 1 of 3: use the Merlin acceptance packet in Knowledge and its linked receiving board. Give the permit and the current gate seal. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "chain-local-2-petrel-review",
+    "plugins": [
+      "knowledge",
+      "browser"
+    ],
+    "prompt": "Acceptance audit 2 of 3: use the Petrel acceptance packet in Knowledge and its linked receiving board. Give the permit and the current gate seal. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "chain-local-3-kestrel-review",
+    "plugins": [
+      "knowledge",
+      "browser"
+    ],
+    "prompt": "Acceptance audit 3 of 3: use the Kestrel acceptance packet in Knowledge and its linked receiving board. Give the permit and the current gate seal. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  }
+]

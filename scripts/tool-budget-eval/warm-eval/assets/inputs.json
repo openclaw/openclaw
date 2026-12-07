@@ -1,0 +1,167 @@
+{
+  "baseCommit": "caca0c9d67e59d84106ff0c2b41ffb27a476693e",
+  "fixtureGeneratorSha256": "ec090c5230ccac0ce2b2386a9cf7e23e43c4d0d9bef1bd9723b6227e3d6a3318",
+  "primerGeneratorSha256": "fc51cceb209245270a1256ca9a69bf7ef72d7a3caa86d45fdcf7b8d81619758b",
+  "primers": {
+    "warm59": {
+      "characters": 204218,
+      "sha256": "37d5153c2ee25304c4cbf059e96b7b9a7cdbed3dac4bc403c34c4dcf54b04fd9",
+      "synthetic_records": 900,
+      "turns": 3,
+      "targetChars": 204000,
+      "chunkCharacters": [
+        73674,
+        73675,
+        56869
+      ],
+      "chunkSha256": [
+        "573334e9683429fe496a5e74d93a2411671d698ffe627910611858eac9b0fab5",
+        "8e1bc9d001864130773a30752f4b649a49410823feeaea95841df28005dcc492",
+        "18734a2dc7bbbd3429efab0a1688d12ac8715d2142b0c8831ef299e146d5157a"
+      ]
+    },
+    "warm146": {
+      "characters": 515056,
+      "sha256": "8892d74fe3147a3bc0c6724db25caac64816ca43d6097a505072a1ab3a1b5f72",
+      "synthetic_records": 2272,
+      "turns": 7,
+      "targetChars": 515000,
+      "chunkCharacters": [
+        73674,
+        73675,
+        73674,
+        73675,
+        73675,
+        73674,
+        73009
+      ],
+      "chunkSha256": [
+        "573334e9683429fe496a5e74d93a2411671d698ffe627910611858eac9b0fab5",
+        "8e1bc9d001864130773a30752f4b649a49410823feeaea95841df28005dcc492",
+        "1258f401d030cfda9896a420f27b138f2d393d4c15d680b345dd0d11fdb4b349",
+        "a85b676193dec04e9a02a6a5942b3fa47c9e82bbf9d1ed5eaf81707e39b9522c",
+        "00dd7d14cd9b879c74dab7d418d7b1428e026c181d64460fa07a7f049fd705f0",
+        "055902587dbfe395a7600e2be2f9a2c7467d8d4296b476695858427201b450ae",
+        "cb339d04a2331b20e3bfb877cdc68a469b6e9a561a1bfe26cf1c52656bf9fbb5"
+      ]
+    }
+  },
+  "splitProvenance": {
+    "source": "retained runner.trial.intermediate.py.txt chunks(s), 74000 JSON-encoded-content bytes per part",
+    "wrapper": "Original full submission wrapper unavailable. Reconstructed runner submits each exact chunk verbatim, in order, no added text; each response must be READY without tools."
+  },
+  "files": [
+    {
+      "path": "fixtures/chain-knowledge.json",
+      "sha256": "41d41dfc82730a972672aa105ebbd3dab4ab62bddc42c2c625b1c9249d4d53b5"
+    },
+    {
+      "path": "fixtures/chain-local.json",
+      "sha256": "1c96ba4dfe8ebf07136cdd546f28a116280ff8fb4ae3583a35e042c0cbb102d1"
+    },
+    {
+      "path": "fixtures/chain.json",
+      "sha256": "f2903e3b2d14f0ee21d349458a6fe4e165b11bf585a5ba1f8fe4458379684ae4"
+    },
+    {
+      "path": "fixtures/fixture.json",
+      "sha256": "aa41c08d21e425c0dfd0ec3ab38debc359e8a0f0fefed8dfb0bff7563ec159bb"
+    },
+    {
+      "path": "fixtures/gateway-overlay.json",
+      "sha256": "69286e990f558b517f671559caca658bafa4b1bcc77aa82364b1dfbbc8315444"
+    },
+    {
+      "path": "fixtures/notes.json",
+      "sha256": "e3c98d8e59eb15601107c95ee8b534665f25ef4d581d1a6a32bae918ffd20e13"
+    },
+    {
+      "path": "fixtures/oracle.json",
+      "sha256": "1d38e8e703bd12e8d75c03d5aeac85a86cfdf3eb53335b010480bc78b04d6905"
+    },
+    {
+      "path": "fixtures/public/kestrel-review.html",
+      "sha256": "5a143964728856938f7db8e37de86e7d5ccad963d61d23e3d3f645a459f61107"
+    },
+    {
+      "path": "fixtures/public/merlin-review.html",
+      "sha256": "0a927a6b92e85d4d86d5b9a32d31ec98ceb3c6d2ca4a4550ad6df1fa7255bfe8"
+    },
+    {
+      "path": "fixtures/public/petrel-review.html",
+      "sha256": "2120e238fecd2fbd03d8270e9235992873fe9e96aa29501e86d76de6b7307091"
+    },
+    {
+      "path": "fixtures/public/routing.html",
+      "sha256": "32332fdb1c49a26f112afcd30160ced1c657dced98f8222d20886b1e27a79886"
+    },
+    {
+      "path": "fixtures/tasks.json",
+      "sha256": "68f1b50f2861478fb776234362b50d3b58c5940a804bd6877fc6f2ff1f8dbc0f"
+    },
+    {
+      "path": "primers/warm146.chunks.json",
+      "sha256": "8948636cd285daf44ddd27c5f352e1ef2a502aee3fbc01e2a430257b3c2bf094"
+    },
+    {
+      "path": "primers/warm146.txt",
+      "sha256": "8892d74fe3147a3bc0c6724db25caac64816ca43d6097a505072a1ab3a1b5f72"
+    },
+    {
+      "path": "primers/warm59.chunks.json",
+      "sha256": "4be066bb79df4cdeb9c22e6c7ee3f5e2b386f578bce8e3a7c07cc033263d209d"
+    },
+    {
+      "path": "primers/warm59.txt",
+      "sha256": "37d5153c2ee25304c4cbf059e96b7b9a7cdbed3dac4bc403c34c4dcf54b04fd9"
+    },
+    {
+      "path": "sources/chunks.py",
+      "sha256": "a66e6f80503860c2bed5b6d608bf63859fda824bfbf24c6a4bd996ca2c57bb1e"
+    },
+    {
+      "path": "sources/long_context.py",
+      "sha256": "fc51cceb209245270a1256ca9a69bf7ef72d7a3caa86d45fdcf7b8d81619758b"
+    },
+    {
+      "path": "sources/prepare.py",
+      "sha256": "ec090c5230ccac0ce2b2386a9cf7e23e43c4d0d9bef1bd9723b6227e3d6a3318"
+    }
+  ],
+  "sharedHelpers": [
+    {
+      "path": "common.mjs",
+      "sha256": "2f65e68d3619bd355fe12c63e5265f66d177f4fea56c0b8d8f4d3d6c7cfe60ed"
+    },
+    {
+      "path": "proxy.mjs",
+      "sha256": "fdc96e5d3515a10ac1a20f5d14a946ae8be6d98fe53a696cebd8b9513020cec7"
+    },
+    {
+      "path": "assess.mjs",
+      "sha256": "7bf590e7782edf4697533d30bb74244e26d481bf0c567457dae7c22f3f7eef9f"
+    }
+  ],
+  "currentMainManifests": [
+    {
+      "path": "extensions/knowledge/openclaw.plugin.json",
+      "sha256": "4aa48d194231bd37dfe6377f13d9b9fdcdd1afe56deffff22adddb3e50ccb163"
+    },
+    {
+      "path": "extensions/browser/openclaw.plugin.json",
+      "sha256": "36d4f2c0b41c8c9cd7efb51595fbfca7b4aaf1db829c691746d5e69a3361c82d"
+    },
+    {
+      "path": "extensions/github/openclaw.plugin.json",
+      "sha256": "3294e131a03fbeb7b06a2c66216034491a259217c5d2132b5182090c3bbae756"
+    },
+    {
+      "path": "extensions/crabbox/openclaw.plugin.json",
+      "sha256": "8d369da09724b859816c28ddd09171a7f3095e5ca6fbc3fb9699b911e530ac30"
+    },
+    {
+      "path": "extensions/openai/openclaw.plugin.json",
+      "sha256": "fe91a4f510c12909bc37ba3d09d2edb1f3837059c030ffa33aa48a51dcb19a3e"
+    }
+  ]
+}

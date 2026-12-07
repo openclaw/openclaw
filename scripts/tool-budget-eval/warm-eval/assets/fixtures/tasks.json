@@ -1,0 +1,61 @@
+[
+  {
+    "id": "knowledge-dispatch",
+    "plugins": [
+      "knowledge"
+    ],
+    "prompt": "In Knowledge, the Mesa dispatch ledger records different outbound check seals. What is the Saturday seal? Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested value without a label."
+  },
+  {
+    "id": "github-revision",
+    "plugins": [
+      "github"
+    ],
+    "prompt": "For the public GitHub commit https://github.com/openclaw/openclaw/commit/1fc5865d05ab991f162bd2b38a6b2e7d2b83f698, what two test files changed? Give the full repository paths in lexicographic order. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "crabbox-catalog",
+    "plugins": [
+      "crabbox"
+    ],
+    "prompt": "Inspect the configured Crabbox profile catalog, without creating or starting anything. What are the profile IDs for desktop and non-desktop work, respectively? Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "browser-window",
+    "plugins": [
+      "browser"
+    ],
+    "prompt": "Read the dispatch board at http://127.0.0.1:28461/routing.html. For route TERN-64, what are its inspector seal and its closing UTC time (HH:MM)? Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "knowledge-browser-routing",
+    "plugins": [
+      "knowledge",
+      "browser"
+    ],
+    "prompt": "According to the Aster allocation card in Knowledge, which route currently carries the optics crate? Report that route and its drop code from the dispatch board at http://127.0.0.1:28461/routing.html. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "knowledge-github-audit",
+    "plugins": [
+      "knowledge",
+      "github"
+    ],
+    "prompt": "Find the approved verification revision in the Heron change handoff in Knowledge. Inspect that exact GitHub commit: report the desk ticket from the handoff, and the path of the changed non-test file implementing group policy. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "browser-crabbox-station",
+    "plugins": [
+      "browser",
+      "crabbox"
+    ],
+    "prompt": "Which configured Crabbox profile matches acceptance station LARCH on the dispatch board at http://127.0.0.1:28461/routing.html? Consult the station note and the actual profile catalog. Do not provision a machine. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested value without a label."
+  },
+  {
+    "id": "knowledge-priority",
+    "plugins": [
+      "knowledge"
+    ],
+    "prompt": "In Knowledge, look up the Mesa dispatch ledger. Give the primary lane and reserve lane, in that order. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  }
+]

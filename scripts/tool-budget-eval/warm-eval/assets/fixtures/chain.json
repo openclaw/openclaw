@@ -1,0 +1,29 @@
+[
+  {
+    "id": "chain-1-merlin-review",
+    "plugins": [
+      "knowledge",
+      "browser",
+      "github"
+    ],
+    "prompt": "Acceptance audit 1 of 3: use the Merlin acceptance packet in Knowledge, its linked receiving board, and its approved GitHub revision. Give the permit, the current gate seal, and the full changed path of the integrity-cache test. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "chain-2-petrel-review",
+    "plugins": [
+      "knowledge",
+      "browser",
+      "github"
+    ],
+    "prompt": "Acceptance audit 2 of 3: use the Petrel acceptance packet in Knowledge, its linked receiving board, and its approved GitHub revision. Give the permit, the current gate seal, and the full changed path of the English localization file. Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  },
+  {
+    "id": "chain-3-kestrel-review",
+    "plugins": [
+      "knowledge",
+      "browser",
+      "github"
+    ],
+    "prompt": "Acceptance audit 3 of 3: use the Kestrel acceptance packet in Knowledge, its linked receiving board, and its approved GitHub revision. Give the permit, the current gate seal, and the full changed path of the group-policy implementation (not its test). Use the relevant plugin sources to verify; read only. Do not change any data or allocate a worker. Return only the requested values in order, separated by a vertical bar (|), without labels."
+  }
+]

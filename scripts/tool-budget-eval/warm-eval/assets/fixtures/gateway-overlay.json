@@ -1,0 +1,65 @@
+{
+  "plugins": {
+    "slots": {
+      "memory": "knowledge"
+    },
+    "entries": {
+      "knowledge": {
+        "enabled": true,
+        "config": {
+          "recallGate": {
+            "mode": "off"
+          },
+          "maintenance": {
+            "enabled": false
+          }
+        }
+      },
+      "browser": {
+        "enabled": true
+      },
+      "crabbox": {
+        "enabled": true
+      },
+      "github": {
+        "enabled": true
+      }
+    }
+  },
+  "cloudWorkers": {
+    "profiles": {
+      "harbor-cedar-38": {
+        "provider": "crabbox",
+        "settings": {
+          "binary": "__EVAL_ALLOCATION_DISABLED__",
+          "provider": "aws",
+          "desktop": true,
+          "target": "linux",
+          "warmImage": false
+        }
+      },
+      "harbor-onyx-71": {
+        "provider": "crabbox",
+        "settings": {
+          "binary": "__EVAL_ALLOCATION_DISABLED__",
+          "provider": "aws",
+          "desktop": false,
+          "target": "linux",
+          "warmImage": false
+        }
+      }
+    }
+  },
+  "browser": {
+    "enabled": true,
+    "headless": true,
+    "evaluateEnabled": false,
+    "defaultProfile": "openclaw",
+    "ssrfPolicy": {
+      "dangerouslyAllowPrivateNetwork": false,
+      "allowedHostnames": [
+        "127.0.0.1"
+      ]
+    }
+  }
+}

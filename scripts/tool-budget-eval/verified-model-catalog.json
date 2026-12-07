@@ -1,0 +1,49 @@
+{
+  "source": "https://developers.openai.com/api/docs/models/gpt-5.4-mini and https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+  "checkedAt": "2026-12-07T15:49:01Z",
+  "models": [
+    {
+      "id": "gpt-5.4-mini",
+      "name": "GPT-5.4 mini",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "cost": {
+        "input": 0.75,
+        "cacheRead": 0.075,
+        "cacheWrite": 0,
+        "output": 4.5
+      }
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "cost": {
+        "input": 2,
+        "cacheRead": 0.1,
+        "cacheWrite": 2.5,
+        "output": 10
+      }
+    }
+  ],
+  "responseModelIds": {
+    "gpt-5.4-mini": [
+      "gpt-5.4-mini",
+      "gpt-5.4-mini-2026-03-17"
+    ],
+    "gpt-6.2-sol": [
+      "gpt-6.2-sol"
+    ]
+  }
+}
