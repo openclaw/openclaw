@@ -362,15 +362,14 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
-        const offset = input.operation === "lancedb" ? (input.offset ?? 0) : undefined;
         const result = await withStore(
           context,
           input.operation === "complete" ? "progress" : "read",
           async (runtime, access) => {
             const page =
-              offset === undefined
-                ? undefined
-                : await listLanceDbImportSources(tool, offset, context.signal);
+              input.operation === "lancedb"
+                ? await listLanceDbImportSources(tool, input.cursor, context.signal)
+                : undefined;
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
@@ -412,7 +411,11 @@ export function createKnowledgeService(
         );
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
-          observe(result, input.operation === "complete" ? input.file : undefined, offset);
+          observe(
+            result,
+            input.operation === "complete" ? input.file : undefined,
+            input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
+          );
         }
         return result;
       },

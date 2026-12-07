@@ -40,7 +40,10 @@ const feature = defineFeaturePlugin({
       case "finish_conversation":
         return toolBindings?.knowledge_scribe === "conversations";
       case "memory_import_progress":
-        return toolBindings?.knowledge_scribe === "memory";
+        return (
+          toolBindings?.knowledge_scribe === "memory" ||
+          toolBindings?.knowledge_scribe === "memory-saved"
+        );
       default:
         return true;
     }

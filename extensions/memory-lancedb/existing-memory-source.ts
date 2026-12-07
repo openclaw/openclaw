@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
 import { resolveLocalTablePath } from "./lancedb-custody.js";
 
@@ -21,9 +21,7 @@ export function resolveExistingMemorySource(params: {
   } else if (!configured.includes("://")) {
     // Relative paths have the same anchor as the plugin runtime's api.resolvePath().
     dbPath = configured.startsWith("~")
-      ? path.resolve(
-          configured.replace(/^~(?=$|[\\/])/, () => params.env.HOME?.trim() || os.homedir()),
-        )
+      ? resolveUserPath(configured, params.env)
       : path.resolve(params.pluginRoot, configured);
   }
   const local = resolveLocalTablePath(dbPath);

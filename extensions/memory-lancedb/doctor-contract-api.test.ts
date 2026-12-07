@@ -173,17 +173,37 @@ describe("MemoryDB agent isolation", () => {
     }
   });
 
+  test("imports the agent’s effective-home table without skipping rows deleted behind the cursor", async () => {
+    vi.stubEnv("HOME", path.join(getTmpDir(), "other-home"));
+    vi.stubEnv("OPENCLAW_HOME", getTmpDir());
+    try {
+      const config = migrationParams(undefined, "~/lancedb").config;
+      const source = { config, stateDir: getTmpDir(), pluginRoot: getTmpDir(), agentId: "alpha" };
+      const own = [];
+      for (let i = 0; i < 5; i++) {
+        own.push(await db.store("alpha", entry(`alpha ${i}`)));
+      }
+      await db.store("beta", entry("private beta memory"));
+      const rows = own
+        .map(({ id, text, createdAt }) => ({ id, text, createdAt }))
+        .toSorted((a, b) => a.id.localeCompare(b.id));
+      const cursor = rows[3]!.id;
+      await expect(readMemoryImportPage(source)).resolves.toEqual({
+        entries: rows.slice(0, 4),
+        nextCursor: cursor,
+      });
+      await db.delete("alpha", cursor);
+      await expect(readMemoryImportPage({ ...source, cursor })).resolves.toEqual({
+        entries: rows.slice(4),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("scopes store, search, list, query, delete, and restart reads", async () => {
     const alpha = await db.store("alpha", entry("alpha"));
     await db.store("beta", entry("beta"));
-    await expect(
-      readMemoryImportPage({
-        ...migrationParams(),
-        pluginRoot: getTmpDir(),
-        agentId: "alpha",
-        offset: 0,
-      }),
-    ).resolves.toMatchObject({ entries: [{ id: alpha.id, text: "alpha" }] });
     await expect(db.search("alpha", [1, 0], 5, 0)).resolves.toMatchObject([
       { entry: { id: alpha.id, text: "alpha" } },
     ]);

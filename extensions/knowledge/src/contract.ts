@@ -386,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory only. Use check for up to 100 selected workspace files, or lancedb for a page of this agent’s saved memories. Follow nextOffset. If lanceDbStatus is unavailable or failed, continue with workspace files. Skip completed paths. Supply a workspace hash if the host cannot read the file. After saving all new knowledge from a source, complete its returned path and hash.",
+        "Learn from Memory only. Use check for up to 100 selected workspace files, or lancedb for a page of this agent’s saved memories. Pass nextCursor as cursor until no nextCursor remains. Check MEMORY.md when saved memories are selected, even when the file may be missing. If lanceDbStatus is unavailable or failed, continue with workspace files. Skip completed paths. Supply a workspace hash if the host cannot read the file. After saving all new knowledge from a source, complete its returned path and hash.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {

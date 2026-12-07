@@ -45,11 +45,11 @@ export async function resolveMemoryImportFile(
 /** Read the private source before queuing checkpoint work in the destination vault. */
 export async function listLanceDbImportSources(
   tool: OpenClawPluginToolContext,
-  offset: number,
+  cursor?: string,
   signal?: AbortSignal,
 ): Promise<{
   files: CheckedMemorySource[];
-  nextOffset?: number;
+  nextCursor?: string;
   lanceDbStatus?: "unavailable" | "failed";
 }> {
   const read = tool.toolBindings?.knowledge_memory_import_lancedb;
@@ -57,7 +57,7 @@ export async function listLanceDbImportSources(
     return { files: [], lanceDbStatus: "unavailable" };
   }
   try {
-    const page: unknown = await read(offset, signal);
+    const page: unknown = await read(cursor, signal);
     if (Check(LanceDbImportPage, page)) {
       return {
         files: page.entries.map(({ id, text, createdAt }) => ({
@@ -68,7 +68,7 @@ export async function listLanceDbImportSources(
             .update(JSON.stringify([text, createdAt]))
             .digest("hex"),
         })),
-        ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}),
+        ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
       };
     }
   } catch {

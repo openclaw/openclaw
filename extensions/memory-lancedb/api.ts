@@ -8,7 +8,7 @@ export async function readMemoryImportPage(params: {
   stateDir: string;
   pluginRoot: string;
   agentId: string;
-  offset: number;
+  cursor?: string;
   signal?: AbortSignal;
 }) {
   const source = resolveExistingMemorySource({ ...params, env: process.env });
@@ -16,7 +16,7 @@ export async function readMemoryImportPage(params: {
     return { entries: [] };
   }
   const result = await readMemoryTable(source, params.agentId, {
-    offset: params.offset,
+    cursor: params.cursor,
     signal: params.signal,
   });
   return result?.page;

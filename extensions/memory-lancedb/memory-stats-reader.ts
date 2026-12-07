@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Connection, Table } from "@lancedb/lancedb";
 import { resolveLocalTablePath } from "./lancedb-custody.js";
-import { hasAgentScopeColumn } from "./lancedb-schema.js";
+import { hasAgentScopeColumn, quoteLanceSqlString } from "./lancedb-schema.js";
 
 type MemoryStatsRequest = {
-  offset?: number;
+  page?: { cursor?: string };
   dbPath: string;
   storageOptions?: Record<string, string>;
   tableName: string;
@@ -13,27 +13,30 @@ type MemoryStatsRequest = {
 
 // Four full-size stored memories fit the feature tool's 256 KiB JSON response even with escaped text.
 const importPageSize = 4;
-async function readPage(table: Table, predicate: string, offset: number) {
+async function readPage(table: Table, predicate: string, cursor?: string) {
   const { isRecallableMemoryText } = await import("./memory-policy.js");
+  // A deletion behind the cursor cannot shift the next unread row past this page.
   const rows = await table
     .query()
-    .where(predicate)
+    .where(cursor ? `(${predicate}) AND id > ${quoteLanceSqlString(cursor)}` : predicate)
     .select(["id", "text", "createdAt"])
-    .offset(offset)
+    .orderBy({ columnName: "id", ascending: true })
     .limit(importPageSize + 1)
     .toArray();
   const entries: { id: string; text: string; createdAt: number }[] = [];
+  let lastId: string | undefined;
   for (const { id, text, createdAt } of rows.slice(0, importPageSize)) {
     if (typeof id !== "string" || typeof text !== "string" || typeof createdAt !== "number") {
       throw new Error("A LanceDB memory is missing its ID, text, or creation date.");
     }
+    lastId = id;
     if (isRecallableMemoryText(text)) {
       entries.push({ id, text, createdAt });
     }
   }
   return {
     entries,
-    ...(rows.length > importPageSize ? { nextOffset: offset + importPageSize } : {}),
+    ...(rows.length > importPageSize ? { nextCursor: lastId } : {}),
   };
 }
 
@@ -51,7 +54,7 @@ export async function runMemoryStatsReader(
     count?: number;
     page?: Awaited<ReturnType<typeof readPage>>;
     error?: string;
-  } = input.offset === undefined ? { count: 0 } : { page: { entries: [] } };
+  } = !input.page ? { count: 0 } : { page: { entries: [] } };
   try {
     const localPath = resolveLocalTablePath(input.dbPath);
     if (localPath === null || existsSync(localPath)) {
@@ -62,10 +65,10 @@ export async function runMemoryStatsReader(
         const schema = await table.schema();
         if (!hasAgentScopeColumn(schema)) {
           result.legacy = true;
-        } else if (input.offset === undefined) {
+        } else if (!input.page) {
           result.count = await table.countRows(input.predicate);
         } else {
-          result.page = await readPage(table, input.predicate, input.offset);
+          result.page = await readPage(table, input.predicate, input.page.cursor);
         }
       }
     }

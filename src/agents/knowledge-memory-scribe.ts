@@ -2,7 +2,7 @@ type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
-  nextOffset?: number;
+  nextCursor?: string;
   lanceDbStatus?: "unavailable" | "failed";
 };
 
@@ -12,20 +12,27 @@ export class MemoryScribeWork {
     string,
     { sha256?: string; state: "unverified" | "skipped" | "processed" }
   >();
-  private checked = false;
-  // Undefined until the first page. Null means every contiguous page was checked.
-  private nextLanceDbOffset?: number | null;
+  private workspaceChecked = false;
+  private lanceDbChecked = false;
+  private nextLanceDbCursor?: string;
   private lanceDbStatus?: ImportProgress["lanceDbStatus"];
 
-  observe = (progress: ImportProgress, completedFile?: ImportFile, pageOffset?: number): void => {
-    if (pageOffset !== undefined) {
+  constructor(readonly includesLanceDb = false) {}
+
+  observe = (
+    progress: ImportProgress,
+    completedFile?: ImportFile,
+    pageCursor?: string | null,
+  ): void => {
+    // A null cursor starts the scan. Later pages only advance the continuation they answered.
+    if (
+      pageCursor === null ||
+      (pageCursor !== undefined && pageCursor === this.nextLanceDbCursor)
+    ) {
+      this.lanceDbChecked = true;
       this.lanceDbStatus = progress.lanceDbStatus;
       if (!progress.lanceDbStatus) {
-        if (pageOffset === 0 || pageOffset === this.nextLanceDbOffset) {
-          this.nextLanceDbOffset = progress.nextOffset ?? null;
-        } else if (this.nextLanceDbOffset === undefined) {
-          this.nextLanceDbOffset = 0;
-        }
+        this.nextLanceDbCursor = progress.nextCursor;
       }
     }
     if (completedFile) {
@@ -38,8 +45,8 @@ export class MemoryScribeWork {
         checked.state = "processed";
       }
     } else if (progress.files) {
-      if (!progress.lanceDbStatus) {
-        this.checked = true;
+      if (pageCursor === undefined) {
+        this.workspaceChecked = true;
       }
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {
@@ -68,9 +75,6 @@ export class MemoryScribeWork {
   };
 
   report(): string {
-    if (!this.checked) {
-      return "Scribe status: needs attention — This run did not check the selected Memory files. Start the import again.";
-    }
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
@@ -79,7 +83,8 @@ export class MemoryScribeWork {
       ? "source"
       : "file";
     const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-    const morePages = typeof this.nextLanceDbOffset === "number";
+    const morePages = this.nextLanceDbCursor !== undefined;
+    const uncheckedLanceDb = this.includesLanceDb && !this.lanceDbChecked;
     const lanceDbIssue =
       this.lanceDbStatus === "failed"
         ? "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database."
@@ -88,11 +93,18 @@ export class MemoryScribeWork {
           : this.lanceDbStatus === "unavailable"
             ? "LanceDB memories were skipped in this conversation."
             : undefined;
+    const issues = [
+      !this.workspaceChecked ? "This run did not check the selected Memory files." : undefined,
+      uncheckedLanceDb ? "This run did not check the selected LanceDB memories." : undefined,
+      lanceDbIssue,
+    ]
+      .filter(Boolean)
+      .join(" ");
     let counts: string;
     if (!states.length) {
-      counts = lanceDbIssue ? "" : "No Memory files to import.";
+      counts = issues ? "" : "No Memory files to import.";
     } else if (skipped === states.length) {
-      counts = `${lanceDbIssue ? "" : "Nothing new to import. "}Already imported: ${files(skipped)}.`;
+      counts = `${issues ? "" : "Nothing new to import. "}Already imported: ${files(skipped)}.`;
     } else {
       counts = [
         processed ? `Processed ${files(processed)}.` : undefined,
@@ -102,8 +114,10 @@ export class MemoryScribeWork {
         .filter(Boolean)
         .join(" ");
     }
-    const summary = [counts, lanceDbIssue].filter(Boolean).join(" ");
+    const summary = [counts, issues].filter(Boolean).join(" ");
     const needsRetry =
+      !this.workspaceChecked ||
+      uncheckedLanceDb ||
       morePages ||
       this.lanceDbStatus === "failed" ||
       states.some(({ state, sha256 }) => state === "unverified" && sha256);

@@ -806,7 +806,7 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
     sessionKey: "s-mem",
     agentId: "main",
     message: setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), timezone)),
-    toolBindings: { knowledge_scribe: "memory" },
+    toolBindings: { knowledge_scribe: "memory-saved" },
     idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
   });
 });

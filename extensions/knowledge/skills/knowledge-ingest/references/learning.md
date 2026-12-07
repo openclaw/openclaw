@@ -101,13 +101,13 @@ checkpoint before processing any files.
 1. List only the files selected in the current settings. Never write, move,
    or delete Memory files, or run Memory commands.
 2. Call `knowledge_memory_import_progress` with `operation: "check"` and the
-   selected paths, in groups of up to 100. It returns their SHA-256 hashes and
+   selected paths, in groups of up to 100. If saved memories are selected, check `MEMORY.md` even when it may be missing. It returns their SHA-256 hashes and
    completed paths. Skip the completed paths before reading them. Supply hashes
    from the authorized workspace when the tool cannot read it, such as in a sandbox.
    If a hash is unavailable, process the file normally and leave its progress unmarked.
    For LanceDB, call the same tool with `operation: "lancedb"`. It returns the
    text and creation time of this agent’s pending rows. Use the returned
-   `lancedb:<id>` as the source citation. Follow every `nextOffset`, including
+   `lancedb:<id>` as the source citation. Pass each returned `nextCursor` as `cursor`, including
    after a page of completed rows. If the result has a `lanceDbStatus`, finish
    the selected workspace files and report that LanceDB was skipped or could
    not be read. Never open the database with file or shell tools.

@@ -17,7 +17,7 @@ import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surfac
 export async function readLanceDbImportPage(
   config: OpenClawConfig,
   agentId: string,
-  offset: number,
+  cursor?: string,
   signal?: AbortSignal,
 ) {
   const id = "memory-lancedb";
@@ -52,7 +52,7 @@ export async function readLanceDbImportPage(
         return await reader.readMemoryImportPage({
           config,
           agentId,
-          offset,
+          cursor,
           signal,
           stateDir,
           pluginRoot: plugin.rootDir,

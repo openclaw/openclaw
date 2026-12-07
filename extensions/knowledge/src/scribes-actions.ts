@@ -160,12 +160,13 @@ export async function startScribe(
 ) {
   if (setup.mode === "once") {
     const sessionKey = await conversation(host, snapshot, agentId);
+    const savedMemories = "sources" in setup.options && setup.options.sources.includes("memory-md");
     await host.request("chat.send", {
       sessionKey,
       agentId,
       message: text,
       ...(setup.scribe === "conversations" || setup.scribe === "memory"
-        ? { toolBindings: { knowledge_scribe: setup.scribe } }
+        ? { toolBindings: { knowledge_scribe: savedMemories ? "memory-saved" : setup.scribe } }
         : {}),
       idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
     });

@@ -7,7 +7,7 @@ it("reports only the checkpoint outcomes observed during this Memory import", ()
     { path: "memory/2026-10-01.md", sha256: "b" },
   ];
   const completed = files.map(({ path }) => path);
-  const initial = createEmbeddedRunTerminalRetryState(true).completionCheck!.memoryScribe!;
+  const initial = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
   initial.observe({ files, completed: [] });
   initial.observe({ completed: [files[0]!.path] }, { ...files[0]!, sha256: "c" });
   expect(initial.report()).toMatch(
@@ -20,7 +20,7 @@ it("reports only the checkpoint outcomes observed during this Memory import", ()
   initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
   expect(initial.report()).toMatch(/^Scribe status: done.*Could not confirm the import for 1 file/);
 
-  const rerun = createEmbeddedRunTerminalRetryState(true).completionCheck!.memoryScribe!;
+  const rerun = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
   const stale = "I saved seven claims.\n\n_Scribe status : done — 5 files read, 4 items saved_";
   expect(rerun.formatReport(stale)).toMatch(/^Scribe status: needs attention.*did not check/);
   rerun.observe({ files, completed });
@@ -28,14 +28,27 @@ it("reports only the checkpoint outcomes observed during this Memory import", ()
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });
 
-it("keeps the Memory import open until the remaining LanceDB page is checked", () => {
-  const work = createEmbeddedRunTerminalRetryState(true).completionCheck!.memoryScribe!;
-  const row = { path: "lancedb:row", sha256: "a" };
-  work.observe({ files: [row], completed: [row.path], nextOffset: 4 }, undefined, 0);
-  work.observe({ files: [], completed: [] }, undefined, 8);
+it("requires a workspace check and the selected LanceDB pages, and reports the failed source", () => {
+  const work = createEmbeddedRunTerminalRetryState("memory-saved").completionCheck!.memoryScribe!;
+  work.observe({ files: [], completed: [], lanceDbStatus: "failed" }, undefined, null);
+  expect(work.report()).toMatch(
+    /needs attention.*did not check the selected Memory files.*Could not read LanceDB/,
+  );
+  work.observe({ files: [], completed: [] }, undefined, null);
+  expect(work.report()).toMatch(/needs attention.*did not check the selected Memory files/);
+  work.observe({ files: [], completed: [] });
+  const row = { path: "lancedb:one", sha256: "a" };
+  work.observe({ files: [row], completed: [row.path], nextCursor: "one" }, undefined, null);
+  work.observe({ files: [], completed: [] }, undefined, "wrong");
   expect(work.report()).toMatch(/needs attention.*More LanceDB memories/);
-  work.observe({ files: [], completed: [] }, undefined, 4);
+  work.observe({ files: [], completed: [] }, undefined, "one");
   expect(work.report()).toMatch(/done.*Already imported: 1 source/);
-  work.observe({ files: [], completed: [], lanceDbStatus: "unavailable" }, undefined, 0);
+});
+
+it("cannot report a file-only check as a completed saved-memory import", () => {
+  const work = createEmbeddedRunTerminalRetryState("memory-saved").completionCheck!.memoryScribe!;
+  work.observe({ files: [], completed: [] });
+  expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
+  work.observe({ files: [], completed: [], lanceDbStatus: "unavailable" }, undefined, null);
   expect(work.report()).toMatch(/done.*LanceDB memories were skipped/);
 });

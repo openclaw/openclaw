@@ -22,12 +22,14 @@ export type EmbeddedRunTerminalRetryState = {
 };
 
 export function createEmbeddedRunTerminalRetryState(
-  memoryScribe = false,
+  scribe?: unknown,
 ): EmbeddedRunTerminalRetryState {
   return {
     completionCheck: {
       unfinishedPlan: false,
-      ...(memoryScribe ? { memoryScribe: new MemoryScribeWork() } : {}),
+      ...(scribe === "memory" || scribe === "memory-saved"
+        ? { memoryScribe: new MemoryScribeWork(scribe === "memory-saved") }
+        : {}),
     },
     reasoningOnlyAttempts: 0,
     emptyResponseAttempts: 0,
