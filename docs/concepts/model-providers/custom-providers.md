@@ -263,6 +263,75 @@ Plugin-owned capability split:
 - Image understanding is plugin-owned `MiniMax-VL-01` on both MiniMax auth paths
 - Web search stays on provider id `minimax`
 
+### Inference.net
+
+[Inference.net](https://inference.net) exposes hosted open-weight models through OpenAI-compatible Chat Completions (`https://api.inference.net/v1`) and Anthropic-compatible Messages (`https://api.inference.net/v1/messages`) endpoints, with automatic prompt caching (up to 90% savings on cached input tokens) and Zero Data Retention (ZDR) by default.
+
+- Provider: `inference-net` (`api: "openai-completions"` or `api: "anthropic-messages"`)
+- Auth: `INFERENCE_API_KEY`
+- Endpoints: `https://api.inference.net/v1` (OpenAI-compatible) and `https://api.inference.net/v1/messages` (Anthropic Messages)
+- Live model catalog: [https://inference.net/models.json](https://inference.net/models.json)
+
+```json5
+{
+  agents: {
+    defaults: { model: { primary: "inference-net/moonshotai/kimi-k3.1-pro" } },
+  },
+  models: {
+    mode: "merge",
+    providers: {
+      "inference-net": {
+        baseUrl: "https://api.inference.net/v1",
+        apiKey: "${INFERENCE_API_KEY}",
+        api: "openai-completions",
+        models: [
+          {
+            id: "moonshotai/kimi-k3.1-pro",
+            name: "Kimi K3.1 Pro",
+            reasoning: true,
+            input: ["text", "image"],
+            contextWindow: 1048576,
+            maxTokens: 1048576,
+          },
+          {
+            id: "kimi-k3.1-pro-cyber",
+            name: "Kimi K3.1 Pro Cyber",
+            reasoning: true,
+            input: ["text", "image"],
+            contextWindow: 1048576,
+            maxTokens: 1048576,
+          },
+          {
+            id: "deepseek-v4.1-flash",
+            name: "DeepSeek V4.1 Flash",
+            reasoning: true,
+            input: ["text", "image"],
+            contextWindow: 1040000,
+            maxTokens: 393216,
+          },
+          {
+            id: "deepseek-v4.1-flash-1017-cyber",
+            name: "DeepSeek V4.1 Flash 1017 Cyber",
+            reasoning: true,
+            input: ["text", "image"],
+            contextWindow: 1040000,
+            maxTokens: 393216,
+          },
+          {
+            id: "glm-5.3",
+            name: "GLM-5.3",
+            reasoning: true,
+            input: ["text"],
+            contextWindow: 1048576,
+            maxTokens: 943718,
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
 ### llama.cpp
 
 The bundled `llama-cpp` plugin provides one local text provider with two setup choices:
