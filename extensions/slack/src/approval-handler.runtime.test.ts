@@ -347,6 +347,22 @@ describe("slackApprovalNativeRuntime", () => {
     expect(UNPAIRED_SURROGATE_RE.test(commandMrkdwn)).toBe(false);
   });
 
+  it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+    "rounds both preview cuts around %s in pending exec cards",
+    async (grapheme) => {
+      const head = "a".repeat(1289);
+      const tail = "z".repeat(1288);
+      const payload = await buildPendingPayload({
+        approvalKind: "exec",
+        approvalId: "req-grapheme",
+        commandText: `${head}${grapheme}${"x".repeat(2000)}${grapheme}${tail}`,
+      });
+      expect(findApprovalMrkdwn(payload, "*Command*")).toBe(
+        `*Command*\n\`\`\`\n${head}…[${2000 + 2 * grapheme.length} chars hidden]…${tail}\n\`\`\``,
+      );
+    },
+  );
+
   it("leaves short pending exec command blocks and fallback text unchanged", async () => {
     const payload = await buildPendingPayload(
       { approvalKind: "exec", approvalId: "short", commandText: "echo hi" },

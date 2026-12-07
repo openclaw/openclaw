@@ -294,6 +294,21 @@ describe("discordApprovalNativeRuntime", () => {
     }
   });
 
+  it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+    "rounds both preview cuts around %s in pending exec cards",
+    async (grapheme) => {
+      const head = "a".repeat(489);
+      const tail = "z".repeat(488);
+      const command = `${head}${grapheme}${"x".repeat(2000)}${grapheme}${tail}`;
+      const payload = await buildExecApprovalPayloadText(command);
+      expect(payload).toContain(
+        JSON.stringify(
+          `### Command\n\`\`\`\n${head}…[${2000 + 2 * grapheme.length} chars hidden]…${tail}\n\`\`\``,
+        ),
+      );
+    },
+  );
+
   it("leaves a short pending command unchanged even with a public review origin", async () => {
     const payload = await buildExecApprovalPayloadText("echo `hello`", {
       gateway: { publicOrigin: "https://gateway.example" },

@@ -110,9 +110,25 @@ it.each([1000, 2600])(
   },
 );
 
-it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])("keeps grapheme boundaries at both cuts for %s", (emoji) => {
-  const command = `aaaaaaaaaa${emoji}${"x".repeat(200)}${emoji}zzzzzzzzzz`;
-  const preview = truncateExecApprovalCommand(command, 42);
-  expect(preview).toBe(`aaaaaaaaaa…[${200 + 2 * emoji.length} chars hidden]…zzzzzzzzzz`);
-  expect(preview.isWellFormed()).toBe(true);
-});
+it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+  "omits whole graphemes when either cut falls inside %s",
+  (grapheme) => {
+    const command = `aaaaaaaaaa${grapheme}${"x".repeat(200)}${grapheme}zzzzzzzzzz`;
+    // A 20-character marker and two 10-character ends leave both cuts inside the graphemes.
+    for (let offset = 1; offset < grapheme.length; offset++) {
+      expect(truncateExecApprovalCommand(command, 40 + 2 * offset)).toBe(
+        `aaaaaaaaaa…[${200 + 2 * grapheme.length} chars hidden]…zzzzzzzzzz`,
+      );
+    }
+  },
+);
+
+it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+  "retains complete graphemes when both cuts fall exactly around %s",
+  (grapheme) => {
+    const command = `aaaaaaaaaa${grapheme}${"x".repeat(200)}${grapheme}zzzzzzzzzz`;
+    expect(truncateExecApprovalCommand(command, 40 + 2 * grapheme.length)).toBe(
+      `aaaaaaaaaa${grapheme}…[200 chars hidden]…${grapheme}zzzzzzzzzz`,
+    );
+  },
+);
