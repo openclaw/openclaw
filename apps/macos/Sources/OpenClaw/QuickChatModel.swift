@@ -503,10 +503,12 @@ final class QuickChatModel {
                 await store.storeSessionRoutingIdentity(identity)
             }
             _ = await modelControlsTask?.value
-        } else if self.needsConversationRefresh {
-            self.modelControlStatusMessage = String(localized: "Couldn't load model settings.")
-        } else {
-            await self.refreshFallbackIdentity(id: id)
+        } else if self.agentsMainKey == nil {
+            if self.needsConversationRefresh {
+                self.modelControlStatusMessage = String(localized: "Couldn't load model settings.")
+            } else {
+                await self.refreshFallbackIdentity(id: id)
+            }
         }
     }
 
@@ -859,7 +861,7 @@ final class QuickChatModel {
             ["main", "global"].contains(resolvedSessionKey.lowercased())
         let cached = needsOfflineOwner ? await self.draftStore?.loadSessionRoutingIdentity() : nil
         guard self.isCurrentPresentation(id), !Task.isCancelled,
-              self.presentationGatewayID == self.gatewayIDProvider() else { return }
+              self.presentationGatewayID == self.gatewayIDProvider(), self.agentsMainKey == nil else { return }
         self.offlineDraftOwner = cached.map {
             Self.routingTarget(scope: $0.scope, selectedAgentID: $0.defaultAgentID, mainKey: $0.mainSessionKey)
         }

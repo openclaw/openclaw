@@ -147,6 +147,9 @@ struct QuickChatCatalogPublicationTests {
         defer { try? databases.close() }
         let (gateway, session) = self.makeGateway()
         let reconnected = AsyncTestGate()
+        let lookupStarted = AsyncTestGate()
+        let finishLookup = AsyncTestGate()
+        var holdNextLookup = false
         var rosterRecovered = false
         var defaultID: String? = "alpha"
         var writes: [String] = []
@@ -155,6 +158,12 @@ struct QuickChatCatalogPublicationTests {
             draftStore: { databases.store(gatewayID: $0) },
             sessionKeyProvider: { "main" },
             agentsProvider: {
+                if holdNextLookup {
+                    holdNextLookup = false
+                    lookupStarted.open()
+                    await finishLookup.wait()
+                    throw URLError(.networkConnectionLost)
+                }
                 guard let defaultID else { throw URLError(.notConnectedToInternet) }
                 if defaultID == "beta", !rosterRecovered {
                     reconnected.open()
@@ -194,6 +203,11 @@ struct QuickChatCatalogPublicationTests {
         try await TestWait.observed("restored offline draft") { model.text == "Draft for Alpha" }
 
         defaultID = "beta"
+        holdNextLookup = true
+        let id = try #require(model.activePresentationID)
+        let overlappingRefresh = Task { await model.refreshForPresentation(id: id) }
+        defer { finishLookup.open() }
+        await lookupStarted.wait()
         _ = try await gateway.acquireServerLease()
         await reconnected.wait()
         #expect(!model.canCaptureWindow)
@@ -203,6 +217,8 @@ struct QuickChatCatalogPublicationTests {
         try await TestWait.observed("reconnected catalog") {
             model.currentSessionModelSelectionID == "fixture/beta" && !model.isLoadingModelControls
         }
+        finishLookup.open()
+        await overlappingRefresh.value
         model.selectModel(OpenClawChatViewModel.defaultModelSelectionID)
         try await TestWait.observed("model choice settled") { !model.isUpdatingModel }
         #expect(writes == ["agent:alpha:main"])
