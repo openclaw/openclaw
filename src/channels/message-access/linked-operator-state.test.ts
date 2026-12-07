@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   createReplyCronAuthorityFactory,
   resolveReplyPersonalCronProfileId,
@@ -16,7 +17,11 @@ import {
   authorizeSessionSharingTarget,
   resolveSessionSharingRole,
 } from "../../gateway/session-sharing-policy.js";
-import { createSessionListEntryFilter } from "../../gateway/session-sharing-read.js";
+import {
+  createSessionListEntryFilter,
+  prepareProjectedSessionSharing,
+} from "../../gateway/session-sharing-read.js";
+import { unlinkUserChannelIdentity } from "../../state/user-channel-identities.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ingressInput, ingressMessage } from "./host-ingress.test-support.js";
 import {
@@ -193,7 +198,12 @@ it("lets a linked member's run use its own direct chat and still hides everyone 
     };
     const web: GatewayClient = { ...run, internal: { ...run.internal } };
     delete web.internal?.operatorRunAuthority;
-    const reach = (requestClient: GatewayClient, canonicalKey: string, creator: string) => {
+    const reach = (
+      requestClient: GatewayClient,
+      canonicalKey: string,
+      creator: string,
+      delegated = false,
+    ) => {
       const target = {
         agentId: "main",
         canonicalKey,
@@ -201,7 +211,12 @@ it("lets a linked member's run use its own direct chat and still hides everyone 
           sessionId: canonicalKey,
           updatedAt: 1,
           createdVia: "channel" as const,
-          createdActor: { type: "human" as const, source: "channel" as const, id: creator },
+          createdActor: {
+            type: "human" as const,
+            source: "channel" as const,
+            id: creator,
+            ...(delegated ? { delegatedBy: { type: "agent" as const, id: "main" } } : {}),
+          },
         },
         storeKey: canonicalKey,
         storeKeys: [canonicalKey],
@@ -233,12 +248,102 @@ it("lets a linked member's run use its own direct chat and still hides everyone 
       [run, "agent:main:discord:channel:maintainers", sender, foreign],
       [run, "agent:main:main", sender, foreign],
       [run, `agent:main:slack:direct:${sender}`, sender, foreign],
+      [run, `agent:main:discord:other:direct:${sender}`, sender, foreign],
+      [run, `agent:main:direct:${sender}`, sender, foreign],
+      [run, ownKey, other.identity.senderId, foreign],
+      [run, `agent:main:discord:direct:${other.identity.senderId}`, sender, foreign],
       [web, ownKey, sender, foreign],
     ] as const) {
       expect(reach(requestClient, key, creator), key).toEqual(expected);
     }
+    expect(reach(run, ownKey, sender, true), "delegated creator").toEqual(foreign);
     expect(authority.channelPrincipal).toEqual(member.identity);
     expect(continuation.authority.channelPrincipal).toEqual(member.identity);
+    // Only the host issues run authority; a copied one is refused, not trusted.
+    const forged: GatewayClient = {
+      ...run,
+      internal: { ...run.internal, operatorRunAuthority: { ...authority } },
+    };
+    expect(() => reach(forged, ownKey, sender)).toThrow("must be issued by the host");
+
+    // Shared projections key their answers by the sender too, also when a client's run changes.
+    const runWith = (channelPrincipal?: typeof authority.channelPrincipal): GatewayClient => ({
+      ...run,
+      internal: {
+        ...run.internal,
+        operatorRunAuthority: createAdmittedRunOperatorAuthority({
+          ...authority,
+          channelPrincipal,
+        }),
+      },
+    });
+    const cacheKey = (requestClient: GatewayClient) =>
+      prepareProjectedSessionSharing({
+        cfg,
+        client: requestClient,
+        isMember: () => false,
+      }).getCacheKey();
+    const reused = runWith(member.identity);
+    const keys = [
+      cacheKey(reused),
+      cacheKey(runWith({ ...member.identity, channelId: "slack" })),
+      cacheKey(runWith(undefined)),
+    ];
+    expect(new Set(keys).size).toBe(3);
+    expectDefined(reused.internal, "run internals").operatorRunAuthority =
+      runWith(undefined).internal?.operatorRunAuthority;
+    expect(cacheKey(reused)).toBe(keys[2]);
+
+    // An unverified sender or a group message never carries a sender.
+    const assertedIngress = await ingress.resolveStable(
+      ingressInput(message, {
+        identity: { authentication: "verified" },
+        subject: { stableId: sender, authentication: { stableId: "asserted" } },
+      }),
+    );
+    expect(
+      prepareInternalGetReplyOptions(
+        undefined,
+        buildContext({ ...message, channelIngress: assertedIngress }),
+      )?.operatorAuthority?.channelPrincipal,
+    ).toBeUndefined();
+    const group = ingressMessage("discord", "agent:main:discord:channel:maintainers", sender, {
+      accountId: "team",
+      conversation: { kind: "group", id: "maintainers" },
+    });
+    const groupIngress = await ingress.resolveStable(
+      ingressInput(group, { identity: { authentication: "verified" }, groupPolicy: "open" }),
+    );
+    const groupAuthority = expectDefined(
+      prepareInternalGetReplyOptions(
+        undefined,
+        buildContext({ ...group, channelIngress: groupIngress }),
+      )?.operatorAuthority,
+      "linked member in a group",
+    );
+    expect(groupAuthority.channelPrincipal).toBeUndefined();
+
+    // Unlinked before a completion: a re-checked link refuses it, and a source that can't be
+    // re-checked keeps no sender.
+    const unchecked = runWith(member.identity);
+    expectDefined(unchecked.internal, "run internals").operatorRunAuthority =
+      createAdmittedRunOperatorAuthority({
+        ...authority,
+        channelRecoverySource: undefined,
+      });
+    unlinkUserChannelIdentity(member.profile.id, member.identity);
+    await expect(
+      captureGatewayOperatorContinuation({ client: run, context: gateway }),
+    ).rejects.toMatchObject({ refusal: "access-ended" });
+    const fallback = await captureGatewayOperatorContinuation({
+      client: unchecked,
+      context: gateway,
+    });
+    try {
+      expect(fallback?.authority.channelPrincipal).toBeUndefined();
+    } finally {
+      fallback?.release();
+    }
   }));
 
 it.each(["discord", "slack"] as const)(

@@ -230,7 +230,8 @@ export function createHostChannelInboundEventContextBuilder<
                   ? {
                       ...prepared.operatorProfile,
                       recoveryReference: prepared.recoveryReference,
-                      channelPrincipal: sender,
+                      // Only a direct chat's run may own the sender's direct session.
+                      channelPrincipal: scope.conversation.kind === "direct" ? sender : undefined,
                     }
                   : undefined))
               : undefined;

@@ -351,7 +351,7 @@ export function isSessionSharingOwnerEquivalent(
 export function isAdmittedSenderDirectSession(
   client: GatewayClient | null,
   profileId: string,
-  target: { canonicalKey?: string; entry: Pick<SessionEntry, "createdActor"> },
+  target: { canonicalKey?: string; entry: Pick<SessionEntry, "createdActor" | "incognito"> },
 ): boolean {
   const authority = client?.internal?.operatorRunAuthority;
   const sender = authority?.channelPrincipal;
@@ -360,10 +360,11 @@ export function isAdmittedSenderDirectSession(
     !authority ||
     !sender ||
     authority.profileId !== profileId ||
+    target.entry.incognito === true ||
     actor?.type !== "human" ||
     actor.source !== "channel" ||
     actor.id !== sender.senderId ||
-    sessionCreatorProfileId(actor) !== undefined
+    actor.delegatedBy !== undefined
   ) {
     return false;
   }

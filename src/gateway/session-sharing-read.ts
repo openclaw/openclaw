@@ -555,6 +555,9 @@ export function prepareProjectedSessionSharing(params: {
   const ownerEquivalent =
     !identity && rolesEnforced && isSessionSharingOwnerEquivalent(client, actor);
   const scopes = client?.connect?.scopes;
+  // A linked sender's run owns its own direct chat, so the sender is part of every answer.
+  const sender = client?.internal?.operatorRunAuthority?.channelPrincipal;
+  const senderKey = sender && JSON.stringify([sender.channelId, sender.accountId, sender.senderId]);
   const readSnapshot = (): ProjectedSharingSnapshot => {
     const viewer = params.owner ?? client ?? cfg;
     const previous = projectedSharingKeys.get(viewer);
@@ -583,10 +586,11 @@ export function prepareProjectedSessionSharing(params: {
       facts[18] === roleProfile?.githubLogin &&
       facts[19] === roleProfile?.profileId &&
       facts[20] === (params.owner ? params.memberAccess : undefined) &&
-      facts.length === 21 + (scopes?.length ?? 0)
+      facts[21] === senderKey &&
+      facts.length === 22 + (scopes?.length ?? 0)
     ) {
       let i = 0;
-      while (i < (scopes?.length ?? 0) && facts[21 + i] === scopes?.[i]) {
+      while (i < (scopes?.length ?? 0) && facts[22 + i] === scopes?.[i]) {
         i++;
       }
       if (i === (scopes?.length ?? 0)) {
@@ -615,6 +619,7 @@ export function prepareProjectedSessionSharing(params: {
       roleProfile?.githubLogin,
       roleProfile?.profileId,
       params.owner ? params.memberAccess : undefined,
+      senderKey,
     ];
     const snapshot = { facts: scopes?.length ? next.concat(scopes) : next };
     projectedSharingKeys.set(viewer, snapshot);
@@ -650,6 +655,7 @@ export function prepareProjectedSessionSharing(params: {
         rolesEnforced,
         // Equal effective scopes can retain different source sharing authority.
         ownerEquivalent,
+        senderKey,
       ]));
     },
   };
@@ -692,11 +698,7 @@ export function createSessionListEntryFilter(
   );
   return (sessionKey, entry, isMember) =>
     filter(sessionKey, entry, isMember) ||
-    (entry.incognito !== true &&
-      isAdmittedSenderDirectSession(params.client, identity.id, {
-        canonicalKey: sessionKey,
-        entry,
-      }));
+    isAdmittedSenderDirectSession(params.client, identity.id, { canonicalKey: sessionKey, entry });
 }
 
 export function createProfileSessionEntryFilter(
