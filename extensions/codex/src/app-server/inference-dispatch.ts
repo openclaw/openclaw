@@ -489,7 +489,7 @@ export function isTerminalResponse(bytes: Buffer): boolean {
         return false;
       }
       offset = index + RESPONSE_PREFIX.length;
-      suffix = TERMINAL_SUFFIXES.get(bytes[offset]);
+      suffix = TERMINAL_SUFFIXES.get(bytes[offset] ?? -1);
     } while (!suffix || !bytes.subarray(offset, offset + suffix.length).equals(suffix));
   }
   try {

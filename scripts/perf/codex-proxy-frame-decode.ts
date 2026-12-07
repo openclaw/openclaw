@@ -63,7 +63,7 @@ if (mode === "allocation") {
 const originalDecode = Buffer.prototype.toString;
 let decodes = 0;
 if (mode === "counts") {
-  Buffer.prototype.toString = function (...args) {
+  Buffer.prototype.toString = function (this: Buffer, ...args: Parameters<Buffer["toString"]>) {
     decodes++;
     return originalDecode.apply(this, args);
   };
