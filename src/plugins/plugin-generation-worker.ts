@@ -112,9 +112,7 @@ export async function preparePluginGenerationArtifact(
           rootDir,
           params.standalone ? params.source : undefined,
           params.bundledReload,
-          // Read-only and writable phases of one operation share pinned bytes; only
-          // admission publication differs, and each consumer keeps its own view.
-          JSON.parse(admission.viewKey).slice(1),
+          admission.viewKey,
           admission.owners.get(rootDir),
         ]),
         async () => {
