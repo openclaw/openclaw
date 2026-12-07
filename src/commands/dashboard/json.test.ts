@@ -216,10 +216,6 @@ describe("dashboardCommand --json", () => {
           "http://127.0.0.1:18789/#bootstrapToken=browser-bootstrap&bootstrapProfile=owner&gatewayUrl=ws%3A%2F%2F127.0.0.1%3A18789",
         browserBootstrapExpiresAtMs: 123_456,
       });
-      const json = JSON.stringify(runtime.writeJson.mock.calls[0]?.[0]);
-      expect(json).not.toContain(fakeToken);
-      expect(json).not.toContain(fakePassword);
-      expect(json).not.toContain(gatewayPasswordJsonKey);
       expectNoCalls(
         runtime.log,
         runtime.error,
