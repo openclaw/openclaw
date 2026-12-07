@@ -51,6 +51,10 @@ Enable Gateway debug logging to compare `worker hello ingress` and `worker hello
 
 ## Troubleshooting
 
+- **Dispatch fails after worker setup** — OpenClaw reports the failure once local shutdown finishes and the provider accepts cleanup. Physical destruction continues under the environment owner. A cleanup failure stays visible in environment status and the Gateway log as `Worker environment cleanup will retry`; reconcile that lease before retrying cleanup.
+
+- **`session changed before sessions.dispatch; retry dispatch`** — Retry dispatch to acquire current session access facts. The Gateway warns once per retained guard with `Session authorization facts changed`, naming the boundary, pending or committed publication state, and changed fields with before/after hashes. These diagnostics contain no fact values or message content. A pending publication has not yet been acknowledged locally; it may already have committed in storage.
+
 - **A session is active before its worker starts** — set `logging.level` to `debug` on the Gateway and node. Match `Worker launch phase` records by `launchId`, and match transport records by `invokeId`. The Gateway's `frame-send` records the WebSocket JSON frame's UTF-8 `frameBytes`. Node records separate RPC arrival, prepared-workspace acquisition, initialization, previous-turn lookup, capacity claim, durable turn claim, and relay spawn request. Supervisor `elapsedMs` values share one monotonic launch clock. Cross-host timestamp comparisons require clock calibration. These records contain identifiers and timings, without message content or credentials. See [logging](/gateway/logging).
 
 - **`lease <id> claim changed; retry`** — Concurrent preparation commands can race while Crabbox 0.83.2 records the local lease claim. OpenClaw retries this exact exit-2 refusal up to three attempts within the existing command deadline. The refusal happens before the remote script runs. Each retry logs an info line. If all attempts fail, check the lease with `crabbox inspect --provider <backend> --id <lease> --json`, then retry your session.
