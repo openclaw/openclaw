@@ -77,6 +77,7 @@ which can be started again.
   triaged and its outcome, so a thread is read again only when it gets new
   mail. Defaults are the last 7 days, including threads you wrote in.
 - **Learn from Memory** imports workspace notes and saved LanceDB memories into Knowledge once.
+  The import checks that the conversation can save to the agent’s private Knowledge before reading a source.
   The **Daily notes** selection includes notes written by `/new` and `/reset`.
   Selecting **Saved memories** imports `MEMORY.md` and the current agent’s saved rows from the
   [Memory (LanceDB) plugin](/plugins/memory-lancedb), which must be installed

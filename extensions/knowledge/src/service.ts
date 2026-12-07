@@ -182,7 +182,7 @@ export function createKnowledgeService(
       context: FeatureInvocationContext,
       mode: "read" | "write" | "progress",
       work: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
-      whenEmpty?: () => T,
+      options?: { whenEmpty?: () => T; requiredVisibility?: "private" },
     ): Promise<T> => {
       const write = mode !== "read";
       if (write && !policy.writesEnabled) {
@@ -195,13 +195,14 @@ export function createKnowledgeService(
           write,
           agent ?? stores.defaultAgent(),
           stores.grantFor,
+          options?.requiredVisibility,
         ),
         { provision: context.source === "tool" },
         stores.incarnation,
       );
       if (opened.kind !== "ready") {
-        if (opened.kind === "unprovisioned" && whenEmpty) {
-          return whenEmpty();
+        if (opened.kind === "unprovisioned" && options?.whenEmpty) {
+          return options.whenEmpty();
         }
         throw new Error(opened.message);
       }
@@ -228,12 +229,12 @@ export function createKnowledgeService(
       }
       return result;
     };
-    const use: typeof withStore = (context, mode, work, whenEmpty) =>
+    const use: typeof withStore = (context, mode, work, options) =>
       withStore(
         context,
         mode,
         (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
-        whenEmpty,
+        options,
       );
     // A plain storage call: one worker operation in the resolved store.
     const call =
@@ -249,7 +250,7 @@ export function createKnowledgeService(
           (runtime, access) =>
             // SAFETY: the host validated input against this operation's schema; erases the per-Op rest tuple.
             (runtime.client.call as StorageCall<Op>)(op, access, input),
-          whenEmpty && (() => whenEmpty(input)),
+          whenEmpty && { whenEmpty: () => whenEmpty(input) },
         );
     // Agent-only changes reject (never throw synchronously) for other callers.
     const agentChange =
@@ -395,7 +396,7 @@ export function createKnowledgeService(
         );
         const result = await withStore(
           context,
-          learning ? "write" : finishing ? "progress" : "read",
+          learning ? "write" : "progress",
           async (runtime, access) => {
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
@@ -507,6 +508,7 @@ export function createKnowledgeService(
               };
             });
           },
+          { requiredVisibility: "private" },
         );
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {

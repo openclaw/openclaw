@@ -365,7 +365,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Read "Learn from Memory" in references/learning.md with skills_read. Start with knowledge_memory_import_progress using {"operation":"check"}. It lists the selected workspace files and their hashes, including dated reset notes. Follow each nextCursor with the same operation. Read each pending file. Saved memories also includes MEMORY.md and this agent’s lancedb pages. For EACH pending file or row, call complete with its returned file path and hash and a result containing a verbatim excerpt and the facts learned from that same source. This call saves the facts and checkpoints the source. Use nextAction until the selected sources are finished. Leave the originals unchanged.',
+    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. For saved memories, also check this agent’s LanceDB rows. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };
@@ -513,7 +513,9 @@ export function setupPrompt(setup: ScribeSetup) {
     "",
     "Steps:",
     ...numbered([
-      accessStep("Starting the scribe again from the Scribes page fixes it."),
+      ...(scribe.id === "memory"
+        ? []
+        : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
       CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),

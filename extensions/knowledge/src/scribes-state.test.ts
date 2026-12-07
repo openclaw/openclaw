@@ -65,7 +65,10 @@ describe("scribes catalog", () => {
       "- Memory sources: saved memories (MEMORY.md and this agent’s LanceDB memories) and the Dreaming diary (DREAMS.md).",
     );
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
-    expect(memory).not.toMatch(/Run message|automations tool/);
+    expect(memory).toContain(
+      '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
+    );
+    expect(memory).not.toMatch(/knowledge_status|Run message|automations tool/);
   });
 
   it("moves a generated consolidation run message to the new schedule's run amounts", () => {

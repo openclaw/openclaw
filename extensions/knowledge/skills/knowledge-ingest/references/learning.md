@@ -98,7 +98,7 @@ Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
 1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
-   The tool lists and checks the workspace sources selected in the dialog.
+   The tool checks private write access and returns the selected workspace files and hashes.
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
