@@ -171,7 +171,7 @@ function openCurrentStores(root: string, sql: string) {
     db.exec(`PRAGMA user_version = ${versions[index]}`);
     return db;
   });
-  return { files, stores, expected: files.map((file, index) => [file, versions[index]]).sort() };
+  return { files, stores, expected: new Map(files.map((file, index) => [file, versions[index]])) };
 }
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
@@ -189,7 +189,7 @@ it("inventories live stores in place during the update check while a writer comm
     const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
     expect(prepare).not.toHaveBeenCalled();
     expect(stores[1].prepare("SELECT count(*) AS n FROM rig").get()).not.toEqual({ n: 0 });
-    expect(targets.map((target) => [target.path, target.version]).sort()).toEqual(expected);
+    expect(new Map(targets.map((target) => [target.path, target.version]))).toEqual(expected);
   } finally {
     stores.forEach((db) => db.close());
   }
@@ -212,7 +212,7 @@ it("still inspects a database with a hot rollback journal through a private copy
   const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
   const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
   expect(prepare.mock.calls).toEqual([[files[1], { preserveSourceArtifacts: true }]]);
-  expect(targets.map((target) => [target.path, target.version]).sort()).toEqual(expected);
+  expect(new Map(targets.map((target) => [target.path, target.version]))).toEqual(expected);
   expect(bytes()).toEqual(before);
 });
 
