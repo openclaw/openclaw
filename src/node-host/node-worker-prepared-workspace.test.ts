@@ -18,6 +18,7 @@ import {
 import { workspaceProcessTestEntrypoints } from "../gateway/worker-environments/workspace-process-runtime.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import * as processExec from "../process/exec.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -835,7 +836,46 @@ describe("prepared node workspace ownership", () => {
       ).rejects.toMatchObject({
         code: "ENOENT",
       });
-      await supervisor.launch({ ...input, sessionKey: binding.sessionKey }, TEST_WORKER_ENDPOINT);
+      const capture = createDiagnosticLogRecordCapture();
+      setLoggerOverride({
+        level: "debug",
+        consoleLevel: "silent",
+        file: path.join(f.root, "launch.log"),
+      });
+      try {
+        await supervisor.launch({ ...input, sessionKey: binding.sessionKey }, TEST_WORKER_ENDPOINT);
+        await capture.flush();
+        const phases = capture.records.filter((record) => record.message === "Worker launch phase");
+        expect(phases.map((record) => record.attributes?.phase)).toEqual([
+          "prepared-workspace-acquire-start",
+          "prepared-workspace-acquire-end",
+          "initialization-end",
+          "previous-turn-lookup-end",
+          "capacity-claim-end",
+          "durable-turn-claim-end",
+          "relay-spawn-requested",
+        ]);
+        for (const record of phases) {
+          expect(record.level).toBe("DEBUG");
+          expect(record.attributes).toEqual({
+            subsystem: "node/worker",
+            phase: record.attributes?.phase,
+            launchId: input.launchId,
+            ...(["durable-turn-claim-end", "relay-spawn-requested"].includes(
+              String(record.attributes?.phase),
+            )
+              ? {}
+              : { elapsedMs: expect.any(Number) }),
+          });
+        }
+        const elapsed = phases.flatMap((record) =>
+          typeof record.attributes?.elapsedMs === "number" ? [record.attributes.elapsedMs] : [],
+        );
+        expect(elapsed).toEqual(elapsed.toSorted((a, b) => a - b));
+      } finally {
+        capture.cleanup();
+        setLoggerOverride(null);
+      }
       expect((await waitForNodeWorkerTerminal(supervisor, input.launchId)).state).toBe("completed");
       const childEnv = JSON.parse(
         await fsp.readFile(path.join(f.workspaceDir, "prepared-turn.env.json"), "utf8"),
