@@ -1,6 +1,6 @@
 import type { SystemChangeEntry } from "@openclaw/gateway-protocol";
-import { createMemo, Errored, For, isPending, latest, Loading, Show } from "solid-js";
-import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { createMemo, For, isPending, latest, Show } from "solid-js";
+import { RetryAction, SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -61,114 +61,72 @@ export type HistorySnapshot = {
   nextCursor: string | null;
 };
 
-function HistoryContent(
-  props: HistorySnapshot & {
-    loading: boolean;
-    loadingMore: boolean;
-    onLoad: (reset: boolean) => void;
-  },
-) {
-  const emptyLoading = () => props.loading && props.entries.length === 0;
-  return (
-    <>
-      <Show when={emptyLoading()}>
-        <SettingsLoadingSkeleton label={t("custodian.history.loading")} />
-      </Show>
-      <div class="custodian__change-list" style={{ display: emptyLoading() ? "none" : undefined }}>
-        <For each={props.entries} keyed={(entry) => entry.id}>
-          {(entry) => <HistoryCard entry={entry()} />}
-        </For>
-        <Show
-          when={props.loading}
-          fallback={
-            <Show when={props.loaded && props.entries.length === 0 && !props.error}>
-              <div class="custodian__history-state" role="status">
-                {t("custodian.history.empty")}
-              </div>
-            </Show>
-          }
-        >
-          <div
-            class="custodian__history-state"
-            role="status"
-            aria-label={t("custodian.history.loading")}
-          >
-            <span class="custodian__history-spinner" aria-hidden="true" />
-          </div>
-        </Show>
-      </div>
-      <Show when={props.nextCursor}>
-        <button
-          class="btn btn--ghost custodian__history-more"
-          type="button"
-          disabled={props.loadingMore}
-          onClick={() => props.onLoad(false)}
-        >
-          {t(props.loadingMore ? "custodian.history.loadingMore" : "custodian.history.loadMore")}
-        </button>
-      </Show>
-    </>
-  );
-}
-
 export function CustodianChangeHistory(props: {
   request: { reset: boolean; result: Promise<HistorySnapshot> } | null;
   previous: HistorySnapshot;
+  canLoad: boolean;
   onLoad: (reset: boolean) => void;
 }) {
-  const read = createMemo(() => props.request?.result ?? Promise.resolve(props.previous));
-  const readError = () => {
-    const error = read().error;
-    if (error) {
-      throw new Error(error);
-    }
-    return null;
-  };
+  const read = createMemo(() => props.request?.result ?? props.previous, {
+    loadingValue: undefined,
+  });
+  const snapshot = () => latest(read) ?? props.previous;
+  const pending = () => latest(read) === undefined || isPending(read);
+  const initialLoading = () =>
+    pending() && !snapshot().entries.length && (!snapshot().loaded || Boolean(snapshot().error));
   return (
-    <section class="custodian__history" aria-label={t("custodian.history.title")}>
+    <section
+      class="custodian__history"
+      aria-label={t("custodian.history.title")}
+      aria-busy={pending() ? "true" : "false"}
+    >
       <div class="custodian__history-heading">
         <strong>{t("custodian.history.title")}</strong>
         <span>{t("custodian.history.description")}</span>
       </div>
-      {/* Failed reads replace feedback while expanded cards retain their DOM. */}
-      <Show when={props.request} keyed>
-        <Errored
-          fallback={(error, reset) => (
-            <div class="custodian__history-error" role="alert">
-              <span>{formatUiError(error())}</span>
-              <button
-                class="btn btn--sm"
-                type="button"
-                onClick={() => {
-                  props.onLoad(true);
-                  reset();
-                }}
-              >
-                {t("common.retry")}
-              </button>
-            </div>
-          )}
-        >
-          <Loading>{readError()}</Loading>
-        </Errored>
+      <Show when={!pending() && snapshot().error}>
+        {(error) => (
+          <div class="custodian__history-error" role="alert">
+            <span>{formatUiError(error())}</span>
+            <RetryAction
+              type="button"
+              disabled={!props.canLoad}
+              onRetry={() => props.onLoad(true)}
+            />
+          </div>
+        )}
       </Show>
-      <Loading
+      <Show
+        when={initialLoading()}
         fallback={
-          <HistoryContent
-            {...props.previous}
-            loading={props.request?.reset ?? true}
-            loadingMore={props.request?.reset === false}
-            onLoad={props.onLoad}
-          />
+          <div class="custodian__change-list">
+            <For each={snapshot().entries} keyed={(entry) => entry.id}>
+              {(entry) => <HistoryCard entry={entry()} />}
+            </For>
+            <Show when={snapshot().loaded && !snapshot().entries.length && !snapshot().error}>
+              <div class="custodian__history-state" role="status">
+                {t("custodian.history.empty")}
+              </div>
+            </Show>
+          </div>
         }
       >
-        <HistoryContent
-          {...latest(read)}
-          loading={(props.request?.reset ?? true) && isPending(read)}
-          loadingMore={props.request?.reset === false && isPending(read)}
-          onLoad={props.onLoad}
-        />
-      </Loading>
+        <SettingsLoadingSkeleton label={t("custodian.history.loading")} />
+      </Show>
+      <Show when={snapshot().nextCursor}>
+        <button
+          class="btn btn--ghost custodian__history-more"
+          type="button"
+          disabled={pending() || !props.canLoad}
+          onClick={() => props.onLoad(false)}
+        >
+          {t(
+            pending() && props.request?.reset === false
+              ? "custodian.history.loadingMore"
+              : "custodian.history.loadMore",
+          )}
+        </button>
+      </Show>
     </section>
   );
 }

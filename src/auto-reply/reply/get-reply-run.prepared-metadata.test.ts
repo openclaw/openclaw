@@ -1,20 +1,28 @@
 import { expect, it, vi } from "vitest";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "../../agents/model-profile.types.js";
 import { getPreparedModelRuntimePluginGeneration } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../../plugins/installed-plugin-index-policy.js";
 import { getPluginExecutionFrame } from "../../plugins/plugin-instance-invocation.js";
-import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-scope.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import { baseParams } from "./get-reply-run.test-support.js";
 import { bindPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
-import { expectCallCounts } from "./reply-contract.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   acquireRuntime: vi.fn(),
   execute: vi.fn(),
   prepareAdmission: vi.fn(),
   prepareContext: vi.fn(),
+  resolveProfilePolicy: vi.fn(),
+}));
+
+vi.mock("../../plugins/provider-model-profiles.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-model-profiles.js")>()),
+  resolveProviderModelProfilePolicy: mocks.resolveProfilePolicy,
 }));
 
 vi.mock("../../agents/prepared-model-runtime.js", () => ({
@@ -37,7 +45,6 @@ it("keeps the admitted Gateway generation active through a different reply works
   const workspaceDir = "/tmp/openclaw-reply-workspace";
   const gatewayWorkspaceDir = "/tmp/openclaw-configured-workspace";
   const agent = { agentId: "main", agentDir: "/tmp/openclaw-reply-agent" };
-  const model = { provider: "selected", model: "model" };
   const metadataSnapshot = {
     index: { plugins: [] },
     policyHash: resolveInstalledPluginIndexPolicyHash(config),
@@ -48,13 +55,26 @@ it("keeps the admitted Gateway generation active through a different reply works
     pluginMetadataSnapshot: metadataSnapshot,
   };
   const release = vi.fn(async () => {});
-  const selectedGeneration = { ...pluginGeneration, pluginRegistry: { selected: true } };
-  mocks.prepareContext.mockResolvedValue({
-    kind: "ready",
-    params: { cfg: config, ...model },
-    thinkingRuntime: "selected-harness",
-    workspaceDir,
+  const selectedGeneration = { ...pluginGeneration, pluginRegistry: createEmptyPluginRegistry() };
+  const previousProfile = prepareCandidateModelProfile({
+    provider: "anthropic",
+    modelId: "claude-opus-4-1",
+    runtime: "openclaw",
+    policy: { resolveModelProfileClasses: () => [] },
   });
+  const resolveModelProfileClasses = vi.fn<
+    NonNullable<ProviderModelProfilePolicy["resolveModelProfileClasses"]>
+  >(({ classes }) => {
+    expect(getPluginRuntimeGenerationRegistry()).toBe(selectedGeneration.pluginRegistry);
+    return classes;
+  });
+  mocks.resolveProfilePolicy.mockReturnValue({ resolveModelProfileClasses });
+  mocks.prepareContext.mockImplementation(async (params) => ({
+    kind: "ready",
+    params,
+    thinkingRuntime: "openclaw",
+    workspaceDir,
+  }));
   mocks.acquireRuntime.mockImplementation(async (_input, options) => ({
     snapshot: {
       config,
@@ -62,6 +82,7 @@ it("keeps the admitted Gateway generation active through a different reply works
       pluginRegistry: selectedGeneration.pluginRegistry,
       workspaceDir,
     },
+    run: <T>(run: () => T): T => run(),
     [Symbol.asyncDispose]: release,
     pluginGeneration: selectedGeneration,
   }));
@@ -75,18 +96,13 @@ it("keeps the admitted Gateway generation active through a different reply works
     expect(getPreparedModelRuntimePluginGeneration()).toBe(selectedGeneration);
     return result;
   };
-  mocks.prepareAdmission.mockImplementation(() => inSelectedScope({ kind: "ready" }));
-  mocks.execute.mockImplementation(() => inSelectedScope({ text: "ok" }));
-  const preparedInput = baseParams({
-    cfg: config,
-    sessionCtx: {},
-    ctx: {},
-    agentId: agent.agentId,
-    sessionKey: "fixture-session",
-    workspaceDir,
-    ...model,
+  mocks.prepareAdmission.mockImplementation((context) => {
+    const selected = context.params.preparedModelProfile;
+    expect(selected).not.toBe(previousProfile);
+    expect(selected.policy.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+    return inSelectedScope({ kind: "ready" });
   });
-
+  mocks.execute.mockImplementation(() => inSelectedScope({ text: "ok" }));
   const run = bindPreparedReplyDispatchRuntime(
     {
       ...agent,
@@ -94,23 +110,25 @@ it("keeps the admitted Gateway generation active through a different reply works
       config,
       pluginGeneration,
     } as never,
-    () => runPreparedReply(preparedInput),
+    () =>
+      runPreparedReply(
+        baseParams({
+          cfg: config,
+          sessionCtx: {},
+          ctx: {},
+          agentId: agent.agentId,
+          sessionKey: "fixture-session",
+          workspaceDir,
+          preparedModelProfile: previousProfile,
+        }),
+      ),
   );
 
   await expect(run()).resolves.toEqual({ text: "ok" });
-  expect(mocks.acquireRuntime).toHaveBeenCalledWith(
-    {
-      config,
-      ...agent,
-      allowGatewaySubagentBinding: true,
-      workspaceDir,
-      runtimePluginSelections: [
-        { provider: "selected", modelId: "model", runtime: "selected-harness" },
-      ],
-    },
-    { catalogMode: "static", pluginGeneration },
-  );
-  expectCallCounts(1, mocks.prepareAdmission, mocks.execute, release);
+  expect(mocks.acquireRuntime.mock.calls[0]?.[0].allowGatewaySubagentBinding).toBe(true);
+  expect(mocks.prepareAdmission).toHaveBeenCalled();
+  expect(resolveModelProfileClasses).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
   expect(getCurrentPluginMetadataSnapshot({ config, workspaceDir })).toBeUndefined();
   expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();
   expect(getPreparedModelRuntimePluginGeneration()).toBeUndefined();

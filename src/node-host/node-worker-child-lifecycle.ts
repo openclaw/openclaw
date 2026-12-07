@@ -13,7 +13,7 @@ import {
 } from "../worker/worker-process-protocol.js";
 import { nodeWorkerLaunchSecrets } from "./node-worker-child-secrets.js";
 import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
-import type { NodeWorkerLaunchClaim } from "./node-worker-journal.types.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import {
   observeNodeWorkerChild,
   type NodeWorkerTerminalOutcome,
@@ -45,10 +45,11 @@ import {
   NODE_WORKER_FORCE_STOP_WAIT_MS,
   clearNodeWorkerRetention,
   createNodeWorkerObservedTerminal,
-  createNodeWorkerActiveTurn,
+  handleNodeWorkerMcpMessage,
   nodeWorkerEnvironmentBinding,
   nodeWorkerReceiptMatchesOwner,
   type NodeWorkerActiveOwnership,
+  type NodeWorkerActiveTurn,
   type NodeWorkerRunningChild,
   type NodeWorkerStopState,
   type NodeWorkerPendingAdmission,
@@ -65,22 +66,7 @@ export class NodeWorkerChildLifecycle {
   private readonly processObservations = new NodeWorkerProcessObservations();
 
   observeProcesses(input: NodeWorkerProcessInput, signal?: AbortSignal) {
-    const owner = [...this.owners.values()].find(
-      (entry) =>
-        entry.binding.environmentId === input.environmentId &&
-        entry.binding.gatewayNamespace === input.gatewayNamespace,
-    );
-    if (!owner || owner.state !== "running" || this.options.isClosed()) {
-      throw new Error(
-        "Retained worker process observation unavailable; start a new turn and retry.",
-      );
-    }
-    return this.processObservations.request(
-      owner,
-      input,
-      () => !this.options.isClosed() && this.owners.get(owner.launchId) === owner,
-      signal,
-    );
+    return this.processObservations.observe(input, signal, this.owners, this.options);
   }
 
   constructor(private readonly options: NodeWorkerChildLifecycleOptions) {
@@ -140,7 +126,7 @@ export class NodeWorkerChildLifecycle {
     input: NodeWorkerLaunchInput;
     descriptor: WorkerLaunchDescriptor;
     supervisor: NodeWorkerProcessIdentity;
-    claim: NodeWorkerLaunchClaim;
+    turn: NodeWorkerActiveTurn;
     signal?: AbortSignal;
     idleRetention?: boolean;
     assertWorkspaceCurrent?: () => void;
@@ -148,6 +134,7 @@ export class NodeWorkerChildLifecycle {
     const sensitiveValues = nodeWorkerLaunchSecrets(
       params.descriptor,
       this.options.nativeInferenceSnapshot,
+      this.options.managedIdentityTransport,
     );
     const scrubber = createNodeWorkerCredentialScrubber(sensitiveValues);
     // Turn cancellation can beat the child's admission retry deadline. Retain the
@@ -159,12 +146,13 @@ export class NodeWorkerChildLifecycle {
     const finishFailed = (errorText: string) =>
       this.options.capacity.finish({
         launchId: params.input.launchId,
-        planHash: params.claim.planHash,
+        planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
         worker: null,
         state: "failed",
         errorText,
       });
+    const binding = nodeWorkerEnvironmentBinding(params.input);
     let adapter: NodeWorkerChildAdapter;
     let container: NodeWorkerContainerIdentity | undefined;
     let cleanupMode: NodeWorkerCleanupMode | null;
@@ -178,7 +166,8 @@ export class NodeWorkerChildLifecycle {
         nativeInferenceSnapshot: this.options.nativeInferenceSnapshot,
         input: params.input,
         descriptor: params.descriptor,
-        planHash: params.claim.planHash,
+        placement: binding,
+        planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
         connectionFailure,
         scrubber,
@@ -186,6 +175,7 @@ export class NodeWorkerChildLifecycle {
         containerEngine: this.options.containerEngine,
         containerLifecycle: this.options.containerLifecycle,
         containerImage: this.options.containerImage,
+        filesystemIsolation: this.options.filesystemIsolation,
       });
       if (prepared.kind === "terminal") {
         return prepared.receipt;
@@ -227,15 +217,15 @@ export class NodeWorkerChildLifecycle {
     const { promise: journalReady, resolve: releaseJournal } = createDeferredCore();
     const active = {
       state: "running",
-      binding: nodeWorkerEnvironmentBinding(params.input),
-      turn: createNodeWorkerActiveTurn(params.claim),
+      binding,
+      turn: params.turn,
       retiring: false,
       idleRetention: params.idleRetention,
       adapter,
       journalReady,
       gatewayNamespace: params.input.gatewayNamespace,
       launchId: params.input.launchId,
-      planHash: params.claim.planHash,
+      planHash: params.turn.claim.planHash,
       scrubber,
       connectionFailure,
       supervisor: params.supervisor,
@@ -302,6 +292,12 @@ export class NodeWorkerChildLifecycle {
       if (!container) {
         await adapter.openStartGate?.();
       }
+      const descriptor = await this.routeTurn(
+        active,
+        params.turn,
+        params.descriptor,
+        sensitiveValues,
+      );
       if (!isCurrent()) {
         throw new Error("node worker admission closed before descriptor dispatch");
       }
@@ -309,8 +305,8 @@ export class NodeWorkerChildLifecycle {
       await sendNodeWorkerInput(
         adapter,
         buildWorkerProcessTurn(
-          params.descriptor,
-          params.idleRetention === true,
+          descriptor,
+          active.idleRetention,
           Boolean(params.assertWorkspaceCurrent),
           true,
         ),
@@ -340,11 +336,12 @@ export class NodeWorkerChildLifecycle {
   async startTurn(
     active: NodeWorkerRunningChild,
     descriptor: WorkerLaunchDescriptor,
-    claim: NodeWorkerLaunchClaim,
+    turn: NodeWorkerActiveTurn,
     signal: AbortSignal,
     idleRetention = false,
     assertWorkspaceCurrent?: () => void,
   ): Promise<NodeWorkerLaunchReceipt> {
+    const { claim } = turn;
     if (descriptor.assignment.inference === "runtime-local") {
       resolveNodeWorkerNativeInferenceWorkspace(this.options.nativeInferenceSnapshot, descriptor);
     }
@@ -370,7 +367,7 @@ export class NodeWorkerChildLifecycle {
       return admitted.receipt;
     }
     clearNodeWorkerRetention(active);
-    active.turn = createNodeWorkerActiveTurn(claim);
+    active.turn = turn;
     const negotiated = active.idleRetention || idleRetention;
     active.idleRetention = idleRetention;
     if (negotiated) {
@@ -380,7 +377,11 @@ export class NodeWorkerChildLifecycle {
       await this.stopChild(active, signal.aborted ? "cancelled" : "interrupted");
       return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
     }
-    const secrets = nodeWorkerLaunchSecrets(descriptor, this.options.nativeInferenceSnapshot);
+    const secrets = nodeWorkerLaunchSecrets(
+      descriptor,
+      this.options.nativeInferenceSnapshot,
+      this.options.managedIdentityTransport,
+    );
     for (const value of secrets) {
       registerSecretValueForRedaction(value);
     }
@@ -392,11 +393,13 @@ export class NodeWorkerChildLifecycle {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     try {
+      const routedDescriptor = await this.routeTurn(active, turn, descriptor, secrets);
+      signal.throwIfAborted();
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         active.adapter,
         buildWorkerProcessTurn(
-          descriptor,
+          routedDescriptor,
           active.idleRetention,
           Boolean(assertWorkspaceCurrent),
           true,
@@ -416,6 +419,26 @@ export class NodeWorkerChildLifecycle {
       signal.removeEventListener("abort", onAbort);
     }
     return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
+  }
+
+  private async routeTurn(
+    active: NodeWorkerRunningChild,
+    turn: NodeWorkerActiveTurn,
+    descriptor: WorkerLaunchDescriptor,
+    secrets: string[],
+  ): Promise<WorkerLaunchDescriptor> {
+    const env = this.options.gatewayProxyEnv;
+    const proxy = env && (await openNodeWorkerGatewayProxy(descriptor.connectionEndpoint, env));
+    if (!proxy) {
+      return descriptor;
+    }
+    turn.gatewayProxy = proxy;
+    void turn.done.then(proxy.close);
+    Object.assign(
+      active.scrubber,
+      createNodeWorkerCredentialScrubber([...secrets, proxy.endpoint.socketPath]),
+    );
+    return { ...descriptor, connectionEndpoint: proxy.endpoint };
   }
 
   async statusOwner(launchId: string): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -525,19 +548,38 @@ export class NodeWorkerChildLifecycle {
       (frame) => this.settleTurn(active, frame),
       () => active.turn?.claim.launchId,
       active.container ? () => this.cleanupChildContainer(active) : undefined,
-    ).finally(() => this.processObservations.retire(active));
+    ).finally(() => {
+      active.turn?.mcp?.close();
+      this.processObservations.retire(active);
+    });
     if (observation.kind === "deferred") {
       active.deferredOutcome = observation.outcome;
       return;
     }
     active.adapter.dispose();
-    await this.observeTerminalOutcome(active, observation.outcome);
+    const pinError = active.turn?.gatewayProxy?.pinError;
+    await this.observeTerminalOutcome(
+      active,
+      pinError && observation.outcome.state === "failed"
+        ? { ...observation.outcome, errorText: pinError.message }
+        : observation.outcome,
+    );
   }
 
   private async settleTurn(
     active: NodeWorkerRunningChild,
     frame: WorkerProcessMessage,
   ): Promise<void> {
+    if (frame.type === "mcp-call" || frame.type === "mcp-cancel") {
+      return handleNodeWorkerMcpMessage({
+        active,
+        frame,
+        isClosed: this.options.isClosed(),
+        ownsChild: () => this.owners.get(active.launchId) === active,
+        sendResult: (response) => sendNodeWorkerInput(active.adapter, response),
+        stopChild: () => this.stopChild(active, "interrupted"),
+      });
+    }
     if (frame.type === "processes-changed") {
       if (
         !active.stopState &&
@@ -561,8 +603,9 @@ export class NodeWorkerChildLifecycle {
       if (!turn || turn.claim.launchId !== frame.turnId || active.retiring) {
         throw new Error("node worker returned a result outside its active turn");
       }
+      turn.mcp?.close();
       // Publish this operation before finish can invoke a reentrant cancellation.
-      const settling = Promise.resolve()
+      await (turn.settling = Promise.resolve()
         .then(async () => {
           const receipt = await this.options.turns.finish({
             expected: turn.claim,
@@ -584,12 +627,8 @@ export class NodeWorkerChildLifecycle {
           turn.settle();
         })
         .finally(() => {
-          if (turn.settling === settling) {
-            turn.settling = undefined;
-          }
-        });
-      turn.settling = settling;
-      await settling;
+          turn.settling = undefined;
+        }));
     } else if (active.turn || active.retention?.turnId !== frame.turnId) {
       return;
     }
@@ -695,6 +734,7 @@ export class NodeWorkerChildLifecycle {
   async stopChild(active: NodeWorkerRunningChild, state?: NodeWorkerStopState): Promise<void> {
     const stopping = (async () => {
       active.retiring = true;
+      active.turn?.mcp?.close();
       if (active.retention?.reason === "idle") {
         clearTimeout(active.retention.timer);
       }

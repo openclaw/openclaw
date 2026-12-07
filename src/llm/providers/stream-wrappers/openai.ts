@@ -1,3 +1,4 @@
+import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import {
   codeModeToolSurfaceObserver,
   type CodeModeToolSurfaceObservation,
@@ -5,7 +6,6 @@ import {
   resolveOpenAIReasoningEffortForModel,
   supportsOpenAIReasoningEffort,
 } from "@openclaw/ai/internal/openai";
-import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   filterCodeModePayloadTools,
   isCodeModeModelVisibleToolName,
@@ -245,19 +245,15 @@ export function resolveOpenAIFastMode(
 /** @deprecated OpenAI provider-owned stream helper; do not use from third-party plugins. */
 export function createOpenAIResponsesContextManagementWrapper(
   baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     const policy = resolveOpenAIResponsesPayloadPolicy(model, {
-      extraParams,
       enablePromptCacheStripping: true,
-      enableServerCompaction: true,
       storeMode: "provider-policy",
     });
     if (
       policy.explicitStore === undefined &&
-      !policy.useServerCompaction &&
       !policy.shouldStripStore &&
       !policy.shouldStripPromptCache &&
       !policy.shouldStripDisabledReasoningPayload
@@ -273,18 +269,9 @@ export function createOpenAIResponsesContextManagementWrapper(
       ...options,
       ...(replayResponsesItemIds === undefined ? {} : { replayResponsesItemIds }),
     };
-    return streamWithPayloadPatch(underlying, model, context, nextOptions, (payload) => {
-      const compactThreshold =
-        policy.useServerCompaction && payload.service_tier !== undefined
-          ? resolveOpenAIResponsesServerCompactionPlan(model, {
-              ...extraParams,
-              serviceTier: payload.service_tier,
-              fastMode: undefined,
-              fast_mode: undefined,
-            }).threshold
-          : policy.compactThreshold;
-      applyOpenAIResponsesPayloadPolicy(payload, { ...policy, compactThreshold });
-    });
+    return streamWithPayloadPatch(underlying, model, context, nextOptions, (payload) =>
+      applyOpenAIResponsesPayloadPolicy(payload, policy),
+    );
   };
 }
 
@@ -580,28 +567,31 @@ export function createCodexNativeWebSearchWrapper(
         ...options,
         openclawCodeModeToolSurface: true,
         openclawCodeModeAllowedHostedToolTypes: allowedHostedToolTypes,
-        onPayload: wrapProviderPayloadHook(
-          (payload) => originalOnPayload?.(payload, model),
-          (payload, result) =>
-            filterCodeModePayloadHookResult(
-              payload,
-              result,
-              codeModeVisibleToolNames,
-              allowedHostedToolTypes,
-              observeToolSurface,
-            ),
-          (payload) => {
-            if (activation?.state === "native_active") {
-              patchCodexNativeWebSearchPayload({ payload, config: params.config });
-            }
-            filterCodeModePayloadHookResult(
-              payload,
-              undefined,
-              codeModeVisibleToolNames,
-              allowedHostedToolTypes,
-              collectToolSurface,
-            );
-          },
+        onPayload: markModelPayloadObserver(
+          wrapProviderPayloadHook(
+            (payload) => originalOnPayload?.(payload, model),
+            (payload, result) =>
+              filterCodeModePayloadHookResult(
+                payload,
+                result,
+                codeModeVisibleToolNames,
+                allowedHostedToolTypes,
+                observeToolSurface,
+              ),
+            (payload) => {
+              if (activation?.state === "native_active") {
+                patchCodexNativeWebSearchPayload({ payload, config: params.config });
+              }
+              filterCodeModePayloadHookResult(
+                payload,
+                undefined,
+                codeModeVisibleToolNames,
+                allowedHostedToolTypes,
+                collectToolSurface,
+              );
+            },
+          ),
+          originalOnPayload,
         ),
       };
       if (observeToolSurface && !existingToolSurfaceObserver) {

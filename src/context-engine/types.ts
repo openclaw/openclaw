@@ -31,6 +31,37 @@ export type AssembleResult = {
    * legacy per-turn projection behavior.
    */
   contextProjection?: ContextEngineProjection;
+  /**
+   * Mid-turn tool-loop assembly only, engines that own compaction: ask the host to
+   * call `compact({ force: true, reason: "budget" })` at the next settled tool
+   * boundary, then continue the same turn. Return it again on later assemblies
+   * until `compact()` runs; ignored in pre-turn assembly and once
+   * `budget.compactionDeclined` is true.
+   */
+  requestCompaction?: boolean;
+};
+
+/**
+ * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
+ * starts no compaction from these numbers for an engine that owns compaction.
+ */
+export type ContextEngineAssembleBudget = {
+  /** Context window the host budgets this run with. */
+  contextWindowTokens: number;
+  /** Compaction reserve from the session settings. */
+  reserveTokens: number;
+  /**
+   * Next request size before assembly: the last request's provider-reported
+   * tokens plus an estimate of messages appended since, or a full estimate.
+   * Assumes the engine keeps the previous request's assembled history.
+   */
+  promptTokens: number;
+  /** Whether `promptTokens` starts from a provider measurement or is a local estimate. */
+  source: "provider_context_usage" | "transcript_estimate";
+  /** Provider-reported context tokens of the last request (input including cached, plus output). */
+  measuredTokens?: number;
+  /** A compaction the engine requested earlier in this run compacted nothing; requests are ignored. */
+  compactionDeclined: boolean;
 };
 
 export type ContextEngineProjection = {
@@ -191,6 +222,8 @@ export type ContextEngineInfo = {
    *
    * Engines remain compatible by default unless the host explicitly opts into
    * background turn maintenance.
+   * Background maintenance is optional: any foreground turn may cancel it.
+   * Engines must settle their work and cleanup before yielding the session.
    */
   turnMaintenanceMode?: "foreground" | "background";
   /**
@@ -215,7 +248,7 @@ export type TranscriptRewriteReplacement = {
 };
 
 // Local-only: engines consume this shape structurally via rewriteTranscriptEntries;
-// the last named importer was the deleted destructive rewrite path (#115271).
+// the last named importer was the deleted destructive rewrite path.
 type TranscriptRewriteRequest = {
   /** Message entry replacements to apply in one branch-and-reappend pass. */
   replacements: TranscriptRewriteReplacement[];
@@ -306,6 +339,16 @@ export type ContextEngineSessionTarget = {
   threadId?: string | number;
 };
 
+/**
+ * Why the host requested a compaction:
+ * - `manual`: an operator asked for it (`/compact`).
+ * - `preflight`: the next prompt cannot be submitted until context shrinks.
+ * - `overflow`: the provider rejected a request for exceeding its context window.
+ * - `budget`: context crossed the host's compaction budget.
+ * - `timeout`: recovery after a model call timed out under large context.
+ */
+type ContextEngineCompactionReason = "manual" | "preflight" | "overflow" | "budget" | "timeout";
+
 export type ContextEngineRuntimeContext = Record<string, unknown> & {
   /** Runtime task working directory; workspaceDir remains the agent bootstrap workspace. */
   cwd?: string;
@@ -338,8 +381,8 @@ export type ContextEngineRuntimeContext = Record<string, unknown> & {
   /** LLM completion capability for engines that need model inference. */
   llm?: {
     complete: (
-      params: import("../plugins/runtime/types-core.js").LlmCompleteParams,
-    ) => Promise<import("../plugins/runtime/types-core.js").LlmCompleteResult>;
+      params: import("../plugins/runtime/runtime-llm.types.js").LlmCompleteParams,
+    ) => Promise<import("../plugins/runtime/runtime-llm.types.js").LlmCompleteResult>;
   };
 };
 
@@ -381,8 +424,12 @@ export interface ContextEngine {
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
     /**
-     * Optional caller cancellation for maintenance work that may block.
-     * Engines should reject promptly when this signal aborts.
+     * Caller cancellation for maintenance work that may block. Background
+     * maintenance is canceled when a foreground turn needs the session.
+     * Host-provided LLM calls inherit this signal; engines must forward it to
+     * other blocking operations and check it before publication. Stop optional
+     * work, release claims/resources, and reject after actual cleanup;
+     * cancellation must not mark unfinished work complete.
      */
     abortSignal?: AbortSignal;
   }): Promise<ContextEngineMaintenanceResult>;
@@ -394,8 +441,6 @@ export interface ContextEngine {
     sessionId: string;
     sessionKey?: string;
     message: AgentMessage;
-    /** True when the message belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
   }): Promise<IngestResult>;
 
   /**
@@ -405,8 +450,6 @@ export interface ContextEngine {
     sessionId: string;
     sessionKey?: string;
     messages: AgentMessage[];
-    /** True when the batch belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
   }): Promise<IngestBatchResult>;
 
   /**
@@ -425,8 +468,6 @@ export interface ContextEngine {
     prePromptMessageCount: number;
     /** Optional auto-compaction summary emitted by the runtime. */
     autoCompactionSummary?: string;
-    /** True when this turn belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
     /** Optional model context token budget for proactive compaction. */
     tokenBudget?: number;
     /** Optional runtime-owned context for engines that need caller state. */
@@ -449,7 +490,6 @@ export interface ContextEngine {
     sessionTarget?: ContextEngineSessionTarget;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
-    isHeartbeat?: boolean;
   }): Promise<{ status: "committed" | "duplicate" }>;
 
   /**
@@ -472,6 +512,8 @@ export interface ContextEngine {
     prompt?: string;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    /** Mid-turn tool-loop assembly only: host-measured size of the next request. */
+    budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 
   /**
@@ -494,6 +536,8 @@ export interface ContextEngine {
     tokenBudget?: number;
     /** Force compaction even below the default trigger threshold. */
     force?: boolean;
+    /** Why the host requested this compaction, when the caller knows it. */
+    reason?: ContextEngineCompactionReason;
     /** Optional live token estimate from the caller's active context. */
     currentTokenCount?: number;
     /** Controls convergence target; defaults to budget. */

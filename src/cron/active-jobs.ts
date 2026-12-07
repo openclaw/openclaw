@@ -4,22 +4,19 @@ import {
   type AdmittedRunContext,
   type OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
-import {
-  composeSessionSourceAssertion,
-  prepareSessionSourceAuthority,
-  type SessionSourceAssertion,
-} from "../config/sessions/session-source-authority.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import type { ReplyOperationObservation } from "../sessions/reply-operation-state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { CronStandingGrantAuthority } from "./standing-grant-authority.types.js";
 
 type CronActiveJobState = {
   activeJobs: Map<string, CronActiveJobMarker>;
   selfRemovalOwners: WeakMap<() => void, () => CronActiveJobMarker | undefined>;
   admittedJobRuns: WeakMap<
     CronActiveJobMarker,
-    { context: AdmittedRunContext; assertActive: SessionSourceAssertion; signal: AbortSignal }
+    {
+      context: AdmittedRunContext;
+      assertActive: NonNullable<ReturnType<typeof resolveAdmittedRunActiveAssertion>>;
+    }
   >;
   generation: number;
   nextToken: number;
@@ -35,136 +32,8 @@ export function bindCronJobAdmittedRun(
 ): void {
   const assertActive = resolveAdmittedRunActiveAssertion(context, signal);
   if (marker && assertActive && isCronActiveJobMarkerCurrent(marker)) {
-    getCronActiveJobState().admittedJobRuns.set(marker, { context, assertActive, signal });
+    getCronActiveJobState().admittedJobRuns.set(marker, { context, assertActive });
   }
-}
-
-/** Captures one occurrence before admission without granting another prompt its authority. */
-function captureCronJobMessageAuthority(
-  params: {
-    jobId: string;
-    operationalRunInstance: OperationalRunInstanceRef;
-  },
-  sourceSensitive: boolean,
-): SessionSourceAssertion | undefined {
-  const { jobId } = params;
-  const marker = getCurrentCronActiveJobMarker(jobId);
-  const isAuthorityCurrent = sourceSensitive
-    ? marker?.isMessageSourceAuthorityCurrent
-    : marker?.isMessageActionAuthorityCurrent;
-  if (!marker || !isAuthorityCurrent) {
-    return undefined;
-  }
-  const { instanceId, runId } = params.operationalRunInstance;
-  const { admittedJobRuns } = getCronActiveJobState();
-  let owner: ReturnType<typeof admittedJobRuns.get>;
-  const isMarkerCurrent = () =>
-    getCurrentCronActiveJobMarker(jobId) === marker &&
-    !marker.messageActionAuthorityRevoked &&
-    (!sourceSensitive || !marker.messageSourceAuthorityRevoked) &&
-    !marker.jobRemoved &&
-    marker.cancellation?.kind !== "requested";
-  const inactive = () => new Error("cron message action authority is no longer active");
-  const readOwner = () => {
-    const admitted = admittedJobRuns.get(marker);
-    if (
-      !isMarkerCurrent() ||
-      !admitted ||
-      admitted.context.operationalRunInstance.instanceId !== instanceId ||
-      admitted.context.operationalRunInstance.runId !== runId ||
-      (owner !== undefined && admitted !== owner)
-    ) {
-      throw inactive();
-    }
-    owner ??= admitted;
-    return owner;
-  };
-  // The occurrence binds its admitted run after this capability is created.
-  const source = Object.assign(() => readOwner().assertActive(), {
-    prepareSessionSource: () => prepareSessionSourceAuthority(readOwner().assertActive),
-  });
-  return composeSessionSourceAssertion([source], (assertSource) => {
-    readOwner();
-    assertSource();
-    if (!isAuthorityCurrent()) {
-      if (sourceSensitive) {
-        marker.messageSourceAuthorityRevoked = true;
-      } else {
-        marker.messageActionAuthorityRevoked = true;
-      }
-      throw inactive();
-    }
-  });
-}
-
-export function captureCronJobMessageActionAuthority(params: {
-  jobId: string;
-  operationalRunInstance: OperationalRunInstanceRef;
-}) {
-  return captureCronJobMessageAuthority(params, false);
-}
-
-export function captureCronJobMessageSourceAuthority(params: {
-  jobId: string;
-  operationalRunInstance: OperationalRunInstanceRef;
-}) {
-  return captureCronJobMessageAuthority(params, true);
-}
-
-/** Source restoration precedes run admission, but still belongs to one live occurrence. */
-export function captureCronJobSourceAuthority(jobId: string): (() => void) | undefined {
-  const marker = getCurrentCronActiveJobMarker(jobId);
-  const owner = marker?.standingGrantAuthority;
-  if (!marker || !owner) {
-    return undefined;
-  }
-  return () => {
-    if (
-      getCurrentCronActiveJobMarker(jobId) !== marker ||
-      marker.messageSourceAuthorityRevoked ||
-      marker.jobRemoved ||
-      marker.cancellation?.kind === "requested"
-    ) {
-      throw new Error("Cron occurrence source authority is no longer active");
-    }
-    owner.assertCurrent();
-  };
-}
-
-export function captureCronJobStandingGrantAuthority(params: {
-  jobId: string;
-  operationalRunInstance: OperationalRunInstanceRef;
-}): CronStandingGrantAuthority | undefined {
-  const marker = getCurrentCronActiveJobMarker(params.jobId);
-  const receipt = marker?.standingGrantAuthority;
-  if (!marker || !receipt) {
-    return undefined;
-  }
-  const { instanceId, runId } = params.operationalRunInstance;
-  const { admittedJobRuns } = getCronActiveJobState();
-  let owner: ReturnType<typeof admittedJobRuns.get>;
-  const assertCurrent = () => {
-    const admitted = admittedJobRuns.get(marker);
-    if (
-      getCurrentCronActiveJobMarker(params.jobId) !== marker ||
-      marker.jobRemoved ||
-      marker.cancellation?.kind === "requested" ||
-      !admitted ||
-      admitted.context.operationalRunInstance.instanceId !== instanceId ||
-      admitted.context.operationalRunInstance.runId !== runId ||
-      (owner !== undefined && admitted !== owner)
-    ) {
-      throw new Error("Cron standing-grant occurrence is no longer active");
-    }
-    owner ??= admitted;
-    owner.assertActive();
-    receipt.assertCurrent();
-  };
-  return {
-    context: receipt.context,
-    handle: { ...receipt.handle },
-    assertCurrent,
-  };
 }
 
 /** Captures host-owned admission; neither a copied token nor a same-id run can redeem it. */
@@ -177,8 +46,7 @@ export function bindCronSelfRemovalCommitGuard(
   const { admittedJobRuns, selfRemovalOwners } = getCronActiveJobState();
   const marker = getCurrentCronActiveJobMarker(jobId);
   const owner = marker && admittedJobRuns.get(marker);
-  const assertOwner = () => {
-    assertCallerActive();
+  const assertBinding = () => {
     if (
       !marker ||
       !owner ||
@@ -191,16 +59,26 @@ export function bindCronSelfRemovalCommitGuard(
         "Cron self-removal requires the exact live run; the job was not removed.",
       );
     }
-    owner.assertActive();
-    return marker;
+    owner.assertActive.assertScopeCurrent();
+    return owner;
   };
+  let validated = false;
   const selfRemovalGuard = () => {
+    validated = false;
     commitGuard();
-    assertOwner();
+    assertCallerActive();
+    assertBinding().assertActive();
+    validated = true;
   };
   selfRemovalOwners.set(selfRemovalGuard, () => {
     try {
-      return assertOwner();
+      // Deletion has already retired the source row. Rechecking that row here
+      // would misclassify its own admitted remover as an operator cancellation.
+      if (!validated) {
+        return undefined;
+      }
+      assertBinding();
+      return marker;
     } catch {
       return undefined;
     }
@@ -210,7 +88,6 @@ export function bindCronSelfRemovalCommitGuard(
 
 export type CronActiveJobMarker = {
   jobId: string;
-  standingGrantAuthority?: CronStandingGrantAuthority;
   agentId?: string;
   sessionKey?: string;
   stateIdentityKey?: string;
@@ -220,10 +97,8 @@ export type CronActiveJobMarker = {
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  onceIntervalChangeId?: string;
   triggerMutated?: true;
-  isMessageActionAuthorityCurrent?: () => boolean;
-  isMessageSourceAuthorityCurrent?: () => boolean;
-  messageActionAuthorityRevoked?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
   selfRemovalAccepted?: true;
@@ -306,8 +181,6 @@ export function markCronJobActive(
     sessionKey?: string;
     stateIdentityKey?: string;
     preserveAcrossGenerationAdvance?: boolean;
-    isMessageActionAuthorityCurrent?: () => boolean;
-    isMessageSourceAuthorityCurrent?: () => boolean;
   },
 ): CronActiveJobMarker | undefined {
   if (!jobId) {
@@ -321,12 +194,6 @@ export function markCronJobActive(
     ...(opts?.agentId ? { agentId: opts.agentId } : {}),
     ...(opts?.sessionKey ? { sessionKey: opts.sessionKey } : {}),
     ...(opts?.stateIdentityKey ? { stateIdentityKey: opts.stateIdentityKey } : {}),
-    ...(opts?.isMessageActionAuthorityCurrent
-      ? { isMessageActionAuthorityCurrent: opts.isMessageActionAuthorityCurrent }
-      : {}),
-    ...(opts?.isMessageSourceAuthorityCurrent
-      ? { isMessageSourceAuthorityCurrent: opts.isMessageSourceAuthorityCurrent }
-      : {}),
     generation: state.generation,
     token,
     ...(opts?.preserveAcrossGenerationAdvance ? { preserveAcrossGenerationAdvance: true } : {}),
@@ -359,11 +226,15 @@ export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) 
 }
 
 /** Records a durable schedule edit against the exact run that was active for it. */
-export function noteActiveCronJobScheduleMutation(jobId: string): void {
+export function noteActiveCronJobScheduleMutation(
+  jobId: string,
+  onceIntervalChangeId?: string,
+): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
     // Keep mutation history on the admitted run: A→B→A has the original
     // schedule value but still belongs to the operator's newer edit.
+    marker.onceIntervalChangeId = marker.scheduleMutated ? undefined : onceIntervalChangeId;
     marker.scheduleMutated = true;
   }
 }
@@ -378,15 +249,7 @@ export function noteActiveCronJobTriggerMutation(jobId: string): void {
   }
 }
 
-/** A committed permission change cannot be undone by a retry or an A-to-B-to-A edit. */
-export function noteActiveCronJobMessageActionAuthorityMutation(jobId: string): void {
-  const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    marker.messageActionAuthorityRevoked = true;
-  }
-}
-
-/** Revokes source-scoped reads and writes after their authenticated executable source changes. */
+/** A queued on-exit launch checks its executable source at its own admission. */
 export function noteActiveCronJobMessageSourceAuthorityMutation(jobId: string): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {

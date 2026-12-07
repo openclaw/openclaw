@@ -1,23 +1,31 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import * as base64 from "@openclaw/media-core/base64";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cancelTrackedResponse } from "../../test/helpers/provider-http.js";
+import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { stubFetchResponse } from "../test-utils/camera-url-test-helpers.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 
-type PublishOutputFileAtomically =
-  typeof import("./output-file.runtime.js").publishOutputFileAtomically;
 type FsOpen = typeof import("node:fs/promises").open;
+type FsWriteFile = typeof import("node:fs/promises").writeFile;
+
+vi.mock("@openclaw/media-core/base64", { spy: true });
 
 const fsMocks = vi.hoisted(() => ({
   actualOpen: undefined as FsOpen | undefined,
+  actualWriteFile: undefined as FsWriteFile | undefined,
   open: vi.fn<FsOpen>(),
+  writeFile: vi.fn<FsWriteFile>(),
 }));
 
 vi.mock("node:fs/promises", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   fsMocks.actualOpen = actual.open;
+  fsMocks.actualWriteFile = actual.writeFile;
   fsMocks.open.mockImplementation(actual.open);
-  return { ...actual, open: fsMocks.open };
+  fsMocks.writeFile.mockImplementation(actual.writeFile);
+  return { ...actual, open: fsMocks.open, writeFile: fsMocks.writeFile };
 });
 
 const fetchGuardMocks = vi.hoisted(() => ({
@@ -32,27 +40,12 @@ const fetchGuardMocks = vi.hoisted(() => ({
   ),
 }));
 
-const outputFileMocks = vi.hoisted(() => ({
-  publishOutputFileAtomically: vi.fn<PublishOutputFileAtomically>(),
-}));
-
 vi.mock("../infra/net/fetch-guard.js", () => ({
   fetchWithSsrFGuard: fetchGuardMocks.fetchWithSsrFGuard,
 }));
 
-vi.mock("./output-file.runtime.js", async () => {
-  const actual = await vi.importActual<typeof import("./output-file.runtime.js")>(
-    "./output-file.runtime.js",
-  );
-  outputFileMocks.publishOutputFileAtomically.mockImplementation(
-    actual.publishOutputFileAtomically,
-  );
-  return { ...actual, publishOutputFileAtomically: outputFileMocks.publishOutputFileAtomically };
-});
-
 let camera: typeof import("./nodes-camera.js");
 let screen: typeof import("./nodes-screen.js");
-let publishOutputFileAtomically: PublishOutputFileAtomically;
 
 async function withCameraTempDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
   return await withTempDir("openclaw-test-", run);
@@ -69,45 +62,34 @@ const writeUrl = (filePath: string, name: string) =>
     expectedHost: cameraHost,
   });
 
-async function expectOutput(dir: string, out: string, content: string | Buffer) {
-  await expect(fs.readFile(out)).resolves.toEqual(
+async function expectOutput(
+  dir: string,
+  out: string,
+  content: string | Buffer,
+  options: { mode?: number; context?: string } = {},
+) {
+  await expect(fs.readFile(out), options.context).resolves.toEqual(
     typeof content === "string" ? Buffer.from(content) : content,
   );
   if (process.platform !== "win32") {
-    expect((await fs.stat(out)).mode & 0o777).toBe(0o640);
+    expect((await fs.stat(out)).mode & 0o777, options.context).toBe(options.mode ?? 0o640);
   }
-  expect(await fs.readdir(dir)).toEqual([path.basename(out)]);
-}
-
-function cancelTrackedResponse(init?: ResponseInit) {
-  let canceled = false;
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode("ignored"));
-    },
-    cancel() {
-      canceled = true;
-    },
-  });
-  return {
-    response: new Response(stream, init),
-    wasCanceled: () => canceled,
-  };
+  expect(await fs.readdir(dir), options.context).toEqual([path.basename(out)]);
 }
 
 describe("nodes camera helpers", () => {
   beforeAll(async () => {
     camera = await import("./nodes-camera.js");
     screen = await import("./nodes-screen.js");
-    ({ publishOutputFileAtomically } = await vi.importActual("./output-file.runtime.js"));
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
-    if (!fsMocks.actualOpen) {
-      throw new Error("expected actual fs.open implementation");
+    if (!fsMocks.actualOpen || !fsMocks.actualWriteFile) {
+      throw new Error("expected actual filesystem implementations");
     }
     fsMocks.open.mockImplementation(fsMocks.actualOpen);
+    fsMocks.writeFile.mockReset().mockImplementation(fsMocks.actualWriteFile);
   });
 
   it.each([
@@ -194,41 +176,60 @@ describe("nodes camera helpers", () => {
     ).rejects.toThrow(/node remoteip/i);
   });
 
-  it.each([false, true])(
-    "preserves output mode and contents on decoded write failure=%s",
-    async (fails) => {
-      await withCameraTempDir(async (dir) => {
-        const out = path.join(dir, "x.bin");
-        await fs.writeFile(out, "existing-screen");
-        await fs.chmod(out, 0o640);
-        if (fails) {
-          outputFileMocks.publishOutputFileAtomically.mockImplementationOnce(async (params) =>
-            publishOutputFileAtomically({
-              ...params,
-              writeTemp: async (tempPath) => {
-                await params.writeTemp(tempPath);
-                await fs.truncate(tempPath, 1);
-                throw new Error("injected node media write failure");
-              },
-            }),
-          );
-          await expect(screen.writeScreenRecordToFile(out, "aGk=")).rejects.toThrow(
-            "injected node media write failure",
-          );
-        } else {
-          await camera.writeBase64ToFile(out, " aGk\n");
+  it("preserves decoded output across generated partial-write failures", async () => {
+    const actualWriteFile = fsMocks.actualWriteFile;
+    if (!actualWriteFile) {
+      throw new Error("expected actual fs.writeFile implementation");
+    }
+    const modes = process.platform === "win32" ? [0o600] : [0o600, 0o640, 0o644];
+    await withCameraTempDir(async (dir) => {
+      const out = path.join(dir, "x.bin");
+      for (const length of [1, 2, 3, 16, 257]) {
+        const payload = Buffer.from(
+          Array.from({ length }, (_, index) => (length * 17 + index * 31) % 256),
+        );
+        const original = Buffer.from(
+          Array.from({ length: length + 5 }, (_, index) => (length + index * 13 + 97) % 256),
+        );
+        const encodedPayload = payload.toString("base64");
+        const encoded = length % 2 ? encodedPayload : ` ${encodedPayload.replace(/[=]+$/u, "")}\n`;
+        for (const written of new Set([0, Math.floor(length / 2), length])) {
+          for (const mode of modes) {
+            const context = `length=${length}, written=${written}, mode=${mode.toString(8)}`;
+            await fs.writeFile(out, original);
+            if (process.platform !== "win32") {
+              await fs.chmod(out, mode);
+            }
+            const failure = new Error("injected partial file write");
+            let writes = 0;
+            fsMocks.writeFile.mockImplementationOnce(async (file, data, options) => {
+              expect(data, context).toEqual(payload);
+              await actualWriteFile(file, payload.subarray(0, written), options);
+              writes++;
+              throw failure;
+            });
+            try {
+              await expect(screen.writeScreenRecordToFile(out, encoded), context).rejects.toBe(
+                failure,
+              );
+              expect(writes, context).toBe(1);
+              await expectOutput(dir, out, original, { mode, context });
+            } finally {
+              fsMocks.writeFile.mockReset().mockImplementation(actualWriteFile);
+            }
+            await screen.writeScreenRecordToFile(out, encoded);
+            await expectOutput(dir, out, payload, { mode, context });
+          }
         }
-        await expectOutput(dir, out, fails ? "existing-screen" : "hi");
-      });
-    },
-  );
+      }
+    });
+  });
 
   it("rejects oversized base64 payloads before writing", async () => {
     await withCameraTempDir(async (dir) => {
       const out = path.join(dir, "x.bin");
-      await expect(camera.writeBase64ToFile(out, "aGk=", { maxBytes: 1 })).rejects.toThrow(
-        /exceeds max/i,
-      );
+      vi.mocked(base64.estimateBase64DecodedBytes).mockReturnValueOnce(250 * 1024 * 1024 + 1);
+      await expect(camera.writeBase64ToFile(out, "aGk=")).rejects.toThrow(/exceeds max/i);
       await expect(fs.stat(out)).rejects.toMatchObject({ code: "ENOENT" });
     });
   });
@@ -307,6 +308,45 @@ describe("nodes camera helpers", () => {
       expect(await fs.readdir(dir)).toEqual(["short-write.bin"]);
     });
   });
+
+  it.each([false, true])(
+    "preserves output on URL write failure when cancellation rejects=%s",
+    async (cancelFails) => {
+      let canceled = false;
+      const stream = makeStallingStream([Buffer.from("partial-camera")], () => {
+        canceled = true;
+        if (cancelFails) {
+          throw new Error("injected cancel failure");
+        }
+      });
+      stubFetchResponse(new Response(stream, { status: 200 }));
+      await withCameraTempDir(async (dir) => {
+        const out = path.join(dir, "failed-write.bin");
+        await fs.writeFile(out, "existing-camera");
+        await fs.chmod(out, 0o640);
+        const originalOpen = fsMocks.actualOpen;
+        if (!originalOpen) {
+          throw new Error("expected actual fs.open implementation");
+        }
+        let stagingHandle: Awaited<ReturnType<FsOpen>> | undefined;
+        fsMocks.open.mockImplementationOnce(async (...args) => {
+          stagingHandle = await originalOpen(...args);
+          vi.spyOn(stagingHandle, "writeFile").mockRejectedValue(
+            new Error("injected write failure"),
+          );
+          return stagingHandle;
+        });
+
+        await expect(writeUrl(out, "failed-write.bin")).rejects.toThrow(
+          /injected (write|cancel) failure/,
+        );
+        expect(canceled).toBe(true);
+        expect(stream.locked).toBe(false);
+        expect(stagingHandle?.fd).toBe(-1);
+        await expectOutput(dir, out, "existing-camera");
+      });
+    },
+  );
 
   it("rejects an empty URL response body", async () => {
     stubFetchResponse(new Response(null, { status: 200 }));

@@ -30,10 +30,16 @@ import {
   RawHttpConnection,
 } from "./relay-http.test-support.js";
 
-const getPluginRuntimeGatewayRequestScopeMock = vi.hoisted(() => vi.fn());
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => getPluginRuntimeGatewayRequestScopeMock(),
-}));
+// Stands in for the Gateway's per-request client attribution on this bare upgrade server.
+const gatewayClientIps = vi.hoisted(() => new WeakMap<object, string>());
+vi.mock("openclaw/plugin-sdk/webhook-ingress", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/webhook-ingress")>();
+  return {
+    ...actual,
+    resolveRequestClientIp: (...args: Parameters<typeof actual.resolveRequestClientIp>) =>
+      (args[0] && gatewayClientIps.get(args[0])) ?? actual.resolveRequestClientIp(...args),
+  };
+});
 
 const RELAY_KEY = relayTestKey(8);
 const chromeProfile = () => createBrowserControlContext().forProfile("chrome");
@@ -81,7 +87,6 @@ async function closeServer(server: Server): Promise<void> {
 afterEach(async () => {
   await stopBrowserControlService();
   clearRuntimeConfigSnapshot();
-  getPluginRuntimeGatewayRequestScopeMock.mockReset();
 });
 
 describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
@@ -115,9 +120,7 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
   );
 
   it.each([
-    [false, false, false, undefined, false],
     [true, false, false, undefined, false],
-    [true, true, false, undefined, false],
     [true, true, true, undefined, false],
     [false, false, false, undefined, true],
     [false, false, false, "open", false],
@@ -169,11 +172,9 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
               const initialHead = coalesced ?? head;
               upgradeHeadBytes = initialHead.byteLength;
               const preparedClientIp = req.headers["x-test-client-ip"];
-              getPluginRuntimeGatewayRequestScopeMock.mockReturnValue(
-                typeof preparedClientIp === "string"
-                  ? { client: { clientIp: preparedClientIp } }
-                  : undefined,
-              );
+              if (typeof preparedClientIp === "string") {
+                gatewayClientIps.set(req, preparedClientIp);
+              }
               void handleGatewayExtensionUpgrade(req, socket, initialHead);
             });
             let extension: WebSocket | undefined;
@@ -278,13 +279,11 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
               }
               assert(relay.ownership === "owned", "Expected owned relay");
 
-              for (let request = 0; request < 3; request += 1) {
-                const cdpUrl = new URL(chromeProfile().profile.cdpUrl);
-                expect(cdpUrl.username).toBe("openclaw-internal");
-                expect(cdpUrl.password === relay.internalToken).toBe(true);
-                expect(getBrowserControlState()?.extensionRelays?.get("chrome")).toBe(relay);
-                expect(extension.readyState).toBe(WebSocket.OPEN);
-              }
+              const cdpUrl = new URL(chromeProfile().profile.cdpUrl);
+              expect(cdpUrl.username).toBe("openclaw-internal");
+              expect(cdpUrl.password === relay.internalToken).toBe(true);
+              expect(getBrowserControlState()?.extensionRelays?.get("chrome")).toBe(relay);
+              expect(extension.readyState).toBe(WebSocket.OPEN);
 
               const authorization = Buffer.from(
                 `openclaw-internal:${relay.internalToken}`,

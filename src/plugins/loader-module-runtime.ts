@@ -1,4 +1,8 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { isMainThread } from "node:worker_threads";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
@@ -14,8 +18,13 @@ import { PluginInstance } from "./plugin-instance.js";
 import { withProfile } from "./plugin-load-profile.js";
 import { getCachedPluginModuleLoader } from "./plugin-module-loader-cache.js";
 import { nativeAdmissionStateFor } from "./plugin-native-admission-state.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import { installOpenClawPluginSdkNativeResolver } from "./plugin-sdk-native-resolver.js";
-import { getPluginRegistryInspectionResources } from "./registry-inspection-resources.js";
+import { resolveBundledPluginStateOperationCaptureAsync } from "./plugin-state-operation-module-loader.js";
+import {
+  getPluginRegistryInspectionResources,
+  type PluginRegistryInspectionResources,
+} from "./registry-inspection-resources.js";
 import { isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRegistrationContext } from "./runtime.js";
@@ -67,6 +76,7 @@ const LAZY_RUNTIME_PROPERTIES = {
   webSearch: true,
   modelConfig: true,
   capabilities: true,
+  skills: true,
 } satisfies Record<keyof PluginRuntime, true>;
 
 export function runPluginRegisterSyncInRegistry(
@@ -110,6 +120,55 @@ export function runPluginRegisterSyncInRegistry(
   }
 }
 
+export function createDeferredGatewaySubagentRuntime(
+  runtime: PluginRuntime,
+): PluginRuntime["subagent"] {
+  const subagent: PluginRuntime["subagent"] = {
+    get native() {
+      return runtime.subagent.native;
+    },
+    complete: (...args) => runtime.subagent.complete(...args),
+    forkSession: (...args) => runtime.subagent.forkSession(...args),
+    runForkedTurn: (params) => runtime.subagent.runForkedTurn(params),
+    run: (...args) => runtime.subagent.run(...args),
+    waitForRun: (...args) => runtime.subagent.waitForRun(...args),
+    getSessionMessages: (...args) => runtime.subagent.getSessionMessages(...args),
+    deleteSession: (...args) => runtime.subagent.deleteSession(...args),
+  };
+  bindGatewayContextResolver(subagent, getGatewayContextResolver(runtime));
+  return subagent;
+}
+
+export function createDeferredGatewayNodesRuntime(runtime: PluginRuntime): PluginRuntime["nodes"] {
+  return {
+    list: (...args) => runtime.nodes.list(...args),
+    invoke: (...args) => runtime.nodes.invoke(...args),
+    openDuplex: (...args) => runtime.nodes.openDuplex(...args),
+  };
+}
+
+async function prepareBundledIdentity(
+  pluginId: string,
+  rootDir: string,
+): Promise<BundledPluginRuntimeIdentity> {
+  try {
+    const { runFsSafeFilesystemTask } = await import("../infra/fs-safe-filesystem-worker.js");
+    const reply = await runFsSafeFilesystemTask({
+      type: "bundled-plugin-identity",
+      pluginId,
+      rootDir,
+      nativeMode: getFsSafeNativeConfig().mode,
+    });
+    if (reply.type === "failed") {
+      throw new Error(reply.message);
+    }
+    return reply.identity;
+  } catch (error) {
+    const root = await fs.realpath(rootDir).catch(() => path.resolve(rootDir));
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
+
 export function createPluginModuleLoader(options: {
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
@@ -117,6 +176,8 @@ export function createPluginModuleLoader(options: {
   loaderFilename?: string;
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
+  /** Explicit development reload targets; empty unless the Gateway opted in. */
+  bundledCodeReloadPluginIds?: readonly string[];
 }) {
   const cache = getPluginCache();
   const captured = {
@@ -160,6 +221,9 @@ export function createPluginModuleLoader(options: {
           inspectionSourceIdentity: owner.immutableInstallIdentity,
           inspectionRetention: nativeAdmissionStateFor(cache).inspectionNativeEsm,
         };
+  const reloadsBundledCode = (owner: Owner) =>
+    owner.record.origin === "bundled" &&
+    captured.bundledCodeReloadPluginIds?.includes(owner.record.id) === true;
   const binding = (
     modulePath: string,
     owner: Owner,
@@ -170,6 +234,7 @@ export function createPluginModuleLoader(options: {
     source: modulePath,
     rootDir: owner.rootDir,
     standalone: owner.standalone,
+    reloadBundledCode: reloadsBundledCode(owner),
     expectedSourceDigest: captured.expectedSourceDigests?.[owner.record.id],
     ...inspection(owner),
     devSourceRoot: captured.devSourceRoot,
@@ -207,31 +272,40 @@ export function createPluginModuleLoader(options: {
           pluginSdkResolution: captured.pluginSdkResolution,
           registry: owner.registry,
         });
-      if (
-        !isMainThread ||
-        owner.record.origin === "bundled" ||
-        getPluginInstance(owner.record) ||
-        retained()
-      ) {
+      if (!isMainThread || getPluginInstance(owner.record) || retained()) {
         return;
       }
       await withPluginCache(cache, async () => {
-        const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
-        const preparedArtifact = await preparePluginGenerationArtifact({
-          rootDir: owner.rootDir,
-          source: modulePath,
-          standalone: owner.standalone,
-        });
-        if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
-          await preparedArtifact.artifact.disposeAsync();
-          throw new PluginInventoryRetiredError();
-        }
+        const bundledCodeReload = reloadsBundledCode(owner);
+        const sharedBundled = owner.record.origin === "bundled" && !bundledCodeReload;
+        const capture = sharedBundled
+          ? await resolveBundledPluginStateOperationCaptureAsync({
+              rootDir: owner.rootDir,
+              source: modulePath,
+            })
+          : {
+              rootDir: owner.rootDir,
+              source: modulePath,
+              standalone: owner.standalone,
+              bundledReload: bundledCodeReload,
+            };
+        const preparedBundledIdentity = sharedBundled
+          ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+          : undefined;
+        const preparedArtifact = capture
+          ? await (
+              await import("./plugin-generation-worker.js")
+            ).preparePluginGenerationArtifact(capture)
+          : undefined;
         try {
+          if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
+            throw new PluginInventoryRetiredError();
+          }
           // Reentrant loading may have installed this exact owner while acquisition
           // yielded, or a concurrent inspection retained the same native ESM artifact.
           // Never replace its module identity with a second capture.
           if (getPluginInstance(owner.record) || retained()) {
-            await preparedArtifact.artifact.disposeAsync();
+            await preparedArtifact?.artifact.disposeAsync();
             return;
           }
           const instance = new PluginInstance(owner.record.id, owner);
@@ -239,10 +313,12 @@ export function createPluginModuleLoader(options: {
             bindPluginInstanceModuleLoader({
               ...binding(modulePath, owner, instance),
               preparedArtifact,
+              preparedBundledIdentity,
+              stateOperations: sharedBundled && !capture ? false : undefined,
             }),
           );
         } catch (error) {
-          await preparedArtifact.artifact.disposeAsync();
+          await preparedArtifact?.artifact.disposeAsync();
           throw error;
         }
       });
@@ -271,10 +347,13 @@ export function createLazyPluginRuntime(params: {
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
   runtimeOptions?: CreatePluginRuntimeOptions;
+  inspectionResources?: PluginRegistryInspectionResources;
 }): PluginRuntime {
-  const cache = getPluginCache();
+  // Inspections own their cache through physical disposal; raw runtime views retain theirs.
+  const cache = params.inspectionResources ? new WeakRef(getPluginCache()) : getPluginCache();
   type RuntimeModule = {
     createPluginRuntime?: PluginRuntimeFactory;
+    enqueueSessionEventForHost?: Parameters<typeof createRuntimeBase>[0];
   };
   const resolveRuntimeModule = (): RuntimeModule => {
     const resolution = resolvePluginRuntimeModulePathWithDiagnostics({
@@ -290,30 +369,49 @@ export function createLazyPluginRuntime(params: {
       );
     }
     const resolvedPath = resolution.resolvedPath;
-    return withPluginCache(cache, () =>
-      withProfile({ source: resolvedPath }, "runtime-module", () => {
-        const native = tryNativeRequireModule(resolvedPath, {
-          aliasMap: preparePluginLoaderAliases({
-            modulePath: resolvedPath,
-            moduleUrl: import.meta.url,
-            devSourceRoot: params.devSourceRoot,
-            pluginSdkResolution: params.pluginSdkResolution,
-          }).resolveAlias,
-        });
-        if (!native.ok) {
-          throw new Error(
-            `Unable to load host plugin runtime natively: ${resolvedPath}. Use a supported native TypeScript loader for a source host, or rebuild the host runtime.`,
-          );
-        }
-        return native.moduleExport as RuntimeModule;
-      }),
-    );
+    return withProfile({ source: resolvedPath }, "runtime-module", () => {
+      const native = tryNativeRequireModule(resolvedPath, {
+        aliasMap: preparePluginLoaderAliases({
+          modulePath: resolvedPath,
+          moduleUrl: import.meta.url,
+          devSourceRoot: params.devSourceRoot,
+          pluginSdkResolution: params.pluginSdkResolution,
+        }).resolveAlias,
+      });
+      if (!native.ok) {
+        throw new Error(
+          `Unable to load host plugin runtime natively: ${resolvedPath}. Use a supported native TypeScript loader for a source host, or rebuild the host runtime.`,
+        );
+      }
+      return native.moduleExport as RuntimeModule;
+    });
   };
 
-  const base = createRuntimeBase();
+  let enqueueSessionEventForHost: RuntimeModule["enqueueSessionEventForHost"];
+  const base = createRuntimeBase((...args) => {
+    if (!enqueueSessionEventForHost) {
+      const owner = cache instanceof WeakRef ? cache.deref() : cache;
+      if (!owner) {
+        throw new PluginInventoryRetiredError();
+      }
+      const runtime = withPluginCache(owner, resolveRuntimeModule);
+      if (typeof runtime.enqueueSessionEventForHost !== "function") {
+        throw new Error("Plugin runtime module missing enqueueSessionEventForHost export");
+      }
+      enqueueSessionEventForHost = runtime.enqueueSessionEventForHost;
+    }
+    return enqueueSessionEventForHost(...args);
+  });
   let resolvedRuntime: PluginRuntime | null = null;
   const resolveRuntime = (): PluginRuntime => {
-    resolvedRuntime ??= withPluginCache(cache, () => {
+    if (resolvedRuntime) {
+      return resolvedRuntime;
+    }
+    const owner = cache instanceof WeakRef ? cache.deref() : cache;
+    if (!owner) {
+      throw new PluginInventoryRetiredError();
+    }
+    resolvedRuntime = withPluginCache(owner, () => {
       const { createPluginRuntime } = resolveRuntimeModule();
       if (typeof createPluginRuntime !== "function") {
         throw new Error("Plugin runtime module missing createPluginRuntime export");

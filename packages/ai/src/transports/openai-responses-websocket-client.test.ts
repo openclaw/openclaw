@@ -12,11 +12,15 @@ import {
   makeRegistry,
 } from "../../../../src/config/plugin-auto-enable.test-helpers.js";
 import { isRetryableAssistantError } from "../../../../src/llm/utils/retry.js";
+import type { ProviderPlugin } from "../../../../src/plugins/provider-plugin.types.js";
 import { createEmptyPluginRegistry } from "../../../../src/plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../../../src/plugins/runtime/generation-scope.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import { writerState } from "../provider-state.test-support.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { createOpenAIResponsesClient as createClient } from "../providers/openai-provider-client.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   responsesPromptObserver,
@@ -24,6 +28,7 @@ import {
   type ResponsesPromptObservation,
   type ResponsesServiceTierObservation,
 } from "./openai-responses-contracts.js";
+import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 import {
   message as responseMessage,
   outputItem,
@@ -40,7 +45,6 @@ type StreamMessage =
   | { type: "close"; code: number }
   | { type: "delay"; ms: number }
   | { type: "message"; message: Record<string, unknown> };
-type SdkResponse = { data: AsyncIterable<unknown>; response: Response };
 
 const transport = vi.hoisted(() => ({
   handshakeMessages: [] as StreamMessage[],
@@ -53,36 +57,12 @@ const transport = vi.hoisted(() => ({
   wsRequests: [] as Array<Record<string, unknown>>,
 }));
 
-vi.mock("openai", () => {
-  class MockOpenAI {
-    apiKey: string;
-    baseURL: string;
-    responses = {
-      create: (request: Record<string, unknown>) => {
-        transport.sdkRequests.push(request);
-        const outcome = transport.sdkOutcomes.shift() ?? new Error("Unexpected SSE request");
-        return {
-          withResponse: async () => {
-            if (outcome instanceof Error) {
-              throw outcome;
-            }
-            return outcome;
-          },
-        };
-      },
-    };
-
-    constructor(options: { apiKey?: string; baseURL?: string }) {
-      this.apiKey = options.apiKey ?? "";
-      this.baseURL = options.baseURL ?? "https://api.openai.com/v1";
-    }
-
-    withOptions(options: { apiKey?: string }) {
-      return new MockOpenAI({ apiKey: options.apiKey ?? this.apiKey, baseURL: this.baseURL });
-    }
-  }
-
-  return { default: MockOpenAI, AzureOpenAI: MockOpenAI };
+vi.mock("openai", async () => {
+  const { createResponsesSdkMock } = await import("./openai-responses-sdk.test-support.js");
+  return createResponsesSdkMock({
+    outcomes: transport.sdkOutcomes,
+    requests: transport.sdkRequests,
+  });
 });
 
 vi.mock("openai/resources/responses/ws.js", () => ({
@@ -134,11 +114,9 @@ vi.mock("openai/resources/responses/ws.js", () => ({
   },
 }));
 
-import {
-  createOpenAIResponsesClient as createClient,
-  createOpenAIResponsesTransportStreamFn as createStreamFn,
-} from "./openai-responses-client.js";
+import { createOpenAIResponsesTransportStreamFn as createStreamFn } from "./openai-responses-client.js";
 import { createOpenAIResponsesWebSocketStream as createSocketStream } from "./openai-responses-websocket.js";
+import { collectEventTypes } from "./openai-stream-cases.test-support.js";
 
 const initialHost = getAiTransportHost();
 const model = makeProviderModel("openai-responses", "openai", "gpt-5.6-luna", {
@@ -282,6 +260,7 @@ async function run(
   const options = {
     apiKey: "test-key",
     sessionId: "session-1",
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
     transport: "websocket-cached" as const,
     reasoningEffort: "low" as const,
     ...requestOptions,
@@ -418,6 +397,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         apiKey: "synthetic-key",
         transport: "websocket-cached" as const,
         sessionId: "tier-recovery-session",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("tier-recovery-session"),
         ...(shape.endsWith("hook") ? { onActiveResponse } : {}),
         onPayload: (payload: unknown) => {
           if (!isRecord(payload)) {
@@ -542,14 +522,11 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     const responseStream = await createStreamFn()(model, history(user("hello", 1)), {
       apiKey: "test-key",
       sessionId: "session-1",
+      ...writerState("session-1"),
       transport: "auto",
       onResponse,
     });
-    const consume = (async () => {
-      for await (const event of responseStream) {
-        order.push(event.type);
-      }
-    })();
+    const consume = collectEventTypes(responseStream, order);
 
     await vi.waitFor(() => expect(onResponse).toHaveBeenCalledOnce());
     expect(order).toEqual(["hook:start"]);
@@ -575,70 +552,64 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     {
       code: "websocket_connection_limit_reached",
       param: undefined,
-      compact: false,
+      reasoning: false,
       rejection: "safe rejection: websocket_connection_limit_reached",
     },
     {
       code: "unsupported_parameter",
       param: "previous_response_id",
-      compact: false,
+      reasoning: false,
       rejection:
         "Previous response cannot be used for this organization due to Zero Data Retention.",
     },
     {
       code: "invalid_encrypted_content",
-      param: "input[0].encrypted_content",
-      compact: true,
-      rejection: "compaction checkpoint could not be decrypted",
+      param: "input[1].encrypted_content",
+      reasoning: true,
+      rejection: "encrypted reasoning could not be decrypted",
     },
-  ])("recovers $code over full-history SSE", async ({ code, param, compact, rejection }) => {
-    const options = compact ? { transport: "websocket" as const } : {};
-    const onCompactionRejected = vi.fn();
+  ])("recovers $code over full-history SSE", async ({ code, param, reasoning, rejection }) => {
+    const options = reasoning ? { transport: "websocket" as const } : {};
+    const reasoningItem = {
+      type: "reasoning",
+      id: "rs_rejected",
+      summary: [],
+      encrypted_content: "opaque-rejected-reasoning",
+    };
     transport.responseBatches.push(
-      reply(
-        "resp_1",
-        compact
-          ? [
-              {
-                type: "compaction",
-                id: "cmp_rejected",
-                encrypted_content: "opaque-rejected-compaction",
-              },
-            ]
-          : "first answer",
-      ),
+      reasoning
+        ? [
+            message(outputItem("added", reasoningItem, 0)),
+            message(outputItem("done", reasoningItem, 0)),
+            message(
+              completedEvent("resp_1", [
+                reasoningItem,
+                responseMessage("msg_resp_1", "first answer", "final_answer"),
+              ]),
+            ),
+          ]
+        : reply("resp_1", "first answer"),
       rejectionBatch(code, rejection, param),
-      reply("resp_3", compact ? undefined : "third answer"),
+      reply("resp_3", "third answer"),
     );
     transport.sdkOutcomes.push(sdkCompletion("resp_sse"));
-    const firstUser = user(compact ? "full history before compaction" : "first question", 1);
+    const firstUser = user("first question", 1);
     const first = await run(history(firstUser), options);
-    if (compact) {
-      expect(first.providerReplay).toMatchObject({ type: "openai-responses-compaction" });
+    if (reasoning) {
       transport.wsRequests.length = 0;
     }
-    const secondUser = user(compact ? "continue after compaction" : "second question", 2);
+    const secondUser = user("second question", 2);
     const context = history(firstUser, first, secondUser);
     const observations: ResponsesPromptObservation[] = [];
-    const second = await run(context, {
-      ...options,
-      observations,
-      ...(compact ? { onCompactionRejected } : {}),
-    });
+    const second = await run(context, { ...options, observations });
     expect(second.stopReason).toBe("stop");
     expect(transport.sdkRequests).toHaveLength(1);
-    if (compact) {
-      expect(second.providerReplay).toMatchObject({
-        type: "openai-responses-compaction-suppression",
-        data: "rejected",
-      });
-      expect(onCompactionRejected).toHaveBeenCalledOnce();
-      const checkpointInput = JSON.stringify(transport.wsRequests[0]?.input);
-      const fullInput = JSON.stringify(transport.sdkRequests[0]?.input);
-      expect(checkpointInput).toContain('"type":"compaction"');
-      expect(checkpointInput).not.toContain("full history before compaction");
-      expect(fullInput).not.toContain('"type":"compaction"');
-      expect(fullInput).toContain("full history before compaction");
+    if (reasoning) {
+      const rejectedInput = JSON.stringify(transport.wsRequests[0]?.input);
+      const strippedInput = JSON.stringify(transport.sdkRequests[0]?.input);
+      expect(rejectedInput).toContain("opaque-rejected-reasoning");
+      expect(strippedInput).not.toContain("opaque-rejected-reasoning");
+      expect(strippedInput).toContain("first question");
     } else {
       expect(transport.wsRequests[1]).toMatchObject({
         previous_response_id: "resp_1",
@@ -660,15 +631,13 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         ]),
       );
     }
-    const third = await run(
-      history(...context.messages, second, user(compact ? "continue again" : "third question", 3)),
-      { ...options, ...(compact ? { observations } : {}) },
-    );
+    const third = await run(history(...context.messages, second, user("third question", 3)), {
+      ...options,
+      ...(reasoning ? { observations } : {}),
+    });
     expect(third.stopReason).toBe("stop");
-    if (compact) {
-      expect(transport.wsRequests).toHaveLength(2);
-      expect(transport.sdkRequests).toHaveLength(1);
-      expect(JSON.stringify(transport.wsRequests[1]?.input)).not.toContain('"type":"compaction"');
+    if (reasoning) {
+      expectCounts(2, 1);
     } else {
       expectCounts(3, 1, 2);
     }
@@ -676,9 +645,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       { egress: "responses-websocket", payloadVariant: "initial" },
       {
         egress: "responses-sdk",
-        payloadVariant: compact ? "compaction-stripped" : "continuation-rejected",
+        payloadVariant: reasoning ? "reasoning-stripped" : "continuation-rejected",
       },
-      ...(compact ? [{ egress: "responses-websocket", payloadVariant: "initial" }] : []),
+      ...(reasoning ? [{ egress: "responses-websocket", payloadVariant: "initial" }] : []),
     ]);
   });
 
@@ -752,9 +721,12 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     expect(result.stopReason).toBe("error");
     expectCounts(1, 0);
     expect(transport.closeCount).toBe(1);
-    const line = logWarn.mock.calls.find(([, text]) => text.startsWith("[responses] error "))?.[1];
-    expect(line).toContain("abortReason=request_deadline");
-    expect(line).not.toContain("abortMessage=");
+    expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+      "provider-error",
+      "Model request failed",
+      expect.objectContaining({ abortReason: "request_deadline" }),
+    );
+    expect(JSON.stringify(logWarn.mock.calls)).not.toContain("abortMessage");
 
     transport.sdkOutcomes.push(sdkCompletion("resp_sse"));
     const next = await run(history(user("next", 2)));
@@ -812,7 +784,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     expect(sse).toMatchObject(terminalFacts);
     expect(websocket.usage.cost.total).toBeCloseTo(0.000401, 10);
     expect(sse.usage.cost.total).toBeCloseTo(0.000401, 10);
-    const classifyFailoverReason = vi.fn(() => undefined);
+    const classifyFailoverReason = vi.fn<NonNullable<ProviderPlugin["classifyFailoverReason"]>>(
+      () => undefined,
+    );
     const pluginRegistry = createEmptyPluginRegistry();
     pluginRegistry.providers.push({
       pluginId: "openai",
@@ -829,6 +803,15 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       () => {
         expect(isRetryableAssistantError(websocket)).toBe(true);
         expect(isRetryableAssistantError(sse)).toBe(true);
+        // An unmatched provider hook may inspect body details too. Verify the
+        // structured code can actually stop retries on either transport instead
+        // of pinning how many diagnostic candidates the shared classifier reads.
+        classifyFailoverReason.mockImplementation(({ code }) =>
+          code === "server_error" ? "route_unavailable" : undefined,
+        );
+        classifyFailoverReason.mockClear();
+        expect(isRetryableAssistantError(websocket)).toBe(false);
+        expect(isRetryableAssistantError(sse)).toBe(false);
       },
     );
     const expectedProviderSignal = {

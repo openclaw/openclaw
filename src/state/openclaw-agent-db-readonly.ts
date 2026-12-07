@@ -1,6 +1,13 @@
+import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
+import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
+import {
+  getOpenClawAgentDatabaseIfOpen,
+  retainAgentDatabase,
+} from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
@@ -9,8 +16,6 @@ import {
   createOpenClawAgentDatabaseClaim,
   type OpenClawAgentDatabaseClaim,
 } from "./openclaw-agent-db-identity.js";
-import { retainAgentDatabase } from "./openclaw-agent-db-lifecycle.js";
-import { withCommittedOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly-companion.js";
 import {
   openOpenClawAgentDatabaseReadOnly,
   readOpenClawAgentDatabase,
@@ -20,15 +25,21 @@ import {
   type OpenClawAgentReadOnlyDatabase,
 } from "./openclaw-agent-db-readonly-open.js";
 import {
+  getMatchingOpenClawAgentDatabaseReadOnlyScope,
   retainCachedOpenClawAgentDatabaseReadOnly,
   withScopedOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentDatabaseReadOnlyBehavior,
+  OpenClawAgentDatabaseReadOnlyScope,
 } from "./openclaw-agent-db-readonly-scope.js";
-import { getOpenClawAgentDatabaseIfOpen } from "./openclaw-agent-db.js";
 import {
   isIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
+
+const companions = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentDatabaseReadOnlyCompanions"),
+  () => new WeakMap<EngineConnection, OpenClawAgentDatabaseReadOnlyScope>(),
+);
 
 export {
   openOpenClawAgentDatabaseReadOnly,
@@ -58,7 +69,9 @@ export function retainOpenClawAgentDatabaseReadOnly(
 ):
   | { found: true; database: OpenClawAgentReadOnlyDatabase; claim: OpenClawAgentDatabaseClaim }
   | { found: false; reason: "database-missing" | "schema-missing" } {
-  if (isArtifactPreservingStateRead("agent", resolveOpenClawAgentSqlitePath(options))) {
+  const agentId = normalizeAgentId(options.agentId);
+  const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
+  if (isArtifactPreservingStateRead("agent", pathname)) {
     const inspected = openOpenClawAgentDatabaseReadOnly(options);
     return inspected.found
       ? {
@@ -68,6 +81,10 @@ export function retainOpenClawAgentDatabaseReadOnly(
         }
       : inspected;
   }
+  const scoped = getMatchingOpenClawAgentDatabaseReadOnlyScope(agentId, pathname);
+  if (scoped) {
+    return scoped.retain({ ...options, agentId, path: pathname });
+  }
   const opened = findOpenAgentDatabase(options);
   if (opened && !opened.db.isTransaction) {
     return {
@@ -76,8 +93,6 @@ export function retainOpenClawAgentDatabaseReadOnly(
       claim: createOpenClawAgentDatabaseClaim(opened, retainAgentDatabase(opened.db)),
     };
   }
-  const agentId = normalizeAgentId(options.agentId);
-  const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
   return retainCachedOpenClawAgentDatabaseReadOnly({ ...options, agentId, path: pathname });
 }
 
@@ -95,17 +110,32 @@ export function withOpenClawAgentDatabaseReadOnly<T>(
   if (isIncognitoOpenClawAgentSqlitePath(pathname, { agentId, env: options.env })) {
     return { found: false, reason: "database-missing" };
   }
+  if (!behavior.allowExtension) {
+    const scoped = getMatchingOpenClawAgentDatabaseReadOnlyScope(agentId, pathname);
+    if (scoped) {
+      return scoped.read(operation, { ...options, agentId, path: pathname }, behavior);
+    }
+  }
   // Borrow only outside a transaction so readers see committed rows.
   // The writer owns reused handles; this call closes only fresh connections.
   const processOpened = behavior.allowExtension
     ? undefined
     : findOpenAgentDatabase({ ...options, agentId });
   if (processOpened?.db.isTransaction) {
-    return withCommittedOpenClawAgentDatabaseReadOnly(
-      processOpened,
-      operation,
-      { ...options, agentId },
-      behavior,
+    /** Keep committed reads separate from the writer using the ordinary reader lifecycle. */
+    const companionOptions = { ...options, agentId };
+    let scope = companions.get(processOpened.db);
+    if (!scope) {
+      scope = new OpenClawAgentDatabaseReadOnlyScope(true);
+      const owned = scope;
+      registerNodeSqliteDisposeCallback(sqlPublicationAnchor(processOpened.db), () =>
+        owned.close(),
+      );
+      companions.set(processOpened.db, scope);
+    }
+    const owned = scope;
+    return owned.run({ agentId: processOpened.agentId, path: processOpened.path }, () =>
+      owned.read(operation, companionOptions, behavior),
     );
   }
   if (!processOpened) {

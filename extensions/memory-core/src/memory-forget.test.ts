@@ -1,13 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core";
+import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import { encodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
   memoryOrigin,
@@ -34,6 +38,66 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   };
 });
 
+describe("memory forget line ending properties", () => {
+  const quotation = "User: remove only this quotation.";
+  const header = "# Notes  ";
+  const survivor = "Keep café 🦊\rlone carriage return  ";
+  const endings = [
+    { name: "LF", bytes: "\n" },
+    { name: "CRLF", bytes: "\r\n" },
+  ];
+  const cases = ["first", "middle"].flatMap((position) =>
+    endings.flatMap((first) =>
+      endings.flatMap((second) =>
+        [{ name: "none", bytes: "" }, ...endings].map((ending) => {
+          const selected = `- Candidate: ${quotation}`;
+          const tail = survivor + ending.bytes;
+          return {
+            position,
+            first: first.name,
+            second: second.name,
+            ending: ending.name,
+            content:
+              position === "first"
+                ? selected + first.bytes + header + second.bytes + tail
+                : header + first.bytes + selected + second.bytes + tail,
+            retained: header + (position === "first" ? second.bytes : first.bytes) + tail,
+          };
+        }),
+      ),
+    ),
+  );
+  const scrub = (content: string, snippet: string) =>
+    scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(),
+      corpusSnippets: new Set([snippet]),
+      agentId: "main",
+    });
+
+  it.each(cases)("keeps unmatched bytes: $position/$first/$second/$ending", ({ content }) => {
+    expect(scrub(content, "not present in these records")).toEqual({
+      content,
+      removedEntries: 0,
+      removedLines: 0,
+    });
+  });
+
+  it.each(cases)(
+    "removes only selected bytes: $position/$first/$second/$ending",
+    ({ content, retained }) => {
+      const result = scrub(content, quotation);
+      expect(result).toEqual({ content: retained, removedEntries: 0, removedLines: 1 });
+      expect(scrub(result.content, quotation)).toEqual({
+        content: retained,
+        removedEntries: 0,
+        removedLines: 0,
+      });
+    },
+  );
+});
+
 describe("memory forget", () => {
   const h = memoryForgetHarness();
   const { origins, tombstones, readText } = h;
@@ -45,7 +109,7 @@ describe("memory forget", () => {
   it("previews an unresolved session without creating the absent agent store", async () => {
     const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
     await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-    const report = await forget("missing", true);
+    const { artifacts, ...report } = await forget("missing", true);
     expect(report).toEqual({
       agentId: "main",
       dryRun: true,
@@ -56,27 +120,12 @@ describe("memory forget", () => {
       mixedLineageEntryKeys: [],
       untargetableEntryKeys: [],
       curatedWrites: [],
-      artifacts: {
-        memoryFiles: 0,
-        memoryEntries: 0,
-        memoryLines: 0,
-        sessionCorpusFiles: 0,
-        sessionCorpusLines: 0,
-        indexChunks: 0,
-        indexSources: 0,
-        ftsRows: 0,
-        vectorRows: 0,
-        embeddingCacheRows: 0,
-        shortTermEntries: 0,
-        seenHashScopes: 0,
-        backups: 0,
-        originRows: 0,
-      },
       refusals: [],
     });
-    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.stat(`${databasePath}-wal`)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.stat(`${databasePath}-shm`)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(Object.values(artifacts).every((count) => count === 0)).toBe(true);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await expect(fs.stat(`${databasePath}${suffix}`)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it("previews and forgets sessions without fetching unrelated session bodies", async () => {
@@ -104,14 +153,20 @@ describe("memory forget", () => {
       const observedRequest = { ...request, forgetReadObservation: counters.buffer };
       return plan(observedRequest);
     });
-    const allSpy = vi.spyOn(StatementSync.prototype, "all");
-    const iterateSpy = vi.spyOn(StatementSync.prototype, "iterate");
-    const hostPlannerReads = () =>
-      [...allSpy.mock.contexts, ...iterateSpy.mock.contexts].filter(
-        (statement) =>
-          statement instanceof StatementSync &&
-          statement.sourceSQL.includes('left join "memory_index_chunk_provenance"'),
-      ).length;
+    let hostPlannerReads = 0;
+    const readSpies = (["all", "iterate"] as const).map((method) => {
+      const original = StatementSync.prototype[method];
+      return vi.spyOn(StatementSync.prototype, method).mockImplementation(
+        new Proxy(original, {
+          apply(target, statement: StatementSync, args) {
+            if (statement.sourceSQL.includes('left join "memory_index_chunk_provenance"')) {
+              hostPlannerReads++;
+            }
+            return Reflect.apply(target, statement, args);
+          },
+        }),
+      );
+    });
     try {
       // Warm the worker, then measure only preview and apply.
       for (let pass = 0; pass < 2; pass++) {
@@ -121,13 +176,11 @@ describe("memory forget", () => {
       const calibration = db.prepare(
         'select chunk.id from memory_index_chunks as chunk left join "memory_index_chunk_provenance" as provenance on provenance.chunk_id = chunk.id where 0',
       );
-      allSpy.mockClear();
-      iterateSpy.mockClear();
+      hostPlannerReads = 0;
       expect(calibration.all()).toEqual([]);
       expect([...calibration.iterate()]).toEqual([]);
-      expect(hostPlannerReads()).toBe(2);
-      allSpy.mockClear();
-      iterateSpy.mockClear();
+      expect(hostPlannerReads).toBe(2);
+      hostPlannerReads = 0;
       for (let slot = 2; slot < counters.length; slot++) {
         Atomics.store(counters, slot, 0);
       }
@@ -151,10 +204,9 @@ describe("memory forget", () => {
       expect(fetchedRows).toBe(68);
       expect(fetchedBytes).toBeLessThan(16_384);
       expect([Atomics.load(counters, 4), Atomics.load(counters, 5)]).toEqual([2, 2]);
-      expect(hostPlannerReads()).toBe(0);
+      expect(hostPlannerReads).toBe(0);
     } finally {
-      allSpy.mockRestore();
-      iterateSpy.mockRestore();
+      readSpies.forEach((spy) => spy.mockRestore());
       dispatch.mockRestore();
     }
   });
@@ -255,12 +307,13 @@ describe("memory forget", () => {
     const savedBackup = backup(content, "unrelated-backup");
     await h.writeEntries(DREAMING_MEMORY_BACKUP_NAMESPACE, [savedBackup]);
     const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-    db.prepare(
-      `INSERT INTO memory_index_chunks
-        (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-       VALUES ('unrelated', 'MEMORY.md', 'memory', 1, 2,
-         'unrelated-hash', 'test', 'Keep this.', ?, 1)`,
-    ).run(encodeMemoryEmbedding([1, 0]));
+    memoryIndexFixture(db).chunk("unrelated", "MEMORY.md", {
+      source: "memory",
+      text: "Keep this.",
+      hash: "unrelated-hash",
+      endLine: 2,
+      embedding: encodeMemoryEmbedding([1, 0]),
+    });
     db.prepare(
       `INSERT INTO memory_embedding_cache
         (provider, model, provider_key, hash, embedding, dims, updated_at)
@@ -304,7 +357,16 @@ describe("memory forget", () => {
     const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
     const retainedCorpus = "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n";
     await fs.mkdir(corpusDir, { recursive: true });
-    await fs.writeFile(memoryPath, content);
+    const write = createOpenClawCodingTools({
+      workspaceDir: h.workspaceDir,
+      config: h.cfg,
+      senderIsOwner: true,
+      isTurnTainted: () => true,
+    }).find((tool) => tool.name === "write");
+    await expectDefined(write, "write tool").execute("tainted-write", {
+      path: "MEMORY.md",
+      content,
+    });
     await fs.writeFile(
       corpusPath,
       `[main/sessions/main/target#L1] ${quotation}\r\n${retainedCorpus}`,
@@ -323,6 +385,10 @@ describe("memory forget", () => {
     const report = await forget("target");
     expect(report).toEqual({ ...preview, dryRun: false });
     expect(await readText(memoryPath)).toBe(retainedMemory);
+    // The scrub publishes new bytes but must not lift MEMORY.md quarantine.
+    await expect(
+      readMemoryArtifactProvenance({ workspaceDir: h.workspaceDir, relativePath: "MEMORY.md" }),
+    ).resolves.toMatchObject({ originClass: "untrusted" });
     expect(await readText(corpusPath)).toBe(retainedCorpus);
     expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([backup(retainedMemory)]);
   });
@@ -360,17 +426,13 @@ describe("memory forget", () => {
     const content = `[main/sessions/main/${survivorId}#L1] User: Preserve this unrelated fact.\n`;
     await fs.writeFile(corpusPath, content);
     const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
-    db.prepare(
-      `INSERT INTO memory_index_chunks
-        (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-       VALUES ('survivor-chunk', ?, 'sessions', 1, 1,
-         'survivor-hash', 'test', 'Preserve this unrelated fact.', ?, 1)`,
-    ).run(`sessions/main/${survivorId}.jsonl`, encodeMemoryEmbedding([1, 0]));
-    db.prepare(
-      `INSERT INTO memory_index_chunk_provenance
-        (chunk_id, origin_class, session_kind, observed_at)
-       VALUES ('survivor-chunk', 'owner', 'interactive', 1)`,
-    ).run();
+    const indexData = memoryIndexFixture(db);
+    indexData.chunk("survivor-chunk", `sessions/main/${survivorId}.jsonl`, {
+      text: "Preserve this unrelated fact.",
+      hash: "survivor-hash",
+      embedding: encodeMemoryEmbedding([1, 0]),
+    });
+    indexData.provenance("survivor-chunk", "owner");
     const report = await forget("prefix");
     const remainingContent = await readText(corpusPath).catch(() => "missing");
     const remainingChunks = db.prepare("SELECT id FROM memory_index_chunks").all();

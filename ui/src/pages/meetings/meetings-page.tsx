@@ -20,7 +20,6 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorReadAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
@@ -43,7 +42,6 @@ type ArchiveReadResults = {
   "transcripts.get": TranscriptsGetResult;
   "transcripts.export": TranscriptsExportResult;
 };
-type OperationState = { kind: "idle" | "done" | "error"; message?: string };
 // Cancellation settles presentation even when the retired RPC replies later.
 type Operation = {
   abort: AbortController;
@@ -92,6 +90,13 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const routeSearch = () => latest(() => props.routeSearch ?? "");
   const context = useApplication();
   const projection = projectGateway(context.gateway);
+  const connection = createMemo(() => {
+    const { phase, offlineStable } = projection.read().snapshot;
+    if (phase === "connected") {
+      return "connected";
+    }
+    return phase === "connecting" && !offlineStable ? "connecting" : "unavailable";
+  });
   const gateway = createGatewayConnectionLifecycle(context.gateway.snapshot);
   let active = true;
   const [drafts, setDrafts] = createStore<Record<string, string>>({});
@@ -106,26 +111,27 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [summary, setSummary] = createSignal<TranscriptsGetResult | null>(null, {
     ownedWrite: true,
   });
-  const [summaryGeneration, setSummaryGeneration] = createSignal<OperationState>(
-    { kind: "idle" },
-    { ownedWrite: true },
-  );
+  let summaryAttempted = false;
+  const [summaryCompletion, setSummaryCompletion] = createSignal<Promise<void> | null>(null, {
+    ownedWrite: true,
+  });
+  const summaryCompleted = createMemo(() => summaryCompletion()?.then(() => true) ?? false);
   let summaryOperation: Operation | null = null;
   const [generating, setGenerating] = createOptimistic(false);
   const presentSummary = action(function* (completion: Promise<void>) {
     setGenerating(true);
-    yield completion;
+    yield completion.catch(() => {});
   });
   const [readerPages, setReaderPages] = createStore<TranscriptsGetResult[]>([]);
-  const [exportState, setExportState] = createSignal<OperationState>(
-    { kind: "idle" },
-    { ownedWrite: true },
-  );
+  const [exportCompletion, setExportCompletion] = createSignal<Promise<void> | null>(null, {
+    ownedWrite: true,
+  });
+  const exportCompleted = createMemo(() => exportCompletion()?.then(() => true) ?? false);
   let exportOperation: Operation | null = null;
   const [exporting, setExporting] = createOptimistic(false);
   const presentExport = action(function* (completion: Promise<void>) {
     setExporting(true);
-    yield completion;
+    yield completion.catch(() => {});
   });
   let focusSelection = false;
   const focusTargets: Partial<Record<"search" | "reader-title" | "reader-error", HTMLElement>> = {};
@@ -146,10 +152,10 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   const listTask = createArchiveRead(async (signal, search = routeSearch()) => {
     const client = requestClient();
-    if (!client) {
+    const params = transcriptListParams(search);
+    if (!client || !params) {
       return;
     }
-    const params = transcriptListParams(search);
     const selector = selection(search).selector;
     await readArchive({
       client,
@@ -355,7 +361,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     exportOperation = null;
     previous?.abort.abort();
     previous?.completion.resolve();
-    setExportState({ kind: "idle" });
+    setExportCompletion(null);
   }
 
   function cancelSummaryGeneration() {
@@ -363,7 +369,8 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     summaryOperation = null;
     previous?.abort.abort();
     previous?.completion.resolve();
-    setSummaryGeneration({ kind: "idle" });
+    summaryAttempted = false;
+    setSummaryCompletion(null);
   }
 
   async function generateMissingSummary(retry = false, page = summary()) {
@@ -380,7 +387,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       page.summary ||
       page.session.utteranceCount === 0 ||
       summaryOperation !== null ||
-      (!retry && summaryGeneration().kind !== "idle")
+      (!retry && summaryAttempted)
     ) {
       return;
     }
@@ -389,7 +396,10 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       completion: Promise.withResolvers<void>(),
     };
     summaryOperation = operation;
-    setSummaryGeneration({ kind: "idle" });
+    summaryAttempted = true;
+    void setSummaryCompletion(operation.completion.promise);
+    // A hidden or retired summary may never consume its error boundary.
+    void operation.completion.promise.catch(() => {});
     const current = () =>
       !operation.abort.signal.aborted &&
       summaryOperation === operation &&
@@ -412,10 +422,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }
         summaryTask.abort();
         setSummary(result);
-        setSummaryGeneration({ kind: "done" });
       } catch (error) {
         if (current()) {
-          setSummaryGeneration({ kind: "error", message: formatUiError(error) });
+          operation.completion.reject(error);
         }
       } finally {
         if (summaryOperation === operation) {
@@ -442,8 +451,11 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   function refresh() {
     cancelExport();
-    setSummary(null);
-    resetReader();
+    // Refresh the selected speech page in place, as live updates do. A denied
+    // reader has no accepted pages and must recover from its first page.
+    if (!readerPages.length) {
+      resetReader();
+    }
     // A refresh starts a new cursor snapshot, rather than reusing an old list page.
     if (new URLSearchParams(routeSearch()).has("cursor")) {
       navigate({ cursor: null });
@@ -501,7 +513,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       completion: Promise.withResolvers<void>(),
     };
     exportOperation = operation;
-    setExportState({ kind: "idle" });
+    void setExportCompletion(operation.completion.promise);
+    // The error boundary owns feedback, including after the action has settled.
+    void operation.completion.promise.catch(() => {});
     const current = () => exportOperation === operation && !operation.abort.signal.aborted;
     const completed = (async () => {
       try {
@@ -522,7 +536,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
               anchor.download = result.filename;
               document.body.append(anchor);
               anchor.click();
-              setExportState({ kind: "done" });
             } finally {
               anchor.remove();
               // Allow the browser to consume the object URL before releasing the bytes.
@@ -532,7 +545,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         });
       } catch (error) {
         if (current()) {
-          setExportState({ kind: "error", message: formatUiError(error) });
+          operation.completion.reject(error);
         }
       } finally {
         if (exportOperation === operation) {
@@ -646,7 +659,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
             draft[key] = value;
           })
         }
-        connected={projection.read().snapshot.phase === "connected"}
+        connection={connection()}
         allowed={hasOperatorReadAccess(projection.read().snapshot.hello?.auth ?? null)}
         list={requestClient() ? list() : null}
         listRead={listTask.read}
@@ -668,9 +681,13 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           },
         }}
         readerTab={readerTab()}
-        summaryGeneration={generating() ? { kind: "loading" } : summaryGeneration()}
+        summaryGenerating={generating()}
+        summaryCompletion={summaryCompletion()}
+        summaryRead={summaryCompleted}
         onSummaryRetry={() => void generateMissingSummary(true)}
-        exportState={exporting() ? { kind: "loading" } : exportState()}
+        exporting={exporting()}
+        exportCompletion={exportCompletion()}
+        exportRead={exportCompleted}
         onNavigate={navigate}
         onOpenCaptureSettings={() => {
           const target = SETTINGS_SEARCH_TARGETS.meetingCapture;

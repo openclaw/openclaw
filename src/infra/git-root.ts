@@ -2,10 +2,12 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { readFileDescriptorBoundedSync, readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
-import { safeStatSync } from "@openclaw/fs-safe/path";
+import { safeRealpathSync, safeStatSync } from "@openclaw/fs-safe/path";
 import { escapeRegExp } from "../shared/regexp.js";
+import { visitDirectoryTreeStrictSync } from "./directory-walk.js";
 import { isMissingPathError } from "./errors.js";
 import { unquoteGitPath } from "./git-path-quote.js";
+import { safeStat } from "./path-existence.js";
 
 function walkUpFrom<T>(
   startDir: string,
@@ -37,8 +39,24 @@ export function findGitRoot(startDir: string, opts: { maxDepth?: number } = {}):
   return walkUpFrom(startDir, opts, (repoRoot) => (hasGitMarker(repoRoot) ? repoRoot : null));
 }
 
-function readGitMetadataFile(filePath: string, limit = 1024 * 1024): Buffer {
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+/** Prompt preparation must not block the Gateway while discovering external checkouts. */
+export async function findGitRootAsync(startDir: string): Promise<string | null> {
+  let current = path.resolve(startDir);
+  for (;;) {
+    const stat = await safeStat(path.join(current, ".git"));
+    if (stat?.isDirectory() || stat?.isFile()) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
+}
+
+function readGitMetadataFile(filePath: string, limit = 1024 * 1024, flags = 0): Buffer {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | flags);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > limit) {
@@ -54,8 +72,8 @@ function readGitMetadataFile(filePath: string, limit = 1024 * 1024): Buffer {
   }
 }
 
-function readGitDirectoryPointerTarget(filePath: string, prefix = ""): string {
-  const bytes = readGitMetadataFile(filePath);
+function readGitDirectoryPointerTarget(filePath: string, prefix = "", flags = 0): string {
+  const bytes = readGitMetadataFile(filePath, undefined, flags);
   // Git's setup.c strips CR/LF, not path whitespace, and caps gitfiles at 1 MiB.
   const raw = bytes.toString("utf8").replace(/[\r\n]+$/u, "");
   if (
@@ -152,7 +170,7 @@ function resolveGitDirFromMarker(repoRoot: string): string | null {
 export function readGitMetadataDirectories(
   repoRoot: string,
   assertBudget: () => void = () => {},
-): { gitDir: string; commonDir: string; paths: string[] } | undefined {
+): { physicalRoot: string; gitDir: string; commonDir: string; paths: string[] } | undefined {
   const paths = new Set<string>();
   const root = resolveGitStoragePath(repoRoot, paths, assertBudget);
   if (!root) {
@@ -160,14 +178,25 @@ export function readGitMetadataDirectories(
   }
   const marker = path.join(root, ".git");
   let markerStat: fs.Stats | undefined;
-  let commonMarkerExists: boolean;
+  let commonMarkerStat: fs.Stats | undefined;
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
   let directory: string;
   try {
     markerStat = fs.lstatSync(marker, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
-  if (markerStat) {
+  if (markerStat?.isFile() && noFollow) {
+    assertBudget();
+    // This regular child of the resolved root cannot introduce an alias. Keep
+    // the bounded read, and refuse a link substituted before the open.
+    paths.add(marker);
+    try {
+      directory = readGitDirectoryPointerTarget(marker, "gitdir: ", noFollow);
+    } catch {
+      return undefined;
+    }
+  } else if (markerStat) {
     const physicalMarker = resolveGitStoragePath(marker, paths, assertBudget);
     if (!physicalMarker) {
       return undefined;
@@ -196,28 +225,48 @@ export function readGitMetadataDirectories(
   }
   const commonMarker = path.join(gitDir, "commondir");
   try {
-    commonMarkerExists = fs.lstatSync(commonMarker, { throwIfNoEntry: false }) !== undefined;
+    commonMarkerStat = fs.lstatSync(commonMarker, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
   let commonDir = gitDir;
-  if (commonMarkerExists) {
-    if (!resolveGitStoragePath(commonMarker, paths, assertBudget)) {
+  if (commonMarkerStat) {
+    const flags = commonMarkerStat.isFile() ? noFollow : 0;
+    if (flags) {
+      assertBudget();
+      paths.add(commonMarker);
+    } else if (!resolveGitStoragePath(commonMarker, paths, assertBudget)) {
       return undefined;
     }
     let target: string;
     try {
-      target = readGitDirectoryPointerTarget(commonMarker);
+      target = readGitDirectoryPointerTarget(commonMarker, "", flags);
     } catch {
       return undefined;
     }
-    const resolved = resolveGitStoragePath(target, paths, assertBudget);
+    const administrationRoot = path.dirname(gitDir);
+    const expectedCommon = path.dirname(administrationRoot);
+    assertBudget();
+    // Git writes ../.. for a regular linked checkout. Its gitDir's ancestry was
+    // just resolved; verify the native target without walking that ancestry again.
+    const standardCommon =
+      path.basename(administrationRoot) === "worktrees" &&
+      target === `${gitDir}${path.sep}../..` &&
+      safeRealpathSync(target) === expectedCommon;
+    if (standardCommon) {
+      paths.add(target);
+      paths.add(administrationRoot);
+      paths.add(expectedCommon);
+    }
+    const resolved = standardCommon
+      ? expectedCommon
+      : resolveGitStoragePath(target, paths, assertBudget);
     if (!resolved || !safeStatSync(resolved)?.isDirectory()) {
       return undefined;
     }
     commonDir = resolved;
   }
-  return { gitDir, commonDir, paths: [...paths] };
+  return { physicalRoot: root, gitDir, commonDir, paths: [...paths] };
 }
 
 export type GitObjectStorageDependencies = { paths: string[]; complete: boolean };
@@ -262,6 +311,7 @@ function resolveRelativeWorktreePath(base: string, relative: string, assertBudge
 export function readGitWorktreeAdministrations(
   commonDir: string,
   assertBudget: () => void,
+  verifiedDirectories?: ReadonlySet<string>,
 ): { entries: GitWorktreeAdministration[]; complete: boolean } {
   const entries: GitWorktreeAdministration[] = [];
   const root = path.join(commonDir, "worktrees");
@@ -307,7 +357,13 @@ export function readGitWorktreeAdministrations(
           complete = false;
           continue;
         }
-        physicalAdminPath = fs.realpathSync.native(adminPath);
+        // An absolute backlink is independent of its physical admin directory.
+        // Reuse the exact directory just inspected in this pass, but still read
+        // every backlink and resolve links/relative registrations natively.
+        physicalAdminPath =
+          entry.isDirectory() && path.isAbsolute(backlink) && verifiedDirectories?.has(adminPath)
+            ? adminPath
+            : fs.realpathSync.native(adminPath);
       } catch {
         complete = false;
         continue;
@@ -507,6 +563,40 @@ export function readGitRefs(refsBase: string, refs: readonly string[]): Map<stri
     }
   }
   return values;
+}
+
+/** Select matching tracking remotes without retaining unrelated loose or packed refs. */
+export function readGitBranchTrackingRemotes(refsBase: string, branch: string): string[] {
+  const remotes = new Set<string>();
+  const looseRoot = path.join(refsBase, "refs", "remotes");
+  const suffix = `${path.sep}${branch.split("/").join(path.sep)}`;
+  if (fs.lstatSync(looseRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    visitDirectoryTreeStrictSync(looseRoot, ({ relativePath, dirent }) => {
+      if (!dirent.isDirectory() && relativePath.endsWith(suffix)) {
+        remotes.add(relativePath.slice(0, -suffix.length).split(path.sep).join("/"));
+      }
+    });
+  }
+  try {
+    const packedRefs = readGitMetadataFile(
+      path.join(refsBase, "packed-refs"),
+      Number.MAX_SAFE_INTEGER,
+    ).toString("utf8");
+    // Preserve readGitRefs' selective-record approach: retained snapshots must not
+    // allocate a line, substring, or inventory entry for every unrelated ref.
+    const records = new RegExp(
+      `^(?![#^])[^\\S\\r\\n]*\\S+[^\\S\\r\\n]+refs/remotes/(\\S+)/${escapeRegExp(branch)}(?=\\s|$)`,
+      "gm",
+    );
+    for (const [, remote] of packedRefs.matchAll(records)) {
+      remotes.add(remote!);
+    }
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
+    }
+  }
+  return [...remotes].toSorted();
 }
 
 /** Safely resolve a Git ref path, rejecting traversal from a crafted HEAD file. */

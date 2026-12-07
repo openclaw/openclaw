@@ -5,6 +5,7 @@ import type { SettingsSearchBlock } from "../../app-navigation.ts";
 import { setCurrentThemeBranding } from "../../app/theme-branding.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
+import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import { findSettingsSearchBlocks } from "./settings-search.ts";
 
 function object(
@@ -29,6 +30,18 @@ afterEach(async () => {
   await i18n.setLocale("en");
   setCurrentThemeBranding(resolveThemeBranding(undefined));
 });
+it.each(["Code Mode", "Tool Search", "QuickJS"])(
+  "finds the normal Tools settings for %s before the schema loads",
+  (query) => {
+    expect(search(query)).toContainEqual(
+      expect.objectContaining({
+        routeId: "ai-agents",
+        search: "?section=tools",
+        hash: "#config-section-tools",
+      }),
+    );
+  },
+);
 
 it("does not advertise hidden Lobsterdex choices while retaining the rest of tab icon settings", () => {
   setCurrentThemeBranding(resolveThemeBranding({ lobsterdex: false }));
@@ -37,7 +50,18 @@ it("does not advertise hidden Lobsterdex choices while retaining the rest of tab
   setCurrentThemeBranding(resolveThemeBranding({ lobsterdex: true }));
   expect(search("Lobsterdex")).toContainEqual(expect.objectContaining({ routeId: "appearance" }));
 });
-it("loads Settings English only when cold search opens, before the config page", async () => {
+it.each(["permission", "subscription", "browser support", "notification access", "blocked"])(
+  "finds Notifications by %s",
+  (query) => {
+    expect(search(query)).toContainEqual(expect.objectContaining({ routeId: "notifications" }));
+  },
+);
+it.each(["backup", "storage locations"])("finds Backups in Session settings by %s", (query) => {
+  expect(search(query)).toContainEqual(
+    expect.objectContaining({ routeId: "ai-agents", hash: "#settings-session-storage" }),
+  );
+});
+it("keeps target metadata cold and loads Settings English when search opens", async () => {
   const testApiKey = Symbol.for("openclaw.i18nManagerTestApi");
   const previousTestApi = Object.getOwnPropertyDescriptor(globalThis, testApiKey);
   vi.resetModules();
@@ -47,15 +71,17 @@ it("loads Settings English only when cold search opens, before the config page",
   const configView = en.configView;
   const updates = en.updates;
   const campaign = (updates as Record<string, unknown>).campaign;
-  const sharedKeys = ["configView.autoSaveSaving", "updates.confirm.message"];
+  const sharedKeys = ["configView.adminRequired", "updates.confirm.message"];
   const sharedCopy = sharedKeys.map((key) => runtime.t(key));
   const lazyKeys = [
+    "configView.autoSaveSaving",
     "configPage.themeImported",
     "configView.chatPrefs.title",
-    "updates.page.intro",
-    "modelProviders.title",
+    "updates.page.buildTitle",
+    "modelProviders.noMatches",
   ];
   try {
+    await import("./settings-targets.ts");
     for (const key of lazyKeys) {
       expect(runtime.t(key), key).toBe(key);
     }
@@ -63,6 +89,16 @@ it("loads Settings English only when cold search opens, before the config page",
     const find = (query: string) => coldSearch({ query, schema: null, value: null, uiHints: {} });
 
     expectBlocks(find("check for updates"), { routeId: "updates", label: "Updates" });
+    expectBlocks(
+      coldSearch({
+        query: "attribution",
+        schema: null,
+        value: null,
+        uiHints: {},
+        identityAvailable: true,
+      }),
+      { routeId: "profile", hash: "#settings-profile-attribution" },
+    );
     expectBlocks(find("collapse task progress"), { routeId: "appearance", label: "Chat" });
     expect(en.configView).toBe(configView);
     expect(en.updates).toBe(updates);
@@ -87,11 +123,7 @@ it("loads Settings English only when cold search opens, before the config page",
   } finally {
     await runtime.i18n.setLocale("en");
     vi.resetModules();
-    if (previousTestApi) {
-      Object.defineProperty(globalThis, testApiKey, previousTestApi);
-    } else {
-      Reflect.deleteProperty(globalThis, testApiKey);
-    }
+    restorePropertyDescriptor(globalThis, testApiKey, previousTestApi);
   }
 });
 
@@ -120,6 +152,33 @@ it("opens every Memory schema match on the merged Settings tab", () => {
     find("memory").filter((block) => block.routeId === "memory"),
     { ...destination, hash: "#config-section-memory" },
   );
+});
+
+it("hides the curated locale search leaf without mutating the source schema or sibling hits", () => {
+  const schema = section("ui", {
+    seamColor: field("Seam color"),
+    prefs: object({
+      locale: field("Interface language"),
+      chatShowToolCalls: { type: "boolean", title: "Chat show tool calls" },
+    }),
+  });
+  const original = JSON.stringify(schema);
+  const uiHints = {
+    "ui.seamColor": { advanced: false },
+    "ui.prefs.locale": { advanced: false },
+    "ui.prefs.chatShowToolCalls": { advanced: false },
+  };
+  const params = { schema, value: { ui: { prefs: { locale: "en" } } }, uiHints };
+
+  expect(
+    search("interface language", params).some((block) => block.hash === "#config-section-ui"),
+  ).toBe(false);
+  for (const query of ["chat show tool calls", "seam color"]) {
+    expect(search(query, params)).toContainEqual(
+      expect.objectContaining({ hash: "#config-section-ui" }),
+    );
+  }
+  expect(JSON.stringify(schema)).toBe(original);
 });
 
 it("refreshes prepared schema tiers while searching current draft keys and access", () => {
@@ -193,6 +252,7 @@ it("searches and displays static settings blocks in the active locale", async ()
 
   expectBlocks(
     search("modelo"),
+    { routeId: "ai-agents", search: "?section=tools", hash: "#config-section-tools" },
     { routeId: "model-providers", hash: "#settings-model-behavior" },
     { routeId: "appearance", hash: "#settings-appearance-sidebar" },
   );
@@ -220,4 +280,30 @@ it("only offers personal instructions search on a multi-user Gateway", () => {
   expect(
     personal(true).some((block) => block.hash === "#settings-profile-personal-instructions"),
   ).toBe(true);
+});
+
+it("keeps the ID schema out of ordinary settings and search until enabled", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      gateway: {
+        type: "object",
+        properties: {
+          openclawId: {
+            type: "object",
+            title: "OpenClaw ID",
+            properties: { enabled: { type: "boolean", title: "OpenClaw ID remote access" } },
+          },
+          port: { type: "number", title: "Gateway Port" },
+        },
+      },
+    },
+  };
+  const params = { query: "OpenClaw ID", schema, value: {}, uiHints: {} };
+  expect(findSettingsSearchBlocks(params)).toEqual([]);
+  expect(findSettingsSearchBlocks({ ...params, openclawIdEnabled: true }).length).toBeGreaterThan(
+    0,
+  );
+  expect(findSettingsSearchBlocks({ ...params, openclawIdEnabled: false })).toEqual([]);
+  expect(schema.properties.gateway.properties).toHaveProperty("openclawId");
 });

@@ -19,7 +19,9 @@ import {
 import {
   controlUiClient,
   initializeRepository,
+  removeOwnedSessionWorktree,
   settleWorkspaceRuns,
+  successfulSessionRequest as requestOk,
 } from "../server.sessions.create.projects.test-support.js";
 import { sessionTitleRequests } from "../session-title-state.js";
 import { dispatchInboundMessageMock, testState } from "../test-helpers.js";
@@ -34,11 +36,6 @@ const execFileAsync = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args]);
 const readSession = (storePath: string, sessionKey: string) =>
   loadSessionEntry({ agentId: "main", sessionKey, storePath });
-async function requestOk<T>(...args: Parameters<typeof directSessionReq<T>>) {
-  const response = await directSessionReq<T>(...args);
-  expect(response.ok, JSON.stringify(response.error)).toBe(true);
-  return response.payload!;
-}
 const createRun = (
   params: Record<string, unknown>,
   options: Parameters<typeof directSessionReq<{ key: string; runId: string }>>[2],
@@ -56,6 +53,51 @@ const sendRun = (
 ) => requestOk("chat.send", { agentId: "main", sessionKey, message, idempotencyKey }, options);
 const gitUrl = "https://github.com/openclaw/openclaw.git";
 const projectCloneMocks = vi.hoisted(() => ({ materialize: vi.fn() }));
+
+test.each([
+  { selector: "project", worktree: undefined },
+  { selector: "project", worktree: false },
+  { selector: "folder", worktree: undefined },
+] as const)(
+  "sessions.create isolates a cloned project selected by $selector with worktree=$worktree",
+  async ({ selector, worktree }) => {
+    const { workspace, storePath } = await workspaceFixture("shared-clone");
+    const projectRoot = await initializeRepository(workspace, "project");
+    const project = await registerClonedProjectRegistry({
+      path: projectRoot,
+      name: "Shared clone",
+      originUrl: gitUrl,
+    });
+    const key = "agent:main:dashboard:shared-clone";
+    try {
+      await requestOk(
+        "sessions.create",
+        {
+          agentId: "main",
+          key,
+          ...(selector === "folder" ? { cwd: projectRoot } : { projectId: project.id }),
+          worktree,
+        },
+        controlUiClient,
+      );
+      const entry = readSession(storePath, key);
+      expect(entry?.worktree?.id).toBeDefined();
+      expect(entry?.projectId).toBe(project.id);
+      const owned = await managedWorktrees.findLiveByOwner("session", key);
+      expect(owned).toBeDefined();
+      expect(entry?.spawnedCwd).toBe(owned?.path);
+      expect(entry?.sessionRoot).toBe(owned?.path);
+      expect(entry?.spawnedCwd).not.toBe(projectRoot);
+      await fs.mkdir(path.join(entry!.spawnedCwd!, ".openclaw/tmp/build"), { recursive: true });
+      await fs.writeFile(path.join(entry!.spawnedCwd!, ".openclaw/tmp/build/output"), "scratch");
+      await expect(fs.stat(path.join(projectRoot, ".openclaw/tmp"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await removeOwnedSessionWorktree(key);
+    }
+  },
+);
 
 async function workspaceFixture(name: string) {
   const root = tempDirs.make(`openclaw-session-${name}-`);
@@ -87,14 +129,7 @@ async function cleanupRun(
   sessionKey: string,
 ) {
   await settleWorkspaceRuns(context, storePath, sessionKey, true);
-  const owned = await managedWorktrees.findLiveByOwner("session", sessionKey);
-  if (owned) {
-    await managedWorktrees.remove({
-      id: owned.id,
-      reason: "test-cleanup",
-      allowSnapshotLoss: true,
-    });
-  }
+  await removeOwnedSessionWorktree(sessionKey);
 }
 
 vi.mock("../../projects/project-clone.js", async (importOriginal) => {
@@ -115,7 +150,8 @@ test.each(["fresh", "retry"] as const)(
   async (mode) => {
     const { root, storePath } = await workspaceFixture("remote-base");
     const { publisher, upstream, projectRoot } = await cloneFixture(root);
-    const baseRef = mode === "retry" ? "origin/missing" : "main";
+    // Origin's default branch takes the project refresh; other remote branches resolve as named.
+    const baseRef = mode === "retry" ? "origin/missing" : "origin/topic";
     if (mode === "retry") {
       const commit = (await git(projectRoot, "rev-parse", "HEAD")).stdout.trim();
       const branches = [
@@ -139,6 +175,7 @@ test.each(["fresh", "retry"] as const)(
       await git(unrelated, "branch", "missing");
       await git(projectRoot, "remote", "set-url", "origin", unrelated);
     } else {
+      await git(projectRoot, "update-ref", "refs/remotes/origin/topic", "HEAD");
       await git(projectRoot, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
     }
     projectCloneMocks.materialize.mockResolvedValue(
@@ -314,16 +351,13 @@ test("sessions.create recovers a failed worktree in the same session with an exp
     // Automatic naming is independent of the failed worktree run's settlement.
     await sessionTitleRequests.get({ ...target, sessionId: beforeTitle.sessionId });
     const failed = loadSessionEntry(target)!;
-    expect(failed).toEqual({
-      ...beforeTitle,
-      displayName: expect.stringMatching(/^[a-z]+-[a-z]+$/),
-      updatedAt: expect.any(Number),
-    });
+    expect(failed).not.toHaveProperty("displayName");
     expect(failed.updatedAt).toBeGreaterThanOrEqual(beforeTitle.updatedAt);
     expect(failed).toMatchObject({
       status: "failed",
       lastRunError: expect.stringContaining("has no commits"),
       pendingWorktree: { workspace },
+      titleFallbackReady: true,
     });
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     const transcriptScope = { ...target, sessionId: failed.sessionId };
@@ -340,9 +374,10 @@ test("sessions.create recovers a failed worktree in the same session with an exp
     const recovered = await directSessionReq("sessions.create", selection, options);
     expect(recovered.ok, JSON.stringify(recovered.error)).toBe(true);
     const bound = loadSessionEntry(target)!;
+    expect(bound).not.toHaveProperty("displayName");
     expect(bound).toMatchObject({
       sessionId: failed.sessionId,
-      displayName: failed.displayName,
+      titleFallbackReady: true,
       projectId: project.id,
       lastRunError: failed.lastRunError,
       worktree: { repoRoot: repository },

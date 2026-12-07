@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -30,6 +30,7 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "./test-helpers/agent-message-fixtures.js";
+import { createQueuedAssistantStream } from "./test-helpers/assistant-event-stream.test-support.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult } from "./tools/common.js";
@@ -52,7 +53,7 @@ const isControl = (name: string) => name === "exec" || name === "wait";
 it.for([
   { name: "direct final", nested: false },
   { name: "nested final" },
-  { name: "nested final with pending siblings", held: true },
+  { name: "nested omitted final with pending siblings", held: true, omitFinal: true },
   { name: "nested progress with pending siblings", held: true, final: false },
   { name: "late accepted input", held: true, lateInput: "accepted" },
   { name: "late cancelled input", held: true, lateInput: "cancelled" },
@@ -103,10 +104,11 @@ it.for([
     let recoveryProbeSent = false;
     const publicationError = new Error("tool result publication failed");
     const nextInput = makeAgentUserMessage({ content: "Answer input B.", timestamp: 2 });
+    const finalArgument = scenario.omitFinal ? "" : `, final: ${final}`;
     const code = [
       `const input = await read({ path: ${JSON.stringify(inputPath)} });`,
       ...(held ? ["const sibling = inner_sibling({});"] : []),
-      `await message({ action: "send", message: "RESULT: " + input.content.trim().toUpperCase(), final: ${final} });`,
+      `await message({ action: "send", message: "RESULT: " + input.content.trim().toUpperCase()${finalArgument} });`,
       ...(held ? ["await yield_control();", "await sibling;"] : []),
       'return "cell settled";',
     ].join("\n");
@@ -148,12 +150,9 @@ it.for([
           stopReason,
           timestamp: requests,
         });
-        const stream = createAssistantMessageEventStream();
-        queueMicrotask(() => {
-          stream.push({ type: "done", reason: stopReason, message });
-          stream.end();
+        return createQueuedAssistantStream((push) => {
+          push({ type: "done", reason: stopReason, message });
         });
-        return stream;
       },
     });
     const harness = createSubscribedCodeModeHarness({

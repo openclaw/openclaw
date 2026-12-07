@@ -17,6 +17,7 @@ import {
 } from "openclaw/plugin-sdk/speech-provider";
 import {
   asBoolean,
+  asFiniteNumber,
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
@@ -138,36 +139,6 @@ async function elevenLabsTTS(params: ElevenLabsTtsRequestParams): Promise<Buffer
   }
 }
 
-async function elevenLabsTTSStream(params: ElevenLabsTtsRequestParams): Promise<{
-  audioStream: ReadableStream<Uint8Array>;
-  release: () => Promise<void>;
-}> {
-  const { createBoundedProviderBinaryStream } =
-    await import("openclaw/plugin-sdk/provider-binary-stream");
-  const { assertProviderBinaryResponseContent } = await import("openclaw/plugin-sdk/provider-http");
-  const { response, release } = await requestElevenLabsTts(params, true);
-  try {
-    assertProviderBinaryResponseContent(response, "ElevenLabs API error", "audio");
-    if (!response.body) {
-      throw new Error("ElevenLabs API response missing audio stream");
-    }
-    const boundedStream = createBoundedProviderBinaryStream(response.body, {
-      maxBytes: MAX_AUDIO_BYTES,
-      createOverflowError: ({ maxBytes }) =>
-        new Error(`ElevenLabs API error: audio response exceeds ${maxBytes} bytes`),
-      createReleaseError: () => new Error("ElevenLabs TTS stream released"),
-      cleanup: release,
-    });
-    return {
-      audioStream: boundedStream.stream,
-      release: boundedStream.release,
-    };
-  } catch (error) {
-    await release();
-    throw error;
-  }
-}
-
 function normalizeElevenLabsTtsModelId(value: string | undefined): string | undefined {
   switch (value) {
     case "eleven_turbo_v2_5":
@@ -189,11 +160,7 @@ function normalizeElevenLabsLatencyTier(value: unknown): number | undefined {
 
 const ELEVENLABS_OUTPUT_FAMILIES = new Set(["opus", "mp3", "pcm", "ulaw", "alaw", "wav"]);
 
-function resolveElevenLabsOutputPlan(req: SpeechSynthesisRequest): {
-  outputFormat: string;
-  fileExtension: string;
-  voiceCompatible: boolean;
-} {
+function resolveElevenLabsOutputPlan(req: SpeechSynthesisRequest) {
   const outputFormat =
     trimToUndefined(req.providerOverrides?.outputFormat) ??
     (req.target === "voice-note" ? "opus_48000_64" : "mp3_44100_128");
@@ -214,15 +181,20 @@ function definedSettings<T extends Record<string, unknown>>(settings: T): Partia
   return settings;
 }
 
+function clampElevenLabsSpeed(speed: number): number {
+  return Math.min(1.2, Math.max(0.7, speed));
+}
+
 function normalizeVoiceSettings(
   raw: Record<string, unknown> | undefined,
 ): Partial<typeof DEFAULT_ELEVENLABS_VOICE_SETTINGS> {
+  const speed = asFiniteNumber(raw?.speed);
   return definedSettings({
     stability: asFiniteNumberInRange(raw?.stability, { min: 0, max: 1 }),
     similarityBoost: asFiniteNumberInRange(raw?.similarityBoost, { min: 0, max: 1 }),
     style: asFiniteNumberInRange(raw?.style, { min: 0, max: 1 }),
     useSpeakerBoost: asBoolean(raw?.useSpeakerBoost),
-    speed: asFiniteNumberInRange(raw?.speed, { min: 0.5, max: 2 }),
+    speed: speed === undefined ? undefined : clampElevenLabsSpeed(speed),
   });
 }
 
@@ -256,10 +228,12 @@ function readElevenLabsProviderConfig(config: SpeechProviderConfig) {
 }
 
 function resolveElevenLabsApiKey(...candidates: Array<string | undefined>): string | undefined {
-  return resolveSpeechProviderApiKey(
-    ...candidates,
-    resolveElevenLabsApiKeyWithProfileFallback() ?? undefined,
-    process.env.XI_API_KEY,
+  return (
+    resolveSpeechProviderApiKey(...candidates) ??
+    resolveSpeechProviderApiKey(
+      resolveElevenLabsApiKeyWithProfileFallback() ?? undefined,
+      process.env.XI_API_KEY,
+    )
   );
 }
 
@@ -337,18 +311,15 @@ export function buildElevenLabsSpeechProvider({
               if (value == null) {
                 return { handled: true, warnings: [`invalid ${setting} value`] };
               }
-              requireInRange(
-                value,
-                setting === "speed" ? 0.5 : 0,
-                setting === "speed" ? 2 : 1,
-                setting,
-              );
+              if (setting !== "speed") {
+                requireInRange(value, 0, 1, setting);
+              }
               return {
                 handled: true,
                 overrides: {
                   voiceSettings: {
                     ...asOptionalRecord(ctx.currentOverrides?.voiceSettings),
-                    [setting]: value,
+                    [setting]: setting === "speed" ? clampElevenLabsSpeed(value) : value,
                   },
                 },
               };
@@ -412,6 +383,7 @@ export function buildElevenLabsSpeechProvider({
         ...definedSettings({
           voiceId: trimToUndefined(talkProviderConfig.voiceId),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
+          outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),
           applyTextNormalization: normalizeApplyTextNormalization(
             trimToUndefined(talkProviderConfig.applyTextNormalization),
@@ -518,17 +490,36 @@ export function buildElevenLabsSpeechProvider({
     streamSynthesize: async (req) => {
       const overrides = req.providerOverrides ?? {};
       const outputPlan = resolveElevenLabsOutputPlan(req);
-      const stream = await elevenLabsTTSStream(
-        resolveElevenLabsTtsRequest(req, {
-          outputFormat: outputPlan.outputFormat,
-          latencyTier: normalizeElevenLabsLatencyTier(overrides.latencyTier),
-        }),
-      );
-      return {
-        audioStream: stream.audioStream,
-        ...outputPlan,
-        release: stream.release,
-      };
+      const params = resolveElevenLabsTtsRequest(req, {
+        outputFormat: outputPlan.outputFormat,
+        latencyTier: normalizeElevenLabsLatencyTier(overrides.latencyTier),
+      });
+      const { createBoundedProviderBinaryStream } =
+        await import("openclaw/plugin-sdk/provider-binary-stream");
+      const { assertProviderBinaryResponseContent } =
+        await import("openclaw/plugin-sdk/provider-http");
+      const { response, release } = await requestElevenLabsTts(params, true);
+      try {
+        assertProviderBinaryResponseContent(response, "ElevenLabs API error", "audio");
+        if (!response.body) {
+          throw new Error("ElevenLabs API response missing audio stream");
+        }
+        const boundedStream = createBoundedProviderBinaryStream(response.body, {
+          maxBytes: MAX_AUDIO_BYTES,
+          createOverflowError: ({ maxBytes }) =>
+            new Error(`ElevenLabs API error: audio response exceeds ${maxBytes} bytes`),
+          createReleaseError: () => new Error("ElevenLabs TTS stream released"),
+          cleanup: release,
+        });
+        return {
+          audioStream: boundedStream.stream,
+          ...outputPlan,
+          release: boundedStream.release,
+        };
+      } catch (error) {
+        await release();
+        throw error;
+      }
     },
     synthesizeTelephony: async (req) => {
       const outputFormat = "pcm_22050";

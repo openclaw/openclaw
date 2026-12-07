@@ -16,20 +16,18 @@ export function isClaudeCliProvider(providerId: string): boolean {
   return normalizeLowercaseStringOrEmpty(providerId) === "claude-cli";
 }
 
-export function isGeminiStreamJsonDialect(params: {
-  backend: CliBackendConfig;
-  providerId: string;
-}): boolean {
+export function isGeminiStreamJsonDialect(
+  params: Parameters<typeof supportsCliJsonlToolEvents>[0],
+): boolean {
   return (
     params.backend.jsonlDialect === "gemini-stream-json" ||
     normalizeLowercaseStringOrEmpty(params.providerId) === "google-gemini-cli"
   );
 }
 
-export function isClaudeStreamJsonDialect(params: {
-  backend: CliBackendConfig;
-  providerId: string;
-}): boolean {
+export function isClaudeStreamJsonDialect(
+  params: Parameters<typeof supportsCliJsonlToolEvents>[0],
+): boolean {
   if (params.backend.jsonlDialect) {
     return params.backend.jsonlDialect === "claude-stream-json";
   }
@@ -246,10 +244,9 @@ function normalizeCliTerminalReason(raw: string): string {
   );
 }
 
-export function describeClaudeTurnStop(failure: {
-  terminalReason: string;
-  stopReason?: string;
-}): string {
+export function describeClaudeTurnStop(
+  failure: Omit<Extract<CliTerminalFailure, { reason: "turn_stopped" }>, "reason">,
+): string {
   const stopReason = failure.stopReason ? `, stop_reason: ${failure.stopReason}` : "";
   return `Claude CLI ended the turn without a reply (terminal_reason: ${failure.terminalReason}${stopReason}).`;
 }
@@ -368,12 +365,35 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
   return parsed.parent_tool_use_id != null;
 }
 
-// User text can be replayed stdin; only the hook's rejection notification is a boundary.
-export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
+// A pause can reach the Stop hook without completing the turn. None of these
+// reasons is a rejection unless the hook supplies blocking feedback.
+export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
+  return reason === "end_turn" || reason === "stop_sequence" || reason === "pause_turn";
+}
+
+// Claude sends this notification after a Stop hook warns or blocks; it ends the reply
+// segment but does not say the reply was refused.
+export function isClaudeStopHookNotification(parsed: Record<string, unknown>): boolean {
   return (
     parsed.type === "system" &&
     parsed.subtype === "notification" &&
-    parsed.key === "stop-hook-error"
+    parsed.key === "stop-hook-error" &&
+    !isClaudeSubagentRecord(parsed)
+  );
+}
+
+// Synthetic input also carries unrelated harness nudges; replayed stdin can quote feedback.
+export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
+  const content = isRecord(parsed.message) ? parsed.message.content : undefined;
+  const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
+  return (
+    parsed.type === "user" &&
+    parsed.isSynthetic === true &&
+    parsed.isReplay !== true &&
+    isRecord(block) &&
+    block.type === "text" &&
+    typeof block.text === "string" &&
+    block.text.startsWith("Stop hook feedback:\n")
   );
 }
 
@@ -385,6 +405,17 @@ export function isClaudeForegroundAgentToolName(name: string): boolean {
 
 export function isClaudeToolUseBlockType(type: unknown): type is CliToolUseStartDelta["kind"] {
   return type === "tool_use" || type === "server_tool_use" || type === "mcp_tool_use";
+}
+
+/** A snapshot may introduce text after the call. Its wire offset then belongs to that later text. */
+export function claudeSnapshotEndsAtTool(content: unknown, callId: string): boolean {
+  return (
+    Array.isArray(content) &&
+    content.findLast(
+      (block: unknown) =>
+        isRecord(block) && (block.id === callId || (block.type === "text" && block.text)),
+    )?.id === callId
+  );
 }
 
 export function isClaudeToolResultBlockType(type: unknown): boolean {
@@ -437,11 +468,9 @@ export function readClaudeAttributedSubagentProgressId(
   return parentToolUseId;
 }
 
-export function pickCliResumeCheckpointId(params: {
-  backend: CliBackendConfig;
-  providerId: string;
-  parsed: Record<string, unknown>;
-}): string | undefined {
+export function pickCliResumeCheckpointId(
+  params: Omit<Parameters<typeof parseClaudeCliJsonlResult>[0], "sessionId" | "usage">,
+): string | undefined {
   if (
     !isClaudeStreamJsonDialect(params) ||
     params.parsed.type !== "assistant" ||
@@ -539,19 +568,42 @@ export function parseClaudeCliJsonlResult(params: {
       return null;
     }
     // Tool-only turns may have an empty result and still carry continuity and usage.
-    text = unwrapNestedCliResultText(params.parsed.result).trim();
+    text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
+  const childReceipt = isClaudeStreamJsonDialect(params)
+    ? params.parsed.openclaw_child_runs
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
+      ? {
+          childRuns: {
+            nativeSessionId:
+              typeof childReceipt.session_id === "string" ? childReceipt.session_id : undefined,
+            runs: childReceipt.runs
+              .slice(0, 129)
+              .map((run: unknown): [string, string] | null =>
+                Array.isArray(run) &&
+                run.length === 2 &&
+                typeof run[0] === "string" &&
+                typeof run[1] === "string" &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[0]) &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[1])
+                  ? [run[0], run[1]]
+                  : null,
+              ),
+          },
+        }
+      : {}),
     ...(errorText ? { errorText, ...(terminalFailure ? { terminalFailure } : {}) } : {}),
   };
 }
 
 // A tool-split turn streams pre-tool answer text the terminal result envelope
 // omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content (#106760). The result
+// final delivery cannot erase already-streamed content. The result
 // must match the complete final streamed message: a bare suffix match inside a
 // single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {
@@ -578,12 +630,9 @@ export function missingMessageBoundarySeparator(previousText: string, nextDelta:
   return "\n".repeat(Math.max(0, 2 - trailing - leading));
 }
 
-export function parseClaudeCliStreamingDelta(params: {
-  backend: CliBackendConfig;
-  providerId: string;
-  parsed: Record<string, unknown>;
-  previousText: string;
-}): string | null {
+export function parseClaudeCliStreamingDelta(
+  params: Parameters<typeof pickCliResumeCheckpointId>[0] & { previousText: string },
+): string | null {
   if (!supportsCliJsonlToolEvents(params)) {
     return null;
   }

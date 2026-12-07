@@ -6,11 +6,15 @@ import {
   WORKER_PROTOCOL_FEATURES,
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { validateWorkerExecApprovalParams } from "../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import { createWorkerConnection } from "./worker-connection.js";
+import { workerExecApprovalDigest } from "./worker-exec-approval-binding.js";
+import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 
 function createGatewayToolConnectionFixture(
   connectParams: WorkerConnectParams,
   heartbeatIntervalMs = 60_000,
+  reportExecReviewEnvOrigin = false,
 ) {
   const sent: Array<{ id: string; method: string; params: unknown }> = [];
   const sockets: Array<EventEmitter> = [];
@@ -46,6 +50,7 @@ function createGatewayToolConnectionFixture(
                   ownerEpoch: 1,
                   rpcSetVersion: WORKER_RPC_SET_VERSION,
                   protocolFeatures: [...WORKER_PROTOCOL_FEATURES],
+                  ...(reportExecReviewEnvOrigin ? { reportExecReviewEnvOrigin: true } : {}),
                   credentialExpiresAtMs: Date.now() + 60_000,
                   policy: { heartbeatIntervalMs, maxPayload: 25 * 1024 * 1024 },
                 },
@@ -80,6 +85,110 @@ function createGatewayToolConnectionFixture(
 }
 
 export function registerWorkerGatewayToolTransportTests(connectParams: WorkerConnectParams) {
+  describe("WorkerConnection exec approval transport", () => {
+    it.each([
+      ["valid", true],
+      ["valid", false],
+      ["missing-decision", true],
+      ["invalid-risk", true],
+    ] as const)(
+      "uses its admitted socket and validates the review decision: %s (env origin: %s)",
+      async (decisionCase, reportEnvOrigin) => {
+        vi.useFakeTimers();
+        const { connection, sent, respond, sockets } = createGatewayToolConnectionFixture(
+          connectParams,
+          undefined,
+          reportEnvOrigin,
+        );
+        try {
+          const starting = connection.start();
+          await vi.advanceTimersByTimeAsync(0);
+          await starting;
+          const transport = createWorkerExecApprovalTransport(connection, "exec-call");
+          transport.bindExecution({
+            command: "/bin/echo worker",
+            execCommand: "/bin/echo worker",
+            cwd: "/workspace",
+            env: { CALLER_KEY: "caller value", HOST_KEY: "host value" },
+            pty: false,
+          });
+          const reviewing = transport.review({
+            command: "/bin/echo worker",
+            cwd: "/workspace",
+            host: "gateway",
+            envKeys: ["CALLER_KEY", "HOST_KEY"],
+            hostAddedEnvKeys: ["HOST_KEY"],
+            reason: "allowlist-miss",
+            analysis: { parsed: true, allowlistMatched: false, inlineEval: false },
+          });
+          const wire = sent[0];
+          expect(wire?.method).toBe("worker.exec.approval");
+          expect(wire?.params).not.toHaveProperty("reviewId");
+          expect(wire?.params).toMatchObject({
+            operation: "review",
+            toolCallId: "exec-call",
+            binding: { command: "/bin/echo worker", cwd: "/workspace" },
+            review: { envKeys: ["CALLER_KEY", "HOST_KEY"] },
+          });
+          if (reportEnvOrigin) {
+            expect(wire?.params).toHaveProperty("review.hostAddedEnvKeys", ["HOST_KEY"]);
+          } else {
+            expect(wire?.params).not.toHaveProperty("review.hostAddedEnvKeys");
+          }
+          if (!wire) {
+            throw new Error("Missing exec approval request");
+          }
+          if (!validateWorkerExecApprovalParams(wire.params)) {
+            throw new Error("Invalid exec approval request");
+          }
+          const params = wire.params;
+          const outcome =
+            decisionCase !== "valid"
+              ? expect(reviewing).rejects.toThrow("no valid decision. Retry from a new worker turn")
+              : expect(reviewing).resolves.toMatchObject({ decision: "allow-once" });
+          respond(wire.id, {
+            operation: "review",
+            binding: workerExecApprovalDigest(params.binding),
+            ...(decisionCase === "missing-decision"
+              ? {}
+              : {
+                  decision: {
+                    decision: "allow-once",
+                    risk: decisionCase === "invalid-risk" ? "high" : "low",
+                    rationale: "fixture",
+                  },
+                }),
+          });
+          await outcome;
+          expect(sent.filter((frame) => frame.method === "worker.exec.approval")).toHaveLength(1);
+          if (decisionCase === "valid") {
+            expect(sockets).toHaveLength(1);
+          }
+        } finally {
+          await connection.stop();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("invalidates an exec decision when its connection is replaced", async () => {
+      vi.useFakeTimers();
+      const { connection, sockets } = createGatewayToolConnectionFixture(connectParams);
+      try {
+        const starting = connection.start();
+        await vi.advanceTimersByTimeAsync(0);
+        await starting;
+        const assertCurrent = connection.captureExecApprovalAuthority();
+        sockets[0]!.emit("close", 1006, Buffer.alloc(0));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(connection.state.kind).toBe("ready");
+        expect(assertCurrent).toThrow("lost Gateway admission");
+      } finally {
+        await connection.stop();
+        vi.useRealTimers();
+      }
+    });
+  });
   describe("WorkerConnection Gateway tool transport", () => {
     it("queues excess calls in order while queued aborts and control traffic remain independent", async () => {
       vi.useFakeTimers();
@@ -215,7 +324,7 @@ export function registerWorkerGatewayToolTransportTests(connectParams: WorkerCon
               generation: args.generation,
               toolCallId: args.toolCallId,
             });
-            await vi.advanceTimersByTimeAsync(0);
+            await vi.advanceTimersToNextTimerAsync();
             expect(sent.map((frame) => frame.method)).toEqual([
               "worker.gatewayTool.invoke",
               "worker.gatewayTool.cancel",
@@ -238,7 +347,7 @@ export function registerWorkerGatewayToolTransportTests(connectParams: WorkerCon
             ).toHaveLength(1);
             return;
           }
-          await vi.advanceTimersByTimeAsync(0);
+          await vi.advanceTimersToNextTimerAsync();
           expect(sent.map((frame) => frame.params)).toEqual([args, args]);
           update(sockets[1]!, 1);
           update(sockets[1]!, 2, "old-surface");

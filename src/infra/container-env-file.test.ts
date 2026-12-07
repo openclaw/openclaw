@@ -1,6 +1,7 @@
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createContainerEnvFile, withContainerEnvFile } from "./container-env-file.js";
 
 const [before, after] = ["synthetic-before", "synthetic-after"];
@@ -22,6 +23,8 @@ it("preserves values and private permissions, then removes both file and directo
     WHITESPACE: "  padded  ",
     UTF8: "test-🦞-環境",
   };
+  using sync = vi.spyOn(syncFs, "fsyncSync");
+  using directory = vi.spyOn(syncFs, "lstatSync");
   const staged = await createContainerEnvFile(environment);
   try {
     expect(await fs.readFile(staged.path, "utf8")).toBe(
@@ -29,10 +32,12 @@ it("preserves values and private permissions, then removes both file and directo
     );
     expect((await fs.stat(path.dirname(staged.path))).mode & 0o777).toBe(0o700);
     expect((await fs.stat(staged.path)).mode & 0o777).toBe(0o600);
+    expect(sync).not.toHaveBeenCalled();
   } finally {
     await staged.cleanup();
   }
   await expectRemoved(staged.path);
+  expect(directory.mock.calls.some(([target]) => target === path.dirname(staged.path))).toBe(false);
   await expect(staged.cleanup()).resolves.toBeUndefined();
 });
 
@@ -74,4 +79,18 @@ it.each(["completed", "failed"])("removes the env file after the %s callback", a
     await expect(operation).resolves.toBe("synthetic callback result");
   }
   await expectRemoved(stagedPath);
+});
+
+it("keeps overlapping engine files alive until their individual callbacks finish", async () => {
+  await withContainerEnvFile({ FIRST: "one" }, async (first) => {
+    let finished = "";
+    await withContainerEnvFile({ SECOND: "two" }, async (second) => {
+      finished = second;
+      expect(second).not.toBe(first);
+      expect(await fs.readFile(second, "utf8")).toBe("SECOND=two\n");
+      expect(await fs.readFile(first, "utf8")).toBe("FIRST=one\n");
+    });
+    await expectRemoved(finished);
+    expect(await fs.readFile(first, "utf8")).toBe("FIRST=one\n");
+  });
 });

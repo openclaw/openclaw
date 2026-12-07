@@ -1,7 +1,10 @@
 // It collects config, update, gateway, channel, and local agent state before specialized callers add details.
 
+import { realpath } from "node:fs/promises";
+import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { BestEffortConfigSnapshot } from "../config/io.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import type { collectChannelStatusIssues as collectChannelStatusIssuesFn } from "../infra/channels-status-issues.js";
@@ -9,6 +12,7 @@ import { resolveOsSummary } from "../infra/os-summary.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
 import { applyLoggingConfig } from "../logging/logger.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PreparedStatusSessionStores } from "../status/session-stores.js";
 import type { StatusSummary } from "../status/summary.js";
 import type { buildChannelsTable as buildChannelsTableFn } from "./status-all/channels.js";
@@ -27,6 +31,7 @@ import {
 import type { GatewayProbeSnapshot } from "./status.scan.shared.js";
 
 export type StatusScanOverviewResult = {
+  recoveryCopies?: import("./recovery-disk-usage.js").RecoveryDiskUsage;
   env?: NodeJS.ProcessEnv;
   skipColdStartNetworkChecks: boolean;
   cfg: OpenClawConfig;
@@ -38,6 +43,7 @@ export type StatusScanOverviewResult = {
   tailscaleDns: string | null;
   tailscaleHttpsUrl: string | null;
   advertisedControlUiLinks?: { httpUrl: string; wsUrl: string };
+  differentGatewayFolders?: { cli: string; gateway: string };
   update: UpdateCheckResult;
   gatewaySnapshot: GatewayProbeSnapshot;
   runtimeDegradation:
@@ -45,6 +51,7 @@ export type StatusScanOverviewResult = {
         StatusSummary,
         | "degradedSecretOwners"
         | "degradedPlugins"
+        | "failedPlugins"
         | "startupMigrationWarning"
         | "modelReasoningWarning"
         | "installationReplacementWarning"
@@ -54,6 +61,7 @@ export type StatusScanOverviewResult = {
         | "pluginReload"
         | "sqliteWal"
         | "databaseStores"
+        | "resources"
       > &
         Partial<Pick<StatusSummary, "heartbeat">>)
     | null;
@@ -63,6 +71,59 @@ export type StatusScanOverviewResult = {
   agentStatus: AgentLocalStatusesResult | PreparedStatusLocalSnapshot;
   sessionStores?: PreparedStatusSessionStores;
 };
+
+async function resolveDifferentGatewayFolders(
+  env: NodeJS.ProcessEnv,
+  { gatewayReachable, gatewayConnection }: GatewayProbeSnapshot,
+  budget: StatusGatewayProbeBudget,
+) {
+  if (
+    !env.OPENCLAW_STATE_DIR?.trim() ||
+    !gatewayReachable ||
+    gatewayConnection.urlSource !== "local loopback"
+  ) {
+    return undefined;
+  }
+  const cli = resolveStateDir(env);
+  const profileEnv = { ...env, OPENCLAW_STATE_DIR: undefined, OPENCLAW_CONFIG_PATH: undefined };
+  const timeoutMs = Math.min(1000, resolveStatusGatewayProbeTimeoutMs(budget));
+  if (!timeoutMs || cli === resolveStateDir(profileEnv)) {
+    return undefined;
+  }
+  const caller = getAsyncWorkSignal();
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  try {
+    const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+    const owner = await readActiveGatewayLockIdentity({ env: profileEnv, signal, timeoutMs });
+    const endpoint = new URL(gatewayConnection.url);
+    if (!owner?.stateDir || owner.port !== Number(endpoint.port)) {
+      return undefined;
+    }
+    const gateway = owner.stateDir;
+    const [left, right] = await Promise.all([
+      realpath(cli).then(readDirectoryIdentity),
+      realpath(gateway).then(readDirectoryIdentity),
+    ]);
+    if (!left.ino || !right.ino || sameFileIdentity(left, right)) {
+      return undefined;
+    }
+    const { inspectPortUsage } = await import("../infra/ports-inspect.js");
+    const { listeners } = await inspectPortUsage(owner.port, {
+      probeHosts: [endpoint.hostname],
+      knownRuntimePid: owner.pid,
+      deadlineMs: budget.gatewayProbeDeadlineMs,
+      signal,
+    });
+    if (listeners.length && listeners.every(({ pid }) => pid === owner.pid)) {
+      return { cli, gateway };
+    }
+  } catch {
+    // An unknown folder or listener is not evidence of a mismatch.
+    caller?.throwIfAborted();
+  }
+  return undefined;
+}
 
 /** Collects the common status scan data shared by text, JSON, and status-all commands. */
 export async function collectStatusScanOverview(params: {
@@ -84,7 +145,7 @@ export async function collectStatusScanOverview(params: {
   gatewaySnapshot?: GatewayProbeSnapshot;
   includeChannelSetupRuntimeFallback?: boolean;
   useGatewayCallOverridesForChannelsStatus?: boolean;
-  includeAdvertisedControlUiLinks?: boolean;
+  textOverview?: boolean;
   progress?: {
     setLabel(label: string): void;
     tick(): void;
@@ -154,9 +215,9 @@ export async function collectStatusScanOverview(params: {
   const hasConfiguredChannels = params.resolveHasConfiguredChannels
     ? await params.resolveHasConfiguredChannels(cfg, sourceConfig)
     : await (async () => {
-        const { hasConfiguredChannelsForReadOnlyScope } =
+        const { hasConfiguredChannelsForReadOnlyScopeAsync } =
           await import("../plugins/channel-plugin-ids.js");
-        return hasConfiguredChannelsForReadOnlyScope({
+        return await hasConfiguredChannelsForReadOnlyScopeAsync({
           config: cfg,
           activationSourceConfig: sourceConfig,
         });
@@ -213,6 +274,7 @@ export async function collectStatusScanOverview(params: {
   setProgressLabel("probingGateway");
   const gatewaySnapshot = await bootstrap.gatewayProbePromise;
   params.progress?.tick();
+  const signal = getAsyncWorkSignal();
   let runtimeDegradation: StatusScanOverviewResult["runtimeDegradation"] = null;
   if (gatewaySnapshot.gatewayReachable) {
     const status =
@@ -228,8 +290,14 @@ export async function collectStatusScanOverview(params: {
                   method: "status",
                   params: { includeChannelSummary: false, includeCliProjection: true },
                   timeoutMs: Math.min(5000, resolveStatusGatewayProbeTimeoutMs(params.opts)),
+                  signal,
                   ...gatewaySnapshot.gatewayCallOverrides,
-                }).catch(() => null),
+                }).catch(() => {
+                  // A Ctrl+C cancels the pending read; keep the canonical abort
+                  // outcome instead of reporting the scan as degraded.
+                  signal?.throwIfAborted();
+                  return null;
+                }),
               ),
             { config: cfg, env },
           )
@@ -238,6 +306,7 @@ export async function collectStatusScanOverview(params: {
       ? {
           degradedSecretOwners: status.degradedSecretOwners ?? [],
           degradedPlugins: status.degradedPlugins ?? [],
+          failedPlugins: status.failedPlugins ?? [],
           startupMigrationWarning: status.startupMigrationWarning,
           modelReasoningWarning: status.modelReasoningWarning,
           installationReplacementWarning: status.installationReplacementWarning,
@@ -245,6 +314,7 @@ export async function collectStatusScanOverview(params: {
           ...(params.opts.deep && status.childRuntime ? { childRuntime: status.childRuntime } : {}),
           secretEgressProxy: status.secretEgressProxy,
           pluginReload: status.pluginReload,
+          resources: status.resources,
           sqliteWal: status.sqliteWal,
           ...(status.databaseStores ? { databaseStores: status.databaseStores } : {}),
           // The Gateway owns route readiness; CLI channel runtimes stay unloaded.
@@ -255,7 +325,7 @@ export async function collectStatusScanOverview(params: {
 
   const tailscaleHttpsUrl = await bootstrap.resolveTailscaleHttpsUrl();
   const advertisedControlUiLinks =
-    params.includeAdvertisedControlUiLinks === true && cfg.gateway?.controlUi?.enabled !== false
+    params.textOverview && cfg.gateway?.controlUi?.enabled !== false
       ? await import("../gateway/control-ui-links.js").then(
           async ({ resolveAdvertisedControlUiLinks }) =>
             resolveAdvertisedControlUiLinks({
@@ -293,8 +363,14 @@ export async function collectStatusScanOverview(params: {
               timeoutMs: Math.min(8000, timeoutMs),
             },
             timeoutMs,
+            signal,
             ...(useGatewayCallOverrides === true ? (gatewayCallOverrides ?? {}) : {}),
-          }).catch(() => null);
+          }).catch(() => {
+            // A Ctrl+C cancels the pending channel read; keep the canonical abort
+            // outcome instead of printing a degraded report late.
+            signal?.throwIfAborted();
+            return null;
+          });
         }
       }
     }
@@ -314,6 +390,12 @@ export async function collectStatusScanOverview(params: {
   }
 
   return {
+    recoveryCopies: await (
+      await import("./recovery-disk-usage.js")
+    ).collectRecoveryDiskUsage({
+      cfg,
+      env,
+    }),
     env,
     skipColdStartNetworkChecks: bootstrap.skipColdStartNetworkChecks,
     cfg,
@@ -325,6 +407,9 @@ export async function collectStatusScanOverview(params: {
     tailscaleDns,
     tailscaleHttpsUrl,
     ...(advertisedControlUiLinks ? { advertisedControlUiLinks } : {}),
+    differentGatewayFolders: params.textOverview
+      ? await resolveDifferentGatewayFolders(env, gatewaySnapshot, params.opts)
+      : undefined,
     update,
     gatewaySnapshot,
     runtimeDegradation,

@@ -3,7 +3,6 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { readToolStringParam } from "../../agents/tools/common.js";
-import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
@@ -18,104 +17,25 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
-import { resolveFirstBoundAccountId } from "../../routing/bound-account-read.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import type { MessageActionInput } from "./message-action-contracts.js";
+import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
   resolveImplicitMessageActionTarget,
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
+import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
   missingMessageActionTargetError,
 } from "./target-errors.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
 import { resolveChannelTarget, type ResolvedMessagingTarget } from "./target-resolver.js";
-
-function addTargetCandidates(candidates: Set<string>, value: string, channel?: ChannelId) {
-  const normalized = normalizeOptionalString(value);
-  if (!normalized) {
-    return;
-  }
-  candidates.add(normalized);
-  const unprefixed = normalized.replace(/^(channel|group|user):/i, "").trim();
-  if (unprefixed && unprefixed !== normalized) {
-    candidates.add(unprefixed);
-  }
-  if (channel !== undefined) {
-    const target = normalizeTargetForAccountBinding(channel, value);
-    if (target) {
-      addTargetCandidates(candidates, target);
-    }
-  }
-}
-
-function normalizeTargetForAccountBinding(channel: ChannelId, target: string): string | undefined {
-  try {
-    return normalizeTargetForProvider(channel, target);
-  } catch {
-    return undefined;
-  }
-}
-
-function inferPeerKindForAccountBinding(
-  channel: ChannelId,
-  target: string,
-  channelPlugin?: ChannelPlugin,
-): ChatType | undefined {
-  const inferred = normalizeChatType(
-    channelPlugin?.messaging?.inferTargetChatType?.({ to: target }),
-  );
-  if (inferred) {
-    return inferred;
-  }
-  const normalized = normalizeTargetForAccountBinding(channel, target);
-  const candidates = [target, normalized].filter((value): value is string => Boolean(value));
-  if (candidates.some((value) => /^user:/i.test(value))) {
-    return "direct";
-  }
-  if (candidates.some((value) => /^(channel|group):/i.test(value))) {
-    return "channel";
-  }
-  return undefined;
-}
-
-function resolveTargetBoundAccountId(params: {
-  cfg: OpenClawConfig;
-  channel: ChannelId;
-  channelPlugin?: ChannelPlugin;
-  args: Record<string, unknown>;
-  agentId?: string;
-}): string | undefined {
-  if (!params.agentId) {
-    return undefined;
-  }
-  const target = readTrimmedStringAlias(params.args, ["to", "channelId"]);
-  if (!target) {
-    return resolveFirstBoundAccountId({
-      cfg: params.cfg,
-      channelId: params.channel,
-      agentId: params.agentId,
-    });
-  }
-
-  const candidates = new Set<string>();
-  addTargetCandidates(candidates, target, params.channel);
-  const [peerId, ...exactPeerIdAliases] = Array.from(candidates);
-  return resolveFirstBoundAccountId({
-    cfg: params.cfg,
-    channelId: params.channel,
-    agentId: params.agentId,
-    peerId,
-    exactPeerIdAliases,
-    peerKind: inferPeerKindForAccountBinding(params.channel, target, params.channelPlugin),
-  });
-}
 
 function hasExplicitSingularTargetParam(params: Record<string, unknown>): boolean {
   return readTrimmedStringAlias(params, ["target", "to", "channelId"]) !== undefined;
@@ -207,6 +127,7 @@ function applyImplicitSourceReplySendPolicy(
 }
 
 type PreparedMessageRoute = {
+  telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
   params: Record<string, unknown>;
   channel: ChannelId;
   channelPlugin: ChannelPlugin;
@@ -257,7 +178,7 @@ export async function prepareMessageRoute(params: {
   const pluginOwnedAction = action !== "send" && action !== "poll";
   if (
     pluginOwnedAction &&
-    channelPlugin?.actions?.supportsAction &&
+    channelPlugin.actions?.supportsAction &&
     !channelPlugin.actions.supportsAction({ action })
   ) {
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
@@ -266,24 +187,24 @@ export async function prepareMessageRoute(params: {
     action,
     args: actionParams,
     toolContext: input.toolContext,
-    targetAliasSpec: channelPlugin?.actions?.messageActionTargetAliases?.[action] ?? null,
+    targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     // Trusted direct operators retain opaque resource-id workflows. Native conversation
     // aliases still normalize above and remain subject to the shared cross-context policy.
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
   if (!accountId && agentId) {
-    accountId = resolveTargetBoundAccountId({
+    accountId = resolveMessageAgentBinding(
       cfg,
+      agentId,
       channel,
       channelPlugin,
-      args: actionParams,
-      agentId,
-    });
+      readTrimmedStringAlias(actionParams, ["to", "channelId"]),
+    );
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
-    channelPlugin?.actions?.resolveExecutionMode?.({ action }) === "gateway";
+    channelPlugin.actions?.resolveExecutionMode?.({ action }) === "gateway";
   // Resolve once for locally owned sends so formatting and delivery share an
   // identity. Remote calls must retain omitted input for the Gateway to resolve.
   if (
@@ -293,6 +214,18 @@ export async function prepareMessageRoute(params: {
     (channelPlugin.outbound?.deliveryMode !== "gateway" || input.gatewayOwnedDelivery === true)
   ) {
     accountId = resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
+  }
+  let telegramPostingRestrictions: PreparedMessageRoute["telegramPostingRestrictions"];
+  if (
+    channel === "telegram" &&
+    input.telegramPostingRestrictions?.length &&
+    (action === "send" || action === "poll" || action === "sticker")
+  ) {
+    accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
+    const sender = normalizeAccountId(accountId);
+    telegramPostingRestrictions = input.telegramPostingRestrictions.filter(
+      (rule) => rule.accountId === sender,
+    );
   }
   if (accountId) {
     actionParams.accountId = accountId;
@@ -365,6 +298,7 @@ export async function prepareMessageRoute(params: {
     params: actionParams,
     channel,
     channelPlugin,
+    telegramPostingRestrictions,
     accountId,
     dryRun,
     defersExternalTargetResolution,
@@ -382,10 +316,13 @@ export async function resolveMessageTarget(params: {
   toolContext?: ChannelThreadingToolContext;
   agentId?: string | null;
   deferExternalTargetResolution?: boolean;
+  telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
 }): Promise<ResolvedMessagingTarget | undefined> {
   let resolvedTarget: ResolvedMessagingTarget | undefined;
-  if (!params.deferExternalTargetResolution) {
+  const restrictions = params.telegramPostingRestrictions;
+  // An account-wide denial needs no directory lookup.
+  if (!params.deferExternalTargetResolution && !restrictions?.some((rule) => !rule.conversations)) {
     for (const key of ["to", "channelId"] as const) {
       const input = normalizeOptionalString(params.args[key]);
       if (!input) {
@@ -411,6 +348,32 @@ export async function resolveMessageTarget(params: {
       }
       params.args[key] = key === "to" ? target.to : target.to.replace(/^(channel|group):/i, "");
     }
+  }
+
+  if (restrictions?.length) {
+    const keys =
+      resolvedTarget &&
+      params.plugin?.messaging?.prepareOutboundConversationPermissionKeys?.({
+        to: resolvedTarget.to,
+        params: params.args,
+        toolContext: params.toolContext,
+      });
+    if (
+      !resolvedTarget ||
+      !keys ||
+      !restrictions.every(({ conversations }) => {
+        const key = keys.find((id) => conversations && Object.hasOwn(conversations, id));
+        return key !== undefined && conversations?.[key] === true;
+      })
+    ) {
+      throw new MessageActionDeniedError(
+        `This scheduled run cannot post to this destination through Telegram account "${params.accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
+        "message_account_mismatch",
+        "message-account:scheduled-telegram",
+      );
+    }
+    // Gateway dispatch normalizes target again. Carry the exact destination we authorized.
+    params.args.target = resolvedTarget.to;
   }
 
   enforceCrossContextPolicy({

@@ -1,10 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, vi } from "vitest";
-import {
-  WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
-  WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
-} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createCommandTest } from "../../../test/helpers/command-fixture.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -21,12 +17,17 @@ import {
   seedActivePlacement,
 } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
+import { makeClaimInput, WORKER_PROTOCOL_FEATURES } from "./placement-lifecycle.test-support.js";
 import { placementTurnOwner } from "./placement-record.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
-import { stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
+import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
+import { sha256, workspaceManifest } from "./workspace-manifest-fixtures.test-support.js";
+import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
+import { gitInit, stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
+import * as workspaceResults from "./workspace-result-staging.js";
 import {
   applyStagedWorkerWorkspaceResult,
   cleanupWorkerWorkspaceResultRef,
@@ -109,14 +110,138 @@ describe("worker placement result recovery", () => {
     if (active.state !== "active") {
       throw new Error("active placement fixture was not active");
     }
-    const claim = await placementStore.claimTurn({
-      ...REQUEST,
-      claimId: "staged-claim",
-      runId: "staged-run",
-      owner: placementTurnOwner(active),
-    });
+    const claim = await placementStore.claimTurn(
+      makeClaimInput(active, "staged-claim", "staged-run"),
+    );
     return { active, claim };
   }
+
+  it("releases a queued follow-up after an interrupted turn's applied result fails its final fence", async () => {
+    const workspacePath = path.join(root, "applied-before-final-fence");
+    const payload = path.join(root, "worker-payload");
+    await fs.mkdir(workspacePath);
+    await fs.mkdir(payload);
+    await gitInit(workspacePath);
+    await fs.writeFile(path.join(workspacePath, "result.txt"), "base\n");
+    await fs.writeFile(path.join(payload, "result.txt"), "worker\n");
+    const baseRaw = serializeWorkerWorkspaceManifest(workspaceManifest({ "result.txt": "base\n" }));
+    const current = workspaceManifest({ "result.txt": "worker\n" });
+    const currentRaw = serializeWorkerWorkspaceManifest(current);
+    const currentManifestRef = `sha256:${sha256(currentRaw)}`;
+    const harness = await createHarness(database, placementStore, { workspacePath });
+    const { active, claim } = await seedWorkerTurn(harness);
+    harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+    harness.markEnvironmentNodeDeviceId("interrupted-worker-node");
+    await placementStore.updateWorkspaceBaseManifest({
+      claim,
+      manifestRef: `sha256:${sha256(baseRaw)}`,
+    });
+    await placementStore.markWorkspaceResultPending(claim);
+    await placementStore.handoffWorkspaceResultRecovery(claim);
+    const tunnel = harness.tunnelHandle(active.activeOwnerEpoch);
+    vi.mocked(tunnel.reconcileWorkspace).mockImplementation(async ({ source, ...request }) => {
+      if (source.kind !== "local") {
+        throw new Error("expected a local workspace source");
+      }
+      const prepare = await prepareLocalWorkspaceReconciliation({
+        request: { ...source, localPath: source.path, ...request },
+        hashMemo: new Map(),
+      });
+      let verifications = 0;
+      return prepare({
+        stagingRoot: payload,
+        current,
+        baseRaw,
+        currentRaw,
+        currentManifestRef,
+        manifestRef: () => currentManifestRef,
+        publishAcceptedManifest: async () => {},
+        verifyStable: async () => {
+          if (++verifications === 3) {
+            throw new Error("Cloud workspace changed during final reconciliation");
+          }
+        },
+      });
+    });
+    vi.mocked(harness.environments.startTunnel).mockResolvedValue(tunnel);
+    const cleanup = new AbortController();
+    const followUp = placementStore.waitForTurnClaimRelease(active.sessionId, {
+      signal: cleanup.signal,
+    });
+    void followUp.catch(() => {});
+    try {
+      await harness.service.reconcileActive(active.environmentId);
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ error: "Cloud workspace changed during final reconciliation" }),
+      );
+      await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
+        "worker\n",
+      );
+      await harness.service.reconcileActive(active.environmentId);
+      expect(harness.placements.current()).toMatchObject({ state: "active", turnClaim: null });
+      expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+      await followUp;
+      const recovered = harness.placements.current();
+      if (recovered?.state !== "active") {
+        throw new Error("expected the recovered worker placement");
+      }
+      const next = await placementStore.claimTurn(makeClaimInput(recovered, "follow-up"));
+      await placementStore.releaseTurn(next);
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledOnce();
+      expect(harness.environments.destroy).not.toHaveBeenCalled();
+    } finally {
+      cleanup.abort();
+      await followUp.catch(() => {});
+    }
+  });
+
+  it("retires an oversized unapplied result while preserving its staged ref", async () => {
+    const workspacePath = path.join(root, "rejected-staged-result");
+    const harness = await createHarness(database, placementStore, { workspacePath });
+    const { active, claim } = await seedWorkerTurn(harness);
+    harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+    const staged = await stagePendingWorkerWorkspaceResult({
+      store: placementStore,
+      claim,
+      workspacePath,
+      base: "base\n",
+      current: "worker\n",
+    });
+    await placementStore.handoffWorkspaceResultRecovery(claim);
+    const refusal = Object.assign(
+      new Error("Workspace result changes 65000 files (limit 50000)."),
+      {
+        code: "WORKSPACE_RESULT_LIMIT",
+      },
+    );
+    const admission = vi
+      .spyOn(workspaceResults, "applyStagedWorkerWorkspaceResult")
+      .mockRejectedValueOnce(refusal);
+    await harness.service.reconcile();
+    admission.mockRestore();
+    expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: expect.stringContaining("65000 files"),
+      }),
+    );
+    expect(placementStore.get(active.sessionId)).toMatchObject({
+      state: "failed",
+      turnClaim: null,
+      recoveryError: expect.stringContaining("65000 files"),
+    });
+    expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+    await harness.service.reconcile();
+    await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
+      "base\n",
+    );
+    expect(
+      await workspaceResults.hasWorkerWorkspaceResultRef({
+        root: workspacePath,
+        stagedResultRef: staged.stagedResultRef,
+      }),
+    ).toBe(true);
+    expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledOnce();
+  });
 
   it("applies a staged pending result without a tunnel and reclaims the worker", async () => {
     const workspacePath = path.join(root, "same-worker-staged-result");
@@ -244,10 +369,7 @@ describe("worker placement result recovery", () => {
       });
       support.testState.prepareInstallation = async () => ({
         ...support.BUNDLE_ARTIFACT,
-        protocolFeatures: [
-          WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
-          WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
-        ],
+        protocolFeatures: [...WORKER_PROTOCOL_FEATURES],
       });
       const environments = support.createService(support.createProvider({ destroy }), {
         tunnelManager: tunnels,
@@ -475,15 +597,11 @@ describe("worker placement result recovery", () => {
       expect(restartedHarness.log).not.toContain("placement:failed");
       if (preserved) {
         expect(restartedHarness.environments.destroy).not.toHaveBeenCalled();
-        if (sameGatewayInstance) {
-          expect(restartedHarness.environments.stopTunnel).not.toHaveBeenCalled();
-        } else {
-          expect(restartedHarness.environments.stopTunnel).toHaveBeenCalledOnce();
-          expect(restartedHarness.environments.stopTunnel).toHaveBeenCalledWith(
-            active.environmentId,
-            active.activeOwnerEpoch,
-          );
-        }
+        expect(restartedHarness.environments.stopTunnel).toHaveBeenCalledOnce();
+        expect(restartedHarness.environments.stopTunnel).toHaveBeenCalledWith(
+          active.environmentId,
+          active.activeOwnerEpoch,
+        );
         expect(restartedHarness.placements.current()).toMatchObject({
           environmentId: active.environmentId,
           activeOwnerEpoch: active.activeOwnerEpoch,
@@ -511,16 +629,7 @@ describe("worker placement result recovery", () => {
       const claimId = preservesNode
         ? "remote-exec-restart-node-turn"
         : `reclaim-remote-exec-restart-${placementState}`;
-      const claimInput = {
-        ...REQUEST,
-        claimId,
-        runId: claimId,
-        owner: {
-          kind: "local" as const,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
-      };
+      const claimInput = makeClaimInput(active, claimId);
       const drain = async () => {
         expect(
           await placementStore.startDrain({

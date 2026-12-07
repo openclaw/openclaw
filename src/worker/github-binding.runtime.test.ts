@@ -109,6 +109,59 @@ describe("prepareWorkerGitHubEnvironment", () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
+  it("fast-forwards an unobstructed checkout with identical reconciled bytes", async () => {
+    const remoteHead = await publishEarlierTurn();
+    await fs.writeFile(path.join(cwd, filename), pushedContent);
+
+    await prepare();
+
+    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(remoteHead);
+    expect(await fs.readFile(path.join(cwd, filename), "utf8")).toBe(pushedContent);
+    expect(await git(cwd, "status", "--porcelain", "-z")).toBe("");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: "file with a directory", localDirectory: false },
+    { scenario: "directory with a file", localDirectory: true },
+  ])("preserves a clean tracked $scenario without advancing HEAD", async ({ localDirectory }) => {
+    const collision = "collision";
+    if (localDirectory) {
+      await fs.mkdir(path.join(cwd, collision));
+      await fs.writeFile(path.join(cwd, collision, "base.txt"), "base file\n");
+    } else {
+      await fs.writeFile(path.join(cwd, collision), "base file\n");
+    }
+    initialHead = await commit(cwd, "Track collision path");
+    await git(cwd, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/main");
+
+    const seed = path.join(root, "earlier-worker");
+    await git(root, "clone", "--quiet", "--branch", "main", origin, seed);
+    await fs.rm(path.join(seed, collision), { recursive: true });
+    if (localDirectory) {
+      await fs.writeFile(path.join(seed, collision), "remote file\n");
+    } else {
+      await fs.mkdir(path.join(seed, collision));
+      await fs.writeFile(path.join(seed, collision, "remote.txt"), "remote file\n");
+    }
+    const remoteHead = await commit(seed, "Earlier turn");
+    await git(seed, "push", "--quiet", "origin", `HEAD:refs/heads/${binding.branch}`);
+    const indexBefore = await git(cwd, "ls-files", "--stage", "-z");
+
+    await prepare();
+
+    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
+    expect(remoteHead).not.toBe(initialHead);
+    expect(await git(cwd, "ls-files", "--stage", "-z")).toBe(indexBefore);
+    expect(await git(cwd, "status", "--porcelain", "-z")).toBe("");
+    const localPath = localDirectory ? path.join(collision, "base.txt") : collision;
+    await expect(fs.readFile(path.join(cwd, localPath), "utf8")).resolves.toBe("base file\n");
+    expect((await fs.lstat(path.join(cwd, collision))).isDirectory()).toBe(localDirectory);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("GitHub checkout fast-forward skipped"),
+    );
+  });
+
   it("leaves diverged local history and files untouched with one warning", async () => {
     const remoteHead = await publishEarlierTurn();
     await fs.writeFile(path.join(cwd, "local.txt"), "local commit\n");
@@ -175,19 +228,28 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("GitHub checkout binding failed"));
   });
 
-  it("disables the binding before any token use when a Windows profile is not owner-only", async () => {
+  it("removes the written profile when Windows permissions reject the binding", async () => {
     const remoteHead = await publishEarlierTurn();
     vi.spyOn(os, "platform").mockReturnValue("win32");
-    inspectPathPermissions.mockResolvedValueOnce({
-      ok: true,
-      source: "windows-acl",
-      ownerTrusted: false,
-      groupReadable: true,
-      worldReadable: false,
-      groupWritable: false,
-      worldWritable: false,
-    } as never);
+    let rejectedProfile = "";
+    inspectPathPermissions.mockImplementationOnce(async (profileDir: string) => {
+      rejectedProfile = profileDir;
+      expect(await fs.readFile(path.join(profileDir, "hosts.yml"), "utf8")).toContain(
+        binding.token,
+      );
+      return {
+        ok: true,
+        source: "windows-acl",
+        ownerTrusted: false,
+        groupReadable: true,
+        worldReadable: false,
+        groupWritable: false,
+        worldWritable: false,
+      };
+    });
     await expect(prepare()).resolves.toBeUndefined();
+    expect(rejectedProfile).not.toBe("");
+    await expect(fs.access(rejectedProfile)).rejects.toMatchObject({ code: "ENOENT" });
 
     expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
     expect(remoteHead).not.toBe(initialHead);
@@ -225,9 +287,9 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(prepared?.localIdentityEnv).toMatchObject({
       GH_CONFIG_DIR: expect.stringContaining(path.join(root, "state", "github-profiles")),
       GIT_CONFIG_COUNT: "4",
-      GIT_CONFIG_KEY_0: "credential.helper",
+      GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
       GIT_CONFIG_VALUE_0: "",
-      GIT_CONFIG_KEY_1: "credential.helper",
+      GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
       GIT_CONFIG_VALUE_1: "!gh auth git-credential",
       GIT_AUTHOR_NAME: binding.gitAuthor.name,
       GIT_AUTHOR_EMAIL: binding.gitAuthor.email,
@@ -266,6 +328,39 @@ describe("prepareWorkerGitHubEnvironment", () => {
     }
     await disposeWorkerGitHubEnvironment(path.join(root, "state"), "turn");
     await expect(fs.access(profileDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps non-GitHub credential helpers while overriding inherited GitHub credentials", async () => {
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
+    const inheritedHelper = "!f() { printf '%s\\n' username=device password=synthetic-device; }; f";
+    await git(cwd, "config", "--global", "credential.helper", inheritedHelper);
+    await git(cwd, "config", "credential.https://github.com.helper", inheritedHelper);
+    await fs.writeFile(
+      path.join(root, "gh"),
+      "#!/bin/sh\nprintf '%s\\n' username=managed-github password=synthetic-github\n",
+      { mode: 0o755 },
+    );
+    const prepared = await prepare();
+    if (!prepared) {
+      throw new Error("Expected a managed GitHub environment");
+    }
+    const baseEnv = {
+      ...process.env,
+      ...prepared.localIdentityEnv,
+      ...prepared.credentialScrubEnv,
+      PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+      GIT_TERMINAL_PROMPT: "0",
+    };
+    for (const host of ["gitlab.com", "forgejo.example", "github.com.example", "github.com"]) {
+      const { stdout } = await exec.runExec("git", ["-C", cwd, "credential", "fill"], {
+        baseEnv,
+        input: `protocol=https\nhost=${host}\n\n`,
+        logOutput: false,
+      });
+      const managed = host === "github.com";
+      expect(stdout).toContain(`username=${managed ? "managed-github" : "device"}\n`);
+      expect(stdout).toContain(`password=${managed ? "synthetic-github" : "synthetic-device"}\n`);
+    }
   });
 
   it("rotates the retained profile and refuses writes after cancellation", async () => {

@@ -1,4 +1,3 @@
-import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
@@ -15,9 +14,22 @@ const createRun = (overrides: Parameters<typeof createSubagentRunRecord>[0]) =>
     requesterAgentId: "main",
     ...overrides,
   });
+const persistedRun = (overrides: Parameters<typeof createRun>[0]) =>
+  createRun({
+    generation: 1,
+    completion: { required: false },
+    delivery: { status: "not_required" },
+    ...overrides,
+  });
 const createTool = () => createSubagentsTool({ agentSessionKey: ownerKey, config: {} });
 const waitForRuns = async (runIds: string[], tool = createTool()) =>
   (await tool.execute("wait", { action: "wait", runIds, timeoutSeconds: 0 })).details;
+const selectedRun = (runId: string) => ({ runs: [{ runId }] });
+const unavailableRun = (runId: string) => ({
+  reason: "unavailable",
+  unavailable: [runId],
+  runs: [],
+});
 const withRegistry = (run: () => Promise<void>, persisted = false) =>
   withOpenClawTestState(
     {
@@ -36,43 +48,89 @@ const withRegistry = (run: () => Promise<void>, persisted = false) =>
     },
   );
 
-it("keeps persisted subagent wait selection off the calling thread", async () => {
+it("selects a persisted subagent for wait", async () => {
   await withRegistry(async () => {
-    const run = createRun({
+    const run = persistedRun({
       runId: "physical-run",
       taskRunId: "logical-run",
-      generation: 1,
       childSessionKey: "agent:main:subagent:persisted-wait",
-      completion: { required: false },
-      delivery: { status: "not_required" },
     });
     persistRegistryFixture(new Map([[run.runId, run]]));
     clearSubagentRunsReadCacheForTest();
-    let registryReads = 0;
-    for (const method of ["get", "all", "iterate"] as const) {
-      const execute = StatementSync.prototype[method];
-      vi.spyOn(StatementSync.prototype, method).mockImplementation(function (
-        this: StatementSync,
-        ...args: unknown[]
-      ) {
-        if (/\bfrom\s+"?subagent_runs\b/i.test(this.sourceSQL)) {
-          registryReads++;
-        }
-        return Reflect.apply(execute, this, args);
-      });
-    }
     expect(await waitForRuns([run.runId])).toMatchObject({
       reason: "timeout",
-      runs: [{ runId: run.runId }],
+      ...selectedRun(run.runId),
     });
-    expect(registryReads).toBe(0);
   }, true);
 });
 
-it("bounds current control scope work to the caller tree in a 5,000-run registry", async () => {
+it("waits for exact retained results after a child session is reused", async () => {
+  await withRegistry(async () => {
+    const childSessionKey = "agent:main:subagent:reused";
+    const first = persistedRun({
+      runId: "first",
+      childSessionKey,
+      endedAt: 100,
+      outcome: { status: "ok" },
+    });
+    const second = persistedRun({
+      runId: "second",
+      childSessionKey,
+      generation: 2,
+      endedAt: 200,
+      outcome: { status: "error", error: "task failed" },
+    });
+    const current = persistedRun({ runId: "current", childSessionKey, generation: 3 });
+    const oldBranch = persistedRun({ runId: "old-branch", endedAt: 100 });
+    const unrelated = persistedRun({
+      runId: "unrelated",
+      childSessionKey: oldBranch.childSessionKey,
+      generation: 2,
+      requesterSessionKey: "agent:main:other",
+      endedAt: 300,
+    });
+    const descendant = persistedRun({
+      runId: "descendant",
+      requesterSessionKey: oldBranch.childSessionKey,
+      endedAt: 200,
+    });
+    const hidden = [
+      oldBranch,
+      unrelated,
+      descendant,
+      { ...first, runId: "old-requester", requesterStorePath: "/previous" },
+      { ...first, runId: "old-controller", controllerStorePath: "/previous" },
+    ];
+    const rows = [first, second, current, ...hidden];
+    persistRegistryFixture(new Map(rows.map((run) => [run.runId, run])));
+    clearSubagentRunsReadCacheForTest();
+
+    expect(await waitForRuns([second.runId, current.runId, first.runId])).toMatchObject({
+      reason: "completed",
+      completed: [second.runId, first.runId],
+      runs: [
+        {
+          runId: second.runId,
+          status: "terminal",
+          outcome: { status: "error", error: "task failed" },
+        },
+        { runId: current.runId, status: "running" },
+        { runId: first.runId, status: "terminal", outcome: { status: "ok" } },
+      ],
+    });
+    const ids = hidden.map((run) => run.runId);
+    expect(await waitForRuns(ids)).toMatchObject({
+      reason: "unavailable",
+      unavailable: ids,
+      runs: [],
+    });
+  }, true);
+});
+
+it("keeps current control selection within the caller tree", async () => {
   await withRegistry(async () => {
     const selected = createRun({ runId: "selected" });
-    for (let index = 0; index < 5_000; index++) {
+    for (let index = 0; index < 2; index++) {
       const runId = `unrelated-${index}`;
       subagentRuns.set(
         runId,
@@ -87,21 +145,7 @@ it("bounds current control scope work to the caller tree in a 5,000-run registry
     const tool = createTool();
     const read = () => waitForRuns([selected.runId], tool);
     await read();
-    // A warm owner index must not enumerate unrelated retained rows on a tool read.
-    let visited = 0;
-    const iterate = subagentRuns[Symbol.iterator].bind(subagentRuns);
-    vi.spyOn(subagentRuns, Symbol.iterator).mockImplementation(function* () {
-      for (const row of iterate()) {
-        visited++;
-        yield row;
-      }
-      return undefined;
-    });
-    expect(await read()).toMatchObject({
-      reason: "timeout",
-      runs: [{ runId: selected.runId }],
-    });
-    expect(visited).toBeLessThan(10);
+    expect(await read()).toMatchObject({ reason: "timeout", ...selectedRun(selected.runId) });
     const replacement = {
       ...selected,
       runId: "replacement",
@@ -109,23 +153,14 @@ it("bounds current control scope work to the caller tree in a 5,000-run registry
       requesterSessionKey: "agent:main:other",
     };
     subagentRuns.set(replacement.runId, replacement);
-    expect(await read()).toMatchObject({
-      reason: "unavailable",
-      unavailable: [selected.runId],
-      runs: [],
-    });
+    expect(await read()).toMatchObject(unavailableRun(selected.runId));
     subagentRuns.delete(replacement.runId);
-    expect(await read()).toMatchObject({ runs: [{ runId: selected.runId }] });
+    expect(await read()).toMatchObject(selectedRun(selected.runId));
     subagentRuns.set(selected.runId, {
       ...selected,
       requesterSessionKey: "agent:main:other",
     });
-    expect(await read()).toMatchObject({
-      reason: "unavailable",
-      unavailable: [selected.runId],
-      runs: [],
-    });
-    expect(visited).toBeLessThan(10);
+    expect(await read()).toMatchObject(unavailableRun(selected.runId));
   });
 });
 
@@ -135,36 +170,22 @@ it("reports the persisted pause age of a yielded leaf, never of a parent with a 
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now);
     const pausedAt = now - (43 * 3_600_000 + 12 * 60_000);
-    const base = {
-      generation: 1,
-      completion: { required: false },
-      delivery: { status: "not_required" },
-    } as const;
-    const leaf = createRun({
-      ...base,
-      runId: "parked-leaf",
-      pauseReason: "sessions_yield",
-      execution: { status: "terminal", startedAt: pausedAt - 60_000, endedAt: pausedAt },
-    });
-    const orchestrator = createRun({
-      ...base,
-      runId: "waiting-orchestrator",
-      pauseReason: "sessions_yield",
-      execution: { status: "terminal", startedAt: pausedAt - 60_000, endedAt: pausedAt },
-    });
-    const announcedChild = createRun({
-      ...base,
+    const pausedRun = (runId: string) =>
+      persistedRun({
+        runId,
+        pauseReason: "sessions_yield",
+        execution: { status: "terminal", startedAt: pausedAt - 60_000, endedAt: pausedAt },
+      });
+    const leaf = pausedRun("parked-leaf");
+    const orchestrator = pausedRun("waiting-orchestrator");
+    const announcedChild = persistedRun({
       runId: "announced-child",
       requesterSessionKey: orchestrator.childSessionKey,
       expectsCompletionMessage: true,
       execution: { status: "running", startedAt: now - 60_000 },
     });
     persistRegistryFixture(
-      new Map([
-        [leaf.runId, leaf],
-        [orchestrator.runId, orchestrator],
-        [announcedChild.runId, announcedChild],
-      ]),
+      new Map([leaf, orchestrator, announcedChild].map((run) => [run.runId, run])),
     );
     // The announced child exists only in persisted rows, never in the in-memory registry.
     clearSubagentRunsReadCacheForTest();

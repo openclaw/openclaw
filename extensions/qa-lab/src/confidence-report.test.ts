@@ -395,6 +395,14 @@ describe("qa confidence report", () => {
       "summary pass=true",
     ],
     ["live", "skipped", [], "live-usage", false, "token summary has no live-usage rows"],
+    [
+      "legacy",
+      "evaluated",
+      [{ usageSource: "live-usage" }],
+      undefined,
+      false,
+      "Live token summary lacks configured runtime selection. Collect a new summary with qa suite --token-efficiency and run qa parity-report --runtime-axis --token-efficiency --summary <path-to-new-qa-suite-summary.json>.",
+    ],
   ] as const)(
     "evaluates %s token evidence",
     async (_name, status, rows, expectedSource, passed, details) => {
@@ -647,7 +655,7 @@ describe("qa confidence report", () => {
       ),
       [[full, empty], "replay turns=1, drifted transcripts=0", true],
     ] as const) {
-      await writeJson("jsonl/qa-jsonl-replay-summary.json", { transcripts });
+      await writeJson("jsonl/qa-jsonl-replay-summary.json", { status: "executed", transcripts });
 
       const report = await buildLaneReport(
         lane("jsonl-expanded", "jsonl/qa-jsonl-replay-summary.json", {
@@ -686,8 +694,27 @@ describe("qa confidence report", () => {
     }
   });
 
+  it("does not accept legacy synthetic JSONL replay as runtime evidence", async () => {
+    const artifact = "jsonl/qa-jsonl-replay-summary.json";
+    const cell = { status: "pass", toolCalls: [], finalText: "Replayed curated turn 1." };
+    await writeJson(artifact, {
+      transcripts: [
+        { userTurnCount: 1, drift: ["none"], cells: { openclaw: [cell], codex: [cell] } },
+      ],
+    });
+
+    const report = await buildLaneReport(
+      lane("jsonl-expanded", artifact, { kind: "jsonl-replay-summary" }),
+      { strictGlobalPass: true },
+    );
+
+    expect(report.pass).toBe(false);
+    expect(report.lanes[0]?.status).toBe("unknown");
+  });
+
   it("accepts a classified failing lane without treating it as unknown", async () => {
     await writeJson("jsonl/qa-jsonl-replay-summary.json", {
+      status: "executed",
       transcripts: [
         {
           transcriptPath: "curated.jsonl",
@@ -727,7 +754,6 @@ describe("qa confidence report", () => {
   it("emits confidence self-test canaries for every drift class we need to catch", async () => {
     const { summary, summaryPath, reportPath } = await writeQaConfidenceSelfTestArtifacts({
       outputDir: tempRoot,
-      generatedAt: "2026-05-12T00:00:00.000Z",
     });
 
     expect(JSON.parse(await fs.readFile(summaryPath, "utf8"))).toEqual(summary);

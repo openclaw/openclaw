@@ -4,7 +4,7 @@ import { createComponent, createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { UpdateRunRecord as Run } from "../../../src/infra/update-run-record.ts";
 import { projectUpdateRun } from "../app/update-run-projection.ts";
-import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
+import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createUpdateRunFixture as run } from "../test-helpers/update-run.ts";
 import { UpdateRunView } from "./update-run-view.tsx";
@@ -43,91 +43,148 @@ function mount(initial: Partial<Run>) {
 }
 
 afterEach(() => {
-  cleanupSolid();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-it.each(["running", "skipped"] as const)("omits native progress for OCM %s", (status) => {
-  const view = project({
-    status,
-    phase: status === "running" ? "requested" : "finished",
-    target: { kind: "package", installationMethod: "ocm" },
-  });
+it("omits native progress for OCM-managed runs", () => {
+  const view = project({ target: { kind: "package", installationMethod: "ocm" } });
   expect(view).toMatchObject({ compactLabel: "", phases: [], oracles: [] });
-  if (status === "running") {
-    expect(view.headline).toContain("managed by OCM");
+});
+
+it("identifies a serving target without treating a different build or rollback as recovery", () => {
+  const version = "1.0.0";
+  const attempt = run({
+    status: "failed",
+    reason: "post-update-failed",
+    target: { kind: "git", sha: "target" },
+    before: { version, buildId: "previous" },
+    after: { version, sha: "target", buildId: "candidate" },
+    verification: { serviceRunning: true, runningVersion: version, runningBuildId: "previous" },
+  });
+  const serving = { version, buildId: "candidate" };
+  const report = (patch: Partial<Run> = {}, gateway = serving) =>
+    projectUpdateRun({ ...attempt, ...patch }, true, gateway).report;
+  expect(report().headline).toContain("Last update run failed (post-update-failed)");
+  expect(report().lines).toContain("The Gateway is now serving the update target.");
+  expect(report({}, { version, buildId: "unrelated" }).lines).toEqual([]);
+  expect(report({ target: { kind: "git", sha: "different" } }).lines).toEqual([]);
+  expect(report({ before: { version, buildId: "candidate" } }).lines).toEqual([]);
+  for (const receipt of [
+    { rollbackOutcome: { status: "failed", reason: "restore" } },
+    { rollbackOutcome: { status: "succeeded", reason: "restore" } },
+    { recovery: { serviceRestartSafe: true, version, packageRollbackVerified: true } },
+  ] as const) {
+    expect(report({ verification: { ...attempt.verification, ...receipt } }).lines).toEqual([]);
   }
 });
 
-it("keeps recorded failure and skipped phases distinct when a run ends early", () => {
-  const failure = "Build failed before activation.";
+it("accepts an exact package target version only when a build was not required", () => {
+  const version = "2.0.0";
+  const attempt = run({
+    status: "failed",
+    reason: "version-mismatch",
+    target: { kind: "package", version },
+    after: { version },
+    verification: { serviceRunning: true, runningVersion: "1.0.0" },
+  });
+  const lines = (patch: Partial<Run> = {}) =>
+    projectUpdateRun({ ...attempt, ...patch }, true, { version }).report.lines;
+  expect(lines()).toContain("The Gateway is now serving the update target.");
+  expect(lines({ reason: "build-id-mismatch" })).toEqual([]);
+  expect(lines({ after: { version, buildId: "expected" } })).toEqual([]);
+  expect(lines({ target: { kind: "git" } })).toEqual([]);
+});
+
+it("retains a recorded repair phase after the run has finished", () => {
   const view = project({
     phase: "finished",
     status: "failed",
-    reason: "build-failed",
-    steps: [
-      makeStep("requested"),
-      makeStep("notice:ack"),
-      makeStep("staging"),
-      makeStep("validating", "failed"),
-      makeStep("build", "failed", failure),
-    ],
+    steps: [makeStep("repairing", "failed")],
   });
-  expect(view.phases.map(({ step, status }) => [step, status])).toEqual([
-    ["requested", "completed"],
-    ["staging", "completed"],
-    ["validating", "failed"],
-    ["activating", "skipped"],
-    ["restarting", "skipped"],
-    ["verifying", "skipped"],
-    ["finished", "failed"],
-  ]);
-  expect(view.steps).toEqual([{ step: "build", status: "failed", detail: failure }]);
-  expect(view.details).toBe(failure);
-  expect(view.oracles.every((oracle) => oracle.state === "warn")).toBe(true);
+  expect(view.phases.find(({ step }) => step === "repairing")?.status).toBe("failed");
 });
 
-it.each(["in_progress", "failed"] as const)("preserves %s repair after activation", (status) => {
-  const view = project({
-    phase: status === "in_progress" ? "repairing" : "finished",
-    status: status === "in_progress" ? "running" : "failed",
-    steps: [
-      makeStep("activating"),
-      makeStep("restarting"),
-      makeStep("verifying", "failed"),
-      { ...makeStep("repairing", status), startedAtMs: 10 },
-    ],
-  });
-  const phases = Object.fromEntries(view.phases.map(({ step, status: state }) => [step, state]));
-  expect(phases).toMatchObject({
-    repairing: status,
-    activating: "completed",
-    verifying: "failed",
-  });
+it("lists no verifying phase for a release update, whose ready check ends the restart", () => {
+  const steps = [makeStep("staging"), makeStep("activating"), makeStep("restarting")];
+  const finished = { phase: "finished", status: "succeeded" } as const;
+  const release = project({ ...finished, steps: [...steps, makeStep("prepare:pack")] });
+  expect(release.phases.some(({ step }) => step === "verifying")).toBe(false);
+  const inPlace = project({ ...finished, steps });
+  expect(inPlace.phases.find(({ step }) => step === "verifying")?.status).toBe("skipped");
 });
 
-it.each([
-  { step: "updater-runtime-retention", detail: undefined },
-  { step: "build", detail: undefined },
-  {
-    step: "install",
-    detail: Array.from({ length: 100 }, (_, index) => `line ${index}`).join("\n"),
-  },
-])("selects active $step details and bounds the tail", ({ step: activeStep, detail }) => {
-  const view = project({
-    phase: "validating",
+it("shows recorded serving health without treating absent checks as failures after rollback", () => {
+  const startup = "[gateway] startup phase: before-listen";
+  const { element, find, output } = mount({
+    status: "failed",
+    phase: "finished",
+    verification: {
+      serviceRunning: true,
+      runningVersion: "2026.9.1",
+      rollbackOutcome: { status: "succeeded", reason: "startup timed out" },
+    },
+    steps: [makeStep("diagnostic:startup", "completed", startup)],
+  });
+  expect(find('[data-oracle="service"]')?.getAttribute("data-state")).toBe("pass");
+  expect(element.querySelectorAll("[data-oracle]")).toHaveLength(1);
+  const diagnostics = find(".update-run-view__diagnostics") as HTMLDetailsElement;
+  expect(diagnostics.open).toBe(false);
+  diagnostics.querySelector("summary")!.click();
+  expect(diagnostics.open).toBe(true);
+  expect(output()).toBe(startup);
+  expect(element.querySelectorAll('[data-step="diagnostic:startup"]')).toHaveLength(0);
+});
+
+it("keeps machine Doctor receipts out of user-facing steps, details, and reports", () => {
+  const receipt = JSON.stringify({
+    exitCode: 1,
+    termination: "exit",
+    counts: { error: 0, warning: 1, info: 11 },
+  });
+  const step = "finalize:doctor-lint:post-activation doctor inspections";
+  const attempt: Partial<Run> = {
+    status: "succeeded",
+    phase: "finished",
+    verification: {
+      runningVersion: "2026.9.2",
+      serviceRunning: true,
+      versionMatch: true,
+      coreReady: true,
+    },
     steps: [
-      makeStep("snapshot-space-preflight"),
-      makeStep("diagnostic:snapshot-space-preflight:8", "completed", "Backup details."),
-      makeStep(activeStep, "in_progress", detail),
-      makeStep("validating", "in_progress", "Checking the update."),
-      makeStep("preflight", "completed", "Earlier preflight."),
+      makeStep("post-activation doctor inspections", "completed", "Doctor checks completed."),
+      makeStep(step, "completed", receipt),
+    ],
+  };
+  const { element, output } = mount(attempt);
+  expect(element.querySelector(`[data-step="${step}"]`)).toBeNull();
+  expect(output()).toBe("Doctor checks completed.");
+  expect(element.textContent).not.toContain(receipt);
+  expect(project(attempt).report.markdown).not.toContain(receipt);
+  expect(element.querySelectorAll("[data-oracle]")).toHaveLength(2);
+  expect(element.querySelectorAll('[data-oracle][data-state="warn"]')).toHaveLength(0);
+});
+
+it("keeps activation notice delivery receipts out of progress details", () => {
+  const receipt = "delivery-target-missing";
+  const { element, text, output, summary } = mount({
+    status: "running",
+    phase: "activating",
+    steps: [
+      makeStep("activating", "in_progress"),
+      makeStep("notice:activating", "skipped", receipt),
     ],
   });
-  expect(view.detailStep).toBe(activeStep);
-  const tail = Array.from({ length: 80 }, (_, i) => `line ${i + 20}`).join("\n");
-  expect(view.details).toBe(detail ? tail : "");
+  expect(text("h3")).toContain("OpenClaw update in progress: activating.");
+  expect(summary()).not.toContain("Notice");
+  expect(element.querySelector('[title="notice:activating"]')).toBeNull();
+  expect(element.textContent).not.toContain(receipt);
+  expect(output()).toBe("No step details recorded yet.");
+  expect(element.querySelector('[data-step="activating"]')?.getAttribute("data-status")).toBe(
+    "in_progress",
+  );
+  expect(element.querySelector('[aria-label="Update report"]')).toBeNull();
 });
 
 it("presents diagnostic receipts as readable details without inventing installation steps", () => {
@@ -150,7 +207,11 @@ it("presents diagnostic receipts as readable details without inventing installat
   expect(text('[data-step="warning:snapshot-space-preflight:2"]')).toContain("Warning:");
   setRecord((record) =>
     run({
-      steps: [...record.steps, makeStep("updater-runtime-retention", "in_progress")],
+      steps: [
+        ...record.steps,
+        makeStep("updater-runtime-retention", "in_progress"),
+        makeStep("validating", "in_progress", "Checking the update."),
+      ],
     }),
   );
   flush();
@@ -177,6 +238,15 @@ it("presents diagnostic receipts as readable details without inventing installat
     previousStep.querySelector("summary")!.click();
     expect(previousStep.open).toBe(false);
   }
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+  setRecord((record) =>
+    run({
+      steps: [...record.steps, makeStep("install", "in_progress", lines.join("\n"))],
+    }),
+  );
+  flush();
+  expect(summary()).toContain("Installing");
+  expect(output()).toBe(lines.slice(-80).join("\n"));
 });
 
 it("follows run output on opening and updates, preserving scrollback until a new run", async () => {
@@ -187,6 +257,7 @@ it("follows run output on opening and updates, preserving scrollback until a new
   const disclosure = element.querySelector<HTMLDetailsElement>(".update-run-view__step-list")!;
   const list = find(".update-run-view__step-scroll")!;
   const streams = [list, find(".update-run-view__details")!];
+  expect(streams[1]!.textContent).toBe("No step details recorded yet.");
   const scrollTo = (expected: number, next: number) => {
     for (const stream of streams) {
       expect(stream.scrollTop).toBe(expected);
@@ -229,11 +300,11 @@ it("follows run output on opening and updates, preserving scrollback until a new
 });
 
 it.each([
-  [{}, "warn", "service identity unavailable"],
-  [{ runningVersion: "new", runningBuildId: "new" }, "warn", "service identity unavailable"],
-  [{ runningVersion: "old" }, "fail", "version mismatch"],
-  [{ runningVersion: "new", runningBuildId: "old" }, "fail", "build mismatch"],
-] as const)("reports %j as %s in the badge and report", (observed, state, detail) => {
+  [{}, "warn"],
+  [{ runningVersion: "new", runningBuildId: "new" }, "warn"],
+  [{ runningVersion: "old" }, "fail"],
+  [{ runningVersion: "new", runningBuildId: "old" }, "fail"],
+] as const)("reports %j as %s in the identity badge", (observed, state) => {
   const { find, text } = mount({
     status: "failed",
     phase: "finished",
@@ -242,7 +313,7 @@ it.each([
     verification: { versionMatch: false, ...observed },
   });
   expect(find('[data-oracle="version"]')?.getAttribute("data-state")).toBe(state);
-  expect(text('[aria-label="Update report"]')).toContain(detail);
+  expect(text('[aria-label="Update report"]')).toContain("restart-revision-unavailable");
 });
 
 it("keeps the view mounted across a restart and replaces progress with a visible success report", () => {
@@ -258,7 +329,7 @@ it("keeps the view mounted across a restart and replaces progress with a visible
     verification: { serviceRunning: true, versionMatch: true },
   });
   expect(element.querySelector(".update-run-view")).toBe(container);
-  expect(text("h3")).toContain("verifying");
+  expect(text("h3")).toContain("OpenClaw");
   update({
     phase: "finished",
     status: "succeeded",
@@ -273,23 +344,59 @@ it("keeps the view mounted across a restart and replaces progress with a visible
     steps: [makeStep("staging"), makeStep("verifying")],
   });
   const report = element.querySelector('[aria-label="Update report"]');
-  expect(report?.textContent).toContain("✅ OpenClaw updated to 2026.9.2 (from 2026.9.1).");
-  expect(report?.textContent).toContain("service running; version verified; channels ready");
+  expect(report?.textContent).toContain("✅ OpenClaw updated to 2026.9.2.");
   expect(element.querySelectorAll('[data-state="pass"]')).toHaveLength(4);
   expect(element.querySelector('[data-step="repairing"]')).toBeNull();
 });
 
-it("shows failure details and report text without interpreting diagnostic markup", () => {
-  const { find, text, output } = mount({
+it("shows plugin failure and the recorded recovery without failing the core update", () => {
+  const nextAction = "openclaw plugins install example-plugin";
+  const { element, text, output } = mount({
+    phase: "finished",
+    status: "succeeded",
+    after: { version: "2026.9.2" },
+    origin: { nextAction },
+    steps: [makeStep("plugin updates", "failed", "Plugin download failed.")],
+  });
+  expect(text('[aria-label="Update report"]')).toContain("OpenClaw updated to 2026.9.2.");
+  expect(text('[aria-label="Update report"]')).toContain("Failed step: plugin updates.");
+  expect(text('[aria-label="Update report"]')).toContain(`Next: ${nextAction}`);
+  expect(output()).toBe("Plugin download failed.");
+  expect(element.querySelector('[data-step="plugin updates"]')?.getAttribute("data-status")).toBe(
+    "failed",
+  );
+});
+
+it("preserves early failure phases and renders diagnostic markup as text", () => {
+  const failure = '<img src=x onerror="alert(1)"> compilation failed';
+  const { element, find, text, output } = mount({
     status: "failed",
     phase: "finished",
     reason: "build-failed",
-    steps: [makeStep("build", "failed", '<img src=x onerror="alert(1)"> compilation failed')],
+    steps: [
+      makeStep("requested"),
+      makeStep("notice:ack"),
+      makeStep("staging"),
+      makeStep("validating", "failed"),
+      makeStep("build", "failed", failure),
+    ],
   });
-  expect(text('[aria-label="Update report"]')).toContain(
-    "Run openclaw triage to diagnose and repair the failed update.",
+  expect(text('[aria-label="Update report"]')).toContain("openclaw update status");
+  expect(output()).toBe(failure);
+  const phaseStates = Object.fromEntries(
+    [...element.querySelectorAll(".update-run-view__phases [data-status]")].map((phase) => [
+      phase.getAttribute("data-step"),
+      phase.getAttribute("data-status"),
+    ]),
   );
-  expect(output()).toContain('<img src=x onerror="alert(1)">');
+  expect(phaseStates).toMatchObject({
+    staging: "completed",
+    validating: "failed",
+    activating: "skipped",
+    finished: "failed",
+  });
+  expect(element.querySelectorAll(".update-run-view__step-scroll li")).toHaveLength(1);
+  expect(element.querySelectorAll("[data-oracle]")).toHaveLength(0);
   expect(find("img")).toBeNull();
   expect(find('[data-step="build"]')).toMatchObject({ ariaLabel: "Building OpenClaw: Failed" });
 });

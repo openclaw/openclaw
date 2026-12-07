@@ -1,100 +1,20 @@
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { parseMattermostQuestionContext } from "../normalize.js";
 import {
   createMattermostInteractionHandler,
   type MattermostInteractionResponse,
 } from "./interactions.js";
-import { authorizeMattermostCommandInvocation } from "./monitor-auth.js";
+import {
+  authorizeMattermostCommandInvocation,
+  type MattermostCommandTurn,
+} from "./monitor-auth.js";
 import { buildMattermostButtonInteractionMessageSid } from "./monitor-context.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import { dispatchMattermostInteractionReply } from "./monitor-interaction-dispatch.js";
 import type { MattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import { registerPluginHttpRoute } from "./runtime-api.js";
-
-type MattermostInteractionDispatch = NonNullable<
-  Parameters<typeof createMattermostInteractionHandler>[0]["handleInteraction"]
->;
-
-/**
- * Answer an ask_user question from the button its own prompt offered.
- *
- * The Gateway owns the answer, so this consumes the click instead of letting it
- * fall through to the synthetic `[Button click: ...]` message the generic path
- * sends; that message would reach the agent as prose while the question stayed
- * open.
- */
-function createMattermostQuestionInteractionHandler(
-  monitor: MattermostMonitorContext,
-): MattermostInteractionDispatch {
-  const { account, cfg, core, pairing, resources, runtime } = monitor;
-  return async (interaction) => {
-    const selection = parseMattermostQuestionContext(interaction.context);
-    if (!selection) {
-      return null;
-    }
-    // Resolving the question is a privileged Gateway write, so it takes its own
-    // current-policy decision at the point of effect, the same way the
-    // model-picker handler does, instead of leaning on the transport's earlier
-    // check.
-    const channelInfo = await resources.resolveChannelInfo(interaction.payload.channel_id);
-    const decide = async () =>
-      await authorizeMattermostCommandInvocation({
-        account,
-        cfg,
-        senderId: interaction.payload.user_id,
-        senderName: interaction.userName,
-        channelId: interaction.payload.channel_id,
-        channelInfo,
-        readStoreAllowFrom: pairing.readAllowFromStore,
-        allowTextCommands: core.channel.commands.shouldHandleTextCommands({
-          cfg,
-          surface: "mattermost",
-        }),
-        hasControlCommand: false,
-      });
-    const auth = await decide();
-    if (!auth.ok) {
-      // No Gateway I/O for a click current policy refuses; the prompt stays usable.
-      return { ephemeral_text: `OpenClaw ignored this action for ${auth.roomLabel}.` };
-    }
-    try {
-      const result = await questionGatewayRuntime.resolveOption({
-        cfg,
-        questionId: selection.questionId,
-        optionIndex: selection.optionIndex,
-        senderId: interaction.payload.user_id,
-        clientDisplayName: `Mattermost question (${account.accountId})`,
-        // The resolver awaits a read before it writes; access is re-checked
-        // inside that window so a revoked click cannot still answer.
-        authorize: async () => (await decide()).ok,
-      });
-      if (result.status === "denied") {
-        return { ephemeral_text: `OpenClaw ignored this action for ${auth.roomLabel}.` };
-      }
-      if (result.status !== "answered") {
-        return { ephemeral_text: "This question was already answered." };
-      }
-    } catch (err) {
-      runtime.error?.(`mattermost question interaction failed: ${String(err)}`);
-      // The buttons survive an unaccepted click so it can be retried.
-      return { ephemeral_text: "Could not submit this answer." };
-    }
-    // Only an accepted answer retires the prompt.
-    const response: MattermostInteractionResponse = {
-      update: {
-        message: interaction.post.message ?? "",
-        props: {
-          attachments: [
-            { text: `✓ **${interaction.actionName}** selected by @${interaction.userName}` },
-          ],
-        },
-      },
-      ephemeral_text: "Answer submitted.",
-    };
-    return response;
-  };
-}
 
 export function registerMattermostInteractions(params: {
   monitor: MattermostMonitorContext;
@@ -105,7 +25,27 @@ export function registerMattermostInteractions(params: {
   const { monitor } = params;
   const { account, cfg, client, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo } = resources;
-  const handleQuestionInteraction = createMattermostQuestionInteractionHandler(monitor);
+  const authorizeClick = async (
+    channelId: string,
+    senderId: string,
+    senderName: string,
+    turn?: MattermostCommandTurn,
+  ) =>
+    await authorizeMattermostCommandInvocation({
+      account,
+      cfg,
+      senderId,
+      senderName,
+      channelId,
+      channelInfo: await resolveChannelInfo(channelId),
+      readStoreAllowFrom: pairing.readAllowFromStore,
+      allowTextCommands: core.channel.commands.shouldHandleTextCommands({
+        cfg,
+        surface: "mattermost",
+      }),
+      hasControlCommand: false,
+      turn,
+    });
   return registerPluginHttpRoute({
     path: params.interactionPath,
     fallbackPath: "/mattermost/interactions/default",
@@ -116,28 +56,104 @@ export function registerMattermostInteractions(params: {
       allowedSourceIps: params.allowedSourceIps,
       trustedProxies: cfg.gateway?.trustedProxies,
       allowRealIpFallback: cfg.gateway?.allowRealIpFallback === true,
-      handleInteraction: async (interaction) =>
-        (await handleQuestionInteraction(interaction)) ??
-        (await params.handleModelPickerInteraction(interaction)),
-      authorizeButtonClick: async ({ payload }) => {
-        const channelInfo = await resolveChannelInfo(payload.channel_id);
-        const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-          cfg,
-          surface: "mattermost",
-        });
-        const decision = await authorizeMattermostCommandInvocation({
-          account,
-          cfg,
-          senderId: payload.user_id,
-          senderName: payload.user_name ?? "",
+      /**
+       * Answer an ask_user question from the button its own prompt offered.
+       *
+       * The Gateway owns the answer, so this consumes the click instead of letting it
+       * fall through to the synthetic `[Button click: ...]` message the generic path
+       * sends; that message would reach the agent as prose while the question stayed
+       * open.
+       */
+      handleInteraction: async (interaction) => {
+        const selection = parseMattermostQuestionContext(interaction.context);
+        if (!selection) {
+          return await params.handleModelPickerInteraction(interaction);
+        }
+        // Resolving the question is a privileged Gateway write, so it takes its own
+        // current-policy decision at the point of effect, the same way the
+        // model-picker handler does, instead of leaning on the transport's earlier
+        // check.
+        const decide = () =>
+          authorizeClick(
+            interaction.payload.channel_id,
+            interaction.payload.user_id,
+            interaction.userName,
+          );
+        const auth = await decide();
+        if (!auth.ok) {
+          // No Gateway I/O for a click current policy refuses; the prompt stays usable.
+          return { ephemeral_text: `OpenClaw ignored this action for ${auth.roomLabel}.` };
+        }
+        try {
+          const result = await questionGatewayRuntime.resolveOption({
+            cfg,
+            questionId: selection.questionId,
+            optionIndex: selection.optionIndex,
+            version: 2,
+            caller: {
+              channelId: "mattermost",
+              accountId: account.accountId,
+              senderId: interaction.payload.user_id,
+            },
+            clientDisplayName: `Mattermost question (${account.accountId})`,
+            // The resolver awaits a read before it writes; access is re-checked
+            // inside that window so a revoked click cannot still answer.
+            authorize: async () => (await decide()).ok,
+          });
+          if (result.status === "denied") {
+            return { ephemeral_text: `OpenClaw ignored this action for ${auth.roomLabel}.` };
+          }
+          if (result.status !== "answered") {
+            return { ephemeral_text: "This question was already answered." };
+          }
+        } catch (err) {
+          runtime.error?.(`mattermost question interaction failed: ${String(err)}`);
+          // The buttons survive an unaccepted click so it can be retried.
+          return { ephemeral_text: "Could not submit this answer." };
+        }
+        // Only an accepted answer retires the prompt.
+        const response: MattermostInteractionResponse = {
+          update: {
+            message: interaction.post.message ?? "",
+            props: {
+              attachments: [
+                { text: `✓ **${interaction.actionName}** selected by @${interaction.userName}` },
+              ],
+            },
+          },
+          ephemeral_text: "Answer submitted.",
+        };
+        return response;
+      },
+      // A click's turn starts under the decision that admitted it; dispatch runs after the
+      // post update and the HTTP reply, so it never re-checks.
+      authorizeButtonClick: async ({ payload, post, actionId }) => {
+        const eventPlan = await buildMattermostEventPlan(monitor, {
           channelId: payload.channel_id,
-          channelInfo,
-          readStoreAllowFrom: pairing.readAllowFromStore,
-          allowTextCommands,
-          hasControlCommand: false,
+          senderId: payload.user_id,
+          postId: post.id || payload.post_id,
+          threadRootId: post.root_id,
+          dropLabel: "interaction dispatch",
         });
+        const messageId = buildMattermostButtonInteractionMessageSid({
+          postId: payload.post_id,
+          actionId,
+        });
+        const decision = await authorizeClick(
+          payload.channel_id,
+          payload.user_id,
+          payload.user_name ?? "",
+          eventPlan?.turn(messageId),
+        );
         if (decision.ok) {
-          return { ok: true };
+          return {
+            ok: true,
+            admitted: eventPlan && {
+              eventPlan,
+              messageId,
+              channelIngress: decision.channelIngress,
+            },
+          };
         }
         // An ignored click leaves the post alone. Echoing it back as an update
         // makes Mattermost re-issue the attachment's action ids, and every
@@ -150,53 +166,25 @@ export function registerMattermostInteractions(params: {
           },
         };
       },
-      resolveSessionKey: async ({ channelId, userId, post }) => {
-        const eventPlan = await buildMattermostEventPlan(monitor, {
-          channelId,
-          senderId: userId,
-          postId: post.id,
-          threadRootId: post.root_id,
-          dropLabel: "interaction session event",
-        });
-        if (!eventPlan) {
-          throw new Error("Mattermost channel type could not be resolved");
-        }
-        return eventPlan.thread.sessionKey;
-      },
       dispatchButtonClick: async (button) => {
-        const sourcePostId = button.post.id || button.postId;
-        const interactionMessageSid = buildMattermostButtonInteractionMessageSid({
-          postId: button.postId,
-          actionId: button.actionId,
-        });
-        const eventPlan = await buildMattermostEventPlan(monitor, {
-          channelId: button.channelId,
-          senderId: button.userId,
-          postId: sourcePostId,
-          threadRootId: button.post.root_id,
-          dropLabel: "interaction dispatch",
-        });
-        if (!eventPlan) {
+        if (!button.admitted) {
           return;
         }
-        const { channelDisplay, kind } = eventPlan;
-        const bodyText = `[Button click: user @${button.userName} selected "${button.actionName}"]`;
-        const ctxPayload = eventPlan.finalizeContext({
-          Body: bodyText,
-          BodyForAgent: bodyText,
-          RawBody: bodyText,
-          CommandBody: bodyText,
-          ConversationLabel: `mattermost:${button.userName}`,
-          GroupSubject: kind !== "direct" ? channelDisplay || button.channelId : undefined,
-          SenderName: button.userName,
-          MessageSid: interactionMessageSid,
-          WasMentioned: true,
-          CommandAuthorized: false,
+        const { eventPlan, messageId, channelIngress } = button.admitted;
+        const bodyText =
+          agentControlText(button.callbackData) ??
+          `[Button click: user @${button.userName} selected "${button.actionName}"]`;
+        const ctxPayload = eventPlan.buildContext({
+          channelIngress,
+          messageId,
+          sender: { name: button.userName },
+          message: { rawBody: bodyText, commandBody: "" },
+          commandAuthorized: channelIngress.commandAccess.authorized,
         });
         await dispatchMattermostInteractionReply(monitor, eventPlan, {
           ctxPayload,
-          interactionMessageSid,
-          sourcePostId,
+          interactionMessageSid: messageId,
+          sourcePostId: button.post.id || button.postId,
           kind: "button-click",
         });
       },

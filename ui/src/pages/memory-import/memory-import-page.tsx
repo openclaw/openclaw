@@ -8,6 +8,7 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { SettingsPageHeader, LearnMoreLink } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -15,8 +16,10 @@ import { createPageRequest } from "../../lib/page-request.ts";
 import { projectAgentSelection, projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { memoryImportDestination } from "./destination.ts";
 import type { MemoryImportClient, MemoryImportState } from "./memory-import-state.ts";
 import type {
   SessionBackfillGatewayResult,
@@ -24,6 +27,8 @@ import type {
   SessionBackfillRollbackResult,
 } from "./view-types.ts";
 import { MemoryImport } from "./view.tsx";
+
+registerRouteSubtitlesEnglish();
 
 const SESSION_BACKFILL_BATCH_DAYS = 14;
 const MEMORY_IMPORT_DOCS_URL = "https://docs.openclaw.ai/install/migrating";
@@ -33,6 +38,7 @@ export function MemoryImportPage() {
   const gateway = projectGateway(context.gateway);
   const agents = projectAgents(context.agents);
   const selection = projectAgentSelection(context.agentSelection);
+  const destination = memoryImportDestination(context);
   let presentationScopeKey = gatewayPresentationScope(context.gateway).key;
   // Request state stays synchronous so a second activation observes the first immediately.
   const state: MemoryImportState = {
@@ -104,7 +110,7 @@ export function MemoryImportPage() {
       );
     },
     onError: (error) => {
-      planError = formatUiError(error, "request failed");
+      planError = formatUiError(error, t("memoryImport.errorDetailsUnavailable"));
     },
   });
   async function loadPlan() {
@@ -179,18 +185,19 @@ export function MemoryImportPage() {
   }
   onSettled(() => {
     // Target/access receipts retire import and backfill epochs before replanning.
-    const stops = [gateway, agents, selection].map((projection) => projection.subscribe(syncPlan));
+    const stops = [context.gateway, context.agents, context.agentSelection].map((owner) =>
+      owner.subscribe(syncPlan),
+    );
     stops.push(
       context.router.subscribe(() => {
         retirePresentation();
+        syncPlan();
         publish();
       }),
     );
     syncPlan();
     return () => {
-      for (const stop of stops) {
-        stop();
-      }
+      stops.forEach((stop) => stop());
       presentationLifetime.resolve();
       applyEpoch += 1;
       backfillEpoch += 1;
@@ -198,20 +205,10 @@ export function MemoryImportPage() {
     };
   });
   function currentAgentId(): string | null {
+    source.revision();
     agents.read();
     selection.read();
-    const list = context.agents.state.agentsList;
-    if (!list) {
-      return null;
-    }
-    const selectableAgents = listSelectableAgents(list.agents);
-    const selected = context.agentSelection.state.selectedId;
-    if (selected && selectableAgents.some((agent) => agent.id === selected)) {
-      return selected;
-    }
-    return selectableAgents.some((agent) => agent.id === list.defaultId)
-      ? list.defaultId
-      : (selectableAgents[0]?.id ?? null);
+    return destination.read();
   }
 
   function plan(): MigrationsMemoryPlanResult | null {
@@ -264,15 +261,11 @@ export function MemoryImportPage() {
     publish();
   }
 
-  function refresh(): Promise<void> {
+  async function refresh(): Promise<void> {
     const agentId = currentAgentId();
     if (context.agents.state.agentsError) {
-      return context.agents.refreshList().then(() => {
-        if (currentAgentId() === agentId) {
-          return loadPlan();
-        }
-        return undefined;
-      });
+      await context.agents.refreshList();
+      return currentAgentId() === agentId ? loadPlan() : undefined;
     }
     return agentId ? loadPlan() : context.agents.ensureList().then(() => undefined);
   }
@@ -376,7 +369,7 @@ export function MemoryImportPage() {
       await refresh();
     } catch (error) {
       if (epoch === applyEpoch) {
-        state.applyError = formatUiError(error, "request failed");
+        state.applyError = formatUiError(error, t("memoryImport.errorDetailsUnavailable"));
       }
     } finally {
       if (epoch === applyEpoch) {
@@ -482,11 +475,13 @@ export function MemoryImportPage() {
             return;
           }
           if (chunk.candidates > 0 && chunk.cursor?.advanced !== true) {
-            throw new Error("Session backfill stopped because the server cursor did not advance.");
+            throw new Error(
+              `${t("memoryImport.backfillNotAdvancing")}\nServer cursor did not advance.`,
+            );
           }
           if (chunk.candidates === 0 && chunk.cursor?.exhausted !== true) {
             throw new Error(
-              "Session backfill stopped because the server cursor was not exhausted.",
+              `${t("memoryImport.backfillIncomplete")}\nServer cursor was not exhausted.`,
             );
           }
           for (const day of chunk.perDay) {
@@ -497,6 +492,7 @@ export function MemoryImportPage() {
             candidates: progress.candidates + chunk.candidates,
             staged: progress.staged + chunk.staged,
             complete: chunk.candidates === 0,
+            hasLegacyMatches: progress.hasLegacyMatches || Boolean(chunk.legacyProgress?.length),
           };
           state.backfillProgress = progress;
           publish();
@@ -509,7 +505,7 @@ export function MemoryImportPage() {
       }
     } catch (error) {
       if (isCurrent()) {
-        state.backfillError = formatUiError(error, "request failed");
+        state.backfillError = formatUiError(error, t("memoryImport.errorDetailsUnavailable"));
       }
     } finally {
       if (isCurrent()) {
@@ -637,6 +633,7 @@ export function MemoryImportPage() {
         <MemoryImport
           connected={gateway.read().snapshot.phase === "connected"}
           canAdmin={canAdmin()}
+          actorAuth={gateway.read().snapshot.hello?.auth ?? null}
           agents={listSelectableAgents(agents.read().agentsList?.agents ?? [])}
           selectedAgentId={currentAgentId()}
           plan={plan()}
@@ -670,11 +667,7 @@ export function MemoryImportPage() {
           backfillProgress={read("backfillProgress")}
           backfillRollbackResult={read("backfillRollbackResult")}
           backfillRollbackPending={read("backfillRollbackTarget") !== null}
-          onSelectAgent={(agentId) => {
-            resetMutationState();
-            resetBackfillState();
-            context.agentSelection.set(agentId);
-          }}
+          onSelectAgent={destination.select}
           onReplaceExisting={(enabled) => {
             state.replaceExisting = enabled;
             resetMutationState();

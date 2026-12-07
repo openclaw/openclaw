@@ -1,16 +1,36 @@
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { QUEUED_USER_MESSAGE_MARKER } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  captureAnthropicRequest,
+  registerParityHostLifecycle,
+} from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { buildSourceConversationContext } from "../../../auto-reply/reply/groups.js";
+import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../../config/runtime-snapshot.js";
 import type { SessionSystemPromptReport } from "../../../config/sessions/types.js";
-import { addSession, deleteSession } from "../../bash-process-registry.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { addSession, appendOutput, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { buildCurrentTurnInstructions } from "../../internal-runtime-context.js";
 import * as mediaTaskStatus from "../../media-generation-task-status.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { convertToLlm } from "../../sessions/messages.js";
 import { resetSubagentRegistryForTests } from "../../subagents/registry/subagent-registry.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { registerHeadlessToolSearchCatalog } from "../../tool-search-catalog.js";
+import {
+  buildRunGrantedToolDirectory,
+  NO_RUN_GRANTED_TOOLS,
+  RUN_GRANTED_TOOLS_HEADING,
+} from "../../tool-search-directory.js";
+import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
+import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -34,7 +54,9 @@ vi.mock("../tool-result-truncation.js", () => ({
   truncateOversizedToolResultsInMessages: hoisted.truncateOversizedToolResultsInMessages,
 }));
 
+import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { prepareEmbeddedAttemptPromptContext as prepareContext } from "./attempt-prompt-build.js";
+import { buildSystemUpdateMessage } from "./runtime-context-prompt.js";
 
 const temporalContext = "## Temporal Context\nCurrent date: 2026-10-09\nTime zone: UTC";
 const inboundRuntimeContext = `Conversation info: channel=telegram\n\n${temporalContext}`;
@@ -138,17 +160,279 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptPromptContext", () => {
+  registerParityHostLifecycle();
+
+  it.each([
+    ["Pacific/Kiritimati", "2026-12-04T12:15:13.046Z", "Sat 2026-12-05 02:15"],
+    ["Pacific/Chatham", "2026-12-04T12:16:12.972Z", "Sat 2026-12-05 02:01"],
+    [undefined, "2026-12-04T12:15:13.046Z", "Fri 2026-12-04 12:15"],
+  ] as const)("grounds the request in its own arrival calendar (%s)", async (zone, at, stamp) => {
+    const timestamp = Date.parse(at);
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Visible request", timestamp, transport: { senderTimeZone: zone } },
+      target: () => undefined,
+    });
+    const user = (await recorder.resolveMessage())!;
+    const { input } = createInput({
+      attempt: createAttempt({
+        currentInboundContext: buildInboundUserContext(
+          { SenderTimeZone: zone, Timestamp: user.timestamp },
+          { timezone: "UTC" },
+        ),
+        userTurnTranscriptRecorder: recorder,
+      }),
+      preparedUserTurnMessage: user,
+    });
+    for (const now of [at, "2026-12-09T12:00:00Z"]) {
+      vi.mocked(Date.now).mockReturnValue(Date.parse(now));
+      const prepared = await prepareContext({
+        ...input,
+        boundaryTimezone: "UTC",
+        includeBoundaryTimestamp: true,
+      });
+      const temporal = prepared.runtimeContextMessageForCurrentTurn?.content;
+      expect
+        .soft(temporal)
+        .toContain(
+          `Current date: ${zone ? "2026-12-05" : now.slice(0, 10)}\nTime zone: ${zone ?? "UTC"}`,
+        );
+      if (zone) {
+        expect.soft(temporal).toContain(stamp);
+        expect.soft(temporal).not.toContain("Current date: 2026-12-04");
+      }
+      expect.soft(prepared.llmBoundaryPromptForPrecheck).toContain(stamp);
+      expect.soft(normalizeMessagesForLlmBoundary([user], { timezone: "UTC" })[0]).toMatchObject({
+        content: expect.stringContaining(stamp),
+      });
+    }
+  });
+
+  it.each([3, 4])(
+    "reports unavailable MCP servers only in the current version %i turn without rewriting history",
+    async (sessionVersion) => {
+      const fixture = createInput();
+      const history = JSON.stringify(fixture.input.messages);
+      const prepared = await prepareContext({
+        ...fixture.input,
+        sessionVersion,
+        mcpDiagnostics: [
+          {
+            serverName: "fixture",
+            safeServerName: "fixture",
+            launchSummary: "synthetic server",
+            message: "MCP tool listing timed out after 10000ms",
+          },
+        ],
+      });
+      expect(prepared.runtimeContextMessageForCurrentTurn?.content).toContain(
+        "MCP server fixture unavailable: MCP tool listing timed out after 10000ms",
+      );
+      expect(prepared.runtimeContextMessageForCurrentTurn?.content).toContain(
+        "openclaw mcp status --verbose",
+      );
+      expect(JSON.stringify(fixture.input.messages)).toBe(history);
+      expect(prepared.systemPromptForHook).toBe("Base system prompt");
+      const recovered = await prepareContext({ ...fixture.input, sessionVersion });
+      expect(recovered.runtimeContextMessageForCurrentTurn?.content).not.toContain(
+        "MCP server fixture unavailable",
+      );
+    },
+  );
+
+  it("preserves fallback context envelopes and canonical input across route switches and replay", async () => {
+    const original = "Describe the attached landscape.";
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: original, idempotencyKey: "fallback-envelope:user", timestamp: 123 },
+      target: () => undefined,
+    });
+    recorder.markSentToProvider?.();
+    const canonicalUser: AgentMessage = {
+      ...recorder.message!,
+      content: [
+        { type: "text", text: original },
+        { type: "image", data: "aW1n", mimeType: "image/png" },
+      ],
+    };
+    const initialContext = buildSystemUpdateMessage(
+      "Original runtime facts",
+      "runtime-context",
+      true,
+    );
+    const fixture = createInput({
+      attempt: createAttempt({ userTurnTranscriptRecorder: recorder, fallbackActive: true }),
+      preparedUserTurnMessage: canonicalUser,
+      messages: [canonicalUser, initialContext],
+      prompt: createPrompt({
+        effectivePrompt: original,
+        effectiveTranscriptPrompt: original,
+        promptBuildAppendContext: "Use the fallback route's current instructions.",
+      }),
+    });
+    const prepared = await prepareContext({
+      ...fixture.input,
+      sessionVersion: 4,
+    });
+    const fallback = prepared.runtimeContextMessageForCurrentTurn!;
+    expect(prepared.isDispatchedCanonicalFallback).toBe(true);
+    expect(fallback.details).toMatchObject({ replay: "append" });
+    const source = [...fixture.input.messages, fallback];
+    const before = JSON.stringify(source);
+    const capture = async (native: boolean, history = source) => {
+      const { payload } = await captureAnthropicRequest("provider", {
+        model: {
+          id: "claude-opus-5-5",
+          baseUrl: native ? "https://api.anthropic.com" : "https://proxy.example/v1",
+          input: ["text", "image"],
+        },
+        cacheRetention: "none",
+        context: {
+          systemPrompt: "Stable system prompt",
+          messages: convertToLlm(
+            normalizeMessagesForLlmBoundary(history, {
+              sessionVersion: 4,
+              includeTimestamp: false,
+            }),
+          ),
+        },
+      });
+      if (!Array.isArray(payload.messages)) {
+        throw new Error("Expected serialized provider messages");
+      }
+      expect(
+        JSON.stringify(payload.messages).match(/Describe the attached landscape\./g),
+      ).toHaveLength(1);
+      expect(JSON.stringify(payload.messages).match(/"type":"image"/g)).toHaveLength(1);
+      return payload.messages;
+    };
+    const native = await capture(true);
+    expect(native.at(-1)).toEqual({
+      role: "user",
+      content: `OpenClaw runtime context:\n${fallback.content}\nEnd OpenClaw runtime context.`,
+    });
+    const proxy = await capture(false);
+    expect(proxy).toEqual(native);
+    expect(await capture(true)).toEqual(native);
+    const replay = await capture(false, [
+      ...source,
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }] }),
+      { role: "user", content: "Next question", timestamp: 124 },
+    ]);
+    expect(replay.slice(0, proxy.length)).toEqual(proxy);
+    expect(JSON.stringify(source)).toBe(before);
+  });
+
+  it("preserves attempt then system fragment bytes without changing either source", async () => {
+    const attemptFragments = [{ kind: "runtime-instruction" as const, text: "Turn instruction" }];
+    const systemFragments = [{ kind: "conversation-data" as const, text: "System context" }];
+    Object.freeze(attemptFragments);
+    Object.freeze(systemFragments);
+    const fixture = createInput({
+      attempt: createAttempt({
+        currentInboundContext: undefined,
+        runtimeContextFragments: attemptFragments,
+      }),
+    });
+
+    const result = await prepareContext({
+      ...fixture.input,
+      isRawModelRun: true,
+      systemPromptRuntimeContextFragments: systemFragments,
+    });
+
+    expect(result.runtimeContextFragments).toEqual([
+      { kind: "runtime-instruction", text: "Turn instruction" },
+      { kind: "conversation-data", text: "System context" },
+    ]);
+    expect(result.runtimeContextMessageForCurrentTurn?.content).toBe(
+      "Turn instruction\n\nSystem context",
+    );
+    expect(result.systemPromptForHook).toBe("Base system prompt");
+    expect(result.promptForModel).toBe("Visible request");
+    expect(attemptFragments).toEqual([{ kind: "runtime-instruction", text: "Turn instruction" }]);
+    expect(systemFragments).toEqual([{ kind: "conversation-data", text: "System context" }]);
+  });
+
+  it.each(
+    [3, 4].flatMap((sessionVersion) =>
+      ["dispatched", "pending", "internal", "raw"].map((state) => ({ sessionVersion, state })),
+    ),
+  )(
+    "separates fallback hooks from the canonical user only after dispatch (v$sessionVersion, $state)",
+    async ({ sessionVersion, state }) => {
+      const original = "Describe the attached landscape.";
+      const prepend = "Use the backup provider's visual guidance.";
+      const append = "Explain the visible colors.";
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: original, idempotencyKey: "fallback-context:user", timestamp: 123 },
+        target: () => undefined,
+      });
+      if (state !== "pending") {
+        recorder.markSentToProvider?.();
+      }
+      const fixture = createInput({
+        attempt: createAttempt({
+          userTurnTranscriptRecorder: recorder,
+          skipPreparedUserTurnMessage: state === "internal",
+          fallbackActive: true,
+        }),
+        preparedUserTurnMessage: recorder.message,
+        messages: recorder.message ? [recorder.message] : [],
+        prompt: createPrompt({
+          effectivePrompt: [prepend, original, append].join("\n\n"),
+          effectiveTranscriptPrompt: original,
+          promptBuildPrependContext: prepend,
+          promptBuildAppendContext: append,
+        }),
+      });
+
+      const result = await prepareContext({
+        ...fixture.input,
+        sessionVersion,
+        isRawModelRun: state === "raw",
+      });
+
+      const dispatchedFallback = state === "dispatched";
+      expect(result.isDispatchedCanonicalFallback).toBe(dispatchedFallback);
+      expect(result.promptForSession).toBe(original);
+      expect(result.llmBoundaryPromptForPrecheck).toBe(
+        dispatchedFallback ? original : [prepend, original, append].join("\n\n"),
+      );
+      const carrier = result.runtimeContextMessageForCurrentTurn;
+      expect(carrier?.content).not.toContain(original);
+      if (dispatchedFallback) {
+        expect(carrier?.details).toMatchObject({
+          kind: "runtime-context",
+          turnScoped: false,
+          replay: "append",
+        });
+        expect(carrier?.content.match(/Use the backup provider's visual guidance\./g)).toHaveLength(
+          1,
+        );
+        expect(carrier?.content.match(/Explain the visible colors\./g)).toHaveLength(1);
+        expect(JSON.stringify(result.hookMessagesForCurrentPrompt)).toContain(prepend);
+      } else {
+        expect(carrier?.content).not.toContain(prepend);
+        expect(carrier?.content).not.toContain(append);
+        expect(carrier?.details).not.toHaveProperty("replay");
+      }
+      if (state !== "raw") {
+        expect(carrier?.content).toContain("## Temporal Context");
+      }
+    },
+  );
+
   it("carries execution-owned processes in id order without elapsed time or output", async () => {
     const fixture = createInput();
     fixture.input.capabilityToolNames.add("process");
     const idle = await prepareContext(fixture.input);
-    expect(idle.runtimeContextMessageForCurrentTurn?.content ?? "").not.toContain(
-      "Active exec sessions at turn start (snapshot):",
+    // A first turn carries no earlier snapshot, so the empty form is sent.
+    expect(idle.runtimeContextMessageForCurrentTurn?.content).toContain(
+      "No active exec-tool sessions in this scope at turn start.",
     );
     for (const id of ["exec-z", "exec-a"]) {
       const session = createProcessSessionFixture({ id, backgrounded: true });
       session.scopeKey = fixture.input.attempt.sessionKey;
-      session.tail = "private output tail";
+      appendOutput(session, "stdout", "private output tail");
       addSession(session);
     }
     const active = await prepareContext(fixture.input);
@@ -166,7 +450,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     deleteSession("exec-a");
     const nextTurn = await prepareContext({
       ...fixture.input,
-      appendOnlyRuntimeContext: true,
       messages: [...messages, active.runtimeContextMessageForCurrentTurn!],
     });
     expect(nextTurn.runtimeContextMessageForCurrentTurn?.content).not.toContain("exec-a running");
@@ -177,7 +460,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(fixture.replaceSessionMessages).not.toHaveBeenCalled();
   });
 
-  it("supersedes retained active facts with explicit empty snapshots", async () => {
+  it("supersedes changed snapshots with empty forms and omits unchanged ones", async () => {
     const fixture = createInput();
     fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn", "image_generate"]);
     const process = createProcessSessionFixture({ id: "exec-a", backgrounded: true });
@@ -196,7 +479,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     );
     const empty = await prepareContext({
       ...fixture.input,
-      appendOnlyRuntimeContext: true,
       messages: [...messages, active.runtimeContextMessageForCurrentTurn!],
     });
     expect(empty.systemPromptForHook).toBe(active.systemPromptForHook);
@@ -207,13 +489,217 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(empty.runtimeContextMessageForCurrentTurn?.content).toContain(
       "persistent automations and other background work are not included.",
     );
-    expect(empty.runtimeContextMessageForCurrentTurn?.content).toContain(
-      "## Active Subagents\nnone",
-    );
+    // The empty subagent snapshot is already in the retained carrier, so it is not sent again.
+    expect(empty.runtimeContextMessageForCurrentTurn?.content).not.toContain("## Active Subagents");
     expect(empty.runtimeContextMessageForCurrentTurn?.content).toContain(
       "- tool=image_generate; none",
     );
     expect(empty.runtimeContextMessageForCurrentTurn?.content).not.toContain("image-1");
+  });
+
+  it("does not replay unchanged state snapshots into the next turn's history", async () => {
+    const fixture = createInput();
+    fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn", "session_status"]);
+    const first = await prepareContext(fixture.input);
+    const firstCarrier = first.runtimeContextMessageForCurrentTurn!;
+    expect(firstCarrier.content).toContain("## Temporal Context");
+    const history = [
+      ...messages,
+      firstCarrier,
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }], timestamp: 200 }),
+      { role: "user", content: "Previous request 2", timestamp: 300 },
+    ] as AgentMessage[];
+    const second = await prepareContext({
+      ...fixture.input,
+      messages: history,
+    });
+    // Nothing changed since the snapshot already in history, so this turn adds no snapshot bytes.
+    const secondContent = second.runtimeContextMessageForCurrentTurn?.content ?? "";
+    expect(secondContent).not.toContain("## Temporal Context");
+    expect(secondContent).not.toContain("## Active Subagents");
+    expect(secondContent).not.toContain("Active exec sessions at turn start (snapshot):");
+  });
+
+  it("renews only an identical full turn-instructions block still present in request history", async () => {
+    const { input } = createInput();
+    const sessionCtx = { ChatType: "direct", Provider: "webchat" } as const;
+    const firstText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "automatic",
+    });
+    const otherText = buildSourceConversationContext({
+      sessionCtx,
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    const prepare = async (text: string, history: AgentMessage[]) =>
+      (
+        await prepareContext({
+          ...input,
+          sessionVersion: 4,
+          messages: history,
+          systemPromptRuntimeContextFragments: [buildCurrentTurnInstructions(text, true)],
+        })
+      ).runtimeContextMessageForCurrentTurn!;
+    const first = await prepare(firstText, messages);
+    const second = await prepare(firstText, [...messages, first]);
+    const changed = await prepare(otherText, [first, second]);
+    const policy = { sessionVersion: 4 };
+    const render = (history: AgentMessage[], supportsTurnInstructionReferences = true) => {
+      const result = normalizeMessagesForLlmBoundary(history, {
+        ...policy,
+        supportsTurnInstructionReferences,
+      }).at(-1);
+      return result?.role === "custom" ? result.content : undefined;
+    };
+    expect(render([first, second])).toContain("For this turn only");
+    // Responses may later send a checkpoint and only its suffix; the current block must stand alone.
+    expect(render([first, second], false)).toContain(firstText);
+    expect(
+      supportsNativeOpenAIResponsesEndpoint({
+        provider: "openai",
+        api: "openai-completions",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toBe(false);
+    for (const route of [
+      {
+        provider: "openai",
+        modelApi: "openai-responses",
+        modelId: "gpt-5.4",
+        baseUrl: "https://api.openai.com/v1",
+      },
+      {
+        provider: "anthropic",
+        modelApi: "anthropic-messages",
+        modelId: "claude-sonnet-5-5",
+        baseUrl: "https://api.anthropic.com",
+        directApiKey: true,
+      },
+    ]) {
+      const routePolicy = resolveTranscriptPolicy({
+        ...route,
+        model: makeProviderModelFixture({
+          provider: route.provider,
+          api: route.modelApi,
+          id: route.modelId,
+          baseUrl: route.baseUrl,
+        }),
+      });
+      expect(routePolicy.supportsTurnInstructionReferences).toBe(false);
+      const result = normalizeMessagesForLlmBoundary([first, second], {
+        sessionVersion: 4,
+        supportsTurnInstructionReferences: routePolicy.supportsTurnInstructionReferences,
+      }).at(-1);
+      expect(result?.role === "custom" ? result.content : undefined).toContain(firstText);
+    }
+    expect(render([first, second])).not.toContain(firstText);
+    expect(render([first, second, changed])).toContain(otherText);
+    // Both carriers and ordinary input may be serialized as role=user on local routes.
+    const quoted: AgentMessage = { role: "user", content: first.content, timestamp: 1 };
+    expect(render([first, quoted, second])).toContain(firstText);
+    expect(render([first, changed, second])).toContain(firstText);
+    // Compaction or a fork kept this turn but removed its predecessor. Reproject the same
+    // persisted carrier: full instructions, not an orphaned reference to missing history.
+    // Stripped-history guard: a carrier without its predecessor renders full instructions.
+    expect(render([second])).toContain(firstText);
+    expect(render([{ ...first, excludeFromContext: true }, second])).toContain(firstText);
+    expect(second.content).toContain(firstText);
+    expect(render([{ role: "user", content: first.content, timestamp: 1 }, second])).toContain(
+      firstText,
+    );
+  });
+
+  it("adds no second snapshot copy when an attempt is retried within one turn", async () => {
+    const fixture = createInput();
+    fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn"]);
+    const first = await prepareContext(fixture.input);
+    // The failed attempt persisted its user turn and carrier before the retry prepares again.
+    const retry = await prepareContext({
+      ...fixture.input,
+      messages: [
+        ...messages,
+        { role: "user", content: "Visible request", timestamp: 123 } as AgentMessage,
+        first.runtimeContextMessageForCurrentTurn!,
+      ],
+    });
+    const retryContent = retry.runtimeContextMessageForCurrentTurn?.content ?? "";
+    expect(retryContent).not.toContain("## Active Subagents");
+    expect(retryContent).not.toContain("Active exec sessions at turn start (snapshot):");
+    expect(retryContent).not.toContain("## Temporal Context");
+  });
+
+  it("sends every snapshot, empty forms included, on the first turn after compaction", async () => {
+    const fixture = createInput();
+    fixture.input.capabilityToolNames = new Set(["process", "sessions_spawn"]);
+    const compacted = await prepareContext({
+      ...fixture.input,
+      // Compaction summarized the earlier carriers away; the summary may describe stale state.
+      messages: [
+        { role: "compactionSummary", summary: "exec-a was running", timestamp: 0, tokensBefore: 0 },
+        ...messages,
+      ] as AgentMessage[],
+    });
+    const content = compacted.runtimeContextMessageForCurrentTurn?.content ?? "";
+    expect(content).toContain("No active exec-tool sessions in this scope at turn start.");
+    expect(content).toContain("## Active Subagents\nnone");
+    expect(content).toContain("## Temporal Context");
+  });
+
+  it("does not resend snapshots already present in a retained runtime context", async () => {
+    const fixture = createInput();
+    fixture.input.capabilityToolNames = new Set(["sessions_spawn"]);
+    const first = await prepareContext(fixture.input);
+    const second = await prepareContext({
+      ...fixture.input,
+      messages: [
+        ...messages,
+        first.runtimeContextMessageForCurrentTurn!,
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }], timestamp: 200 }),
+        { role: "user", content: "Previous request 2", timestamp: 300 },
+      ] as AgentMessage[],
+    });
+    expect(second.runtimeContextMessageForCurrentTurn?.content ?? "").not.toContain(
+      "## Active Subagents",
+    );
+  });
+
+  it("sends watched sessions and the run-granted tool list only when they change", async () => {
+    const fixture = createInput();
+    const granted: ToolSearchCatalogRef = {};
+    registerHeadlessToolSearchCatalog({
+      catalogRef: granted,
+      tools: [createStubTool("skill_library")],
+    });
+    const watched = "## Watched Sessions\nnone";
+    let history = [...messages];
+    const turn = async (catalogRef: ToolSearchCatalogRef) => {
+      const prepared = await prepareContext({
+        ...fixture.input,
+        messages: history,
+        systemPromptRuntimeContextFragments: [
+          { kind: "runtime-instruction", text: buildRunGrantedToolDirectory(catalogRef) },
+          { kind: "conversation-data", text: watched },
+        ],
+      });
+      const carrier = prepared.runtimeContextMessageForCurrentTurn!;
+      history = [
+        ...history,
+        carrier,
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }] }),
+      ];
+      return carrier.content;
+    };
+
+    const first = await turn({});
+    expect(first).toContain("Watched Sessions");
+    expect(first).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+    expect(await turn(granted)).toContain("- skill_library (core)");
+    const repeated = await turn(granted);
+    expect(repeated).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+    expect(repeated).not.toContain("Watched Sessions");
+    // Revoked: the model hears that the earlier grant ended.
+    expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
+    expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
   });
 
   it("quotes producer data in the new-session model prompt while retaining transcript bytes", async () => {
@@ -312,9 +798,6 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
       expect(result.promptSubmission.runtimeOnly).toBe(true);
       expect(result.promptForSession).toBe("Continue the OpenClaw runtime event.");
       expect(result.promptForModel).toBe(result.promptForSession);
-      expect(result.runtimeContextMessageForCurrentTurn?.content ?? "").not.toContain(
-        "Active exec sessions at turn start (snapshot):",
-      );
       expect(result.runtimeContextMessageForCurrentTurn?.content).toContain("Runtime room event");
       expect(result.runtimeContextMessageForCurrentTurn?.content).toContain(
         "Room conversation data",

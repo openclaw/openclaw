@@ -7,6 +7,7 @@ import { desktopSourceForEnvironment } from "./desktop-source.ts";
 import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 type DesktopViewFacts = {
+  clipboardText?: string;
   host: DesktopPanelInputs;
   surfaceRef: (target: HTMLElement | undefined) => void;
   environments: EnvironmentSummary[];
@@ -79,7 +80,12 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
     dockLayout,
   } = facts;
   const environment = environments.find((entry) => entry.id === currentId);
+  const automaticPicker = automaticSource && host.embedded && host.sessionKey !== null;
+  // Before a session's desktop is found, Retry checks the source; it is not a reconnect.
+  const unresolvedSource = automaticPicker && !currentId && !hostSetup;
+  const checkingSource = unresolvedSource && (phase === "picker" || phase === "inventory-error");
   return {
+    clipboardText: facts.clipboardText,
     documentMode: host.documentMode,
     embedded: host.embedded,
     surfaceRef,
@@ -91,12 +97,12 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
         }
       : null,
     content: {
-      state: phase,
+      state: checkingSource ? ("picker" as const) : phase,
       loading,
       automaticSource,
       hasTarget: host.sessionKey !== null || host.requestedSource !== null,
-      errorText: controls.launcher.feedback().error ?? errorText,
-      noticeText,
+      errorText: checkingSource ? null : errorText,
+      noticeText: unresolvedSource ? null : noticeText,
       takeoverText:
         controlTakeoverRecoveryUsed && (phase === "connecting" || phase === "connected")
           ? noticeText
@@ -104,10 +110,16 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
       transition: connectionTransition,
       availability: sessionSource.desktopAvailability,
       picker: {
-        automatic: automaticSource && host.embedded && host.sessionKey !== null,
+        automatic: automaticPicker,
+        // A presenter that names the desktop connects to it while it loads, until the
+        // source is reported unavailable; Retry then checks the source again.
+        knownTarget: host.requestedSource !== null && noticeText === null && errorText === null,
+        notice: checkingSource ? (errorText ?? noticeText) : null,
+        onDisconnect: actions.onDisconnect,
         environments,
         hostSetup,
-        onRefresh: actions.onRefresh,
+        onRefresh:
+          checkingSource && phase === "inventory-error" ? actions.onRetry : actions.onRefresh,
         onConnect: actions.onConnect,
       },
       credentials: {
@@ -124,7 +136,7 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
     },
     controlling,
     desktopApps,
-    launchingApp: controls.launcher.feedback().app ?? null,
+    launcher: controls.launcher,
     startup: sessionSource.startupEnvironment,
     sizing: {
       mode: sizingMode,

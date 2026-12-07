@@ -5,12 +5,15 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
+import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { getProgramContext } from "./program/program-context.js";
+import { hasCliProcessScope } from "./runtime-cleanup-scope.js";
 import type { UpdateCommandOptions } from "./update-cli/shared.js";
-import { UPDATE_OPTION_SPECS } from "./update-option-specs.js";
+import { UPDATE_FULL_INTEGRITY_HELP, UPDATE_OPTION_SPECS } from "./update-option-specs.js";
 export type {
   UpdateCommandOptions,
   UpdateFinalizeOptions,
@@ -23,7 +26,11 @@ function inheritedUpdateJson(command?: Command): boolean {
 }
 
 function handleUpdateCommandError(error: unknown): void {
-  if (error instanceof ExitError || isJsonOutputModeActive(process.argv)) {
+  if (
+    error instanceof ExitError ||
+    (error instanceof ExpectedCliError && error.humanOutputWritten) ||
+    isJsonOutputModeActive(process.argv)
+  ) {
     throw error;
   }
   defaultRuntime.error(formatErrorMessage(error));
@@ -87,6 +94,37 @@ function createUpdateLeafAction(
   };
 }
 
+function registerPluginMaintenanceCommand(update: Command, boot = false) {
+  update
+    .command(boot ? "plugins-on-boot" : "plugins", { hidden: boot })
+    .description("Update installed plugins for this release (run by openclaw update)")
+    .requiredOption("--channel <channel>", "Update channel the plugins follow")
+    .requiredOption("--timeout <seconds>", "Budget for plugin maintenance in seconds")
+    .option("--accept-capabilities", "Accept widened plugin capabilities", false)
+    .option("--json", "Output result as JSON", false)
+    .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
+      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
+        await Promise.all([
+          import("../update/plugins.js"),
+          import("../infra/update-channels.js"),
+          import("./update-cli/shared.js"),
+        ]);
+      const channel = normalizeUpdateChannel(opts.channel);
+      if (!channel) {
+        throw new Error(`Unknown update channel: ${opts.channel}`);
+      }
+      const result = await maintainPlugins(
+        {
+          channel,
+          timeoutMs: parseUpdateTimeoutMs(opts.timeout)!,
+          acceptCapabilities: !boot && opts.acceptCapabilities,
+        },
+        boot ? process.stdin : undefined,
+      );
+      defaultRuntime.writeJson(result, 0);
+    });
+}
+
 function registerUpdateFinalizationCommand(update: Command, name: string, hidden: boolean) {
   const command = update.command(name, { hidden });
   command
@@ -117,6 +155,9 @@ function registerUpdateFinalizationCommand(update: Command, name: string, hidden
     )
     .action(
       createUpdateLeafAction(async (opts, actionCommand) => {
+        if (hasCliProcessScope()) {
+          requestOneShotSettledExitWatchdog();
+        }
         const repair = hidden
           ? (await import("./update-cli/update-command-finalize.js")).updateFinalizeCommand
           : (await import("./update-cli/update-repair-command.js")).updateRepairCommand;
@@ -229,6 +270,46 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     });
 
   update
+    .command("check-release")
+    .description("Check a staged release without changing configuration or state")
+    .option("--json", "Output result as JSON", false)
+    .action(async (opts: { timeout?: string }, command: Command) => {
+      const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
+      const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
+      const deadline = setTimeout(() => {
+        defaultRuntime.writeJson({ ok: false, reason: "check-release-timeout", surfaces: [] }, 0);
+        defaultRuntime.exit(1);
+      }, timeoutMs);
+      try {
+        const { checkRelease } = await import("../update/check-release.js");
+        const result = await checkRelease({ timeoutMs });
+        defaultRuntime.writeJson(result, 0);
+        if (!result.ok) {
+          process.exitCode = 1;
+        }
+      } finally {
+        clearTimeout(deadline);
+      }
+    });
+
+  update
+    .command("publish-app")
+    .description(
+      "Publish this app-seeded release for the Gateway's next start (run by OpenClaw.app)",
+    )
+    .option("--service-runtime <path>", "Stable Bun executable the converted service runs")
+    .option("--json", "Output result as JSON", false)
+    .action(async (opts: { serviceRuntime?: string }) => {
+      const { publishAppRelease } = await import("../update/publish-app.js");
+      defaultRuntime.writeJson(await publishAppRelease(process.env, opts.serviceRuntime), 0);
+    });
+
+  registerPluginMaintenanceCommand(update);
+  if (process.platform === "win32") {
+    registerPluginMaintenanceCommand(update, true);
+  }
+
+  update
     .command("adopt-immutable")
     .description("Explicitly record ownership of an existing sealed release installation")
     .requiredOption("--root <path>", "Stable installation root containing current and releases")
@@ -329,6 +410,21 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       await updateAdmitCommand(opts.context);
     });
 
+  setCommandJsonMode(update.command("preflight", { hidden: true }), "output", () => true)
+    .description("Internal isolated candidate readiness protocol")
+    .option("--json", "Output the readiness receipt as JSON", true)
+    .option("--source-root <path>", "Absolute serving package root")
+    .option("--timeout <seconds>", "Override candidate check deadlines in seconds")
+    .action(
+      createUpdateLeafAction(async (opts, command) => {
+        const { updatePreflightCommand } = await import("./update-cli/update-command-preflight.js");
+        await updatePreflightCommand({
+          sourceRoot: typeof opts.sourceRoot === "string" ? opts.sourceRoot : undefined,
+          timeout: inheritedUpdateTimeout(opts, command),
+        });
+      }),
+    );
+
   for (const action of ["migrate", "restore", "finish"] as const) {
     setCommandJsonMode(update.command(action, { hidden: true }), "output", () => true)
       .description(`Internal externally supervised update ${action}`)
@@ -360,6 +456,12 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .option("--dry-run", "Inspect recovery metadata without writes", false)
     .option("--json", "Output one JSON result; never implies consent", false)
     .option("--yes", "Acknowledge permanent loss of the selected rollback originals", false)
+    .option(
+      "--include-unmanifested <path>",
+      "Explicitly select one known unmanifested original or orphan capture (repeatable)",
+      (value: string, previous: string[]) => [...previous, value],
+      [],
+    )
     .action(
       createUpdateLeafAction(
         async (opts, command) => {
@@ -379,6 +481,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
               Boolean(opts.dryRun) || Boolean(inheritOptionFromParent<boolean>(command, "dryRun")),
             json: Boolean(opts.json) || inheritedUpdateJson(command),
             yes: Boolean(opts.yes) || Boolean(inheritOptionFromParent<boolean>(command, "yes")),
+            ...(Array.isArray(opts.includeUnmanifested) &&
+            opts.includeUnmanifested.every((value) => typeof value === "string") &&
+            opts.includeUnmanifested.length > 0
+              ? { includeUnmanifested: opts.includeUnmanifested }
+              : {}),
           });
         },
         { supportsDryRun: true },
@@ -390,7 +497,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
 
   update
     .command("migration-plan", { hidden: true })
-    .description("Plan Doctor-owned state migrations against an isolated snapshot")
+    .description(
+      "Diagnostic only: list Doctor-owned state migrations for an isolated snapshot (always refused; never authorizes update repair)",
+    )
     .requiredOption("--snapshot-home <path>", "Copied environment home")
     .requiredOption("--snapshot-config <path>", "Copied OpenClaw config")
     .requiredOption("--snapshot-state <path>", "Copied OpenClaw state directory")
@@ -415,7 +524,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .command("wizard")
     .description("Interactive update wizard")
     .option("--accept-capabilities", "Accept widened plugin capabilities", false)
-    .option("--full-integrity-check", "Run full database integrity checks during migrations", false)
+    .option("--full-integrity-check", UPDATE_FULL_INTEGRITY_HELP, false)
     .option("--timeout <seconds>", "Set an overall update budget in seconds")
     .addHelpText(
       "after",

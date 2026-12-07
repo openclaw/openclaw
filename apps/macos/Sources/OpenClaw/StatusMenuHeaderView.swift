@@ -9,7 +9,7 @@ struct StatusMenuHeaderView: View {
     @Bindable private var pairingPrompter = NodePairingApprovalPrompter.shared
     @Bindable private var devicePairingPrompter = DevicePairingApprovalPrompter.shared
     @AppStorage(cameraEnabledKey, store: AppDefaults.standard) private var cameraEnabled = false
-    @State private var browserEnabled = true
+    @State private var browser = BrowserControlSetting()
 
     private let isSleeping: Bool
     private let controlChannel = ControlChannel.shared
@@ -41,7 +41,7 @@ struct StatusMenuHeaderView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .transaction { $0.animation = nil }
         .task(id: self.state.connectionMode) {
-            await self.loadBrowserEnabled()
+            await self.browser.load()
         }
         .task {
             await self.nodesStore.prepareLocalNodeIdentity()
@@ -117,11 +117,9 @@ struct StatusMenuHeaderView: View {
             self.capabilityButton(
                 title: String(localized: "Browser"),
                 symbol: "globe",
-                enabled: self.browserEnabled)
+                enabled: self.browser.enabled)
             {
-                let enabled = !self.browserEnabled
-                self.browserEnabled = enabled
-                Task { await self.saveBrowserEnabled(enabled) }
+                self.browser.toggle()
             }
 
             self.capabilityButton(
@@ -182,7 +180,8 @@ struct StatusMenuHeaderView: View {
 
     private var statusTitle: String {
         if self.state.connectionMode == .unconfigured {
-            return String(localized: "OpenClaw Not Configured")
+            return MacOpenClawIDDeviceStore.shared.lastRemoval() == nil
+                ? String(localized: "OpenClaw Not Configured") : String(localized: "Not connected")
         }
         if self.state.isPaused {
             return String(localized: "OpenClaw Paused")
@@ -201,7 +200,7 @@ struct StatusMenuHeaderView: View {
     private var connectionModeLabel: String? {
         switch self.state.connectionMode {
         case .unconfigured:
-            nil
+            MacOpenClawIDDeviceStore.shared.lastRemoval()?.subtitle()
         case .local:
             String(localized: "local")
         case .remote:
@@ -216,8 +215,11 @@ struct StatusMenuHeaderView: View {
         guard self.state.connectionMode != .unconfigured else { return [] }
         var lines: [(label: String, diagnostic: String?, color: Color)] = []
 
+        let token = ControlChannel.protectedTokenFailure(self.controlChannel.state, in: self.state.connectionMode)
+        if let token { lines.append((token, nil, .red)) }
         if self.state.connectionMode == .local,
-           let failure = GatewayProcessManager.shared.lastFailureReason
+           let failure = GatewayProcessManager.additionalFailure(
+               GatewayProcessManager.shared.lastFailureReason, alongside: token ?? self.healthStore.degradedSummary)
         {
             lines.append((failure, nil, .red))
         }
@@ -234,7 +236,8 @@ struct StatusMenuHeaderView: View {
         case .linkingNeeded:
             lines.append((String(localized: "Login required"), nil, .red))
         case let .degraded(reason):
-            lines.append((self.healthStore.degradedSummary ?? reason, nil, .orange))
+            let message = self.healthStore.degradedSummary ?? reason
+            if message != token { lines.append((message, nil, .orange)) }
         }
 
         if let macNodeStatus = self.macNodeStatus {
@@ -313,24 +316,68 @@ struct StatusMenuHeaderView: View {
         .buttonStyle(.plain)
         .help(String(localized: "Show pairing requests"))
     }
+}
 
-    private func loadBrowserEnabled() async {
-        let config = await ConfigStore.load()
-        guard config.isCurrent else { return }
-        let browser = config.root["browser"] as? [String: Any]
-        self.browserEnabled = browser?["enabled"] as? Bool ?? true
+/// Owns the menu's Browser Control choice. Clicks record the newest intent; a single save
+/// writes it, because overlapping saves read the same config revision and the Gateway
+/// rejects all but the first as stale.
+@MainActor
+@Observable
+final class BrowserControlSetting {
+    private(set) var enabled = true
+    /// Bumped by every click; reads publish only when no newer click arrived meanwhile.
+    @ObservationIgnored private var intent = 0
+    /// The Gateway with a pending choice; nil once the save settles.
+    @ObservationIgnored private var intentSelection: ConfigStore.Selection?
+
+    func toggle() {
+        self.enabled.toggle()
+        self.intent += 1
+        let needsSave = self.intentSelection == nil
+        self.intentSelection = .current()
+        // The running save picks up this click after its current write settles. Claim the
+        // save before the task starts: AppKit can deliver queued clicks in one turn.
+        guard needsSave else { return }
+        Task { await self.save() }
     }
 
-    private func saveBrowserEnabled(_ enabled: Bool) async {
-        var config = await ConfigStore.load()
-        var browser = config.root["browser"] as? [String: Any] ?? [:]
-        browser["enabled"] = enabled
-        config.root["browser"] = browser
-        do {
-            try await ConfigStore.save(config)
-        } catch {
-            await self.loadBrowserEnabled()
+    func load() async {
+        let intent = self.intent
+        let pendingSelection = self.intentSelection
+        let config = await ConfigStore.load()
+        guard config.isCurrent, intent == self.intent, config.selection != pendingSelection else { return }
+        let browser = config.root["browser"] as? [String: Any]
+        self.enabled = browser?["enabled"] as? Bool ?? true
+    }
+
+    private func save() async {
+        while true {
+            var config = await ConfigStore.load()
+            let intent = self.intent
+            if config.selection != self.intentSelection {
+                // The read started before a Gateway switch and the newest click was made on the
+                // Gateway selected now: read again for it.
+                if self.intentSelection == .current() { continue }
+                // The newest click was made on a Gateway that is no longer selected; this one
+                // shows its own value instead of receiving that choice.
+                break
+            }
+            var browser = config.root["browser"] as? [String: Any] ?? [:]
+            browser["enabled"] = self.enabled
+            config.root["browser"] = browser
+            do {
+                try await ConfigStore.save(config)
+            } catch {
+                if intent == self.intent { break }
+                continue
+            }
+            if intent == self.intent {
+                self.intentSelection = nil
+                return
+            }
         }
+        self.intentSelection = nil
+        await self.load()
     }
 }
 
@@ -362,6 +409,6 @@ struct StatusMenuProblemLineView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .help(self.diagnostic.map { "\(self.label)\n\($0)" } ?? self.label)
+        .help(self.diagnostic.map { "\(self.label)\n\($0)" } ?? "")
     }
 }

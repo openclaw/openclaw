@@ -2,12 +2,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -26,7 +28,10 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../../process/gateway-work-admission.js";
-import { getSessionControllerWorkCount } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  getCurrentSessionControllerClaim,
+  getSessionControllerWorkCount,
+} from "../../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import {
   createOrResumeClientVoiceSession,
@@ -41,6 +46,7 @@ import { closeTalkClientGatewayControlSession } from "../client-gateway-control.
 import { cleanupTalkConnection } from "../session-registry.js";
 import {
   completeTalkVoiceChange,
+  readTalkVoiceSelection,
   requestTalkVoiceChange,
   resolveTalkVoiceSession,
 } from "../voice-selection.js";
@@ -70,8 +76,10 @@ vi.mock("../../../talk/provider-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/provider-registry.js")>()),
   listRealtimeVoiceProviders: () => [],
 }));
-vi.mock("../../../talk/agent-consult-runtime.js", () => ({
-  consultRealtimeVoiceAgent: voiceMocks.consultRealtimeVoiceAgent,
+// Gateway client consults enter the session-runtime consult; observe it while keeping the module real.
+vi.mock("../../../talk/agent-consult-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../talk/agent-consult-runtime.js")>()),
+  consultRealtimeVoiceAgentInSessionRuntime: voiceMocks.consultRealtimeVoiceAgent,
 }));
 vi.mock("../../../plugins/runtime/index.js", async () => {
   const { createRuntimeAgent } = await import("../../../plugins/runtime/runtime-agent.js");
@@ -89,11 +97,12 @@ vi.mock("../../../shared/lazy-runtime.js", async (importOriginal) => {
       return Object.assign(
         async () => {
           const runtime = await load();
+          // Gate only the Talk consult execution loader, which enters the typed-turn owner.
           if (
             runtime &&
             typeof runtime === "object" &&
-            "runEmbeddedAgent" in runtime &&
-            runtime.runEmbeddedAgent === voiceMocks.runEmbeddedAgent
+            "agentCommandFromGatewayIngress" in runtime &&
+            "createOperationalRunInstanceRef" in runtime
           ) {
             await voiceMocks.executionReady();
           }
@@ -118,7 +127,7 @@ const { completeOffer, disposeResources } = createTalkClientOfferFixture();
 function browserFixture(publicOnly = false, dynamicVoice = false) {
   const createBrowserSession = vi.fn(async (request: BrowserRequest) => ({
     ...browserSession,
-    ...(dynamicVoice ? { voice: request.voice ?? "marin" } : {}),
+    ...(dynamicVoice ? { voice: request.voice ?? "marin", model: request.model } : {}),
   }));
   const fixture = createDelegatedBrowserProviderFixture(createBrowserSession, tempDir);
   // Public plugins have neither native delegation nor the private cancellation hook.
@@ -182,7 +191,9 @@ async function createBrowserConsult(publicOnly = false) {
   const actual = await vi.importActual<typeof import("../../../talk/agent-consult-runtime.js")>(
     "../../../talk/agent-consult-runtime.js",
   );
-  voiceMocks.consultRealtimeVoiceAgent.mockImplementation(actual.consultRealtimeVoiceAgent);
+  voiceMocks.consultRealtimeVoiceAgent.mockImplementation(
+    actual.consultRealtimeVoiceAgentInSessionRuntime,
+  );
   voiceMocks.runEmbeddedAgent.mockImplementation(async (params) => {
     params.abortSignal?.throwIfAborted();
     return await enqueueCommandInLane(
@@ -198,19 +209,26 @@ async function createBrowserConsult(publicOnly = false) {
   await fixture.create({ model: "gpt-live-test" });
   expectBrowserResponse(fixture.respond);
   ownedVoiceSessionId = fixture.respond.mock.calls[0]?.[1].voiceSessionId as string;
-  const consult = fixture.createBrowserSession.mock.calls[0]?.[0].runAgentConsult;
-  if (!consult) {
-    throw new Error("Expected a Gateway-owned browser consult callback");
-  }
+  const consult = expectDefined(
+    fixture.createBrowserSession.mock.calls[0]?.[0].runAgentConsult,
+    "Expected a Gateway-owned browser consult callback",
+  );
   return { ...fixture, consult };
 }
 
 function expectErrorResponse(respond: ReturnType<typeof vi.fn>, message: unknown) {
-  expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ message }));
+  expect(respond).toHaveBeenLastCalledWith(false, undefined, expect.objectContaining({ message }));
 }
 
-function expectBrowserResponse(respond: ReturnType<typeof vi.fn>) {
-  expect(respond).toHaveBeenCalledWith(true, expect.objectContaining(browserSession), undefined);
+function expectBrowserResponse(
+  respond: ReturnType<typeof vi.fn>,
+  extra: Record<string, unknown> = {},
+) {
+  expect(respond).toHaveBeenLastCalledWith(
+    true,
+    expect.objectContaining({ ...browserSession, ...extra }),
+    undefined,
+  );
 }
 
 function expectOk(respond: ReturnType<typeof vi.fn>) {
@@ -265,26 +283,33 @@ function toolBrowser(dynamicVoice = false) {
     supportsGatewayControl: true,
     supportsToolCalls: true,
   });
-  const create = async (voiceChangeId?: string) => {
-    respond.mockClear();
-    await fixture.create({
+  const attempt = (voiceChangeId?: string, overrides: Record<string, unknown> = {}) =>
+    fixture.create({
       model: "gpt-realtime-2.1",
       capabilities: ["gateway-control-v1", "voice-selection"],
       voiceChangeId,
+      ...overrides,
     });
+  const create = async (
+    voiceChangeId?: string,
+    overrides: Record<string, unknown> = {},
+    ready = true,
+  ) => {
+    respond.mockClear();
+    await attempt(voiceChangeId, overrides);
     expectBrowserResponse(respond);
     ownedVoiceSessionId = respond.mock.calls[0]?.[1].voiceSessionId as string;
-    control(createBrowserSession.mock.calls.length - 1).onReady?.();
+    if (ready) {
+      control(createBrowserSession.mock.calls.length - 1).onReady?.();
+    }
     return ownedVoiceSessionId;
   };
-  const control = (index = 0) => {
-    const value = createBrowserSession.mock.calls[index]?.[0].gatewayControl;
-    if (!value) {
-      throw new Error("Expected Gateway-owned function-tool control");
-    }
-    return value;
-  };
-  return { ...fixture, createBrowserSession, create, control };
+  const control = (index = 0) =>
+    expectDefined(
+      createBrowserSession.mock.calls[index]?.[0].gatewayControl,
+      "Expected Gateway-owned function-tool control",
+    );
+  return { ...fixture, createBrowserSession, create, attempt, control };
 }
 
 beforeEach(async () => {
@@ -296,7 +321,7 @@ beforeEach(async () => {
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-talk-transcript-")),
   );
   setTestEnvValue("OPENCLAW_STATE_DIR", tempDir);
-  setRuntimeConfigSnapshot({});
+  setRuntimeConfigSnapshot({ agents: { defaults: { model: "anthropic/claude-opus-4-6" } } });
   await replaceSessionEntry({ agentId: "main", sessionKey }, { sessionId, updatedAt: Date.now() });
 });
 
@@ -321,20 +346,31 @@ it("acknowledges close before creating the voice replacement requested by an act
   const fixture = toolBrowser(true);
   const { create, createBrowserSession } = fixture;
   const originalId = await create();
+  expectBrowserResponse(fixture.respond, { model: "gpt-realtime-2.1", voice: "marin" });
+  expect(readTalkVoiceSelection(resolveVoice(fixture.client.connId))).toMatchObject({
+    sessionKey,
+    voice: "marin",
+    voices: ["marin", "cedar"],
+    canChange: true,
+  });
   const control = fixture.control();
   const submitToolResult = vi.fn(async () => {});
   control.bindControl?.({ submitToolResult });
   const requested = createDeferred<string>();
-  const applied = createDeferred();
+  const applied = createDeferred<Awaited<ReturnType<typeof requestVoice>>>();
+  let selectionApplied = false;
   const finishWork = createDeferred();
   voiceMocks.consultRealtimeVoiceAgent.mockImplementationOnce(async () => {
-    await requestVoice(fixture, (event) => requested.resolve(event.changeId));
-    applied.resolve();
+    applied.resolve(await requestVoice(fixture, (event) => requested.resolve(event.changeId)));
+    selectionApplied = true;
     await finishWork.promise;
     return { text: "Voice changed and accepted work finished" };
   });
   callTool(control);
   const changeId = await requested.promise;
+  await fixture.attempt(changeId, { voiceSessionId: originalId });
+  expectErrorResponse(fixture.respond, "A voice replacement requires a fresh voice session id");
+  expect(createBrowserSession).toHaveBeenCalledOnce();
   let closeAcknowledged = false;
   const closing = invokeClient("close", { sessionKey, voiceSessionId: originalId }).then(
     (respond) => {
@@ -350,14 +386,39 @@ it("acknowledges close before creating the voice replacement requested by an act
       abortSignal: { aborted: false },
     });
     expect(() => control.bindControl?.({ submitToolResult })).toThrow("closed");
-    const replacementId = await create(changeId);
-    await completeTalkVoiceChange({
+    const replacementId = await create(
+      changeId,
+      { model: "different-model", voice: "marin" },
+      false,
+    );
+    expect(replacementId).not.toBe(originalId);
+    expectBrowserResponse(fixture.respond, { model: "gpt-realtime-2.1", voice: "cedar" });
+    expect(createBrowserSession.mock.lastCall?.[0]).toMatchObject({
+      model: "gpt-realtime-2.1",
+      voice: "cedar",
+    });
+    const completed = completeTalkVoiceChange({
       changeId,
       connId: fixture.client.connId,
       voiceSessionId: replacementId,
       outcome: "ready",
     });
-    await applied.promise;
+    void completed.catch(() => {});
+    await Promise.resolve();
+    expect(selectionApplied).toBe(false);
+    fixture.control(1).onReady?.();
+    await completed;
+    await expect(applied.promise).resolves.toMatchObject({
+      status: "applied",
+      voiceSessionId: replacementId,
+      sessionKey,
+      voice: "cedar",
+    });
+    expect(
+      [originalId, replacementId].map(
+        (id) => clientVoiceSessionTesting.readRecord("main", id)?.status,
+      ),
+    ).toEqual(["closed", "open"]);
     expect(getActiveGatewayRootWorkCount()).toBe(1);
     expect(createBrowserSession.mock.calls.at(-1)?.[0].voice).toBe("cedar");
     finishWork.resolve();
@@ -395,8 +456,7 @@ it("keeps an accepted consult admitted through offer completion and suspension",
   signal,
 }) => {
   const { consult } = await createBrowserConsult();
-  const embeddedEntered = createDeferred();
-  const beforeEnqueue = createDeferred();
+  const gate = createEnteredGate();
   const enqueue = voiceMocks.runEmbeddedAgent.getMockImplementation()!;
   voiceMocks.runEmbeddedAgent.mockImplementationOnce(async (params) => {
     expect(getSessionControllerWorkCount()).toBe(1);
@@ -405,8 +465,7 @@ it("keeps an accepted consult admitted through offer completion and suspension",
       sessionKey,
       voiceSessionId: ownedVoiceSessionId,
     });
-    embeddedEntered.resolve();
-    await beforeEnqueue.promise;
+    await gate.wait();
     return await enqueue(params);
   });
   let work: Promise<{ text: string }> | undefined;
@@ -418,7 +477,7 @@ it("keeps an accepted consult admitted through offer completion and suspension",
       );
       await withinTest(
         awaitGateBeforeSettlement(
-          embeddedEntered.promise,
+          gate.entered,
           work,
           "Talk consult settled before entering the embedded run",
         ),
@@ -429,13 +488,13 @@ it("keeps an accepted consult admitted through offer completion and suspension",
     expect(getSessionControllerWorkCount()).toBe(1);
     suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension).not.toBeNull();
-    beforeEnqueue.resolve();
+    gate.release();
     await expect(work).resolves.toEqual({ text: "fixture status" });
     expect(getSessionControllerWorkCount()).toBe(0);
     const [run] = voiceMocks.runEmbeddedAgent.mock.calls[0]!;
     expect(resolveClientVoiceRunBinding(run.runId)).toBeUndefined();
   } finally {
-    beforeEnqueue.resolve();
+    gate.release();
     await work?.catch(() => undefined);
     suspension?.rollback();
   }
@@ -501,22 +560,27 @@ it.each([
 ])(
   "keeps accepted work while runtime loading spans $ending (public: $publicOnly)",
   async ({ ending, publicOnly }) => {
-    const loading = createDeferred();
-    const resume = createDeferred();
-    voiceMocks.executionReady.mockImplementationOnce(async () => {
-      loading.resolve();
-      await resume.promise;
-    });
+    const gate = createEnteredGate();
+    voiceMocks.executionReady.mockImplementationOnce(gate.wait);
     const { consult, clients, client, context, cancelBrowserSession } =
       await createBrowserConsult(publicOnly);
+    const execute = voiceMocks.runEmbeddedAgent.getMockImplementation()!;
+    let claimedInput: unknown;
+    let registeredInput: unknown;
+    voiceMocks.runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      claimedInput = getCurrentSessionControllerClaim()?.inputs[0];
+      return await execute(params);
+    });
     const accepted = consult({ prompt: "Read the project status" });
     const settled = accepted.then(
       (result) => ({ result }),
       (error: unknown) => ({ error }),
     );
     try {
-      await awaitGateBeforeSettlement(loading.promise, accepted, "Consult settled before loading");
+      await awaitGateBeforeSettlement(gate.entered, accepted, "Consult settled before loading");
       expect(rpcSourceTesting.size).toBe(1);
+      registeredInput = [...rpcSourceTesting.values()][0]?.input;
+      expect(registeredInput).toBeDefined();
       expect(voiceMocks.runEmbeddedAgent).not.toHaveBeenCalled();
       if (ending === "close") {
         expectOk(await invokeClient("close", { sessionKey, voiceSessionId: ownedVoiceSessionId }));
@@ -526,9 +590,10 @@ it.each([
       }
       await expect(consult({ prompt: "Start another task" })).rejects.toThrow(/closed|stopped/i);
     } finally {
-      resume.resolve();
+      gate.release();
     }
     expect(await settled).toEqual({ result: { text: "fixture status" } });
+    expect(claimedInput).toBe(registeredInput);
     expect(voiceMocks.runEmbeddedAgent).toHaveBeenCalledOnce();
     expect(rpcSourceTesting.size).toBe(0);
     expect(cancelBrowserSession).toHaveBeenCalledTimes(publicOnly ? 0 : 1);
@@ -582,29 +647,47 @@ it("keeps the active selection when a pending same-id browser candidate fails", 
   const control = createBrowserSession.mock.calls[0]?.[0].gatewayControl;
   expect(Boolean(control)).toBe(true);
   await create({ voiceSessionId });
-  expect(respond).toHaveBeenLastCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ message: expect.stringContaining("Candidate rejected") }),
-  );
+  expectErrorResponse(respond, expect.stringContaining("Candidate rejected"));
   expect(resolveVoice(client.connId, voiceSessionId)).toBe(original);
   expect(() => control?.bindControl?.({ sendUserMessage: vi.fn() })).not.toThrow();
 });
 
-it("cancels a public provider that resolves after its browser disconnects without creating a chat", async () => {
-  const created = createDeferred<typeof browserSession>();
+it("offers a public browser provider the host consult callback without model function tools", async () => {
+  const fixture = browserFixture(true);
+  await fixture.create();
+  expectBrowserResponse(fixture.respond);
+  const request = fixture.createBrowserSession.mock.calls[0]?.[0];
+  expect(request?.tools).toBeUndefined();
+  expect(request?.runAgentConsult).toEqual(expect.any(Function));
+});
+
+it("cancels a public provider that resolves after its browser disconnects without creating a chat", async ({
+  signal,
+}) => {
+  const created = createEnteredGate();
   const fixture = browserFixture(true);
   const { cancelBrowserSession, createBrowserSession, respond, create } = fixture;
-  createBrowserSession.mockReturnValueOnce(created.promise);
+  createBrowserSession.mockImplementationOnce(async () => {
+    await created.wait();
+    return browserSession;
+  });
   const pendingSessionKey = "agent:main:pending-voice";
   const starting = create({ sessionKey: pendingSessionKey, model: "gpt-live-test" });
-  await vi.waitFor(() => expect(createBrowserSession).toHaveBeenCalledOnce());
-  const runAgentConsult = createBrowserSession.mock.calls[0]?.[0].runAgentConsult;
   try {
+    await withinTest(
+      awaitGateBeforeSettlement(
+        created.entered,
+        starting,
+        "Talk creation settled before entering the browser provider",
+      ),
+      signal,
+    );
+    expect(createBrowserSession).toHaveBeenCalledOnce();
+    const runAgentConsult = createBrowserSession.mock.calls[0]?.[0].runAgentConsult;
     await expect(runAgentConsult!({ prompt: "Too early" })).rejects.toThrow(/not active/);
     disconnect(fixture);
   } finally {
-    created.resolve(browserSession);
+    created.release();
     await starting;
   }
   expectErrorResponse(respond, expect.stringMatching(/closed|disconnected/));

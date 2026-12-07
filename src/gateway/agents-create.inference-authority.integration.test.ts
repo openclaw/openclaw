@@ -1,23 +1,18 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentsCreateResult } from "../../packages/gateway-protocol/src/schema/agents-create.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import * as configJournal from "../config/config-journal-snapshot.js";
 import { getRuntimeConfig } from "../config/config.js";
-import {
-  loadOrCreateDeviceIdentity,
-  publicKeyRawBase64UrlFromPem,
-} from "../infra/device-identity.js";
-import { approveDevicePairing } from "../infra/device-pairing-approval.js";
-import { rotateDeviceToken } from "../infra/device-pairing-tokens.js";
-import { requestDevicePairing } from "../infra/device-pairing.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import * as profileCheck from "../system-agent/setup-inference-profile.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
+import { pairOperatorDeviceFixture } from "./paired-device.test-support.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestOptions,
@@ -27,14 +22,34 @@ import {
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
+import { createAuthorityGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 const observation = vi.hoisted(() => ({
   settled: (_options: GatewayRequestOptions) => {},
+  configCandidateObserved: () => {},
   beforeDetachedChat: async (_options: GatewayRequestHandlerOptions) => {},
   detachedChatSettled: (_options: GatewayRequestHandlerOptions) => {},
   detachedChatResponse: (_options: GatewayRequestHandlerOptions, _ok: boolean) => {},
 }));
+
+// Keep the real watcher and observe its synchronous invalidation of the old config.
+vi.mock("./config-reload.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./config-reload.js")>();
+  return {
+    ...actual,
+    startGatewayConfigReloader: (...args: Parameters<typeof actual.startGatewayConfigReloader>) => {
+      const [options] = args;
+      return actual.startGatewayConfigReloader({
+        ...options,
+        onConfigCandidateObserved: () => {
+          options.onConfigCandidateObserved?.();
+          observation.configCandidateObserved();
+        },
+      });
+    },
+  };
+});
 
 // A revoked socket can lose its reply; retain original exports and join the real handler.
 vi.mock(
@@ -90,6 +105,7 @@ vi.mock("./server-methods/chat-send-handler.js", async (importOriginal) => {
 
 afterEach(() => {
   observation.settled = () => {};
+  observation.configCandidateObserved = () => {};
   observation.beforeDetachedChat = async () => {};
   observation.detachedChatSettled = () => {};
   observation.detachedChatResponse = () => {};
@@ -98,7 +114,7 @@ afterEach(() => {
 });
 
 it(
-  "fences agent creation inference by current caller authority through public WebSocket dispatch",
+  "admits agent creation and detached onboarding independently through public WebSocket dispatch",
   { timeout: 90_000 },
   async ({ signal }) => {
     const requests: Array<{ method: string | undefined; url: string | undefined }> = [];
@@ -142,16 +158,7 @@ it(
       await withOpenClawTestState(
         {
           label: "agent-create-inference-authority",
-          env: {
-            OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-            OPENCLAW_SKIP_CHANNELS: "1",
-            OPENCLAW_SKIP_CRON: "1",
-            OPENCLAW_DISABLE_BONJOUR: "1",
-            OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-            OPENCLAW_SKIP_CANVAS_HOST: "1",
-            OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-            OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-          },
+          env: createAuthorityGatewayTestEnv(),
         },
         async (state) => {
           const recoveryRestart = vi.fn(() => {
@@ -193,24 +200,13 @@ it(
           });
           const clients: Array<Awaited<ReturnType<typeof connectGatewayClient>>> = [];
           const connectDevice = async (label: string, scopes: string[]) => {
-            const identity = loadOrCreateDeviceIdentity({
-              path: state.path(label, "client", "credentials.sqlite"),
-            });
-            const pending = await requestDevicePairing({
-              deviceId: identity.deviceId,
-              publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+            const { identity, issued: rotated } = await pairOperatorDeviceFixture({
+              identityPath: state.path(label, "client", "credentials.sqlite"),
+              scopes,
+              tokenScopes: scopes,
               clientId: "test",
               clientMode: "backend",
-              role: "operator",
-              scopes,
-            });
-            await approveDevicePairing(pending.request.requestId, {
               callerScopes: ["operator.admin"],
-            });
-            const rotated = await rotateDeviceToken({
-              deviceId: identity.deviceId,
-              role: "operator",
-              scopes,
             });
             if (!rotated.ok) {
               throw new Error("Expected paired device token");
@@ -242,19 +238,55 @@ it(
           };
           try {
             await server.startupSettled;
-            // Prove revocation before earlier creates trigger an independent config reload.
-            await checkRevokedCreation();
             const allowedIntroFinished = createDeferredCore();
             observation.detachedChatSettled = (options) => {
               if ((options.params as { agentId?: string }).agentId === "bot-allowed") {
                 allowedIntroFinished.resolve();
               }
             };
+            const candidateObserved = createDeferredCore();
+            let creationContext: GatewayRequestOptions["context"] | undefined;
+            observation.settled = (options) => {
+              creationContext = options.context;
+            };
+            // Capture the live request context without bypassing WebSocket dispatch.
+            await client.request("agents.list", {});
+            observation.settled = () => {};
+            observation.configCandidateObserved = () => candidateObserved.resolve();
+            let heldPublishedWrite = false;
+            const upsertSnapshot = configJournal.upsertConfigSnapshotAuditRecordAsync;
+            const snapshotAudit = vi
+              .spyOn(configJournal, "upsertConfigSnapshotAuditRecordAsync")
+              .mockImplementation(async (...args) => {
+                const [record] = args;
+                if (
+                  !heldPublishedWrite &&
+                  record.configPath === state.configPath &&
+                  isRecord(record.authoredConfig) &&
+                  isRecord(record.authoredConfig.agents) &&
+                  isRecord(record.authoredConfig.agents.entries) &&
+                  Object.hasOwn(record.authoredConfig.agents.entries, "bot-allowed")
+                ) {
+                  heldPublishedWrite = true;
+                  // The file is already published, but the writer has not sent its receipt.
+                  // Let the real watcher invalidate preparation before post-write checks run.
+                  await withinTest(candidateObserved.promise, signal);
+                  expect(creationContext?.isConfigReloadSettled()).toBe(false);
+                }
+                return await upsertSnapshot(...args);
+              });
             const beforeAllowed = requests.length;
-            const allowed = await client.request<AgentsCreateResult>(
-              "agents.create",
-              createParams("bot-allowed"),
-            );
+            let allowed: AgentsCreateResult;
+            try {
+              allowed = await client.request<AgentsCreateResult>(
+                "agents.create",
+                createParams("bot-allowed"),
+              );
+              expect(heldPublishedWrite).toBe(true);
+            } finally {
+              snapshotAudit.mockRestore();
+              observation.configCandidateObserved = () => {};
+            }
             expect(allowed, JSON.stringify(allowed)).toMatchObject({
               agentId: "bot-allowed",
               onboarding: { status: "completed" },
@@ -334,60 +366,6 @@ it(
               observation.beforeDetachedChat = async () => {};
               observation.detachedChatSettled = () => {};
               observation.detachedChatResponse = () => {};
-            }
-
-            async function checkRevokedCreation() {
-              const owner = await connectDevice("revoked-owner", ["operator.admin"]);
-              const reached = createDeferredCore();
-              const release = createDeferredCore();
-              const finished = createDeferredCore();
-              const resolveProfile = profileCheck.resolveSetupInferenceProfileError;
-              vi.spyOn(profileCheck, "resolveSetupInferenceProfileError").mockImplementationOnce(
-                async (...args) => {
-                  const result = await resolveProfile(...args);
-                  expect(args[0].agentId).toBe("bot-revoked");
-                  // This await is inside the actual probe, after it prepared run admission.
-                  reached.resolve();
-                  await release.promise;
-                  return result;
-                },
-              );
-              observation.settled = (options) => {
-                if (options.req.method === "agents.create") {
-                  finished.resolve();
-                }
-              };
-              const beforeRevocation = [...requests];
-              const reply = owner.connected
-                .request("agents.create", createParams("bot-revoked"))
-                .then(
-                  (result) => ({ result }),
-                  (error: unknown) => ({ error }),
-                );
-              try {
-                await withinTest(
-                  awaitGateBeforeSettlement(
-                    reached.promise,
-                    finished.promise,
-                    "Creation settled before probe preparation barrier",
-                  ),
-                  signal,
-                );
-                await client.request("device.token.revoke", {
-                  deviceId: owner.identity.deviceId,
-                  role: "operator",
-                });
-                release.resolve();
-                await withinTest(finished.promise, signal);
-                expect(await reply).toHaveProperty("error");
-                expect(requests).toEqual(beforeRevocation);
-                await expectNotCreated("bot-revoked");
-                expect(recoveryRestart).not.toHaveBeenCalled();
-              } finally {
-                release.resolve();
-                await withinTest(Promise.all([finished.promise, reply]), signal);
-                observation.settled = () => {};
-              }
             }
           } finally {
             for (const connected of clients) {

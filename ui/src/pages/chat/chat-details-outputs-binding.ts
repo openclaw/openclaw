@@ -1,9 +1,10 @@
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { detailsOutputsIcons } from "./chat-details-output-icons.tsx";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import type { ChatDetailsOutputsIcons, ChatDetailsProps } from "./components/chat-details-types.ts";
+import type { ChatDetailsProps } from "./components/chat-details-types.ts";
 import {
   isCurrentSessionWorkspace,
   loadSessionWorkspaceArtifacts,
@@ -11,7 +12,7 @@ import {
   selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
 import type { SessionWorkspaceState } from "./components/chat-session-workspace-types.ts";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import { openSlot } from "./sidebar-layout.ts";
 
 type OutputsContext = {
@@ -19,9 +20,7 @@ type OutputsContext = {
   state: () => ChatPageHost | undefined;
   isConnected: () => boolean;
   presented: () => boolean;
-  presentation: () => NonNullable<
-    Parameters<typeof createSessionWorkspaceProps>[1]
-  >["presentation"];
+  presentation: () => NonNullable<Parameters<typeof prepareSessionWorkspace>[1]>["presentation"];
   readBoard: () => ResolvedBoardView;
   showDashboard: () => void;
 };
@@ -113,7 +112,7 @@ export function createDetailsOutputsBinding(
         return;
       }
       // Consume the native reader operation without changing its draft/resource identity.
-      createSessionWorkspaceProps(state, {
+      prepareSessionWorkspace(state, {
         presentation: context.presentation(),
         draftScope: state.sessionWorkspaceDraftScope,
         draftContext: state.sessionWorkspaceDraftContext,
@@ -144,13 +143,12 @@ export function projectDetailsOutputs(
   binding: DetailsOutputsBinding,
   workspace: SessionWorkspaceState,
   board: ResolvedBoardView,
-  icons: ChatDetailsOutputsIcons,
 ): Pick<ChatDetailsProps, "outputs" | "retainOutputs"> {
   const artifacts = workspace.assistantArtifacts;
   return {
     retainOutputs: binding.retain,
     outputs: {
-      ...icons,
+      ...detailsOutputsIcons,
       artifacts: artifacts?.resolved ? artifacts.items : null,
       artifactRead: artifacts,
       artifactsError: artifacts?.error ?? null,

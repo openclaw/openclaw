@@ -9,31 +9,29 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
-import {
-  resolveHeartbeatSummaryForAgent,
-  type HeartbeatSummary,
-} from "../../../infra/heartbeat-summary.js";
+import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { buildInterSessionPromptContext } from "../../../sessions/input-provenance.js";
+import {
+  buildInterSessionPromptContext,
+  readInterSessionPromptEnvelope,
+} from "../../../sessions/input-provenance.js";
+import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import type { McpToolCatalogDiagnostic } from "../../agent-bundle-mcp-catalog.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import {
   buildAgentInternalEventContext,
   resolveInternalEventPromptBody,
 } from "../../internal-events.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
-import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
+import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import {
-  leasePendingAgentSteeringItems,
-  prependAgentSteeringPrompt,
-} from "../../subagents/registry/subagent-registry.js";
-import {
   appendModelIdentitySystemPrompt,
   buildModelIdentityPromptLine,
-} from "../../system-prompt.js";
+} from "../../system-prompt-model-identity.js";
 import { log } from "../logger.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import {
@@ -47,10 +45,8 @@ import {
   truncateOversizedToolResultsInMessages,
 } from "../tool-result-truncation.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
-import {
-  evaluateAttemptDecisionToolPrefilter,
-  type DecisionPrefilterResult,
-} from "./attempt-decision-prefilter.js";
+import type { DecisionPrefilterResult } from "./attempt-decision-prefilter-policy.js";
+import { evaluateAttemptDecisionToolPrefilter } from "./attempt-decision-prefilter.js";
 import {
   normalizeCurrentPromptTextForLlmBoundary,
   usesEscapedRuntimeContext,
@@ -64,21 +60,16 @@ import {
 } from "./attempt-prompt-helpers.js";
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
 import { composeSystemPromptWithHookContext } from "./attempt-thread-helpers.js";
+import { buildMcpDiagnosticPromptFragments } from "./mcp-diagnostic-prompt.js";
 import {
   buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
   resolveRuntimeContextPromptParts,
 } from "./runtime-context-prompt.js";
-import { buildTurnDeliveryContextFragments } from "./turn-delivery-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type HookRunner = ReturnType<typeof getGlobalHookRunner>;
 type OrphanRepairPlan = ReturnType<typeof resolveOrphanRepairPlan>;
-
-export type EmbeddedAttemptSteeringLease = {
-  leaseId: string;
-  runIds: string[];
-  isCurrent: () => boolean;
-};
 
 export async function prepareEmbeddedAttemptPromptAssembly(input: {
   attempt: Omit<
@@ -100,9 +91,12 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   isRawModelRun: boolean;
   orphanRepair?: OrphanRepairPlan;
   sessionAgentId: string;
-  runtimeModel: string;
+  /** Absent for a blind child, whose prompt never names its own model. */
+  runtimeModel?: string;
   systemPromptText: string;
   runAbortSignal?: AbortSignal;
+  getPluginToolRoutes?: () => ReadonlyMap<string, PluginHookToolRoute> | undefined;
+  workspaceMemoryPath?: string;
   hasBaselineTools: () => boolean;
   applyPromptBuildToolsAllow: (
     toolsAllow: string[] | undefined,
@@ -110,7 +104,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   ) => string[];
   prepareSystemPrompt?: (currentSystemPrompt: string) => Promise<string>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
-  setLeasedSteering: (lease: EmbeddedAttemptSteeringLease) => void;
 }) {
   const { attempt } = input;
   // Capture runtime ownership before hook/steering awaits; explicit scopes stay pinned.
@@ -137,17 +130,15 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
+  const interSession = attempt.inputProvenance?.kind === "inter_session";
+  const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
+  // Hooks and the prefilter read the relayed text without its envelope.
+  const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
+  // A caller-annotated prompt already carries the one envelope the model sees.
   const originContext =
-    !preserveExactPrompt && attempt.inputProvenance?.kind === "inter_session"
+    !preserveExactPrompt && interSession && !envelope
       ? buildInterSessionPromptContext(attempt.inputProvenance)
       : undefined;
-  if (
-    originContext &&
-    (effectivePrompt === originContext.text ||
-      effectivePrompt.startsWith(`${originContext.text}\n`))
-  ) {
-    effectivePrompt = effectivePrompt.slice(originContext.text.length).replace(/^\n/, "");
-  }
   const hookCtx = {
     ...buildEmbeddedAgentHookContext(
       attempt,
@@ -161,55 +152,33 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     inputProvenance: attempt.inputProvenance,
   };
   const promptBuildMessages = input.activeSession.messages;
-  const promptEvent = { prompt: effectivePrompt, messages: promptBuildMessages };
+  // A reload continuation's prompt is synthetic; prompt hooks see the user's request.
+  const promptEvent = {
+    prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
+    messages: promptBuildMessages,
+  };
   const hookResult = preserveExactPrompt
     ? undefined
     : await resolvePromptBuildHookResult({
         config: attempt.config ?? getRuntimeConfig(),
-        prompt: effectivePrompt,
+        prompt: promptEvent.prompt,
         messages: promptBuildMessages,
         hookCtx,
         hookRunner: input.hookRunner,
+        refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
       });
 
-  let leasedSteering: EmbeddedAttemptSteeringLease | undefined;
-  let leasedSteeringPrompt: string | undefined;
-  if (attempt.sessionKey && !preserveExactPrompt) {
-    const leaseId = `${attempt.runId}:agent-steering`;
-    const leased = await leasePendingAgentSteeringItems({
-      requesterSessionKey: attempt.sessionKey,
-      leaseId,
-    });
-    if (leased) {
-      leasedSteering = { leaseId, runIds: leased.runIds, isCurrent: leased.isCurrent };
-      // Transfer cleanup ownership before any prompt mutation can throw.
-      input.setLeasedSteering(leasedSteering);
-      if (!leased.isCurrent()) {
-        throw new Error(
-          "The queued child results lost authority before requester prompt injection.",
-        );
-      }
-      leasedSteeringPrompt = leased.prompt;
-    }
-  }
-
-  const assertAdmittedActive = resolveAdmittedRunActiveAssertion(
+  const assertHostActive = resolveAdmittedRunActiveAssertion(
     attempt.admittedRunContext,
     activeAbortSignal,
   );
-  const assertHostActive = attempt.authProfileBinding
-    ? () => {
-        assertAdmittedActive?.();
-        attempt.authProfileBinding?.assertCurrent();
-      }
-    : assertAdmittedActive;
   assertHostActive?.();
+  const hasAuthorizedHooks = input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx);
   const hasPendingActionInstructions = Boolean(
     // Authorized enrichment runs after policy; do not pre-empt its required actions.
-    input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx) ||
+    input.hookRunner?.hasAuthorizedPromptBuildHooks(hookCtx, "required-actions") ||
     hookResult?.hasPendingNonPromptBuildContext ||
-    input.orphanRepair?.messageEntry ||
-    leasedSteering,
+    input.orphanRepair?.messageEntry,
   );
 
   const effectiveToolsAllow = hookResult?.toolsAllow;
@@ -234,7 +203,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     decisionPrefilter = await evaluateAttemptDecisionToolPrefilter({
       config: readConfig(),
       agentId: input.sessionAgentId,
-      userMessage: effectivePrompt,
+      userMessage: relayedPrompt,
       messages: promptBuildMessages,
       promptBuildFields: hookResult?.decisionPromptBuildFields,
       currentInputExcluded: Boolean(
@@ -269,11 +238,28 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   const authorizedHookResult =
     preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
       ? undefined
-      : await hookRunner.runAuthorizedPromptBuild(promptEvent, hookCtx, {
-          toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
-          activeToolNames: callableToolNames,
-          assertHostActive,
-        });
+      : await hookRunner.runAuthorizedPromptBuild(
+          {
+            ...promptEvent,
+            // The embedded runner owns its transcript; there is no native binding to invalidate.
+            continuity:
+              promptBuildMessages.length > 0
+                ? { state: "resumed", history: "included" }
+                : { state: "fresh", history: "none" },
+          },
+          {
+            ...hookCtx,
+            workspaceMemoryPath: hookResult?.systemPrompt?.trim()
+              ? undefined
+              : input.workspaceMemoryPath,
+          },
+          {
+            toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
+            activeToolNames: callableToolNames,
+            pluginToolRoutes: hasAuthorizedHooks ? input.getPluginToolRoutes?.() : undefined,
+            assertHostActive,
+          },
+        );
   const promptBeforeResolvedToolFinalization = effectivePrompt;
   effectivePrompt = applyResolvedToolPromptFinalizer({
     prompt: effectivePrompt,
@@ -353,17 +339,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     log[shouldWarnOnOrphanedUserRepair(attempt.trigger) ? "warn" : "debug"](message);
   }
 
-  if (leasedSteering && leasedSteeringPrompt) {
-    effectivePrompt = prependAgentSteeringPrompt({
-      steeringPrompt: leasedSteeringPrompt,
-      prompt: effectivePrompt,
-    });
-    effectiveTranscriptPrompt = prependAgentSteeringPrompt({
-      steeringPrompt: leasedSteeringPrompt,
-      prompt: effectiveTranscriptPrompt,
-    });
-  }
-
   const currentUserAdmission =
     !preserveExactPrompt && !attempt.skipPreparedUserTurnMessage
       ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
@@ -373,10 +348,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   const transcriptLeafId = currentUserAdmission
     ? currentUserAdmission.effectiveParentId
     : input.sessionManager.getLeafId();
-  const heartbeatSummary =
-    !isSettledTurnFinalization && attempt.config && input.sessionAgentId
-      ? resolveHeartbeatSummaryForAgent(attempt.config, input.sessionAgentId)
-      : undefined;
 
   return {
     assertHostActive,
@@ -387,44 +358,39 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     effectiveTranscriptPrompt,
     originContext,
     transcriptLeafId,
-    heartbeatSummary,
-    leasedSteering,
   };
 }
 
 type PromptContextAttempt = Pick<
   EmbeddedRunAttemptParams,
-  | "chatType"
   | "config"
   | "contextTokenBudget"
   | "currentInboundContext"
   | "currentInboundEventKind"
   | "internalEvents"
-  | "messageChannel"
-  | "messageProvider"
-  | "requireExplicitMessageTarget"
-  | "messageToolFinalByDefault"
+  | "fallbackActive"
   | "runtimeContextFragments"
   | "sessionId"
   | "sessionKey"
   | "sessionTarget"
-  | "sourceReplyDeliveryMode"
   | "suppressNextUserMessagePersistence"
+  | "skipPreparedUserTurnMessage"
+  | "userTurnTranscriptRecorder"
   | "operation"
 > & { runId?: string };
 
 type PromptAssemblyContext = {
+  promptBuildPrependContext?: string;
+  promptBuildAppendContext?: string;
   effectivePrompt: string;
   effectiveTranscriptPrompt: string;
   originContext?: ReturnType<typeof buildInterSessionPromptContext>;
-  heartbeatSummary?: Pick<HeartbeatSummary, "ackMaxChars" | "prompt">;
 };
 
 export async function prepareEmbeddedAttemptPromptContext(input: {
+  supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
-  appendOnlyRuntimeContext?: boolean;
   executionHost?: boolean;
-  inHistorySystemUpdates?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -435,19 +401,21 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   prompt: PromptAssemblyContext;
   replaceSessionMessages: (messages: AgentMessage[]) => void;
   sessionAgentId: string;
+  systemPromptRuntimeContextFragments?: readonly RuntimeContextFragment[];
+  mcpDiagnostics?: readonly McpToolCatalogDiagnostic[];
   systemPromptReport?: SessionSystemPromptReport;
   systemPromptText: string;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
 }) {
   const { attempt } = input;
+  const isDispatchedCanonicalFallback =
+    !input.isRawModelRun &&
+    !attempt.skipPreparedUserTurnMessage &&
+    isDispatchedUserTurnFallback(attempt);
   const preparedUserTurnTimestamp = (
     input.preparedUserTurnMessage as { timestamp?: unknown } | undefined
   )?.timestamp;
-  const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(
-    input.messages,
-    input.prompt.heartbeatSummary?.ackMaxChars,
-    input.prompt.heartbeatSummary?.prompt,
-  );
+  const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(input.messages);
   let sessionMessages = normalizeAssistantReplayContent(heartbeatFiltered);
   if (sessionMessages !== heartbeatFiltered || sessionMessages.length < input.messages.length) {
     input.replaceSessionMessages(sessionMessages);
@@ -493,18 +461,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   }
 
   const escapedProjection = !input.isRawModelRun && usesEscapedRuntimeContext(input.sessionVersion);
+  const omitCarried = omitCarriedSnapshots(sessionMessages);
   const eventFragments: RuntimeContextFragment[] = [
-    ...buildTurnDeliveryContextFragments({
-      config: attempt.config,
-      sessionKey: attempt.sessionKey,
-      chatType: attempt.chatType,
-      channel: attempt.messageChannel ?? attempt.messageProvider,
-      sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
-      requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
-      messageToolFinalByDefault: attempt.messageToolFinalByDefault,
-    }),
     ...buildAgentInternalEventContext(attempt.internalEvents),
     ...(attempt.runtimeContextFragments ?? []),
+    ...omitCarried(input.systemPromptRuntimeContextFragments ?? []),
+    ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
     ...(input.prompt.originContext
       ? escapedProjection
         ? input.prompt.originContext.fragments
@@ -518,7 +480,9 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     allowRuntimeOnly: !attempt.suppressNextUserMessagePersistence,
   });
   const promptForSession = promptSubmission.prompt;
-  const promptForModel = promptSubmission.modelPrompt ?? promptSubmission.prompt;
+  const promptForModel = isDispatchedCanonicalFallback
+    ? promptForSession
+    : (promptSubmission.modelPrompt ?? promptSubmission.prompt);
   const fragments: RuntimeContextFragment[] = [
     ...((escapedProjection ? attempt.currentInboundContext?.fragments : undefined) ??
       (attempt.currentInboundContext?.text
@@ -538,33 +502,48 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const runtimeFacts =
     input.isRawModelRun || attempt.operation === "settled-tool-finalization"
       ? []
-      : await buildRuntimeFactsContext({
-          capabilityToolNames: input.capabilityToolNames,
-          executionHost: input.executionHost,
-          cfg: attempt.config ?? {},
-          sessionKey: attempt.sessionKey,
-          sessionId: attempt.sessionId,
-          sessionTarget: attempt.sessionTarget,
-          runId: attempt.runId,
-          agentId: input.sessionAgentId,
-          includeEmptySnapshots: input.appendOnlyRuntimeContext === true,
-        });
-  const contextFragments = [...fragments, ...runtimeFacts];
+      : omitCarried(
+          await buildRuntimeFactsContext({
+            capabilityToolNames: input.capabilityToolNames,
+            executionHost: input.executionHost,
+            cfg: attempt.config ?? {},
+            userMessage: attempt.skipPreparedUserTurnMessage
+              ? undefined
+              : attempt.userTurnTranscriptRecorder?.message,
+            sessionKey: attempt.sessionKey,
+            sessionId: attempt.sessionId,
+            sessionTarget: attempt.sessionTarget,
+            runId: attempt.runId,
+            agentId: input.sessionAgentId,
+          }),
+        );
+  // A dispatched user's projection is frozen. Fresh fallback hooks belong to
+  // the continuation context, never a second copy of the user or their images.
+  const fallbackHookFragments: RuntimeContextFragment[] = isDispatchedCanonicalFallback
+    ? [input.prompt.promptBuildPrependContext, input.prompt.promptBuildAppendContext]
+        .filter((text): text is string => Boolean(text?.trim()))
+        .map((text) => ({ kind: "runtime-instruction", text }))
+    : [];
+  const contextFragments = [...fragments, ...runtimeFacts, ...fallbackHookFragments];
   const runtimeContextForHook = joinPresentTextSegments(
     contextFragments.map((fragment) => fragment.text),
   );
-  const runtimeContextMessageForCurrentTurn = buildRuntimeContextCustomMessage(
-    runtimeContextForHook,
-    contextFragments,
-    input.inHistorySystemUpdates,
-  );
+  const runtimeContextMessageForCurrentTurn =
+    isDispatchedCanonicalFallback && runtimeContextForHook
+      ? buildSystemUpdateMessage(
+          runtimeContextForHook,
+          "runtime-context",
+          false,
+          "append",
+          escapedProjection ? contextFragments : undefined,
+        )
+      : buildRuntimeContextCustomMessage(runtimeContextForHook, contextFragments);
   const messagesForCurrentPrompt = runtimeContextMessageForCurrentTurn
     ? [...sessionMessages, runtimeContextMessageForCurrentTurn]
     : sessionMessages;
   const boundaryInput = {
+    supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
     sessionVersion: input.isRawModelRun ? undefined : input.sessionVersion,
-    appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-    inHistorySystemUpdates: input.inHistorySystemUpdates,
     prompt: promptForModel,
     ...(input.boundaryTimezone ? { timezone: input.boundaryTimezone } : {}),
     ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
@@ -572,10 +551,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       ? { currentUserTimestamp: preparedUserTurnTimestamp }
       : {}),
   };
-  const hookMessagesForCurrentPrompt = normalizeMessagesForCurrentPromptBoundary({
-    ...boundaryInput,
-    messages: messagesForCurrentPrompt,
-  });
+  const projectHistoryForCurrentPrompt = (messages: AgentMessage[]) =>
+    normalizeMessagesForCurrentPromptBoundary({
+      ...boundaryInput,
+      messages,
+    });
+  const hookMessagesForCurrentPrompt = projectHistoryForCurrentPrompt(messagesForCurrentPrompt);
   if (input.systemPromptReport) {
     input.systemPromptReport.currentTurn = {
       ...(attempt.currentInboundEventKind ? { kind: attempt.currentInboundEventKind } : {}),
@@ -601,10 +582,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),
     effectivePrompt: input.prompt.effectivePrompt,
     hookMessagesForCurrentPrompt,
+    isDispatchedCanonicalFallback,
     llmBoundaryPromptForPrecheck,
     prePromptMessageCount,
     promptForModel,
     promptForSession,
+    projectHistoryForCurrentPrompt,
     promptSubmission,
     promptToolResultAggregateMaxChars,
     promptToolResultMaxChars,

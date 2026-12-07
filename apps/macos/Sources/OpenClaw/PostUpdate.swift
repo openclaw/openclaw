@@ -42,6 +42,7 @@ final class PostUpdateModel {
 
 enum PostUpdateGatewayAction: Equatable {
     case none
+    case notify
     case verify
     case ownershipFailure
     case repair
@@ -141,7 +142,7 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
     static let updateGuideURL = URL(string: "https://docs.openclaw.ai/install/updating")!
     static let supportURL = URL(string: "https://community.openclaw.ai/")!
 
-    private let model = PostUpdateModel()
+    let model = PostUpdateModel()
     private var receipt: PostAppUpdateReceipt?
     private var supersededCanonicalCheckpoint: PostAppUpdateReceipt?
     private var window: NSWindow?
@@ -694,6 +695,8 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         guard let serverLease = await GatewayConnection.shared.captureServerLease() else {
             return .retryLater
         }
+        // Waking a session with a system event is an admin action this connection may not hold.
+        guard await GatewayConnection.shared.grantsScope("operator.admin") else { return .noEligibleSession }
         if connectionMode == .remote {
             let gatewayVersion = await GatewayConnection.shared.cachedGatewayVersion(
                 ifCurrentServerLease: serverLease)
@@ -935,9 +938,13 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func fail(message: String, details: String?) {
+    private func fail(
+        message: String, details: String?, connectionMode: AppState.ConnectionMode = .local)
+    {
         self.model.phase = .failed
-        self.model.title = String(localized: "Gateway update needs help")
+        self.model.title = connectionMode == .remote
+            ? String(localized: "Finishing your OpenClaw update")
+            : String(localized: "Gateway update needs help")
         self.model.message = message
         self.model.details = details
     }
@@ -1071,7 +1078,13 @@ extension PostUpdateController {
         } else if !remote, context.bundledApp, context.usesSeededGateway,
                   !context.hasService || context.ownsManagedRuntime
         {
-            action = reconciliationOnly && context.localCompanionVerified ? .none : .prepareBundledRuntime
+            if context.localCompanionVerified, reconciliationOnly {
+                action = .none
+            } else if context.localCompanionVerified, receipt.needsOnlyNotificationForVerifiedBundle {
+                action = .notify
+            } else {
+                action = .prepareBundledRuntime
+            }
         } else if !context.ownsManagedRuntime {
             action = receipt.gatewayUpdateIncomplete ? .ownershipFailure : .none
         } else if context.bundledApp, context.hasService, context.installedCLI == nil {
@@ -1081,7 +1094,7 @@ extension PostUpdateController {
                 status: managedStatus(),
                 ownsManagedRuntime: true,
                 gatewayUpdateIncomplete: receipt.coreUpdatePending)
-            if legacyAction == .none, receipt.hasPendingRuntimeMigration ||
+            if legacyAction == .none, (remote && !reconciliationOnly) || receipt.hasPendingRuntimeMigration ||
                 Self.isNotificationOnlyRetry(receipt) || receipt.notificationInFlight
             {
                 action = .verify
@@ -1244,7 +1257,7 @@ extension PostUpdateController {
             executable, stateDirectory: AppProfile.current.stateDirectoryURL())
     }
 
-    private func performGatewayUpdate(
+    func performGatewayUpdate(
         resolution: PostUpdateGatewayResolution,
         receipt: PostAppUpdateReceipt,
         verifiedCompanion: Bool,
@@ -1260,8 +1273,20 @@ extension PostUpdateController {
         case .verify:
             self.show()
         case .managedRuntimeUnavailable:
-            self.markGatewayUpdateIncomplete(receipt: receipt)
+            if connectionMode == .local {
+                self.markGatewayUpdateIncomplete(receipt: receipt)
+            } else if verifiedCompanion, !receipt.coreUpdatePending, receipt.gatewayUpdateIncomplete {
+                // Node inspection cannot invalidate a companion already verified by its own owner.
+                self.receipt = PostAppUpdateReceiptStore.setGatewayUpdateIncomplete(false, receipt: receipt)
+            }
             self.show()
+            if connectionMode == .remote {
+                self.fail(
+                    message: String(localized: "The Mac node could not be checked."),
+                    details: NodeServiceManager.runtimeInspectionFailure,
+                    connectionMode: connectionMode)
+                return false
+            }
             self.fail(
                 message: String(localized: "Gateway verification failed."),
                 details: GatewayProcessManager.shared.lastFailureReason?.nonEmpty ??
@@ -1292,7 +1317,7 @@ extension PostUpdateController {
                 connectionMode: connectionMode,
                 receipt: self.receipt ?? receipt)
             return false
-        case .prepareBundledRuntime:
+        case .notify, .prepareBundledRuntime:
             break
         case .repair, .update:
             self.model.phase = .updating

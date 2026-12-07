@@ -1,83 +1,49 @@
 import crypto from "node:crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
-import { resolveEffectiveCompactionReserveTokens } from "../../agents/agent-compaction-constants.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memory-flush.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { isBenignCompactionSkipResult } from "../../agents/embedded-agent-runner/compact-reasons.js";
-import type { AcceptedCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
-import { resolveModelCallUrgency } from "../../agents/run-trigger.js";
-import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
-import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-status.js";
-import {
-  resolvePersistedSessionRuntimeId,
-  resolveSessionRuntimeOverrideForProvider,
-} from "../../agents/session-runtime-compat.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/request-budget.js";
+import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
-  resolveSessionStorePathCore,
-  SESSION_TOTAL_TOKENS_VERSION,
-  type InternalSessionEntry as SessionEntry,
 } from "../../config/sessions.js";
-import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
-import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  resolveMaxActiveTranscriptBytes,
-  refreshTranscriptByteCompactionLatch,
-} from "../../context-engine/transcript-byte-limit.js";
-import { logVerbose } from "../../globals.js";
-import { isAbortError } from "../../infra/abort-signal.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isMemoryFlushPlanNativeProviderOwned } from "../../plugins/memory-state.js";
 import { CommandLane } from "../../process/lanes.js";
-import { isIncognitoSessionKey, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
-import type { ReplyOperation } from "../../sessions/session-controller.js";
-import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.state.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { ReplyPayload } from "../types.js";
 import {
-  defersTokenCompactionToChatGPTBoundary,
   followupOwnsNativeCompaction,
   followupUsesCliRuntime,
   resolveFollowupAgentRuntimeId,
   resolveFollowupContextTokens,
+  resolveMemoryFlushSandbox,
+  shouldEstimatePreflightTranscript,
 } from "./agent-runner-memory-runtime.js";
 import {
-  estimatePromptTokensFromSessionTranscript,
+  estimateContextTokensFromSessionTranscript,
   readSessionLogSnapshot,
 } from "./agent-runner-memory-transcript-context.js";
-import type {
-  MemoryFlushOutcome,
-  MemoryFlushResult,
-  MemoryFlushRunParams,
-} from "./agent-runner-memory.types.js";
+import type { MemoryFlushResult, MemoryFlushRunParams } from "./agent-runner-memory.types.js";
 import { buildRunEntrySelection } from "./agent-runner-run-params.js";
 import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
-  resolveRunThinkingLevelForFallbackCandidate,
+  resolveRunThinkingForFallbackCandidate,
 } from "./agent-runner-utils.js";
-import {
-  resolveCompactionCompletionNotice,
-  type CompactionNoticePhase,
-} from "./compaction-notice.js";
 import {
   buildVisibleMemoryFlushFailure,
   resolveVisibleMemoryFlushErrorPayloads,
-  truncateMemoryFlushErrorMessage,
 } from "./memory-flush-errors.js";
+import { recordMemoryFlushFailure, recordMemoryFlushSuccess } from "./memory-flush-outcome.js";
 import {
   isToolsMemoryFlushPlan,
   memoryFlushResultIsSilent,
@@ -89,18 +55,12 @@ import {
   hasAlreadyFlushedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
-  resolveResponsesServerCompactionThreshold,
-  shouldRunMemoryFlush,
   shouldRunPreflightCompaction,
 } from "./memory-flush.js";
-import { appendPostCompactionRefreshPrompt } from "./post-compaction-context.js";
-import { refreshQueuedFollowupSession, type FollowupRun } from "./queue.js";
+import { startMemoryFlushStallGuard } from "./preflight-stall.js";
 import { startFollowupRunPreAdoptionHeartbeat } from "./queue/lifecycle.js";
 import { resolveFollowupAbortSignal } from "./queue/types.js";
-import { incrementCompactionCount } from "./session-updates.js";
 
-const MAX_FLUSH_FAILURES = 3;
-const preflightCompactionLog = createSubsystemLogger("auto-reply/preflight-compaction");
 const memoryFlushLog = createSubsystemLogger("auto-reply/memory-flush");
 
 const embeddedAgentRuntimeLoader = createLazyImportLoader(
@@ -110,439 +70,6 @@ const memoryFlushPreparationLoader = createLazyImportLoader(
   () => import("./memory-flush-prepare.js"),
 );
 
-// Leave room for large assistant outputs when checking near-threshold usage.
-const TRANSCRIPT_OUTPUT_READ_BUFFER_TOKENS = 8192;
-
-/** Compacts session context before a reply or after a completed direct command. */
-export async function runSessionCompactionIfNeeded(params: {
-  replyOperation?: ReplyOperation;
-  pendingUserEntryId?: string;
-  compactionRequestBudget?: CompactionRequestBudget;
-  cfg: OpenClawConfig;
-  followupRun: FollowupRun;
-  promptForEstimate?: string;
-  defaultModel: string;
-  sessionEntry?: SessionEntry;
-  sessionStore?: Record<string, SessionEntry>;
-  sessionKey?: string;
-  runtimePolicySessionKey?: string;
-  storePath?: string;
-  isHeartbeat: boolean;
-  /** Completed commands carry the actual harness, not the originally requested runtime. */
-  agentHarnessId?: string;
-  abortSignal?: AbortSignal;
-  authorize?: () => boolean;
-  beforeCompaction?: (entry: SessionEntry) => Promise<SessionEntry | undefined>;
-  onCompactionStart?: () => void;
-  onCompactionCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
-  onSessionIdChanged?: (sessionId: string) => void;
-  onCompactionNotice?: (phase: CompactionNoticePhase, text?: string) => Promise<void> | void;
-}): Promise<SessionEntry | undefined> {
-  const operatorAuthority = params.followupRun.operatorAuthority;
-  const assertActive = () => {
-    params.abortSignal?.throwIfAborted();
-    operatorAuthority?.assertCurrent();
-    if (params.authorize?.() === false) {
-      throw new Error("Session compaction maintenance is no longer active");
-    }
-  };
-  if (!params.sessionKey) {
-    return params.sessionEntry;
-  }
-
-  let entry = params.sessionEntry ?? params.sessionStore?.[params.sessionKey];
-  if (!entry?.sessionId) {
-    return entry;
-  }
-
-  const runtimeParams = { ...params, sessionEntry: entry };
-  assertActive();
-  const runtimeId = resolveFollowupAgentRuntimeId(runtimeParams);
-  const isCli = followupUsesCliRuntime(runtimeParams, runtimeId);
-  const ownsNativeCompaction = followupOwnsNativeCompaction(runtimeParams, runtimeId);
-  if (isCli || ownsNativeCompaction || normalizeLowercaseStringOrEmpty(runtimeId) === "codex") {
-    return entry;
-  }
-
-  const compactionSessionKey = params.sessionKey;
-  const configuredAgentId = params.followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg);
-  const compactionAgentId = isUnscopedSessionKeySentinel(compactionSessionKey)
-    ? configuredAgentId
-    : resolveAgentIdFromSessionKey(compactionSessionKey, configuredAgentId);
-  const compactionStorePath = resolveSessionStorePathForScope({
-    agentId: compactionAgentId,
-    sessionKey: compactionSessionKey,
-    storePath:
-      params.storePath ??
-      resolveSessionStorePathCore(params.cfg.session?.store, { agentId: compactionAgentId }),
-  });
-  const compactionStore = params.sessionStore ?? { [compactionSessionKey]: entry };
-  const compactionTarget = {
-    agentId: compactionAgentId,
-    sessionKey: compactionSessionKey,
-    storePath: compactionStorePath,
-  };
-  const readTranscriptSize = (sessionId: string) =>
-    readSessionLogSnapshot({
-      ...compactionTarget,
-      sessionId,
-      includeByteSize: true,
-      includeUsage: false,
-      abortSignal: params.abortSignal,
-    });
-
-  const contextWindowTokens = resolveFollowupContextTokens(runtimeParams, runtimeId);
-  const memoryFlushPlan = resolveMemoryFlushPlanForRun({
-    cfg: params.cfg,
-    contextWindowTokens,
-  })?.plan;
-  const reserveTokensFloor =
-    memoryFlushPlan?.reserveTokensFloor ??
-    resolveEffectiveCompactionReserveTokens({
-      contextTokenBudget: contextWindowTokens,
-      reserveTokens: 20_000,
-    });
-  const freshPersistedTokens = resolveFreshSessionTotalTokens(entry);
-  const promptTokenEstimate = estimatePromptTokensForMemoryFlush(
-    params.promptForEstimate ?? params.followupRun.prompt,
-  );
-  const responsesServerCompactionThreshold = resolveResponsesServerCompactionThreshold({
-    contextWindowTokens,
-    cfg: params.cfg,
-    provider: params.followupRun.run.provider,
-    modelId: params.followupRun.run.model ?? params.defaultModel,
-  });
-  const threshold = resolveCompactionThreshold({
-    contextWindowTokens,
-    reserveTokensFloor,
-    minimumThresholdTokens: responsesServerCompactionThreshold,
-  });
-  const freshNeedsOutputRead =
-    freshPersistedTokens !== undefined &&
-    promptTokenEstimate !== undefined &&
-    threshold > 0 &&
-    freshPersistedTokens + promptTokenEstimate >= threshold - TRANSCRIPT_OUTPUT_READ_BUFFER_TOKENS;
-  const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(params.cfg);
-  const shouldCheckActiveTranscriptBytes = maxActiveTranscriptBytes !== undefined;
-  const transcriptUsageTokens =
-    params.isHeartbeat || (freshPersistedTokens !== undefined && !freshNeedsOutputRead)
-      ? undefined
-      : await estimatePromptTokensFromSessionTranscript({
-          ...compactionTarget,
-          abortSignal: params.abortSignal,
-          sessionId: entry.sessionId,
-          contextWindowTokens,
-        });
-  const transcriptSizeSnapshot =
-    shouldCheckActiveTranscriptBytes && transcriptUsageTokens?.transcriptByteSize === undefined
-      ? await readTranscriptSize(entry.sessionId)
-      : undefined;
-  assertActive();
-  const activeTranscriptBytes =
-    transcriptUsageTokens?.transcriptByteSize ?? transcriptSizeSnapshot?.byteSize;
-  const exceedsTranscriptByteThreshold =
-    activeTranscriptBytes !== undefined &&
-    maxActiveTranscriptBytes !== undefined &&
-    activeTranscriptBytes >= maxActiveTranscriptBytes;
-  let terminalCompactionNoticeSent = false;
-  const notifyCompaction = async (phase: CompactionNoticePhase, text?: string) => {
-    terminalCompactionNoticeSent = phase !== "start";
-    try {
-      await params.onCompactionNotice?.(phase, text);
-    } catch (err) {
-      logVerbose(`preflightCompaction notice delivery failed: ${String(err)}`);
-    }
-  };
-  const latch = entry.transcriptByteCompactionLatch;
-  const refreshedTranscriptByteCompactionLatch = refreshTranscriptByteCompactionLatch(
-    latch,
-    entry.sessionId,
-    maxActiveTranscriptBytes,
-    activeTranscriptBytes,
-  );
-  const transcriptByteCompactionLatched =
-    exceedsTranscriptByteThreshold && refreshedTranscriptByteCompactionLatch !== undefined;
-  if (refreshedTranscriptByteCompactionLatch !== latch) {
-    const compactionCount = await incrementCompactionCount({
-      ...compactionTarget,
-      amount: 0,
-      expectedSession: entry,
-      sessionStore: compactionStore,
-      transcriptByteCompactionLatch: refreshedTranscriptByteCompactionLatch ?? null,
-    });
-    assertActive();
-    if (compactionCount === undefined) {
-      throw new Error("Session changed before byte-compaction progress could be cleared");
-    }
-    entry = compactionStore[compactionSessionKey] ?? entry;
-  }
-  const shouldCompactByTranscriptBytes =
-    exceedsTranscriptByteThreshold && !transcriptByteCompactionLatched;
-  if (transcriptByteCompactionLatched) {
-    await notifyCompaction("context_bounded");
-    assertActive();
-  }
-  const projectedTokenCount = resolveProjectedPromptTokens(
-    freshPersistedTokens,
-    promptTokenEstimate,
-    transcriptUsageTokens,
-  );
-  const tokenCountForCompaction = asPositiveFiniteNumber(projectedTokenCount);
-
-  const shouldCompactByTokens =
-    !params.isHeartbeat &&
-    shouldRunPreflightCompaction({
-      entry,
-      tokenCount: tokenCountForCompaction,
-      threshold,
-    });
-  if (!shouldCompactByTokens && !shouldCompactByTranscriptBytes) {
-    return entry;
-  }
-
-  if (params.beforeCompaction) {
-    const refreshed = await params.beforeCompaction(entry);
-    assertActive();
-    // Memory checkpointing may refresh source usage; replan once without repeating it.
-    return runSessionCompactionIfNeeded({
-      ...params,
-      sessionEntry: refreshed,
-      beforeCompaction: undefined,
-    });
-  }
-
-  if (
-    shouldCompactByTokens &&
-    !shouldCompactByTranscriptBytes &&
-    (await defersTokenCompactionToChatGPTBoundary(params.followupRun.run))
-  ) {
-    assertActive();
-    return entry;
-  }
-
-  const compactionTrigger = shouldCompactByTranscriptBytes ? "transcript_bytes" : "tokens";
-  assertActive();
-  params.onCompactionStart?.();
-  // Provider work can outlive the caller; never account against a replacement session row.
-  let expectedSession = entry;
-  let admissionTransition: AcceptedCompactionSuccessor["admissionTransition"];
-  let hostAccountingCommitted = false;
-  const recordCompactionAccounting = async (
-    acceptedEntry: SessionEntry,
-    tokensAfter: number | undefined,
-    compactionKind: Parameters<typeof incrementCompactionCount>[0]["compactionKind"],
-    amount = 1,
-  ) => {
-    const postCompactionBytes = exceedsTranscriptByteThreshold
-      ? (await readTranscriptSize(acceptedEntry.sessionId)).byteSize
-      : undefined;
-    assertActive();
-    const transcriptByteCompactionLatch =
-      postCompactionBytes !== undefined &&
-      maxActiveTranscriptBytes !== undefined &&
-      postCompactionBytes >= maxActiveTranscriptBytes
-        ? {
-            activeBytes: postCompactionBytes,
-            sessionId: acceptedEntry.sessionId,
-            maxBytes: maxActiveTranscriptBytes,
-          }
-        : undefined;
-    const compactionCount = await incrementCompactionCount({
-      ...compactionTarget,
-      sessionStore: compactionStore,
-      amount,
-      tokensAfter,
-      compactionKind,
-      expectedSession: acceptedEntry,
-      transcriptByteCompactionLatch: transcriptByteCompactionLatch ?? null,
-      authorize: () => {
-        assertActive();
-        return true;
-      },
-    });
-    if (compactionCount === undefined) {
-      throw new Error("Session changed before compaction maintenance could be recorded");
-    }
-  };
-  const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(
-    params.followupRun,
-    params.abortSignal,
-  );
-  try {
-    await notifyCompaction("start");
-    assertActive();
-    const runtime = await embeddedAgentRuntimeLoader.load();
-    const result = await runtime.compactEmbeddedAgentSession(
-      {
-        sessionId: entry.sessionId,
-        sessionKey: compactionSessionKey,
-        sessionTarget: { ...compactionTarget, sessionId: entry.sessionId },
-        sandboxSessionKey: params.runtimePolicySessionKey,
-        allowGatewaySubagentBinding: true,
-        messageChannel: params.followupRun.run.messageProvider,
-        clientCaps: params.followupRun.run.clientCaps,
-        conversationToolPolicy: params.followupRun.run.conversationToolPolicy,
-        requesterOrigin: params.followupRun.run.requesterOrigin,
-        conversationId: params.followupRun.run.conversationId,
-        messageThreadId: params.followupRun.run.messageThreadId,
-        operatorProfileId: params.followupRun.run.operatorProfileId,
-        senderIsOwner: params.followupRun.run.senderIsOwner,
-        groupId: entry.groupId ?? params.followupRun.run.groupId,
-        groupChannel: entry.groupChannel ?? params.followupRun.run.groupChannel,
-        groupSpace: entry.space ?? params.followupRun.run.groupSpace,
-        senderId: params.followupRun.run.senderId,
-        senderName: params.followupRun.run.senderName,
-        senderUsername: params.followupRun.run.senderUsername,
-        senderE164: params.followupRun.run.senderE164,
-        inputProvenance: params.followupRun.run.inputProvenance,
-        sessionFile: compactionSessionKey,
-        workspaceDir: params.followupRun.run.workspaceDir,
-        cwd: params.followupRun.run.cwd,
-        agentDir: params.followupRun.run.agentDir,
-        config: params.cfg,
-        // Group session keys do not encode account identity, so without this the
-        // preflight path resolves the root history limit after prompt preparation
-        // already used the account limit.
-        agentAccountId: params.followupRun.run.agentAccountId,
-        conversationRoutePeerId: params.followupRun.run.conversationRoutePeerId,
-        chatType: params.followupRun.run.chatType,
-        skillsSnapshot: entry.skillsSnapshot ?? params.followupRun.run.skillsSnapshot,
-        provider: params.followupRun.run.provider,
-        model: params.followupRun.run.model,
-        authProfileId: params.followupRun.run.authProfileId,
-        authProfileIdSource: params.followupRun.run.authProfileIdSource,
-        sessionEntry: entry,
-        agentHarnessId:
-          params.agentHarnessId ??
-          (entry.sessionId === params.followupRun.run.sessionId
-            ? entry.modelSelectionLocked === true
-              ? resolvePersistedSessionRuntimeId(entry)
-              : runtimeId
-            : undefined),
-        modelSelectionLocked: entry.modelSelectionLocked === true,
-        thinkLevel: params.followupRun.run.thinkLevel,
-        bashElevated: params.followupRun.run.bashElevated,
-        trigger: "budget",
-        modelCallUrgency: resolveModelCallUrgency({
-          ...params.followupRun.run,
-          trigger: params.isHeartbeat ? "heartbeat" : "user",
-          currentInboundEventKind: params.followupRun.currentInboundEventKind,
-        }),
-        force: true,
-        forcePreflight: true,
-        preflightRequired: true,
-        preflightCompactionTrigger: compactionTrigger,
-        deferOwningContextEngineCompaction: false,
-        contextTokenBudget: contextWindowTokens,
-        currentTokenCount: tokenCountForCompaction ?? freshPersistedTokens,
-        ownerNumbers: params.followupRun.run.ownerNumbers,
-        abortSignal: params.abortSignal,
-      },
-      {
-        assertActive,
-        sourceAuthority: { assertActive, operatorAuthority },
-        requestBudget: params.compactionRequestBudget,
-        pendingUserEntryId: params.pendingUserEntryId,
-        // Record every host compaction while its session lane still excludes the next writer.
-        onHostCompactionCommitted: async (commit) => {
-          await recordCompactionAccounting(
-            commit.entry,
-            commit.tokensAfter,
-            commit.compactionKind,
-            hostAccountingCommitted ? 0 : 1,
-          );
-          hostAccountingCommitted = true;
-        },
-        onCommitted: (accepted) => {
-          admissionTransition = accepted.admissionTransition;
-          expectedSession = accepted.entry;
-          entry = accepted.entry;
-          compactionStore[compactionSessionKey] = accepted.entry;
-          params.onCompactionCommitted?.(accepted);
-        },
-      },
-    );
-
-    if (!result?.ok || !result.compacted) {
-      assertActive();
-      const reason =
-        (result?.ok ? normalizeOptionalString(result.reason) : result?.reason) ?? "not_compacted";
-      if (!exceedsTranscriptByteThreshold && result && isBenignCompactionSkipResult(result)) {
-        await notifyCompaction("skipped");
-        logVerbose(`preflightCompaction skipped: sessionKey=${params.sessionKey} reason=${reason}`);
-        return entry;
-      }
-      preflightCompactionLog.warn(`preflight compaction failed: ${reason}`);
-      if (exceedsTranscriptByteThreshold) {
-        await recordCompactionAccounting(expectedSession, undefined, undefined, 0);
-        assertActive();
-        await notifyCompaction("context_bounded");
-        return compactionStore[compactionSessionKey] ?? entry;
-      }
-      await notifyCompaction("incomplete");
-      throw new Error(`Preflight compaction required but failed: ${reason}`);
-    }
-
-    if (params.replyOperation && admissionTransition) {
-      await acknowledgeReplySessionTransition(params.replyOperation, admissionTransition);
-      assertActive();
-    }
-    if (!hostAccountingCommitted) {
-      await recordCompactionAccounting(
-        expectedSession,
-        result.result?.tokensAfter,
-        result.compactionKind,
-      );
-    }
-    assertActive();
-    entry = compactionStore[compactionSessionKey] ?? entry;
-    const transcriptByteCompactionLatch = entry.transcriptByteCompactionLatch;
-    if (transcriptByteCompactionLatch) {
-      preflightCompactionLog.warn(
-        "byte-triggered compaction left oversized history; continuing with bounded context",
-        {
-          sessionKey: compactionSessionKey,
-          activeTranscriptBytes: transcriptByteCompactionLatch.activeBytes,
-          maxActiveTranscriptBytes: transcriptByteCompactionLatch.maxBytes,
-        },
-      );
-    }
-    await appendPostCompactionRefreshPrompt({
-      cfg: params.cfg,
-      followupRun: params.followupRun,
-    });
-    assertActive();
-    const notice = resolveCompactionCompletionNotice(
-      result,
-      Boolean(transcriptByteCompactionLatch),
-    );
-    await notifyCompaction(notice.phase, notice.text);
-    assertActive();
-    entry = compactionStore[compactionSessionKey] ?? entry;
-    const previousSessionId = params.followupRun.run.sessionId;
-    params.followupRun.run.sessionId = entry.sessionId;
-    params.onSessionIdChanged?.(entry.sessionId);
-    const queueKey = params.followupRun.run.sessionKey ?? params.sessionKey;
-    if (queueKey) {
-      params.followupRun.run.sessionFile = queueKey;
-      refreshQueuedFollowupSession({
-        key: queueKey,
-        previousSessionId,
-        nextSessionId: entry.sessionId,
-        nextSessionFile: queueKey,
-      });
-    }
-    return entry;
-  } catch (err) {
-    if (!terminalCompactionNoticeSent && !params.abortSignal?.aborted) {
-      await notifyCompaction("incomplete");
-    }
-    throw err;
-  } finally {
-    stopHeartbeat?.();
-  }
-}
-
 /** Runs pre-compaction memory flush when transcript state warrants it. */
 export async function runMemoryFlushIfNeeded(
   params: MemoryFlushRunParams,
@@ -551,26 +78,11 @@ export async function runMemoryFlushIfNeeded(
     abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
     operatorAuthority: params.followupRun.operatorAuthority,
   });
-  const assertMemoryFlushCurrent = () => {
-    abortSignal?.throwIfAborted();
-    params.followupRun.operatorAuthority?.assertCurrent();
-  };
-  const memoryFlushWritable =
-    !params.sessionKey ||
-    (await withSandboxRuntimeStatusInWorker(
-      {
-        cfg: params.cfg,
-        agentId: params.followupRun.run.agentId,
-        sessionKey: params.sessionKey,
-        classificationSessionKey: params.runtimePolicySessionKey,
-      },
-      { env: process.env, cwd: process.cwd(), assertCurrent: assertMemoryFlushCurrent },
-      async ({ sandboxed, workspaceAccess: access, classificationAgentId: agentId }) =>
-        !sandboxed ||
-        (access ?? resolveSandboxConfigForAgent(params.cfg, agentId).workspaceAccess) === "rw",
-    ));
+  const assertMemoryFlushCurrent = () => abortSignal?.throwIfAborted();
+  const { writable: memoryFlushWritable, toolPolicy: sandboxToolPolicy } =
+    await resolveMemoryFlushSandbox(params, assertMemoryFlushCurrent);
 
-  let entry =
+  const entry =
     params.sessionEntry ??
     (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
   if (entry?.incognito === true || isIncognitoSessionKey(params.sessionKey)) {
@@ -583,10 +95,7 @@ export async function runMemoryFlushIfNeeded(
     followupOwnsNativeCompaction(runtimeParams, runtimeId);
   // Only a native provider's flush can persist without a writable workspace, so other
   // resolvers are never called for a session whose workspace cannot be written.
-  const canAttemptFlush =
-    (memoryFlushWritable || isMemoryFlushPlanNativeProviderOwned()) &&
-    !params.isHeartbeat &&
-    !isCli;
+  const canAttemptFlush = (memoryFlushWritable || isMemoryFlushPlanNativeProviderOwned()) && !isCli;
   if (!canAttemptFlush) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
@@ -594,7 +103,10 @@ export async function runMemoryFlushIfNeeded(
   const flushRunId = crypto.randomUUID();
   let flushRunRegistered = false;
   const recordFailure = (error: unknown) => recordMemoryFlushFailure(error, params, entry);
-  const contextWindowTokens = resolveFollowupContextTokens(runtimeParams, runtimeId);
+  const contextWindowTokens = Math.min(
+    resolveFollowupContextTokens(runtimeParams, runtimeId),
+    params.recoveryContextTokenBudget ?? Number.POSITIVE_INFINITY,
+  );
   let memoryFlushResolution: MemoryFlushPlanForRunResolution | null;
   try {
     memoryFlushResolution = resolveMemoryFlushPlanForRun({ cfg: params.cfg, contextWindowTokens });
@@ -609,11 +121,14 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
+  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+    assertMemoryFlushCurrent();
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
   const promptTokenEstimate = estimatePromptTokensForMemoryFlush(
     params.promptForEstimate ?? params.followupRun.prompt,
   );
   const persistedPromptTokens = resolveFreshSessionTotalTokens(entry);
-  const hasFreshPersistedPromptTokens = persistedPromptTokens !== undefined;
 
   // The soft margin belongs only to early flushing, leaving room before blocking compaction.
   const flushThreshold = Math.max(
@@ -624,119 +139,66 @@ export async function runMemoryFlushIfNeeded(
     }) - Math.max(0, Math.floor(memoryFlushPlan.softThresholdTokens)),
   );
 
-  // When totals are stale/unknown, derive prompt + last output from transcript so memory
-  // flush can still be evaluated against projected next-input size.
-  //
-  // When totals are fresh, only read the transcript when we're close enough to the
-  // threshold that missing the last output tokens could flip the decision.
-  const shouldReadTranscriptForOutput =
-    entry &&
-    hasFreshPersistedPromptTokens &&
-    promptTokenEstimate !== undefined &&
-    flushThreshold > 0 &&
-    persistedPromptTokens + promptTokenEstimate >=
-      flushThreshold - TRANSCRIPT_OUTPUT_READ_BUFFER_TOKENS;
-
-  const shouldReadTranscript = Boolean(
-    entry && (!hasFreshPersistedPromptTokens || shouldReadTranscriptForOutput),
+  const shouldReadTranscript = shouldEstimatePreflightTranscript(
+    entry,
+    params.sessionKey ?? params.followupRun.run.sessionKey,
+    runtimeId,
+    persistedPromptTokens,
   );
 
   const forceFlushTranscriptBytes = memoryFlushPlan.forceFlushTranscriptBytes;
-  const sessionLogSnapshot = entry
-    ? await readSessionLogSnapshot({
-        agentId: params.followupRun.run.agentId,
-        sessionId: params.followupRun.run.sessionId,
-        sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-        storePath: params.storePath,
-        includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
-        includeTurnTaint: true,
-        includeUsage: shouldReadTranscript,
-        abortSignal,
-      })
-    : undefined;
+  const sessionLogSnapshot = await readSessionLogSnapshot({
+    agentId: params.followupRun.run.agentId,
+    sessionId: params.followupRun.run.sessionId,
+    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+    storePath: params.storePath,
+    includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
+    includeTurnTaint: true,
+    includeUsage: shouldReadTranscript,
+    abortSignal,
+  });
   assertMemoryFlushCurrent();
-  const transcriptByteSize = sessionLogSnapshot?.byteSize;
+  const transcriptByteSize = sessionLogSnapshot.byteSize;
   const shouldForceFlushByTranscriptSize =
     transcriptByteSize !== undefined && transcriptByteSize >= forceFlushTranscriptBytes;
 
-  const transcriptUsageTokens =
-    shouldReadTranscript && entry
-      ? await estimatePromptTokensFromSessionTranscript(
-          {
-            agentId:
-              params.followupRun.run.agentId ??
-              resolveAgentIdFromSessionKey(params.sessionKey ?? params.followupRun.run.sessionKey),
-            sessionId: entry.sessionId,
-            sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-            storePath: params.storePath,
-            contextWindowTokens,
-            abortSignal,
-          },
-          sessionLogSnapshot,
-        )
-      : undefined;
-  const transcriptPromptTokens = transcriptUsageTokens?.promptTokens;
-  const shouldPersistTranscriptPromptTokens =
-    transcriptPromptTokens !== undefined &&
-    transcriptUsageTokens?.promptTokenSource !== "prompt_projection" &&
-    (persistedPromptTokens === undefined || transcriptPromptTokens > persistedPromptTokens);
-
+  const transcriptUsageTokens = shouldReadTranscript
+    ? await estimateContextTokensFromSessionTranscript(
+        {
+          agentId:
+            params.followupRun.run.agentId ??
+            resolveAgentIdFromSessionKey(params.sessionKey ?? params.followupRun.run.sessionKey),
+          sessionId: entry.sessionId,
+          sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+          storePath: params.storePath,
+          contextWindowTokens,
+          abortSignal,
+        },
+        sessionLogSnapshot,
+      )
+    : undefined;
   assertMemoryFlushCurrent();
-  if (entry && shouldPersistTranscriptPromptTokens) {
-    const usageUpdate = {
-      totalTokens: transcriptPromptTokens,
-      totalTokensFresh: true,
-      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-    };
-    entry = { ...entry, ...usageUpdate };
-    if (params.sessionKey && params.sessionStore) {
-      params.sessionStore[params.sessionKey] = entry;
-    }
-    if (params.storePath && params.sessionKey) {
-      try {
-        const updatedEntry = await updateSessionEntry(
-          {
-            storePath: params.storePath,
-            sessionKey: params.sessionKey,
-          },
-          () => usageUpdate,
-          {
-            skipMaintenance: true,
-            takeCacheOwnership: true,
-          },
-        );
-        if (updatedEntry) {
-          entry = updatedEntry;
-          if (params.sessionStore) {
-            params.sessionStore[params.sessionKey] = updatedEntry;
-          }
-        }
-      } catch (err) {
-        logVerbose(`failed to persist derived prompt totalTokens: ${String(err)}`);
-      }
-    }
-  }
-
   const projectedTokenCount = resolveProjectedPromptTokens(
     asPositiveFiniteNumber(persistedPromptTokens),
     promptTokenEstimate,
-    transcriptPromptTokens === 0 ? undefined : transcriptUsageTokens,
+    transcriptUsageTokens,
   );
   const tokenCountForFlush = asPositiveFiniteNumber(projectedTokenCount);
 
   const shouldFlushMemory =
-    shouldRunMemoryFlush({
+    params.recoveryContextTokenBudget !== undefined ||
+    shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,
       threshold: flushThreshold,
     }) ||
-    (shouldForceFlushByTranscriptSize &&
-      entry != null &&
-      !hasAlreadyFlushedForCurrentCompaction(entry));
+    shouldForceFlushByTranscriptSize;
 
   if (!shouldFlushMemory) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
+  await params.beforeFlush?.();
+  assertMemoryFlushCurrent();
 
   params.replyOperation?.setPhase("memory_flushing");
   let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
@@ -757,6 +219,7 @@ export async function runMemoryFlushIfNeeded(
       sessionEntry: entry,
       flushRunId,
       resolution: memoryFlushResolution,
+      sandboxToolPolicy,
       abortSignal,
       assertCurrent: assertMemoryFlushCurrent,
       recordPersistenceToolSuccess: () => {
@@ -780,12 +243,13 @@ export async function runMemoryFlushIfNeeded(
     maintenanceRun,
     sourcePolicySessionKey,
   } = preparedAttempt;
+  const stallGuard = startMemoryFlushStallGuard(params, selection, abortSignal);
   const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
     runId: flushRunId,
     sessionId: memorySession.sessionId,
     sessionKey: memorySession.sessionKey,
     sessionFile: memorySession.sessionFile,
-    abortSignal,
+    abortSignal: stallGuard?.signal ?? abortSignal,
   });
   const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
@@ -859,8 +323,10 @@ export async function runMemoryFlushIfNeeded(
       sessionOverride: { kind: "preserve" },
       abortSignal: deferredLifecycle.signal,
       runCandidate: async (provider, model, runOptions) => {
+        stallGuard?.setModel(provider, model);
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
-        const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
+        const candidateThinking = resolveRunThinkingForFallbackCandidate({
+          sessionThinkLevel: entry?.thinkingLevel,
           cfg: params.cfg,
           provider,
           modelId: model,
@@ -874,7 +340,8 @@ export async function runMemoryFlushIfNeeded(
         const runBaseParams = await buildEmbeddedRunExecutionParams({
           run: {
             ...maintenanceRun,
-            thinkLevel: candidateThinkLevel,
+            thinkLevel: candidateThinking.level,
+            thinkingExplicit: candidateThinking.thinkingExplicit,
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
@@ -890,6 +357,7 @@ export async function runMemoryFlushIfNeeded(
           ...runBaseParams,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
+          ...stallGuard?.runObservers(deferredLifecycle.signal),
           agentHarnessId: resolveSessionPinnedHarnessId(entry),
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           sandboxSessionKey: sourcePolicySessionKey,
@@ -928,6 +396,15 @@ export async function runMemoryFlushIfNeeded(
         return result;
       },
     });
+    await emitInternalRunUsageDiagnostic(flushExecution.result, {
+      config: params.cfg,
+      agentId: params.followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg),
+      agentDir: params.followupRun.run.agentDir,
+      sessionId: memorySession.sessionId,
+      sessionKey: memorySession.sessionKey,
+      provider: flushExecution.provider,
+      model: flushExecution.model,
+    });
     deferredLifecycle.signal.throwIfAborted();
     if (visibleErrorPayloads.length > 0) {
       // Do not stamp memory-flush success for a resolved run that returned an error.
@@ -940,30 +417,16 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    if (params.storePath && params.sessionKey) {
-      try {
-        const updatedEntry = await updateSessionEntry(
-          { storePath: params.storePath, sessionKey: params.sessionKey },
-          async () => ({
-            memoryFlush: { kind: "succeeded", compactionCount: flushedCompactionCount },
-          }),
-          { skipMaintenance: true, takeCacheOwnership: true },
-        );
-        if (updatedEntry) {
-          entry = updatedEntry;
-        }
-      } catch (err) {
-        logVerbose(`failed to persist memory flush metadata: ${String(err)}`);
-      }
-    }
-    return { sessionEntry: entry, outcome: "completed" };
+    return await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
-      memoryFlushLog.warn(error.message);
+      memoryFlushLog.debug(error.message);
       return { sessionEntry: entry, outcome: "skipped" };
     }
-    return await recordFailure(error);
+    // A stalled flush is an ordinary, counted flush failure; the reply continues without it.
+    return await recordFailure(stallGuard?.stall ?? error);
   } finally {
+    stallGuard?.stop();
     stopHeartbeat?.();
     if (parentRunId && !abortSignal?.aborted) {
       emitAgentRunStatusEvent({
@@ -980,69 +443,3 @@ export async function runMemoryFlushIfNeeded(
     preparedAttempt.release();
   }
 }
-
-async function recordMemoryFlushFailure(
-  error: unknown,
-  run: MemoryFlushRunParams,
-  initialSessionEntry?: SessionEntry,
-): Promise<MemoryFlushResult> {
-  let sessionEntry = initialSessionEntry;
-  let outcome: MemoryFlushOutcome = "failed";
-  // Caller cancellation may use any reason, not only an AbortError instance.
-  if ((run.replyOperation?.abortSignal ?? run.abortSignal)?.aborted) {
-    logVerbose("memory flush cancelled by its owner");
-    return { sessionEntry, outcome };
-  }
-  const truncatedError = truncateMemoryFlushErrorMessage(error);
-  const { sessionKey, storePath } = run;
-  if (!isAbortError(error) && storePath && sessionKey) {
-    try {
-      let failureCount = 0;
-      const updatedEntry = await updateSessionEntry(
-        { storePath, sessionKey },
-        (currentEntry) => {
-          failureCount =
-            (currentEntry.memoryFlush?.kind === "failed"
-              ? currentEntry.memoryFlush.failureCount
-              : 0) + 1;
-          return {
-            memoryFlush:
-              failureCount >= MAX_FLUSH_FAILURES
-                ? { kind: "succeeded", compactionCount: currentEntry.compactionCount ?? 0 }
-                : {
-                    kind: "failed",
-                    ...(currentEntry.memoryFlush?.compactionCount !== undefined
-                      ? { compactionCount: currentEntry.memoryFlush.compactionCount }
-                      : {}),
-                    failureCount,
-                  },
-          };
-        },
-        { skipMaintenance: true, takeCacheOwnership: true },
-      );
-      if (updatedEntry) {
-        sessionEntry = updatedEntry;
-        if (run.sessionStore) {
-          run.sessionStore[sessionKey] = updatedEntry;
-        }
-      } else {
-        failureCount = 0;
-      }
-      logVerbose(
-        `memory flush failed (attempt ${failureCount}/${MAX_FLUSH_FAILURES}): ${truncatedError}`,
-      );
-      if (updatedEntry && failureCount >= MAX_FLUSH_FAILURES) {
-        outcome = "exhausted";
-        logVerbose(
-          `memory flush exhausted: skipping flush for this compaction cycle after ${failureCount} consecutive failures`,
-        );
-      }
-    } catch (persistError) {
-      logVerbose(`failed to persist memory flush failure metadata: ${String(persistError)}`);
-    }
-  } else {
-    logVerbose(`memory flush run failed: ${String(error)}`);
-  }
-  return { sessionEntry, outcome };
-}
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

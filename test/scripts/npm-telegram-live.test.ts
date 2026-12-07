@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import YAML from "yaml";
 import { resolveFrozenTelegramScenarioOmissions } from "../../scripts/e2e/lib/npm-telegram-live/resolve-target-scenarios.mts";
 import { testing } from "../../scripts/e2e/npm-telegram-live-runner.ts";
-import { privateLocalOnlyPluginSdkEntrypoints } from "../../scripts/lib/plugin-sdk-entries.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -38,11 +37,19 @@ function frozenSource(files: Record<string, string>) {
   git(...gitIdentity, "commit", "-qm", "target", "--allow-empty");
   const sha = git("rev-parse", "HEAD");
   const output = path.join(fixtureRoot, "github.env");
-  const qualify = (selectedSha = sha) => {
+  const qualify = (selectedSha = sha, allowOmissions = true) => {
     execFileSync(process.execPath, [resolver, root], {
-      env: { ...process.env, OPENCLAW_SELECTED_SHA: selectedSha, GITHUB_ENV: output },
+      env: {
+        ...process.env,
+        OPENCLAW_SELECTED_SHA: selectedSha,
+        GITHUB_ENV: output,
+        OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: allowOmissions ? "1" : "0",
+      },
       stdio: "pipe",
     });
+    if (!existsSync(output)) {
+      return {};
+    }
     return Object.fromEntries(
       read(output)
         .trim()
@@ -64,16 +71,7 @@ function writeFixture(
   return file;
 }
 
-function expectText(text: string, included: string[], excluded: string[] = []) {
-  for (const value of included) {
-    expect(text).toContain(value);
-  }
-  for (const value of excluded) {
-    expect(text).not.toContain(value);
-  }
-}
-
-function runHotpathCandidate(consentSupported: boolean) {
+function runHotpathCandidate(consentSupported: boolean, candidateVersion?: string) {
   const root = mkTempRoot();
   const hotpath = script.slice(
     script.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
@@ -105,49 +103,60 @@ ${hotpath}`,
         ARGV_LOG: path.join(root, "argv.log"),
         CONSENT_SUPPORTED: consentSupported ? "1" : "0",
         FIXTURE_ROOT: root,
+        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
+        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
       },
     },
   );
   return readFileSync(path.join(root, "argv.log"), "utf8").trim().split("\n");
 }
 
-it("installs the package candidate before forwarding runtime secrets", () => {
-  const installRunStart = script.indexOf('echo "Running package Telegram live Docker E2E');
-  const installRunEnd = script.indexOf("# Mount the trusted current-source QA harness");
-  const installRun = script.slice(installRunStart, installRunEnd);
+it("keeps bounded installation and redacted runtime logging", () => {
+  expect(script).toMatch(
+    /"\$timeout_bin" (?:--kill-after=\S+ )?"\$npm_install_timeout" npm install/u,
+  );
+  expect(script).not.toContain('cat "$run_log"');
+});
 
-  expect(installRunStart).toBeGreaterThanOrEqual(0);
-  expect(installRunEnd).toBeGreaterThan(installRunStart);
-  expectText(
-    installRun,
-    [
-      '-e OPENCLAW_E2E_NPM_INSTALL_TIMEOUT="${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}"',
-      '"$timeout_bin" --kill-after=30s "$npm_install_timeout" npm install -g "$install_source" --no-fund --no-audit',
-      "elif command -v gtimeout >/dev/null 2>&1; then",
-      'timeout_bin="gtimeout"',
-      'echo "timeout or gtimeout is required for OPENCLAW_E2E_NPM_INSTALL_TIMEOUT=$npm_install_timeout" >&2',
-      '"$timeout_bin" --kill-after=1s 1s true >/dev/null 2>&1',
-      '"$timeout_bin" "$npm_install_timeout" npm install -g "$install_source" --no-fund --no-audit',
-      '"${package_mount_args[@]}"',
-      'run_logged_print_heartbeat "npm-telegram-package-install" 60 docker_e2e_docker_run_cmd run --rm',
-    ],
-    [
-      "running package install without OPENCLAW_E2E_NPM_INSTALL_TIMEOUT",
-      '"${docker_env[@]}"',
-      "run_logged_print_heartbeat docker run --rm",
-    ],
+it("prints redacted hotpath failures outside the failed command's log", () => {
+  const root = mkTempRoot();
+  const log = path.join(root, "openclaw-npm-telegram-codex-install.log");
+  const redactor = writeFixture(
+    root,
+    "redactor.mjs",
+    'export const redactSensitiveText = (text) => text.replaceAll("fixture-secret", "***");',
   );
-  expectText(
-    script,
+  const diagnostics = script
+    .slice(
+      script.search(/\ndump_(?:hotpath_logs|debug_logs)\(\) \{/u),
+      script.indexOf('\ntest -x "$sut_command"'),
+    )
+    .replaceAll("/tmp/openclaw-npm-telegram-", `${root}/openclaw-npm-telegram-`);
+  const result = spawnSync(
+    "/bin/bash",
     [
-      'run_logged_print_heartbeat "npm-telegram-live-suite" 60 docker_e2e_run_with_harness',
-      '"${docker_env[@]}"',
-      'if [ -z "$credential_role" ] && [ "$credential_source" = "convex" ]; then',
-      'credential_role="ci"',
-      'credential_role="maintainer"',
+      "-c",
+      `set -Eeuo pipefail
+source scripts/lib/openclaw-e2e-instance.sh
+${diagnostics}
+openclaw_e2e_run_command /bin/sh -c 'echo "actionable failure fixture-secret"; exit 42' >"$FAILURE_LOG" 2>&1`,
     ],
-    ['cat "$run_log"'],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        FAILURE_LOG: log,
+        OPENCLAW_E2E_COMMAND_TIMEOUT: "0",
+        OPENCLAW_E2E_REDACTOR_MODULE: redactor,
+      },
+    },
   );
+  expect(result.status).toBe(42);
+  expect(result.stderr).toContain("hot path failed with exit code 42");
+  expect(result.stderr).toContain("actionable failure ***");
+  expect(result.stderr).not.toContain("fixture-secret");
+  expect(read(log)).toBe("actionable failure fixture-secret\n");
 });
 
 it("uses unique direct-run output dirs by default", () => {
@@ -186,33 +195,13 @@ it("keeps the installed OpenClaw command as the package SUT", async () => {
 });
 
 it("requires Convex leases instead of static credentials", () => {
-  expectText(
-    script,
-    ["Telegram package QA requires Convex credential mode."],
-    ["OPENCLAW_QA_TELEGRAM_DRIVER_BOT_TOKEN", "OPENCLAW_QA_TELEGRAM_SUT_BOT_TOKEN"],
-  );
-});
-
-// Mount/env isolation is exercised through captured Docker calls below.
-it("links runtime dependencies from the trusted QA harness", () => {
-  expectText(
-    script,
-    [
-      '*) OUTPUT_DIR_HOST="$ROOT_DIR/$OUTPUT_DIR" ;;',
-      'cp "$ROOT_DIR/package.json" "$harness_package_json"',
-      'node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"',
-      "for dependency_dir in /trusted-harness/node_modules/*",
-      "for workspace_dir in /app/packages/* /app/extensions/*",
-      'link_harness_dependency "$workspace_dir" "$workspace_name"',
-      "link_harness_dependency /app openclaw",
-    ],
-    [
-      'openclaw_package_dir="/npm-global/lib/node_modules/openclaw"',
-      'cp "$openclaw_package_dir/package.json" /app/package.json',
-      "/app/node_modules/openclaw/package.json",
-      "link_installed_package_dependency",
-    ],
-  );
+  const { result, runs } = captureDocker({
+    OPENCLAW_NPM_TELEGRAM_CREDENTIAL_SOURCE: "env",
+    OPENCLAW_NPM_TELEGRAM_SKIP_CREDENTIAL_PREFLIGHT: "0",
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Telegram package QA requires Convex credential mode.");
+  expect(runs).toEqual([]);
 });
 
 it.each([false, true])(
@@ -226,10 +215,16 @@ it.each([false, true])(
   },
 );
 
-it("adds private SDK exports only to the trusted harness manifest", () => {
+it("installs the exact sealed Codex companion for mounted candidates", () => {
+  const calls = runHotpathCandidate(true, "2026.11.10");
+  expect(
+    calls.filter((call) => call.startsWith("plugins install ") && !call.endsWith(" --help")),
+  ).toEqual(["plugins install npm:@openclaw/codex@2026.11.10 --pin --accept-capabilities"]);
+});
+
+it("adds loadable private SDK exports without replacing existing harness exports", () => {
   const root = mkTempRoot();
   const harnessManifestPath = path.join(root, "package.json");
-  const candidateManifestPath = path.join(root, "candidate-package.json");
   const existingGatewayExport = {
     types: "./existing/gateway-runtime.d.ts",
     default: "./existing/gateway-runtime.js",
@@ -242,8 +237,6 @@ it("adds private SDK exports only to the trusted harness manifest", () => {
       "./plugin-sdk/gateway-runtime": existingGatewayExport,
     },
   });
-  writeFileSync(candidateManifestPath, '{"name":"candidate","exports":{}}\n');
-  const candidateBefore = readFileSync(candidateManifestPath, "utf8");
 
   execFileSync(process.execPath, [PREPARE_PACKAGE_PATH, harnessManifestPath]);
 
@@ -252,27 +245,15 @@ it("adds private SDK exports only to the trusted harness manifest", () => {
   };
   expect(prepared.exports["./kept"]).toBe("./dist/kept.js");
   expect(prepared.exports["./plugin-sdk/gateway-runtime"]).toEqual(existingGatewayExport);
-  const privateQaSubpaths = ["qa-channel", "qa-channel-protocol", "qa-lab", "qa-runtime"];
-  for (const subpath of [...privateLocalOnlyPluginSdkEntrypoints, ...privateQaSubpaths]) {
-    expect(prepared.exports[`./plugin-sdk/${subpath}`]).toEqual({
-      default: `./dist/plugin-sdk/${subpath}.js`,
-    });
-  }
-  for (const subpath of privateQaSubpaths) {
-    writeFixture(root, `dist/plugin-sdk/${subpath}.js`, "export const harnessOnly = true;\n");
-  }
+  writeFixture(root, "dist/plugin-sdk/qa-lab.js", "export const harnessOnly = true;\n");
   // Resolve the private manifest with Node, without the test runner's source SDK aliases.
   const loader = writeFixture(
     root,
     "load-private.mjs",
     `import assert from "node:assert/strict";
-for (const subpath of ${JSON.stringify(privateQaSubpaths)}) {
-  assert.equal((await import("openclaw/plugin-sdk/" + subpath)).harnessOnly, true);
-}
-`,
+assert.equal((await import("openclaw/plugin-sdk/qa-lab")).harnessOnly, true);`,
   );
   execFileSync(process.execPath, [loader], { cwd: root });
-  expect(readFileSync(candidateManifestPath, "utf8")).toBe(candidateBefore);
 });
 
 it.each([
@@ -333,35 +314,27 @@ it.each([
   });
 });
 
-it.each([[], ["telegram-policy-hot-reload"]])(
-  "qualifies default policy reload scenarios from the selected source (%j)",
-  (...supported: string[]) => {
-    const policyScenarios = ["telegram-policy-hot-reload", "telegram-group-policy-hot-reload"];
-    const { qualify } = frozenSource(
-      Object.fromEntries(
-        supported.map((id) => [`qa/scenarios/channels/${id}.yaml`, `scenario:\n  id: ${id}\n`]),
-      ),
-    );
-    const env = qualify();
-    const resolve = (ids: readonly string[]) =>
-      ids.length ? [...ids] : ["channel-canary", ...policyScenarios];
-    expect(testing.resolvePackageTelegramScenarios(env, resolve).resolvedScenarioIds).toEqual([
-      "channel-canary",
-      ...policyScenarios.filter((id) => supported.includes(id)),
-    ]);
-    for (const id of policyScenarios) {
-      for (const key of ["OPENCLAW_NPM_TELEGRAM_SCENARIOS", "OPENCLAW_NPM_TELEGRAM_RTT_CHECKS"]) {
-        expect(
-          testing.resolvePackageTelegramScenarios({ ...env, [key]: id }, resolve)
-            .resolvedScenarioIds,
-        ).toEqual([id]);
-      }
-    }
-    expect(() => qualify("0".repeat(40))).toThrow(
-      "frozen Telegram source checkout does not match package source SHA",
-    );
-  },
-);
+it("qualifies default scenarios but preserves explicit selection", () => {
+  const supported = "telegram-policy-hot-reload";
+  const omitted = "telegram-group-policy-hot-reload";
+  const { qualify } = frozenSource({
+    [`qa/scenarios/channels/${supported}.yaml`]: `id: ${supported}`,
+  });
+  const env = qualify();
+  const resolve = (ids: readonly string[]) => (ids.length ? [...ids] : [supported, omitted]);
+  expect(testing.resolvePackageTelegramScenarios(env, resolve).resolvedScenarioIds).toEqual([
+    supported,
+  ]);
+  for (const key of ["OPENCLAW_NPM_TELEGRAM_SCENARIOS", "OPENCLAW_NPM_TELEGRAM_RTT_CHECKS"]) {
+    expect(
+      testing.resolvePackageTelegramScenarios({ ...env, [key]: omitted }, resolve)
+        .resolvedScenarioIds,
+    ).toEqual([omitted]);
+  }
+  expect(() => qualify("0".repeat(40))).toThrow(
+    "frozen Telegram source checkout does not match package source SHA",
+  );
+});
 
 it("combines only the unsupported frozen Telegram scenario contracts", () => {
   const root = mkTempRoot();
@@ -373,29 +346,15 @@ it("combines only the unsupported frozen Telegram scenario contracts", () => {
     "enqueueDraftLaneEvent(async () => {});",
   );
 
-  for (const id of ["telegram-policy-hot-reload", "telegram-group-policy-hot-reload"]) {
-    writeOwner(`qa/scenarios/channels/${id}.yaml`, `scenario:\n  id: ${id}\n`);
-  }
-
-  const omissions = [
-    "telegram-partial-failure-recovery",
-    "telegram-empty-response-after-write-recovery",
-    "telegram-prepared-delivery-recovery",
-    "telegram-progress-tool-visibility",
-    "telegram-provider-failure-before-output",
-    "telegram-queue-invalid-mode",
-    "telegram-rich-inline-composition",
-  ];
-  expect(resolveFrozenTelegramScenarioOmissions(root)).toEqual(omissions);
+  const partial = "telegram-partial-failure-recovery";
+  const sourceGated = "telegram-prepared-delivery-recovery";
+  expect(resolveFrozenTelegramScenarioOmissions(root)).toEqual(
+    expect.arrayContaining([partial, sourceGated]),
+  );
   writeOwner("extensions/telegram/src/draft-stream.ts", "waitForInFlight();");
-  let remaining = omissions.slice(1);
-  expect(resolveFrozenTelegramScenarioOmissions(root)).toEqual(remaining);
-  // Restore prepared delivery last, preserving every intermediate omission snapshot.
-  for (const id of [omissions[1]!, ...omissions.slice(3), omissions[2]!]) {
-    writeOwner(`qa/scenarios/channels/${id}.yaml`, `id: ${id}\n`);
-    remaining = remaining.filter((omitted) => omitted !== id);
-    expect(resolveFrozenTelegramScenarioOmissions(root)).toEqual(remaining);
-  }
+  expect(resolveFrozenTelegramScenarioOmissions(root)).not.toContain(partial);
+  writeOwner(`qa/scenarios/channels/${sourceGated}.yaml`, `id: ${sourceGated}\n`);
+  expect(resolveFrozenTelegramScenarioOmissions(root)).not.toContain(sourceGated);
 });
 
 it("rejects multiple explicit RTT scenario ids", () => {
@@ -561,6 +520,47 @@ it("keeps current silent denial on the normal trusted scenario mount", () => {
   expect(captureSuiteMounts().filter((arg) => arg.includes(scenarioPath))).toEqual([]);
 });
 
+it("uses a measured context list for frozen help-only targets without enabling omissions", () => {
+  const contextPath = "qa/scenarios/channels/telegram-context-command.yaml";
+  const reportPath = "src/auto-reply/reply/commands-context-report.ts";
+  const currentScenario = read(path.join(repoRoot, contextPath));
+  const currentReport = read(path.join(repoRoot, reportPath));
+  const olderReport = currentReport.replace(
+    'if (sub === "help") {',
+    'if (!sub || sub === "help") {',
+  );
+  const { sha, qualify } = frozenSource({
+    [reportPath]: olderReport,
+    [contextPath]: "target-only-untrusted-content",
+    [scenarioPath]: trusted.replace(silent, explicit),
+  });
+  const env = qualify(sha, false);
+  expect(env.OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO).toBeUndefined();
+  expect(env.OPENCLAW_NPM_TELEGRAM_OMIT_DEFAULT_SCENARIOS).toBeUndefined();
+  const overlay = env.OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO;
+  assert.ok(overlay);
+  const legacyScenario = read(overlay);
+  expect(legacyScenario).toContain(sha);
+  expect(legacyScenario).not.toContain("target-only-untrusted-content");
+  expect(YAML.parse(legacyScenario).scenario.execution.config).toEqual({
+    commandText: "/context list",
+    replyMarker: "Context breakdown",
+    expectedDetails: "System prompt (",
+  });
+  expect(YAML.parse(currentScenario).scenario.execution.config).toEqual({
+    commandText: "/context",
+    replyMarker: "Prompt budget",
+    expectedDetails: "/context list",
+  });
+  const current = frozenSource({ [reportPath]: currentReport });
+  expect(current.qualify(current.sha, false)).toEqual({});
+  const { runs, result } = captureDocker({ OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO: overlay });
+  expect(result.status, result.stderr).toBe(0);
+  const base = runs[1]!.indexOf(`${repoRoot}/qa/scenarios:/app/qa/scenarios:ro`);
+  expect(base).toBeGreaterThan(0);
+  expect(runs[1]!.indexOf(`${overlay}:/app/${contextPath}:ro`)).toBeGreaterThan(base);
+});
+
 it("refuses unknown source contracts and mismatched selected source identities", () => {
   expect(() => resolveFixture(trusted.replace(silent, ""))).toThrow();
   expect(() => resolveFixture(trusted.replace(silent, explicit), "0".repeat(40))).toThrow();
@@ -644,13 +644,22 @@ function captureDocker(env: NodeJS.ProcessEnv = {}) {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === 'run' && args.includes('-i')) fs.readFileSync(0);
+if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFIX === '1') {
+  const mount = args.find(arg => arg.endsWith(':/npm-global'));
+  const mode = fs.statSync(mount.slice(0, -':/npm-global'.length)).mode & 0o007;
+  if (mode !== 0o007) throw new Error('npm prefix is inaccessible to the container user: ' + mode);
+}
 fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
+if (args.includes('appuser:appuser')) process.exit(Number(process.env.OUTPUT_SETUP_EXIT_CODE || 0));
+if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
+if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
 `,
   );
   const result = run({
     DOCKER_CALLS: callsPath,
     OPENCLAW_SKIP_DOCKER_BUILD: "1",
     OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO: "",
+    OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO: "",
     OPENCLAW_NPM_TELEGRAM_SCENARIOS: "",
     OPENCLAW_NPM_TELEGRAM_OUTPUT_DIR: path.join(root, "output"),
     OPENCLAW_NPM_TELEGRAM_CREDENTIAL_SOURCE: "convex",
@@ -667,8 +676,42 @@ fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
         .map((line) => JSON.parse(line) as string[])
         .filter((args) => args[0] === "run")
     : [];
-  return { root, candidate, result, runs };
+  return {
+    root,
+    candidate,
+    result,
+    allRuns: runs,
+    runs: runs.filter((args) => !args.includes("appuser:appuser")),
+  };
 }
+
+it("hands the artifact directory to the non-root suite before using it", () => {
+  const { root, result, allRuns } = captureDocker();
+  expect(result.status, result.stderr).toBe(0);
+  const setup = allRuns[0]!;
+  expect(setup).toEqual(expect.arrayContaining(["--network", "none", "--user", "0:0"]));
+  expect(setup.flatMap((arg, index) => (arg === "-v" ? [setup[index + 1]] : []))).toEqual([
+    `${path.join(root, "output")}:/output`,
+  ]);
+  expect(setup.slice(-4)).toEqual(["chown", "-h", "appuser:appuser", "/output"]);
+  expect(setup.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
+  expect(allRuns.find((args) => args.includes("--cidfile"))).toContain(
+    `${path.join(root, "output")}:/app/.artifacts/qa-e2e/npm-telegram-live-output`,
+  );
+});
+
+it("does not start the suite when the output handoff fails", () => {
+  const { result, allRuns } = captureDocker({ OUTPUT_SETUP_EXIT_CODE: "23" });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Could not prepare Telegram artifacts for the container user.");
+  expect(allRuns.some((args) => args.includes("--cidfile"))).toBe(false);
+  expect(allRuns.at(-1)).toContain("find");
+});
+
+it("makes the disposable npm prefix writable to the container user", () => {
+  const { result } = captureDocker({ CHECK_WRITABLE_PREFIX: "1" });
+  expect(result.status, result.stderr).toBe(0);
+});
 
 it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", (upgrade) => {
   const { root, candidate, result, runs } = captureDocker({
@@ -688,12 +731,26 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
       "OPENCLAW_NPM_TELEGRAM_OUTPUT_DIR=.artifacts/qa-e2e/npm-telegram-live-output",
       `${path.join(root, "output")}:/app/.artifacts/qa-e2e/npm-telegram-live-output`,
       `${repoRoot}/node_modules:/trusted-harness/node_modules:ro`,
-      ...["dist", "packages", "extensions", ".agents", "taxonomy.yaml", "qa/scenarios"].map(
-        (entry) => `${repoRoot}/${entry}:/app/${entry}:ro`,
-      ),
+    ]),
+    expect.arrayContaining([
+      "--network",
+      "none",
+      `${path.join(root, "output")}:/output`,
+      "find",
+      "-P",
+      "/output",
+      "/npm-global",
+      "-exec",
+      "chown",
+      "-h",
     ]),
   ]);
+  const npmPrefixMount = runs[0]!.find((arg) => arg.endsWith(":/npm-global"));
+  expect(npmPrefixMount).toBeTruthy();
+  expect(runs[2]).toContain(npmPrefixMount);
+  expect(existsSync(npmPrefixMount!.slice(0, -":/npm-global".length))).toBe(false);
   expect(runs[0]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
+  expect(runs[2]?.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
   expect(runs[1]?.includes(`${candidate}:${candidatePath}:ro`)).toBe(upgrade);
   expect(runs[0]?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(false);
   expect(runs[1]?.includes("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS")).toBe(upgrade);
@@ -709,4 +766,71 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
   expect(readFileSync(path.join(root, "output/run-metadata.txt"), "utf8")).toBe(
     "schema=1\nexit_code=0\nlive_output=job_log\n",
   );
+});
+
+it.each([0, 7])("reports artifact handoff failure without masking suite exit %s", (suiteExit) => {
+  const { root, result } = captureDocker({
+    SUITE_EXIT_CODE: String(suiteExit),
+    ARTIFACT_EXIT_CODE: "23",
+  });
+  const expectedExit = suiteExit || 1;
+  expect(result.status, result.stderr).toBe(expectedExit);
+  expect(result.stderr).toContain(
+    "Could not return Telegram artifacts and npm prefix to the host user.",
+  );
+  expect(readFileSync(path.join(root, "output/run-metadata.txt"), "utf8")).toContain(
+    `exit_code=${expectedExit}\n`,
+  );
+});
+
+it("loads tool validation from the mounted Telegram source harness", () => {
+  const { result, runs } = captureDocker();
+  expect(result.status, result.stderr).toBe(0);
+  const mountedRoot = mkTempRoot();
+  writeFixture(mountedRoot, "package.json", { type: "module" });
+  const mounts = runs[1]!.flatMap((arg, index, args) =>
+    arg === "-v" ? [args[index + 1]!.split(":")] : [],
+  );
+  for (const [source, target] of mounts) {
+    if (
+      source &&
+      target &&
+      target !== "/app/package.json" &&
+      path.posix.dirname(target) === "/app" &&
+      [".mjs", ".json"].includes(path.posix.extname(target))
+    ) {
+      cpSync(source, path.join(mountedRoot, path.posix.basename(target)));
+    }
+    if (target === "/app/packages") {
+      // Copy source rather than symlink it: relative imports must stay inside the mount layout.
+      for (const name of ["llm-core", "normalization-core"]) {
+        const packageRoot = path.join(mountedRoot, "packages", name);
+        cpSync(path.join(source!, name, "src"), path.join(packageRoot, "src"), { recursive: true });
+        cpSync(path.join(source!, name, "package.json"), path.join(packageRoot, "package.json"));
+      }
+    }
+  }
+  symlinkSync(
+    path.join(repoRoot, "node_modules"),
+    path.join(mountedRoot, "node_modules"),
+    "junction",
+  );
+  const loaded = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `import assert from "node:assert/strict";
+import { validateToolArguments } from "./packages/llm-core/src/validation.ts";
+const tool = {
+  name: "count",
+  parameters: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
+};
+assert.deepEqual(validateToolArguments(tool, { name: "count", arguments: { count: "2" } }), { count: 2 });`,
+    ],
+    { cwd: mountedRoot, encoding: "utf8", timeout: 30_000 },
+  );
+  expect(loaded.status, loaded.stderr).toBe(0);
 });

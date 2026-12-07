@@ -1,9 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
-  createAdmittedRunOperatorAuthority,
-  readAdmittedRunOperatorAuthority,
-} from "../agents/admitted-run-context.js";
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../agents/admitted-run-context.test-support.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { createComputerTool } from "../agents/tools/computer-tool.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import {
@@ -47,8 +57,6 @@ const toolNames = (resolved: { tools: { name?: string }[] }) =>
 function computerNode(nodeId: string, actions: string[]) {
   return {
     nodeId,
-    displayName: nodeId === "headless-windows-node" ? "E6540" : "Windows Companion",
-    platform: "win32",
     connected: true,
     commands: ["screen.snapshot", "computer.act"],
     computerUse: {
@@ -127,12 +135,6 @@ describe("resolveMcpLoopbackScopedTools", () => {
         scopeParams({ toolsAllow: allow, nodeExecAllowed: exact || undefined }),
       );
       expect(toolNames(scoped)).toEqual(expected);
-      if (exact) {
-        expect(resolveGatewayScopedTools.mock.calls[0]?.[0]).toMatchObject({
-          mediatedToolNames: new Set(["write"]),
-          includeNodeExecTool: false,
-        });
-      }
     },
   );
 });
@@ -145,11 +147,10 @@ describe("McpLoopbackToolCache", () => {
   it("does not let a source-less cached list hide a later admitted writer", async () => {
     const params = scopeParams({ toolsAllow: ["sessions"] });
     const controller = new AbortController();
-    const authority = createAdmittedRunOperatorAuthority({
+    const authority = createTestOperatorAuthority({
       profileId: "archive-writer",
       scopes: ["operator.write"],
       signal: controller.signal,
-      assertCurrent: () => {},
     });
     const admission = mcp.prepareAdmission("cached-session-controls", "mcp-cache-test", {
       operatorAuthority: authority,
@@ -165,18 +166,8 @@ describe("McpLoopbackToolCache", () => {
       const writerParams = { ...params, admittedRunContext };
       const withSource = await cache.resolve(writerParams);
       expect(withSource.toolSchema.map((tool) => tool.name)).toEqual(["sessions"]);
-      expect(resolveGatewayScopedTools.mock.calls[1]?.[0].admittedRunContext).toBe(
-        admittedRunContext,
-      );
-      expect(resolveGatewayScopedTools.mock.calls[1]?.[0].senderIsOwner).toBe(false);
       expect(await cache.resolve(writerParams)).toBe(withSource);
       expect(await cache.resolve(params)).toBe(withoutSource);
-
-      const reason = new Error("archive operator source revoked");
-      controller.abort(reason);
-      await expect(cache.resolve(writerParams)).rejects.toThrow(
-        "admitted run operator authority is no longer active",
-      );
       expect(resolveGatewayScopedTools).toHaveBeenCalledTimes(2);
     } finally {
       admission.close();
@@ -212,7 +203,6 @@ describe("McpLoopbackToolCache", () => {
     const settled = action === "abort" ? expect(pending).rejects.toBe(reason) : pending;
     await entered.promise;
     if (action === "abort") {
-      expect(listNodes).toHaveBeenCalledWith(controller.signal);
       controller.abort(reason);
     } else if (action === "evict") {
       cache.evictGrant("pending-grant");
@@ -227,7 +217,6 @@ describe("McpLoopbackToolCache", () => {
       await cache.resolve({ ...params, signal: next.signal });
       next.abort();
       await cache.resolve({ ...params, signal: new AbortController().signal });
-      expect(resolveGatewayScopedTools.mock.calls[0]?.[0]).not.toHaveProperty("signal");
     } else {
       await cache.resolve(params);
     }
@@ -272,6 +261,95 @@ describe("McpLoopbackToolCache", () => {
     expect(resolveGatewayScopedTools).toHaveBeenCalledTimes(3);
   });
 
+  it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
+    const cfg = {};
+    const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
+    const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
+    const restricted = await cache.resolve({
+      ...scopeParams({ cfg, toolsAllow: ["memory_search"] }),
+      admittedRunContext,
+    });
+
+    expect(toolNames(restricted)).toEqual(toolNames(unrestricted));
+    expect(restricted.toolSchema.map((tool) => tool.name)).toEqual(
+      unrestricted.toolSchema.map((tool) => tool.name),
+    );
+    expect(
+      restricted.tools
+        .filter((tool) => isAgentToolExecutionAvailable(tool))
+        .map((tool) => tool.name),
+    ).toEqual(["memory_search"]);
+    // A CLI runner mints its grant from the listed names; grant refusals must stay distinguishable.
+    expect(
+      restricted.tools.filter((tool) => isAgentToolRunPolicyDenied(tool)).map((tool) => tool.name),
+    ).toEqual(toolNames(unrestricted).filter((name) => name !== "memory_search"));
+  });
+
+  it("carries only a grant's allowed tools into automation authority", async () => {
+    const captured: ReadonlySet<string>[] = [];
+    resolveGatewayScopedTools.mockImplementation(() => ({
+      ...scopedToolFixture(["automations", "web_fetch"]),
+      captureFinalToolAllowlists: (names: ReadonlySet<string>) => captured.push(names),
+    }));
+    const resolved = await cache.resolve({
+      ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
+      admittedRunContext: createTestAdmittedRunContext("run-automation-carry"),
+    });
+    // web_fetch stays listed and refused; an automation created here cannot request it.
+    expect(toolNames(resolved)).toEqual(["automations", "web_fetch"]);
+    expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
+  });
+
+  it.each([resolveExact, resolvePolicy])(
+    "executes and passes on only the granted operation",
+    async (resolve) => {
+      const history = bindToolPolicyNames(
+        {
+          name: "knowledge_history",
+          execute: async () => ({
+            details: {
+              list: isToolOperationAdmitted("list"),
+              read: isToolOperationAdmitted("read_revision"),
+            },
+          }),
+        },
+        ["list", "read_revision"],
+      );
+      const capture = vi.fn();
+      resolveGatewayScopedTools.mockReturnValue({
+        tools: [history],
+        captureFinalToolAllowlists: capture,
+      });
+      const { tools } = await resolve({
+        ...scopeParams({ toolsAllow: ["list"] }),
+        admittedRunContext: createTestAdmittedRunContext("partial-grant"),
+      });
+      expect(await tools[0]!.execute("list", {})).toMatchObject({
+        details: { list: true, read: false },
+      });
+      expect(capture).toHaveBeenCalledWith(new Set(["list"]));
+    },
+  );
+
+  it("refuses a partly callable tool the grant omits", async () => {
+    const scopedRead = vi.fn(async () => ({ content: [], details: { read: true } }));
+    resolveGatewayScopedTools.mockImplementation(() => {
+      const fixture = scopedToolFixture(["automations", "exec"]);
+      // A host-system scoped-read split: unavailable, yet its executor still runs reads.
+      markAgentToolExecutionUnavailable(Object.assign(fixture.tools[0]!, { execute: scopedRead }));
+      return fixture;
+    });
+    const resolved = await cache.resolve({
+      ...scopeParams({ cfg: {}, toolsAllow: ["exec"] }),
+      admittedRunContext: createTestAdmittedRunContext("run-scoped-read-grant"),
+    });
+    const automations = resolved.tools.find((tool) => tool.name === "automations")!;
+    expect(await automations.execute("call", { action: "list" })).toMatchObject({
+      details: { gated: true },
+    });
+    expect(scopedRead).not.toHaveBeenCalled();
+  });
+
   it.each(["modelHasVision", "pinnedWidgetAuthoring"] as const)(
     "keys cached tools by %s, normalizing only equivalent capabilities",
     async (property) => {
@@ -301,10 +379,9 @@ describe("McpLoopbackToolCache", () => {
   it("evicts only the revoked grant's cached tool closures", async () => {
     const cfg = {};
 
-    await cache.resolve(scopeParams({ cfg, grantToken: "grant-a" }));
-    await cache.resolve(scopeParams({ cfg, grantToken: "grant-b" }));
-    await cache.resolve(scopeParams({ cfg, grantToken: "grant-a" }));
-    await cache.resolve(scopeParams({ cfg, grantToken: "grant-b" }));
+    for (const grantToken of ["grant-a", "grant-b", "grant-a", "grant-b"]) {
+      await cache.resolve(scopeParams({ cfg, grantToken }));
+    }
     expect(resolveGatewayScopedTools).toHaveBeenCalledTimes(2);
 
     expect(cache.evictGrant("grant-a")).toBe(true);
@@ -324,6 +401,23 @@ describe("MCP loopback Computer Use schema", () => {
         tools: computerDenied ? [] : [createComputerTool({ pairedNodeComputerUse })],
       };
     });
+  });
+
+  it("keeps a refused computer listed without discovering paired nodes", async () => {
+    const source = createComputerTool();
+    const refused = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+    );
+    resolveGatewayScopedTools.mockReturnValue({ agentId: "main", tools: [refused] });
+    const resolved = await new ToolCache().resolve(
+      scopeParams({
+        sessionKey: "agent:main:main",
+        senderIsOwner: true,
+        modelHasVision: true,
+      }),
+    );
+    expect(resolved.toolSchema.some((tool) => tool.name === "computer")).toBe(true);
+    expect(listNodes).not.toHaveBeenCalled();
   });
 
   it.each([

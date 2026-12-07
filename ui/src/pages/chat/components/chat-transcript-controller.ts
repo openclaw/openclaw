@@ -4,9 +4,14 @@ import {
   getChatSessionScrollPosition,
   saveChatSessionScrollPosition,
   type ChatScrollToEndOptions,
-  type ChatSessionScrollPosition,
 } from "../scroll.ts";
-import type { ChatTranscriptSession, TranscriptCallbacks } from "./chat-transcript-session.ts";
+import type { SearchTablePans } from "./chat-search-table-pans.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
+import type {
+  ChatTranscriptSession,
+  TranscriptCallbacks,
+  TranscriptMessageTarget,
+} from "./chat-transcript-session.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 
 export type ChatTranscript = ReturnType<typeof createChatTranscript>;
@@ -18,25 +23,25 @@ export function createChatTranscript(
   let activeSessionKey: string | null = null;
   let sessionVirtualizer: ChatSessionVirtualizerHost | null = null;
   let connected = false;
-  let onChange: (() => void) | undefined;
-  const publish = () => onChange?.();
+  const listeners = new Set<() => void>();
+  const publish = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
 
   return {
     subscribe(listener: () => void) {
-      onChange = listener;
+      listeners.add(listener);
       return () => {
-        onChange = undefined;
+        listeners.delete(listener);
       };
     },
     get renderedSessionKey(): string | null {
       return activeSessionKey;
     },
     renderSession<T>(sessionKey: string, render: (transcript: ChatTranscriptSession) => T): T {
-      if (
-        !sessionVirtualizer ||
-        activeSessionKey === null ||
-        !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)
-      ) {
+      if (!sessionVirtualizer || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
         sessionVirtualizer?.dispose();
         // Presentation identities include the session; the cache is instead
         // bounded by physical panes, with a separate session LRU inside each pane.
@@ -64,6 +69,9 @@ export function createChatTranscript(
     get isProgrammaticScroll(): boolean {
       return sessionVirtualizer?.isProgrammaticScroll ?? false;
     },
+    get hasMessageRows(): boolean {
+      return sessionVirtualizer?.hasMessageRows ?? false;
+    },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
     },
@@ -76,8 +84,13 @@ export function createChatTranscript(
     ): void {
       sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
     },
-    revealMessage(messageId: string): boolean {
-      return sessionVirtualizer?.revealMessage(messageId) ?? false;
+    trackSearchTables(pans: SearchTablePans): void {
+      if (sessionVirtualizer) {
+        sessionVirtualizer.prependAnchor.tablePans = pans;
+      }
+    },
+    revealMessage(target: TranscriptMessageTarget): boolean {
+      return sessionVirtualizer?.revealMessage(target) ?? false;
     },
     cancelScroll(): void {
       sessionVirtualizer?.cancelScroll();

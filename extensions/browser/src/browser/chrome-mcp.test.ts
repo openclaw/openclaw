@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
@@ -51,6 +52,7 @@ import {
   type SessionPage,
   type ToolCall,
 } from "./chrome-mcp.test-support.js";
+import { REDACTED_FIELD_VALUE } from "./sensitive-field-values.js";
 
 const { mockChromeMcpProcesses } = await vi.hoisted(
   () => import("./chrome-mcp-process.test-support.js"),
@@ -435,6 +437,69 @@ describe("chrome MCP page parsing", () => {
     );
     await clickChromeMcpElement({ ...targetA, uid: secondRef ?? "" });
     expect(clickedUids).toEqual(["1_2", "1_2"]);
+  });
+
+  it("masks sensitive snapshot values while preserving a benign field", async () => {
+    const evaluateArgs: unknown[] = [];
+    const { targets } = await setupSnapshotSession((call) => {
+      if (call.name === "take_snapshot") {
+        return snapshotResult(
+          snapshotWithControls(
+            { id: "email", role: "textbox", name: "Email", value: "visible@example.test" },
+            { id: "otp", role: "textbox", name: "Code", value: "123456" },
+            {
+              id: "card",
+              role: "textbox",
+              name: "Card",
+              value: "4242424242424242",
+              children: [{ id: "card-text", role: "StaticText", name: "4242424242424242" }],
+            },
+          ),
+        );
+      }
+      if (call.name === "evaluate_script") {
+        evaluateArgs.push(call.arguments?.args);
+        return textResult(
+          JSON.stringify([
+            { tagName: "INPUT", type: "email", autocomplete: "username" },
+            { tagName: "INPUT", type: "text", autocomplete: "one-time-code" },
+            { tagName: "INPUT", type: "text", autocomplete: "cc-number" },
+          ]),
+        );
+      }
+      return undefined;
+    });
+
+    const root = await takeChromeMcpSnapshot(targets[0]!);
+    expect(evaluateArgs).toEqual([["root", "email", "otp", "card"]]);
+    expect(root.children?.map(({ value }) => value)).toEqual([
+      "visible@example.test",
+      REDACTED_FIELD_VALUE,
+      REDACTED_FIELD_VALUE,
+    ]);
+    expect(root.children?.[2]?.children?.[0]?.name).toBe(REDACTED_FIELD_VALUE);
+  });
+
+  it("masks valued fields when Chrome MCP cannot describe their DOM attributes", async () => {
+    const { targets } = await setupSnapshotSession((call) => {
+      if (call.name === "take_snapshot") {
+        return snapshotResult(
+          snapshotWithControls({
+            id: "detached",
+            role: "textbox",
+            name: "Detached",
+            value: "secret",
+          }),
+        );
+      }
+      if (call.name === "evaluate_script") {
+        return textResult("element no longer exists", true);
+      }
+      return undefined;
+    });
+
+    const root = await takeChromeMcpSnapshot(targets[0]!);
+    expect(root.children?.[0]?.value).toBe(REDACTED_FIELD_VALUE);
   });
 
   it("wraps deeply nested snapshot refs without recursive traversal", async () => {
@@ -885,7 +950,7 @@ describe("chrome MCP page parsing", () => {
     });
     const target = targets[0]!;
     const snapshot = await takeChromeMcpSnapshot(target);
-    await openChromeMcpTab("chrome-live", "about:blank");
+    await openChromeMcpTab("chrome-live", "about:blank", undefined, { cdpPolicy: {} });
     await clickChromeMcpElement({
       ...target,
       uid: snapshot.children?.[0]?.id ?? "",
@@ -948,7 +1013,9 @@ describe("chrome MCP page parsing", () => {
     });
     setChromeMcpSessionFactoryForTest(() => session);
     await listChromeMcpTabs("chrome-live");
-    await expect(openChromeMcpTab("chrome-live", "https://failed.example")).rejects.toMatchObject({
+    await expect(
+      openChromeMcpTab("chrome-live", "https://failed.example", undefined, { cdpPolicy: {} }),
+    ).rejects.toMatchObject({
       message: "Failed to open a tracked Chrome MCP page and close its marker",
       errors: [
         expect.objectContaining({ message: expect.stringContaining("ERR_CONNECTION_REFUSED") }),
@@ -1315,6 +1382,143 @@ function buttonDocument(suffix = "", name?: string): ChromeMcpSnapshotNode {
 describe("Chrome MCP snapshot identity and lifetime", () => {
   installChromeMcpSessionTestHooks();
 
+  it("admits the committed document after queueing and after asynchronous policy checks", async () => {
+    const publicUrl = "https://page-1.example";
+    const deniedUrl = "http://127.0.0.1/admin";
+    let url = publicUrl;
+    const document = { nodeType: 9 };
+    let effects = 0;
+    let captures = 0;
+    let moveDuringPolicy = false;
+    let moveAtDispatch = false;
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const { targets } = await setupSnapshotSession(
+      {
+        navigate_page: async () => {
+          started.resolve();
+          await release.promise;
+          return textResult("navigated");
+        },
+        take_snapshot: () => {
+          captures++;
+          return snapshotResult(buttonDocument());
+        },
+        evaluate_script: async (call) => {
+          const fn = String(call.arguments?.function);
+          if (moveAtDispatch && fn.includes("recordEffect")) {
+            url = deniedUrl;
+          }
+          const value: unknown = await runInNewContext(`(${fn})(...args)`, {
+            document,
+            location: { href: url },
+            args: call.arguments?.args ? [document] : [],
+            recordEffect: () => ++effects,
+          });
+          return textResult(JSON.stringify(value));
+        },
+      },
+      [1, 2],
+    );
+    const assertCurrentUrlAllowed = async (checked: string) => {
+      if (checked === deniedUrl) {
+        throw new Error("blocked by policy");
+      }
+      if (moveDuringPolicy) {
+        moveDuringPolicy = false;
+        url = deniedUrl;
+      }
+    };
+    const target = { ...targets[0]!, assertCurrentUrlAllowed };
+    await expect(takeChromeMcpSnapshot(target)).resolves.toMatchObject({ role: "RootWebArea" });
+    await expect(evaluateChromeMcpScript({ ...target, fn: "() => recordEffect()" })).resolves.toBe(
+      1,
+    );
+
+    const navigation = navigateChromeMcpPage({ ...targets[1]!, url: publicUrl });
+    await started.promise;
+    const queued = expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
+    url = deniedUrl;
+    release.resolve();
+    await navigation;
+    await queued;
+    expect(captures).toBe(1);
+
+    url = publicUrl;
+    moveDuringPolicy = true;
+    await expect(
+      evaluateChromeMcpScript({ ...target, fn: "() => recordEffect()" }),
+    ).rejects.toThrow("Document changed");
+    url = publicUrl;
+    moveAtDispatch = true;
+    await expect(
+      evaluateChromeMcpScript({ ...target, fn: "() => recordEffect()" }),
+    ).rejects.toThrow("Document changed");
+    expect(effects).toBe(1);
+  });
+
+  it("quarantines captures whose committed document changes", async () => {
+    let url = "https://page-1.example";
+    let documentId = "root";
+    let moveDuringCapture = false;
+    let moveDuringScreenshot = false;
+    let screenshots = 0;
+    const document = { nodeType: 9 };
+    const move = () => {
+      url = "http://127.0.0.1/admin";
+      documentId = "denied";
+    };
+    const { session, targets } = await setupSnapshotSession({
+      take_snapshot: () => {
+        if (moveDuringCapture) {
+          move();
+        }
+        return snapshotResult({ id: documentId, role: "RootWebArea" });
+      },
+      take_screenshot: async (call) => {
+        screenshots += 1;
+        await fs.writeFile(`${String(call.arguments?.filePath)}.png`, "allowed screenshot");
+        if (moveDuringScreenshot) {
+          move();
+        }
+        return textResult("captured");
+      },
+      evaluate_script: (call) => {
+        const args = call.arguments?.args;
+        if (Array.isArray(args) && args[0] !== documentId) {
+          throw new Error("Snapshot document changed. Take a new snapshot.");
+        }
+        const value: unknown = runInNewContext(`(${String(call.arguments?.function)})(...args)`, {
+          document,
+          location: { href: url },
+          args: args ? [document] : [],
+        });
+        return textResult(JSON.stringify(value));
+      },
+    });
+    const target = {
+      ...targets[0]!,
+      assertCurrentUrlAllowed: async (checked: string) => {
+        if (checked.startsWith("http://127.")) {
+          throw new Error("blocked by policy");
+        }
+      },
+    };
+    await expect(takeChromeMcpScreenshot(target)).resolves.toEqual(
+      Buffer.from("allowed screenshot"),
+    );
+    moveDuringCapture = true;
+    await expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
+    expect(session.routing!.snapshotsByTarget.has(target.targetId)).toBe(false);
+    url = "https://page-1.example";
+    documentId = "root";
+    // Admit the screenshot's initial document, then replace it during the capture.
+    moveDuringCapture = false;
+    moveDuringScreenshot = true;
+    await expect(takeChromeMcpScreenshot(target)).rejects.toThrow("Snapshot document changed");
+    expect(screenshots).toBe(2);
+  });
+
   it("retires target refs before a failed snapshot refresh", async () => {
     let refreshing = false;
     let oldRef = "";
@@ -1450,4 +1654,3 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,8 +1,10 @@
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
-import type { CronJob } from "../cron/types.js";
+import type { CronJob, CronStoredJob } from "../cron/types.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { markOpenClawExecEnv } from "../infra/openclaw-exec-env.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -22,7 +24,9 @@ type Logger = {
   warn: (obj: unknown, msg?: string) => void;
 };
 
-type OnExitCronJob = CronJob & { schedule: Extract<CronJob["schedule"], { kind: "on-exit" }> };
+type OnExitCronJob = CronStoredJob & {
+  schedule: Extract<CronJob["schedule"], { kind: "on-exit" }>;
+};
 
 export type CronExitResult = {
   exitCode: number | null;
@@ -35,6 +39,7 @@ export type CronExitResult = {
 
 export type CronExitWatcherHandlers = {
   getDefaultAgentId?: () => string | undefined;
+  getJob?: (id: string) => CronStoredJob | undefined;
   getProcessSupervisor: () => ProcessSupervisor;
   fireOnExit: (
     job: OnExitCronJob,
@@ -80,8 +85,8 @@ function isWatchableExitJob(job: CronJob, defaultAgentId?: string): job is OnExi
 export function createCronExitWatchers(
   initialHandlers: CronExitWatcherHandlers,
   scheduler: GatewayScheduler,
-  options?: { retryBackoffMs?: readonly number[] },
 ): CronExitWatchers {
+  const spawnBroker = getSpawnBroker();
   let handlers = initialHandlers;
   let retries = scheduler.scope();
   const ownerSettlements = new Set<Promise<void>>();
@@ -98,10 +103,6 @@ export function createCronExitWatchers(
     }
   };
   const shell = resolveExitWatchShell();
-  const retryBackoffMs =
-    options?.retryBackoffMs && options.retryBackoffMs.length > 0
-      ? options.retryBackoffMs
-      : ON_EXIT_WATCH_RETRY_BACKOFF_MS;
   // Reserving the slot before spawn lets cancel/replace retire an in-flight arm.
   // Async continuations publish only while this exact slot remains current.
   type WatcherSlot = {
@@ -120,6 +121,7 @@ export function createCronExitWatchers(
     cwd: string | undefined;
     consecutiveFailures: number;
     retryJob: GatewayScheduledJob | undefined;
+    ownerBlocked?: true;
   };
   const active = new Map<string, WatcherSlot>();
   // Cancelled predecessors and unconfirmed cleanup remain suspension blockers.
@@ -223,7 +225,9 @@ export function createCronExitWatchers(
         return;
       }
       const delayMs =
-        retryBackoffMs[Math.min(slot.consecutiveFailures - 1, retryBackoffMs.length - 1)]!;
+        ON_EXIT_WATCH_RETRY_BACKOFF_MS[
+          Math.min(slot.consecutiveFailures - 1, ON_EXIT_WATCH_RETRY_BACKOFF_MS.length - 1)
+        ]!;
       slot.retryJob = retries.schedule({
         id: `${scopeKey(job.id)}:retry`,
         delayMs,
@@ -243,7 +247,7 @@ export function createCronExitWatchers(
     };
     // Spawn, retries, and exit settlement belong to the watcher after its creator returns.
     void runInDetachedAsyncContext(() =>
-      (async () => {
+      runWithSpawnBroker(spawnBroker, async () => {
         // The command may rearm while an admitted payload drains, but not over
         // a predecessor whose process cleanup is still pending or failed.
         for (const previous of predecessors) {
@@ -264,6 +268,22 @@ export function createCronExitWatchers(
         let run: ManagedRun;
         try {
           run = await supervisor.spawn({
+            initiateSpawn: (launch) => {
+              const owner = handlers;
+              const current = owner.getJob ? owner.getJob(job.id) : slot.job;
+              if (
+                !owns() ||
+                slot.cancelled ||
+                !current ||
+                !isWatchableExitJob(current, owner.getDefaultAgentId?.()) ||
+                current.schedule.command !== command ||
+                current.schedule.cwd !== cwd
+              ) {
+                throw new Error("cron on-exit watcher no longer owns this launch");
+              }
+              assertCronHumanOwner(current);
+              return launch();
+            },
             scopeKey: scopeKey(job.id),
             replaceExistingScope: true,
             mode: "child",
@@ -280,6 +300,17 @@ export function createCronExitWatchers(
           // Startup can reject after native launch without returning a run.
           // Its pre-registered scope still owns that cleanup before any retry.
           await closeScope();
+          if (err instanceof CronHumanOwnerUnavailableError && !err.retryable) {
+            if (owns() && !slot.cancelled) {
+              handlers.logger.warn(
+                { jobId: job.id, err: err.message },
+                "cron-exit: owner unavailable",
+              );
+              await persistWatcherState({ lastError: err.message });
+              slot.ownerBlocked = true;
+            }
+            return;
+          }
           // Keep the slot reserved as the retry placeholder; scheduleRetry re-arms
           // with backoff so a transient supervisor failure cannot silently drop
           // the watch (the job would otherwise never fire with no recorded cause).
@@ -382,7 +413,7 @@ export function createCronExitWatchers(
             return;
           }
         }
-      })()
+      })
         .catch((error: unknown) => {
           slot.settlementFailure = { error };
           handlers.logger.warn(
@@ -443,7 +474,12 @@ export function createCronExitWatchers(
         const { command, cwd } = job.schedule;
         // Completion persists disabled before firing, so an enabled job after
         // that point is a new arm, even while the previous payload is settling.
-        if (!slot.fired && slot.command === command && slot.cwd === cwd) {
+        if (
+          !slot.fired &&
+          slot.command === command &&
+          slot.cwd === cwd &&
+          (slot.run !== undefined || slot.job.ownerProfileId === job.ownerProfileId)
+        ) {
           slot.job = job;
           continue;
         }
@@ -476,7 +512,7 @@ export function createCronExitWatchers(
       Array.from(
         new Set([
           ...Array.from(active.entries())
-            .filter(([, slot]) => !slot.fired)
+            .filter(([, slot]) => !slot.fired && !slot.ownerBlocked)
             .map(([jobId]) => jobId),
           ...Array.from(settlingSlots, (slot) => slot.job.id),
         ]),

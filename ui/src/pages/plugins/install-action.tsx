@@ -5,7 +5,7 @@ import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx"
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { formatUnit } from "../../lib/format.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import { createInterval } from "../../lib/reactive/timers.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import "./install-action.css";
 import type { PluginInstallProgress } from "./install-progress.ts";
@@ -23,12 +23,14 @@ export type PluginInstallActionProps = {
   progress?: PluginInstallProgress;
   busy?: boolean;
   disabled?: boolean;
+  title?: string;
   pluginName?: string;
   buttonClass?: string;
   primary?: boolean;
   actionLabel?: string;
   busyLabel?: string;
   onInstall?: () => void;
+  onRetry?: () => void;
 };
 
 type PluginInstallActionElement = HTMLElement & { dismiss(): void };
@@ -38,7 +40,6 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
   const [button, setButton] = createSignal<HTMLButtonElement>();
   const [open, setOpen] = createSignal(false);
   let popover: PopoverHandle | undefined;
-  const [now, setNow] = createSignal(Date.now());
   const idle = createMemo(() => !props.progress && !props.busy);
   // An idle action retires pinning; progress updates preserve the operator's choice.
   const [pinned, setPinned] = createSignal<boolean>((previous) => !idle() && Boolean(previous));
@@ -60,20 +61,50 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
       popover = undefined;
     };
   });
-  const running = createMemo(() => props.progress && props.progress.finishedAt === undefined);
-  createInterval(
-    () => setNow(Date.now()),
-    () => (running() ? 1000 : undefined),
-  );
   const progress = () => props.progress;
   const failed = () => props.progress?.finishedAt !== undefined;
   const active = () => Boolean(progress()) || props.busy;
-  const canInstall = () => !active() || (props.progress?.canRetry === true && !props.busy);
+  const retry = () => {
+    const intent = props.progress?.retry;
+    if (!failed() || !intent) {
+      return undefined;
+    }
+    // Full-page install can replay an unsaved attempt; only catalog rows also recover saved activation.
+    return props.onRetry ?? (intent.kind === "install" ? props.onInstall : undefined);
+  };
+  const rowRetry = () => props.onRetry && retry();
+  const buttonLabel = () => {
+    if (retry()) {
+      return t(rowRetry() ? "common.retry" : "pluginsPage.retryInstall");
+    }
+    if (failed()) {
+      return t("pluginsPage.installProgress.viewStatus");
+    }
+    if (props.progress?.operation === "reload") {
+      return t("pluginsPage.installProgress.runtime.started");
+    }
+    if (active()) {
+      return props.busyLabel ?? t("pluginsPage.installing");
+    }
+    return props.actionLabel ?? t("pluginsPage.install");
+  };
+  const toggleDetails = () => {
+    const nextPinned = !pinned();
+    setPinned(nextPinned);
+    if (nextPinned) {
+      popover?.show();
+    } else {
+      popover?.hide();
+    }
+  };
   const duration = () =>
     props.progress
       ? Math.max(
           0,
-          Math.floor(((props.progress.finishedAt ?? now()) - props.progress.startedAt) / 1000),
+          Math.floor(
+            ((props.progress.finishedAt ?? readVisibleTime(1_000)) - props.progress.startedAt) /
+              1000,
+          ),
         )
       : 0;
   return (
@@ -118,24 +149,25 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
           ref={[setButton, props.onButtonRef]}
           type="button"
           class={[
-            props.buttonClass,
+            props.buttonClass ?? "btn",
             "plugin-install-action__button",
             {
               primary: props.primary && !failed(),
-              "oc-action-primary": props.primary && !failed(),
               "oc-action-secondary": !props.primary || failed(),
-              "plugin-install-action__button--failed": failed(),
+              "plugin-install-action__button--failed": failed() && !rowRetry(),
+              "plugin-install-action__button--retry": Boolean(rowRetry()),
             },
           ]}
-          disabled={props.disabled && canInstall()}
+          disabled={props.disabled && (!active() || Boolean(retry()))}
+          title={props.title}
           aria-label={
-            props.pluginName && (canInstall() || failed())
+            props.pluginName && !rowRetry() && (!active() || failed())
               ? t(
-                  canInstall()
-                    ? failed()
-                      ? "pluginsPage.retryInstallNamed"
-                      : "pluginsPage.installNamed"
-                    : "pluginsPage.viewInstallStatusNamed",
+                  retry()
+                    ? "pluginsPage.retryInstallNamed"
+                    : failed()
+                      ? "pluginsPage.viewInstallStatusNamed"
+                      : "pluginsPage.installNamed",
                   { name: props.pluginName },
                 )
               : undefined
@@ -146,33 +178,34 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
           onClick={(event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
-            if (canInstall()) {
+            if (retry()) {
+              if (!props.disabled && !props.busy) {
+                retry()?.();
+              }
+            } else if (!active()) {
               if (!props.disabled) {
                 props.onInstall?.();
               }
             } else {
-              const nextPinned = !pinned();
-              setPinned(nextPinned);
-              if (nextPinned) {
-                popover?.show();
-              } else {
-                popover?.hide();
-              }
+              toggleDetails();
             }
           }}
         >
           {active() && !failed() ? <span class="btn__spinner" aria-hidden="true" /> : undefined}
-          {canInstall() && !failed()
-            ? (props.actionLabel ?? t("pluginsPage.install"))
-            : active() && !failed()
-              ? (props.busyLabel ?? t("pluginsPage.installing"))
-              : t(
-                  failed() && canInstall()
-                    ? "pluginsPage.retryInstall"
-                    : "pluginsPage.installProgress.viewStatus",
-                )}
-          {progress() ? <Icon name="chevronDown" /> : undefined}
+          {buttonLabel()}
+          {progress() && !rowRetry() ? <Icon name="chevronDown" /> : undefined}
         </button>
+        {rowRetry() ? (
+          <button
+            type="button"
+            class="btn--sm btn--ghost plugin-install-action__touch-details"
+            aria-controls={progressId}
+            aria-expanded={open() ? "true" : "false"}
+            onClick={toggleDetails}
+          >
+            {t("pluginsPage.installProgress.details")}
+          </button>
+        ) : undefined}
         {progress() && button() ? (
           <Popover
             id={progressId}
@@ -187,7 +220,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                 handle.show();
               }
             }}
-            dismissOutsidePointer={false}
+            dismissOutsidePointer={Boolean(rowRetry())}
             dismissOutsideFocus={false}
             onOpenChange={(value) => {
               if (!value) {
@@ -201,7 +234,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
               role="status"
               aria-label={t("pluginsPage.installProgress.title")}
             >
-              <div class="plugin-install-progress__header">
+              <div class="row plugin-install-progress__header">
                 <strong>
                   {props.progress!.failure?.title ??
                     t(
@@ -210,17 +243,19 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                         : "pluginsPage.installProgress.title",
                     )}
                 </strong>
-                <span aria-hidden="true">{formatUnit({ value: duration(), unit: "second" })}</span>
+                <span class="muted" aria-hidden="true">
+                  {formatUnit({ value: duration(), unit: "second" })}
+                </span>
               </div>
-              {props.progress!.failure && !props.progress!.canRetry ? (
+              {props.progress!.failure?.recovery && !retry() ? (
                 <p class="plugin-install-progress__recovery">{props.progress!.failure.recovery}</p>
               ) : undefined}
-              <ol class="plugin-install-progress__activities">
+              <ol class="stack plugin-install-progress__activities">
                 <For each={props.progress!.activities}>
                   {(activity) => (
                     <li
                       class={[
-                        "plugin-install-progress__activity",
+                        "row plugin-install-progress__activity",
                         `plugin-install-progress__activity--${activity.status}`,
                       ]}
                     >
@@ -239,7 +274,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                 </For>
                 {failed() &&
                 !props.progress!.activities.some((activity) => activity.status === "failed") ? (
-                  <li class="plugin-install-progress__activity plugin-install-progress__activity--failed">
+                  <li class="row plugin-install-progress__activity plugin-install-progress__activity--failed">
                     <span class="plugin-install-progress__icon" aria-hidden="true">
                       !
                     </span>
@@ -247,7 +282,9 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                   </li>
                 ) : undefined}
               </ol>
-              {props.progress!.failure ? (
+              {props.progress!.failure && rowRetry() ? (
+                <p class="plugin-install-progress__failure">{props.progress!.failure.detail}</p>
+              ) : props.progress!.failure ? (
                 <details class="plugin-install-progress__failure">
                   <summary>{t("pluginsPage.installProgress.details")}</summary>
                   <p>{props.progress!.failure.detail}</p>

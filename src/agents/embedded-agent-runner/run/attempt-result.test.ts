@@ -5,18 +5,29 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { Agent } from "../../../plugin-sdk/agent-core.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
+import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../../plugin-runtime-refresh.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
-import { resolveSettledToolTerminalContinuation } from "./incomplete-turn-recovery.js";
+import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
+import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { buildPayloads } from "./payloads.test-helpers.js";
 import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
+import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
+import { expectComplete, makeTerminalInput } from "./terminal-resolution.test-support.js";
 import type { EmbeddedRunAttemptResult, EmbeddedRunAttemptTrajectoryRecorder } from "./types.js";
 
 const TEST_OPERATIONAL_RUN_INSTANCE = { runId: "run-1" };
+type ResultOwner = Parameters<typeof completeEmbeddedAttemptResult>;
 
 type ResultInput = {
   terminal?: EmbeddedRunAttemptResult["terminal"];
@@ -28,43 +39,30 @@ type ResultInput = {
   replyOptional?: boolean;
   trajectoryRecorder?: EmbeddedRunAttemptTrajectoryRecorder;
   successfulNestedToolNames?: string[];
-  clientToolCallSlots?: Array<{
-    toolCallId: string;
-    name: string;
-    params?: Record<string, unknown>;
-    completed: boolean;
-  }>;
+  clientToolCallSlots?: ResultOwner[0]["prepared"]["sessionRuntime"]["agentSession"]["clientToolCallSlots"];
   pendingToolMediaReply?: { mediaUrls?: string[]; audioAsVoice?: boolean };
   toolAutoDeliveryMediaUrls?: string[];
   messagingToolSentMediaUrls?: string[];
   didSendViaMessagingTool?: boolean;
   assistantTexts?: readonly string[];
+  finalPresentation?: EmbeddedRunAttemptResult["finalPresentation"];
   allowedToolNames?: string[];
+  capabilityToolNames?: string[];
+  lastReplyScrubbedEndingToolName?: string;
 };
 
 function createResultFixture(params: ResultInput = {}) {
-  const state: Parameters<typeof completeEmbeddedAttemptResult>[0]["state"] = {
+  const state: ResultOwner[0]["state"] = {
     terminal: params?.terminal ?? { kind: "ok" },
     beforeAgentRunBlockedBy: undefined,
     trajectoryEndRecorded: false,
   };
-  const settled: Parameters<typeof completeEmbeddedAttemptResult>[1] = {
-    promptError: null,
-    promptErrorSource: null,
-    timedOutDuringCompaction: false,
-    compactionOccurredThisAttempt: false,
-    sessionIdUsed: "session-1",
+  const settled: ResultOwner[1] = createSettledStreamResult({
     messagesSnapshot: params?.messagesSnapshot ?? [],
-    lastAssistant: undefined,
-    currentAttemptAssistant: undefined,
     currentAttemptCompletedAssistant: params?.currentAttemptCompletedAssistant,
     successfulNestedToolNames: params?.successfulNestedToolNames ?? [],
-    attemptUsage: undefined,
-    lastCallUsage: undefined,
-    promptCache: undefined,
-  };
-  const prompt: Parameters<typeof completeEmbeddedAttemptResult>[2] = {
-    preflightRecovery: undefined,
+  });
+  const prompt: ResultOwner[2] = {
     contextBudgetStatus: undefined,
     yieldAborted: false,
     sessionIdUsed: settled.sessionIdUsed,
@@ -100,11 +98,15 @@ function createResultFixture(params: ResultInput = {}) {
     lifecycle: { readYieldState: () => ({ yieldDetected: false }) },
     prepared: {
       toolCatalog: {
-        toolSearchRunPlan: { liveAllowedToolNames: new Set(params?.allowedToolNames) },
+        toolSearchRunPlan: {
+          liveAllowedToolNames: new Set(params?.allowedToolNames),
+          capabilityToolNames: new Set(params?.capabilityToolNames),
+        },
       },
       bootstrap: { bootstrapPromptWarning: {} },
       systemPrompt: { systemPromptReport: undefined },
       sessionRuntime: {
+        transport: { effectiveExtraParams: {} as Record<string, unknown> },
         agentSession: {
           clientToolCallSlots: params?.clientToolCallSlots ?? [],
           hasDeliveredSourceReply: () => false,
@@ -114,7 +116,17 @@ function createResultFixture(params: ResultInput = {}) {
         trajectoryRecorder: params?.trajectoryRecorder,
       },
     },
-    preparedStreamRuntime: { stream: { subscription }, cache: {} },
+    preparedStreamRuntime: {
+      stream: {
+        subscription,
+        getFinalPresentation: (assistant: EmbeddedRunAttemptResult["lastAssistant"]) =>
+          assistant === params.currentAttemptCompletedAssistant
+            ? params.finalPresentation
+            : undefined,
+      },
+      cache: {},
+      lastReplyScrubbedEndingToolName: () => params.lastReplyScrubbedEndingToolName,
+    },
   };
   return { input, state, settled, prompt, hookRunner };
 }
@@ -140,18 +152,19 @@ function textAssistant(
 
 function settledToolMessages(): EmbeddedRunAttemptResult["messagesSnapshot"] {
   return [
-    {
-      role: "toolResult",
-      toolCallId: "call-read",
-      toolName: "read",
-      isError: false,
-      timestamp: 1,
-      content: [{ type: "text", text: "file contents" }],
-    },
+    { ...textToolResult("call-read", "read", "file contents"), isError: false, timestamp: 1 },
   ];
 }
 
 describe("attempt result projection", () => {
+  it("reports the effective Access setting even when it came from model configuration", () => {
+    const fixture = createResultFixture();
+    fixture.input.prepared.sessionRuntime.transport.effectiveExtraParams = {
+      accessPrograms: { cyber: "daybreak_blue" },
+    };
+    expect(completeFixture(fixture).cyberAccessProgram).toBe("daybreak_blue");
+  });
+
   it.each<[string[], string, number?]>([
     [["First part.", "Second part."], "First part.\nSecond part."],
     [["NO_RE", "PLY\nFirst part.", "Second part."], "First part.\nSecond part."],
@@ -160,6 +173,7 @@ describe("attempt result projection", () => {
     [["Legacy context.", "Signed answer."], "Legacy context.\nSigned answer.", 1],
     [["Legacy context.", "Signed answer.\n\nNO_REPLY"], "Signed answer.", 1],
   ])("preserves native answer boundaries for %j", (parts, text, signedIndex) => {
+    const finalPresentation = { blocks: [{ type: "text" as const, text: "Answer summary" }] };
     const assistant = makeAssistantMessageFixture({
       stopReason: "stop",
       content: parts.map((part, index) => ({
@@ -174,7 +188,9 @@ describe("attempt result projection", () => {
       currentAttemptCompletedAssistant: assistant,
       assistantTexts: parts,
       hasSuccessfulModelResponse: true,
+      finalPresentation,
     });
+    expect(result.finalPresentation).toEqual(finalPresentation);
     expect(result.preparedTerminalReply).toEqual({
       text,
       terminalReply: { disposition: "visible", text },
@@ -184,34 +200,183 @@ describe("attempt result projection", () => {
     ).toMatchObject([{ text }]);
   });
 
-  it.each([
-    { name: "Write", allowedToolNames: ["write"], expected: true },
-    { name: "functions.write", allowedToolNames: ["write"], expected: true },
-    { name: "WRITE", allowedToolNames: ["Write", "wriTE"], expected: undefined },
-  ])("uses native callable-name matching for $name", ({ name, allowedToolNames, expected }) => {
-    const assistant = textAssistant(JSON.stringify({ name, arguments: { path: "proof.txt" } }));
-    expect(
-      completeResult({ currentAttemptCompletedAssistant: assistant, allowedToolNames })
-        .textToolCallAttempt,
-    ).toBe(expected);
-  });
-
   // Syntax variants belong to packages/tool-call-repair/src/attempt.test.ts.
-  it.each([false, true])(
-    "recognizes text-only terminal calls after a read (native=%s)",
-    (nativeCall) => {
-      const assistant = textAssistant('{"name":"write","arguments":{"path":"proof.txt"}}');
-      if (nativeCall) {
+  it.each<[string, string[], boolean, true | undefined]>([
+    ["Write", ["write"], false, true],
+    ["functions.write", ["write"], false, true],
+    ["WRITE", ["Write", "wriTE"], false, undefined],
+    ["write", ["write"], false, true],
+    ["write", ["write"], true, undefined],
+  ])(
+    "recognizes terminal callable %s (allowed=%j, native=%s)",
+    (name, allowedToolNames, native, expected) => {
+      const assistant = textAssistant(JSON.stringify({ name, arguments: { path: "proof.txt" } }));
+      if (native) {
         assistant.content.push({ type: "toolCall", id: "native", name: "write", arguments: {} });
       }
-      const result = completeResult({
-        currentAttemptCompletedAssistant: assistant,
-        allowedToolNames: ["write"],
-        toolMetas: [{ toolName: "read", replaySafe: true, isError: false }],
-      });
-      expect(result.textToolCallAttempt).toBe(nativeCall ? undefined : true);
+      expect(
+        completeResult({
+          currentAttemptCompletedAssistant: assistant,
+          allowedToolNames,
+          toolMetas: [{ toolName: "read", replaySafe: true, isError: false }],
+        }).textToolCallAttempt,
+      ).toBe(expected);
     },
   );
+
+  it.each([undefined, "read", "unoffered"])(
+    "flags a reply whose text call was scrubbed away: %s",
+    (scrubbed) => {
+      expect(
+        completeResult({
+          currentAttemptCompletedAssistant: textAssistant("Let me check the notes file first."),
+          allowedToolNames: ["read"],
+          lastReplyScrubbedEndingToolName: scrubbed,
+        }).textToolCallName,
+      ).toBe(scrubbed === "read" ? "read" : undefined);
+    },
+  );
+
+  it.each([
+    [
+      "a call after prose on one line",
+      "Let me check <function=read><parameter=path>notes.txt</parameter></function>",
+      true,
+    ],
+    [
+      "a wrapped call after prose on one line",
+      "Let me check <tool_call><function=read><parameter=path>notes.txt</parameter></function></tool_call>",
+      true,
+    ],
+    [
+      "a reply cut off inside the call",
+      "Let me check <tool_call><function=read><parameter=path>notes",
+      true,
+    ],
+    ["a reply cut off at a wrapped opener", "Let me check <tool_call><function=read>", true],
+    [
+      "an answer that ends by naming the tag",
+      "To read a file the model writes <function=read>",
+      false,
+    ],
+    ["an answer that ends by naming the wrapper", "Qwen wraps its calls in <tool_call>", false],
+    [
+      "prose after the call",
+      "Use <function=read><parameter=path>a</parameter></function> to read files.",
+      false,
+    ],
+    ["prose after the opener", "The <function=read> tag reads files.", false],
+    ["inline code", "The tag is `<function=read>`", false],
+    ["an unknown tool", "Let me check <function=frobnicate>", false],
+  ] as const)("flags a reply that ends in an inline text call: %s", (_name, text, expected) => {
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(text),
+        allowedToolNames: ["read"],
+      }).textToolCallName,
+    ).toBe(expected ? "read" : undefined);
+  });
+
+  it.each([
+    { name: "read", paired: false, offered: ["read"], correctable: true },
+    { name: "read", paired: true, offered: ["read"], correctable: true },
+    { name: "fs.read", paired: true, offered: ["read"], correctable: false },
+    { name: "read", paired: true, offered: [], correctable: false },
+  ])(
+    "does not complete a printed $name call (paired=$paired, offered=$offered)",
+    async ({ name, paired, offered, correctable }) => {
+      const text =
+        `[tool call id=fixture name=${name}] {"path":"notes.txt"}` +
+        (paired ? `\n[tool result id=fixture name=${name}] Invented contents.` : "");
+      const assistant = textAssistant(text);
+      const attempt = completeResult({
+        currentAttemptCompletedAssistant: assistant,
+        allowedToolNames: offered,
+        assistantTexts: [text],
+      });
+      const input = makeTerminalInput({ attempt, payloadsWithToolMedia: [{ text }] });
+      const first = await resolveEmbeddedRunTerminal(input);
+      if (correctable) {
+        expect(first.action).toBe("retry");
+        expect(input.retryState.pendingTextToolCallName).toBe("read");
+      }
+      const end = correctable ? await resolveEmbeddedRunTerminal(input) : first;
+      expectComplete(end);
+      expect(end.result.meta.error?.kind).toBe("incomplete_turn");
+      expect(end.result.payloads).toEqual([
+        { isError: true, text: expect.stringContaining("No tool ran for that call") },
+      ]);
+      expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledTimes(
+        Number(correctable),
+      );
+      expect(assistant.content).toEqual([{ type: "text", text }]);
+    },
+  );
+
+  it.each([false, true])("corrects deferred text calls only when available: %s", (available) => {
+    const assistant = textAssistant(
+      "<tool_call>\n<function=skills_read>\n<parameter=name>\nbriefing\n</parameter>\n</function>\n</tool_call>",
+    );
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: assistant,
+        allowedToolNames: ["dispatch_action"],
+        capabilityToolNames: available ? ["skills_read"] : [],
+      }).textToolCallAttempt,
+    ).toBe(available ? true : undefined);
+  });
+
+  it("detects a rendered tool call without rewriting its source", () => {
+    const call = '{"name":"write","arguments":{"path":"proof.txt","content":"OK"}}';
+    const text = `</think>\n\n${call}\n</tool_call>`;
+    const assistant = textAssistant(text);
+    const result = completeResult({
+      currentAttemptCompletedAssistant: assistant,
+      allowedToolNames: ["read", "write"],
+      toolMetas: [{ toolName: "read", replaySafe: true, isError: false }],
+    });
+
+    expect(result.textToolCallAttempt).toBe(true);
+    expect(result.textToolCallName).toBe("write");
+    expect(assistant.content).toEqual([{ type: "text", text }]);
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(
+          `Here is an example:\n\`\`\`xml\n${text}\n\`\`\``,
+        ),
+        allowedToolNames: ["write"],
+      }).textToolCallAttempt,
+    ).toBeUndefined();
+  });
+
+  it("preserves an example split across Responses commentary and final-answer items", () => {
+    const commentary = "Here is an example";
+    const example =
+      '```json\n{"name":"write","arguments":{"path":"proof.txt","content":"OK"}}\n```';
+    const assistant = textAssistant("", {
+      api: "openai-responses",
+      content: [
+        {
+          type: "text",
+          text: commentary,
+          textSignature: JSON.stringify({ v: 1, id: "comment", phase: "commentary" }),
+        },
+        {
+          type: "text",
+          text: example,
+          textSignature: JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
+        },
+      ],
+    });
+    const result = completeResult({
+      currentAttemptCompletedAssistant: assistant,
+      assistantTexts: [commentary, example],
+      allowedToolNames: ["write"],
+    });
+
+    expect(result.textToolCallAttempt).toBeUndefined();
+    expect(result.preparedTerminalReply?.text).toBe(example);
+  });
 
   it("keeps the settled result snapshot when an output hook replaces live state", () => {
     const assistant = makeAssistantMessageFixture({ content: [{ type: "text", text: "settled" }] });
@@ -261,6 +426,90 @@ describe("attempt result projection", () => {
     });
     expect(result).not.toHaveProperty("beforeAgentFinalizeRevisionReason");
   });
+
+  it.each([
+    { refreshPending: true, outputs: 0 },
+    { refreshPending: false, outputs: 1 },
+  ])(
+    "reports llm_output only once a refresh no longer continues the turn: $refreshPending",
+    ({ refreshPending, outputs }) => {
+      const fixture = createResultFixture({ hasSuccessfulModelResponse: true });
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      // The attempt stopped at a step boundary for a pending refresh.
+      createAgentPluginRuntimeRefresh().run(() => {
+        const refresh = captureAgentPluginRuntimeRefresh();
+        refresh.bindConsumer(() => true);
+        if (refreshPending) {
+          refresh.request();
+          refresh.stopAtStep();
+        }
+        completeFixture(fixture);
+      });
+
+      expect(output).toHaveBeenCalledTimes(outputs);
+    },
+  );
+
+  it.each([
+    { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
+    {
+      name: "retry cap exhausted",
+      retries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
+      activeCount: 0,
+      outputs: 1,
+    },
+    { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
+  ])(
+    "defers llm_output only when supersession recovery will continue ($name)",
+    ({ retries, activeCount, outputs }) => {
+      const toolAssistant = makeAssistantMessageFixture({
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "call_1", name: "write", arguments: {} }],
+      });
+      const supersededAssistant = makeAssistantMessageFixture({
+        stopReason: "error",
+        content: [],
+        errorCode: new PreparedModelRuntimePublicationSupersededError().code,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+      });
+      const fixture = createResultFixture({
+        hasSuccessfulModelResponse: true,
+        currentAttemptCompletedAssistant: supersededAssistant,
+        messagesSnapshot: [
+          { role: "user", content: "finish work", timestamp: 1 } as never,
+          toolAssistant,
+          {
+            role: "toolResult",
+            toolCallId: "call_1",
+            toolName: "write",
+            content: [{ type: "text", text: "ok" }],
+            isError: false,
+            timestamp: 2,
+          } as never,
+          supersededAssistant,
+        ],
+        toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
+      });
+      vi.spyOn(
+        fixture.input.preparedStreamRuntime.stream.subscription,
+        "getItemLifecycle",
+      ).mockReturnValue({
+        startedCount: 1,
+        completedCount: 1 - activeCount,
+        activeCount,
+      });
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      createAgentPluginRuntimeRefresh({ getSupersededRuntimeRetries: () => retries }).run(() => {
+        completeFixture(fixture);
+      });
+
+      expect(output).toHaveBeenCalledTimes(outputs);
+    },
+  );
 
   it("keeps current tool replay evidence separate from cumulative replay state", () => {
     const result = completeResult({ toolMetas: [{ toolName: "cron", replaySafe: false }] });
@@ -327,6 +576,7 @@ describe("attempt result projection", () => {
     }),
   };
   const truncated = failed(new Error("Stream ended without finish_reason"));
+  const commentary = "Checking the post-reboot state.";
   const afterRead = (text: string, authored = false): ResultInput => ({
     ...truncated,
     assistantTexts: authored ? [text] : [],
@@ -342,20 +592,19 @@ describe("attempt result projection", () => {
       "only pre-tool commentary",
       {
         ...truncated,
-        assistantTexts: ["Checking the post-reboot state."],
+        assistantTexts: [commentary],
         messagesSnapshot: [
-          textAssistant("Checking the post-reboot state.", {
+          textAssistant(commentary, {
             stopReason: "toolUse",
             errorMessage: undefined,
             timestamp: 1,
             content: [
-              { type: "text", text: "Checking the post-reboot state." },
+              { type: "text", text: commentary },
               { type: "toolCall", id: "call-read", name: "read", arguments: {} },
             ],
           }),
           ...settledToolMessages(),
-          textAssistant("", {
-            stopReason: "error",
+          makeAssistantMessageFixture({
             errorMessage: "Stream ended without finish_reason",
             timestamp: 3,
             content: [],
@@ -445,7 +694,7 @@ describe("trailing source progress at runtime settlement", () => {
     baseUrl: "https://example.test",
   });
   // Native-async calls run while the provider streams; each settles before the next fragment.
-  type ModelCall = { tools?: Array<"progress" | "read">; async?: true };
+  type ModelCall = { tools?: Array<"progress" | "read">; async?: true; text?: string };
 
   async function settleRealLoop(calls: ModelCall[]) {
     const sessionManager = {};
@@ -455,16 +704,30 @@ describe("trailing source progress at runtime settlement", () => {
       sessionExtras: { sessionManager } as never,
     });
     let callIndex = 0;
-    const tool = (name: string, execute: (toolCallId: string) => void) => ({
+    const tools = ["message", "read"].map((name) => ({
       name,
       label: name,
       description: name,
       parameters: Type.Object({}, { additionalProperties: true }),
       execute: async (toolCallId: string) => {
-        execute(toolCallId);
+        if (name === "message") {
+          recordEmbeddedToolReceipt(
+            sessionManager,
+            toolCallId,
+            {
+              messageDelivery: {
+                status: "settled",
+                partialDelivery: false,
+                createdThreadIds: [],
+                sourceReplyDelivered: true,
+              },
+            },
+            true,
+          );
+        }
         return { content: [{ type: "text" as const, text: "ok" }], details: {} };
       },
-    });
+    }));
     const toolSettled = new Map<string, ReturnType<typeof createDeferred<void>>>();
     const settledFor = (toolCallId: string) => {
       const settled = toolSettled.get(toolCallId) ?? createDeferred();
@@ -474,24 +737,7 @@ describe("trailing source progress at runtime settlement", () => {
     const agent = new Agent({
       initialState: {
         model: testModel,
-        tools: [
-          tool("message", (toolCallId) =>
-            recordEmbeddedToolReceipt(
-              sessionManager,
-              toolCallId,
-              {
-                messageDelivery: {
-                  status: "settled",
-                  partialDelivery: false,
-                  createdThreadIds: [],
-                  sourceReplyDelivered: true,
-                },
-              },
-              true,
-            ),
-          ),
-          tool("read", () => {}),
-        ],
+        tools,
       },
       streamFn: () => {
         const call = calls[callIndex++] ?? {};
@@ -514,7 +760,7 @@ describe("trailing source progress at runtime settlement", () => {
           api: testModel.api,
           provider: testModel.provider,
           model: testModel.id,
-          content: [...toolCalls, { type: "text", text: "" }],
+          content: [...toolCalls, { type: "text", text: call.text ?? "" }],
           stopReason: toolCalls.length > 0 && !call.async ? "toolUse" : "stop",
           errorMessage: undefined,
         });
@@ -563,35 +809,41 @@ describe("trailing source progress at runtime settlement", () => {
     fixture.settled.currentAttemptAssistant = terminalAssistant as never;
     const result = completeFixture(fixture);
     subscription.unsubscribe();
+    const terminal = makeTerminalInput({
+      attempt: result,
+      runParams: { terminalReplyExpectation: "required" },
+    });
     return {
       result,
-      finalizerInstruction: resolveSettledToolTerminalContinuation({
-        executionContract: "strict-agentic",
-        allowEmptyStopContinuation: true,
-        replyDeliveryState: result.sourceReplyDeliveryState ?? "missing",
-        payloadCount: 0,
-        aborted: false,
-        timedOut: false,
-        attempt: result,
+      finalizerInstruction: resolveSettledTurnFinalizationRequest({
+        ...terminal,
+        payloadsWithToolMedia: terminal.prepared.payloadsWithToolMedia,
+        replyDeliveryState: result.sourceReplyDeliveryState,
+        settledTurnFinalizationAvailable: true,
+        hasTerminalToolPresentation: false,
       }),
     };
   }
 
-  it.each<[string, ModelCall[], boolean]>([
-    ["last tool batch", [{ tools: ["progress"] }, {}], true],
-    ["later work", [{ tools: ["progress"], async: true }, { tools: ["read"] }, {}], false],
-    ["shared provider response", [{ tools: ["read", "progress"], async: true }, {}], false],
-  ])("settles source progress with %s", async (_name, calls, delivered) => {
+  it.each<[string, ModelCall[]]>([
+    ["last tool batch", [{ tools: ["progress"] }, {}]],
+    ["later work", [{ tools: ["progress"], async: true }, { tools: ["read"] }, {}]],
+    ["shared provider response", [{ tools: ["read", "progress"], async: true }, {}]],
+  ])("keeps a sent update non-final with %s", async (_name, calls) => {
     const { result, finalizerInstruction } = await settleRealLoop(calls);
-    expect(result.sourceReplyDeliveryState).toBe(delivered ? "delivered" : "missing");
-    expect(result.messagingToolSentTargets?.map((send) => send.sourceReplyFinal)).toEqual([
-      delivered,
+    expect(result.sourceReplyDeliveryState).toBe("missing");
+    expect(result.messagingToolSentTargets).toMatchObject([{ sourceReplyFinal: false }]);
+    expect(result.messagingToolSentTexts).toEqual(["Started the run, I will report back."]);
+    expect(finalizerInstruction).toContain("Do not call tools in this step.");
+    expect(finalizerInstruction).toContain("answer exactly NO_REPLY");
+  });
+
+  it("honors deliberate silence without promoting a progress send", async () => {
+    const { result, finalizerInstruction } = await settleRealLoop([
+      { tools: ["progress"] },
+      { text: "NO_REPLY" },
     ]);
-    if (delivered) {
-      expect(finalizerInstruction).toBeNull();
-    } else {
-      expect(finalizerInstruction?.instruction).toContain("Your turn ended without a final reply.");
-      expect(finalizerInstruction?.instruction).toContain("answer exactly NO_REPLY");
-    }
+    expect(result.sourceReplyDeliveryState).toBe("missing");
+    expect(finalizerInstruction).toBeNull();
   });
 });

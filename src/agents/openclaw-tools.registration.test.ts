@@ -1,21 +1,27 @@
 // Verifies OpenClaw tool registration, availability, and construction policy.
+import path from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import type { WidgetPresenter } from "../plugins/plugin-registration.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import * as userProfileList from "../state/user-profile-list.native.js";
-import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
+import { buildCliMcpGrantContext } from "./cli-runner/mcp-grant-context.js";
 import { createCodeModeTools } from "./code-mode.js";
 import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "./cron-creator-authority-context.js";
+import { prepareAttemptSystemPromptAdditions } from "./embedded-agent-runner/run/attempt-system-prompt-additions.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import {
@@ -25,6 +31,7 @@ import {
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
+import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { resolveCoreToolFactoryFamily } from "./tool-catalog.js";
 import {
   getGatewayToolCallerIdentity,
@@ -63,7 +70,7 @@ function createFastToolNames(options: CreateOpenClawToolsOptions): string[] {
   );
 }
 
-function createTestOpenClawTools(options: CreateOpenClawToolsOptions = {}) {
+function createTestOpenClawTools(options: CreateOpenClawToolsOptions) {
   return createOpenClawTools({
     ...options,
     config: withDefaultRoster(options.config),
@@ -118,6 +125,25 @@ it("keeps top-level tool argument names distinct from the required schema keywor
     }
   }
 });
+
+it.each([
+  ["without", undefined, "this run has no yield owner"],
+  ["with", () => {}, undefined],
+] as const)(
+  "keeps the yield owner's availability through tool assembly (%s onYield)",
+  (_label, onYield, reason) => {
+    const tools = createOpenClawCodingTools({
+      config: withDefaultRoster(undefined),
+      sessionKey: "agent:main:main",
+      sessionId: "session",
+      ...(onYield ? { onYield } : {}),
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+    });
+    expect(getAgentToolExecutionLocation(expectToolNamed(tools, "sessions_yield"))).toEqual(
+      reason ? { kind: "gateway", unavailableReason: reason } : { kind: "gateway" },
+    );
+  },
+);
 
 describe("openclaw-tools progress_card gating", () => {
   afterEach(() => {
@@ -179,10 +205,7 @@ describe("openclaw-tools progress_card gating", () => {
   it("keeps human-question tools on permitted primary sessions", async () => {
     for (const toolName of ["ask_user", "secrets"] as const) {
       const includeTool = (agentSessionKey?: string) =>
-        shouldIncludePrimarySessionToolForOpenClawTools(toolName, {
-          agentSessionKey,
-          questionInputMode: "native",
-        });
+        shouldIncludePrimarySessionToolForOpenClawTools(toolName, { agentSessionKey });
       expect(includeTool()).toBe(false);
       expect(includeTool("agent:main:main")).toBe(true);
       expect(includeTool("agent:main:subagent:worker")).toBe(false);
@@ -196,33 +219,26 @@ describe("openclaw-tools progress_card gating", () => {
     ).toBe(false);
     // ask_user must not depend on the TUI embedded-host flag; normal gateway
     // runs are the primary consumer.
-    expect(
-      createFastToolNames({
-        runSessionKey: "agent:main:non-embedded",
-        questionInputMode: "native",
-      }),
-    ).toEqual(expect.arrayContaining(["ask_user", "secrets"]));
-    setEmbeddedMode(true);
-
-    expect(
-      await withPreparedSessionCapabilityRead(() =>
-        createFastToolNames({
-          agentSessionKey: "agent:main:subagent:worker",
-          questionInputMode: "native",
-        }),
-      ),
-    ).not.toContain("ask_user");
-    expect(
-      createFastToolNames({
-        runSessionKey: "agent:main:run",
-        questionInputMode: "native",
-      }),
-    ).toContain("ask_user");
+    for (const [embedded, sessionOptions, available] of [
+      [false, { runSessionKey: "agent:main:non-embedded" }, true],
+      [true, { agentSessionKey: "agent:main:subagent:worker" }, false],
+      [true, { runSessionKey: "agent:main:run" }, true],
+    ] as const) {
+      setEmbeddedMode(embedded);
+      const names = await withPreparedSessionCapabilityRead(() =>
+        createFastToolNames({ ...sessionOptions, questionInputMode: "native" }),
+      );
+      expect(names.includes("ask_user")).toBe(available);
+      if (!embedded) {
+        expect(names).toContain("secrets");
+      }
+    }
   });
 
   it("keeps message tool in embedded message-tool-only completions", () => {
     setEmbeddedMode(true);
     const tools = createTestOpenClawTools({
+      agentChannel: "webchat",
       disablePluginTools: true,
       wrapBeforeToolCallHook: false,
       sourceReplyDeliveryMode: "message_tool_only",
@@ -272,14 +288,17 @@ describe("openclaw-tools progress_card gating", () => {
     expect(disabledTools).not.toContain("transcripts");
   });
 
-  it("registers task suggestions only for sessions with an actionable gateway sink", () => {
+  it("lists task suggestions on every session turn and gates them without a gateway sink", async () => {
     const withoutSession = createFastToolNames({
       cwd: "/repo",
       taskSuggestionDeliveryMode: "gateway",
     });
-    const withoutSink = createFastToolNames({
+    const withoutSink = createTestOpenClawTools({
       agentSessionKey: "agent:main:main",
       cwd: "/repo",
+      disableMessageTool: true,
+      disablePluginTools: true,
+      wrapBeforeToolCallHook: false,
     });
     const withSink = createFastToolNames({
       agentSessionKey: "agent:main:main",
@@ -289,24 +308,31 @@ describe("openclaw-tools progress_card gating", () => {
 
     expect(withoutSession).not.toContain("suggest_task");
     expect(withoutSession).not.toContain("dismiss_task");
-    expect(withoutSink).not.toContain("suggest_task");
-    expect(withoutSink).not.toContain("dismiss_task");
+    // The session's list keeps them; a turn whose client cannot show suggestions refuses the call.
+    const suggest = expectToolNamed(withoutSink, "suggest_task");
+    expectToolNamed(withoutSink, "dismiss_task");
+    const refused = await suggest.execute("no-sink", {});
+    expect(refused.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(refused.content)).toContain("Put the follow-up in your reply instead.");
     expect(withSink).toEqual(expect.arrayContaining(["suggest_task", "dismiss_task"]));
   });
 
   it("keeps explicitly allowed message tool in embedded completions", () => {
     setEmbeddedMode(true);
     const fromRuntimeAllowlist = createTestOpenClawTools({
+      agentChannel: "webchat",
       disablePluginTools: true,
       pluginToolAllowlist: ["message"],
       wrapBeforeToolCallHook: false,
     });
     const fromGlobalAlsoAllow = createTestOpenClawTools({
       config: { tools: { profile: "minimal", alsoAllow: ["message"] } } as OpenClawConfig,
+      agentChannel: "webchat",
       disablePluginTools: true,
       wrapBeforeToolCallHook: false,
     });
     const denied = createTestOpenClawTools({
+      agentChannel: "webchat",
       disablePluginTools: true,
       pluginToolAllowlist: ["message"],
       pluginToolDenylist: ["message"],
@@ -433,27 +459,24 @@ describe("gateway client capability tool filtering", () => {
   it("retains the requesting browser through coding tool assembly", async () => {
     const gatewayUiCommandTarget = { connId: "requester-tab", profileId: "requester" };
     const targets: unknown[] = [];
-    const call = vi
+    using _ = vi
       .spyOn(inProcessGateway, "callInProcessGatewayTool")
       .mockImplementation(async () => {
         targets.push(getGatewayToolCallerIdentity()?.gatewayUiCommandTarget);
         return { ok: true } as never;
       });
-    try {
-      const tools = createOpenClawCodingTools({
-        config: withDefaultRoster(undefined),
-        sessionKey: "agent:main:main",
-        clientCaps: ["ui-commands"],
-        gatewayUiCommandTarget,
-      });
-      await expectToolNamed(tools, "screen").execute("select", {
-        action: "navigate",
-        sessionKey: "agent:main:other",
-      });
-      expect(targets).toEqual([gatewayUiCommandTarget]);
-    } finally {
-      call.mockRestore();
-    }
+
+    const tools = createOpenClawCodingTools({
+      config: withDefaultRoster(undefined),
+      sessionKey: "agent:main:main",
+      clientCaps: ["ui-commands"],
+      gatewayUiCommandTarget,
+    });
+    await expectToolNamed(tools, "screen").execute("select", {
+      action: "navigate",
+      sessionKey: "agent:main:other",
+    });
+    expect(targets).toEqual([gatewayUiCommandTarget]);
   });
 
   it("exposes GitHub publication only from a prepared session capability", () => {
@@ -461,7 +484,7 @@ describe("gateway client capability tool filtering", () => {
     expect(hasTool(createOpenClawTools(), "github_identity_status")).toBe(false);
     expect(
       hasTool(createOpenClawTools({ githubPublicationAvailable: false }), "github_publish"),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       hasTool(createOpenClawTools({ githubPublicationAvailable: false }), "github_identity_status"),
     ).toBe(true);
@@ -470,14 +493,273 @@ describe("gateway client capability tool filtering", () => {
     ).toBe(true);
   });
 
+  it("offers session_project only for a session admitted in the default workspace", () => {
+    const built = (eligible?: boolean, tools?: OpenClawConfig["tools"]) =>
+      hasTool(
+        createTestOpenClawTools({
+          agentSessionKey: "agent:main:main",
+          config: { tools },
+          sessionProjectMoveEligible: eligible,
+        }),
+        "session_project",
+      );
+    expect(built()).toBe(false);
+    expect(built(true)).toBe(true);
+    expect(built(false, { alsoAllow: ["session_project"] })).toBe(false);
+  });
+
+  it("selects the Home schema from the run's routing config", () => {
+    setRuntimeConfigSnapshot({ session: { mainKey: "resident" } });
+    const allowsMove = (sessionKey: string) => {
+      const tools = createTestOpenClawTools({
+        agentSessionKey: sessionKey,
+        config: { session: { mainKey: "run-home" } },
+        sessionProjectMoveEligible: true,
+      });
+      return Value.Check(expectToolNamed(tools, "session_project").parameters, {
+        action: "move",
+        projectId: "test-project",
+      });
+    };
+    expect(allowsMove("agent:main:run-home")).toBe(false);
+    expect(allowsMove("agent:main:resident")).toBe(true);
+  });
+
+  it("refuses session_project at the turn gate unless the sender is owner or an operator was admitted", async () => {
+    const sessionProject = (options: {
+      senderIsOwner: boolean;
+      pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+    }) =>
+      expectToolNamed(
+        createOpenClawCodingToolsInternal({
+          config: withDefaultRoster(undefined),
+          sessionKey: "agent:main:dashboard:project",
+          sessionProjectMoveEligible: true,
+          ...options,
+        }),
+        "session_project",
+      );
+    const refused = await sessionProject({ senderIsOwner: false }).execute("guest", {
+      action: "list",
+    });
+    expect(refused.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(
+          "I did not run session_project. It needs the Gateway owner's authority",
+        ),
+      },
+    ]);
+    // The owner and an admitted non-owner operator reach the tool, which then needs its conversation.
+    for (const options of [
+      { senderIsOwner: true },
+      {
+        senderIsOwner: false,
+        pluginExecutionAuthority: createTestOperatorAuthority({
+          profileId: "member",
+          scopes: ["operator.write"],
+        }),
+      },
+    ]) {
+      await expect(sessionProject(options).execute("call", { action: "list" })).rejects.toThrow(
+        "session_project requires the current Gateway conversation.",
+      );
+    }
+  });
+
+  describe.each(["embedded", "cli"] as const)("%s project-move tool eligibility", (runtime) => {
+    const workspaceDir = path.resolve("project-move-default");
+    const alternateDir = path.resolve("project-move-alternate");
+    const projectDir = path.resolve("project-move-checkout");
+    const config: OpenClawConfig = {
+      agents: { entries: { main: { workspace: workspaceDir } } },
+      tools: { profile: "full", updatePlan: false },
+    };
+    const session = { sessionId: "project-move-test", updatedAt: 1 };
+    const cases: {
+      name: string;
+      sessionKey: string;
+      workspaceDir: string;
+      cwd?: string;
+      entry: InternalSessionEntry;
+      expected: boolean;
+    }[] = [
+      {
+        name: "the default workspace",
+        sessionKey: "agent:main:main",
+        workspaceDir,
+        entry: { ...session, sessionRoot: workspaceDir },
+        expected: true,
+      },
+      {
+        name: "a subagent with only a spawned cwd binding",
+        sessionKey: "agent:main:subagent:alternate",
+        workspaceDir,
+        cwd: alternateDir,
+        entry: {
+          ...session,
+          spawnedBy: "agent:main:main",
+          spawnedWorkspaceDir: workspaceDir,
+          spawnedCwd: alternateDir,
+        },
+        expected: false,
+      },
+      {
+        name: "a cron child borrowing its parent's project checkout",
+        sessionKey: "agent:main:cron:job:run:child",
+        workspaceDir: projectDir,
+        entry: session,
+        expected: false,
+      },
+      {
+        name: "the project-bound parent",
+        sessionKey: "agent:main:project-parent",
+        workspaceDir: projectDir,
+        entry: { ...session, projectId: "project", sessionRoot: projectDir },
+        expected: false,
+      },
+    ];
+    it.each(cases)("offers the tool only in $name when eligible", async (scenario) => {
+      const run = {
+        config,
+        agentId: "main",
+        sessionId: session.sessionId,
+        runId: "project-move-run",
+        sessionKey: scenario.sessionKey,
+        sessionFile: scenario.sessionKey,
+        workspaceDir: scenario.workspaceDir,
+        cwd: scenario.cwd,
+        entry: scenario.entry,
+        sessionEntry: scenario.entry,
+        senderIsOwner: true,
+        modelId: "synthetic-model",
+        provider: "synthetic",
+        prompt: "Inspect the tool list without running a model.",
+        timeoutMs: 1_000,
+      };
+      const capability =
+        runtime === "embedded"
+          ? await prepareAttemptSystemPromptAdditions(run)
+          : buildCliMcpGrantContext({
+              run,
+              config,
+              agentId: "main",
+              requireExplicitMessageTarget: false,
+              modelId: run.modelId,
+              modelProvider: run.provider,
+            });
+      const tools = createTestOpenClawTools({
+        config,
+        agentSessionKey: scenario.sessionKey,
+        workspaceDir: scenario.workspaceDir,
+        sessionProjectMoveEligible: capability.sessionProjectMoveEligible,
+      });
+      expect(hasTool(tools, "session_project")).toBe(scenario.expected);
+    });
+  });
+
+  it("negotiates GitHub reconnect guidance with the requesting Control UI", () => {
+    const olderTools = createOpenClawTools({
+      githubPublicationAvailable: false,
+      clientCaps: ["ui-commands"],
+    });
+    const capableTools = createOpenClawTools({
+      githubPublicationAvailable: false,
+      clientCaps: ["ui-commands", "ui-agent-github-settings"],
+    });
+
+    expect(JSON.stringify(expectToolNamed(olderTools, "screen").parameters)).not.toContain(
+      "github_identity_settings",
+    );
+    expect(JSON.stringify(expectToolNamed(capableTools, "screen").parameters)).toContain(
+      "github_identity_settings",
+    );
+    expect(expectToolNamed(olderTools, "github_identity_status").description).not.toContain(
+      "github_identity_settings",
+    );
+    expect(expectToolNamed(capableTools, "github_identity_status").description).toContain(
+      "github_identity_settings",
+    );
+  });
+
+  it("keeps reconnect definitions stable when an internal wake has no requesting client", async () => {
+    using _ = vi.spyOn(inProcessGateway, "callInProcessGatewayTool").mockResolvedValue({
+      effective: { credentialState: "configured_unavailable", refreshState: "expired" },
+    });
+    const listingClientCaps = ["ui-commands", "ui-agent-github-settings"];
+    const assemble = (clientCaps: string[]) =>
+      createTestOpenClawTools({
+        githubPublicationAvailable: false,
+        listingClientCaps,
+        clientCaps,
+        agentSessionKey: "agent:main:reconnect",
+        wrapBeforeToolCallHook: false,
+      });
+    const connected = assemble(listingClientCaps);
+    const background = assemble([]);
+    for (const name of ["screen", "github_identity_status"]) {
+      const before = expectToolNamed(connected, name);
+      const after = expectToolNamed(background, name);
+      expect(after.parameters).toEqual(before.parameters);
+      expect(after.description).toBe(before.description);
+    }
+    expect(
+      JSON.stringify(
+        await expectToolNamed(connected, "github_identity_status").execute("connected", {}),
+      ),
+    ).toContain("github_identity_settings");
+    expect(
+      JSON.stringify(
+        await expectToolNamed(background, "github_identity_status").execute("background", {}),
+      ),
+    ).toContain("Settings → Profile → GitHub accounts");
+  });
+
+  it.each([
+    {
+      name: "screen tool is denied",
+      allow: ["github_identity_status"],
+      actions: undefined,
+      expected: false,
+    },
+    {
+      name: "settings action is denied",
+      allow: ["github_identity_status", "screen"],
+      actions: { screen: ["navigate"] },
+      expected: false,
+    },
+    {
+      name: "settings action remains callable",
+      allow: ["github_identity_status", "screen"],
+      actions: { screen: ["github_identity_settings"] },
+      expected: true,
+    },
+  ])("uses manual reconnect guidance when $name", ({ allow, actions, expected }) => {
+    const tools = createTestOpenClawTools({
+      githubPublicationAvailable: false,
+      clientCaps: ["ui-commands", "ui-agent-github-settings"],
+      config: {
+        tools: {
+          gatewayPolicy: { allow, ...(actions ? { actions } : {}) },
+        },
+      },
+    });
+
+    const description = expectToolNamed(tools, "github_identity_status").description;
+    if (expected) {
+      expect(description).toContain("github_identity_settings");
+    } else {
+      expect(description).not.toContain("github_identity_settings");
+    }
+  });
+
   it.each([
     {
       scope: "operator.sessions.write",
       publishing: false,
       deny: false,
       managed: true,
-      expected: false,
-      actions: false,
+      expected: true,
     },
     {
       scope: "operator.write",
@@ -485,7 +767,6 @@ describe("gateway client capability tool filtering", () => {
       deny: false,
       managed: true,
       expected: true,
-      actions: true,
     },
     {
       scope: "operator.admin",
@@ -493,7 +774,6 @@ describe("gateway client capability tool filtering", () => {
       deny: false,
       managed: true,
       expected: true,
-      actions: true,
     },
     {
       scope: "operator.write",
@@ -501,7 +781,6 @@ describe("gateway client capability tool filtering", () => {
       deny: true,
       managed: true,
       expected: false,
-      actions: false,
     },
     {
       scope: "operator.write",
@@ -509,7 +788,6 @@ describe("gateway client capability tool filtering", () => {
       deny: false,
       managed: false,
       expected: false,
-      actions: false,
     },
     {
       scope: "operator.sessions.write",
@@ -517,7 +795,6 @@ describe("gateway client capability tool filtering", () => {
       deny: false,
       managed: true,
       expected: true,
-      actions: false,
     },
     {
       scope: "operator.write",
@@ -525,7 +802,6 @@ describe("gateway client capability tool filtering", () => {
       deny: false,
       managed: true,
       expected: true,
-      actions: true,
     },
     {
       scope: "operator.admin",
@@ -533,11 +809,10 @@ describe("gateway client capability tool filtering", () => {
       deny: false,
       managed: true,
       expected: true,
-      actions: true,
     },
   ])(
     "projects PR actions for $scope, publishing=$publishing, deny=$deny, managed=$managed",
-    async ({ scope, publishing, deny, managed, expected, actions }) => {
+    async ({ scope, publishing, deny, managed, expected }) => {
       const cfg = withDefaultRoster(deny ? { tools: { deny: ["github_publish"] } } : {});
       const sessionKey = "agent:main:nonpublishing-parent";
       const additionalInheritedToolNamesRef: string[] = [];
@@ -545,10 +820,9 @@ describe("gateway client capability tool filtering", () => {
         {
           agentId: "main",
           sessionKey,
-          operatorAuthority: createAdmittedRunOperatorAuthority({
+          operatorAuthority: createTestOperatorAuthority({
             profileId: "reviewer",
             scopes: [scope],
-            assertCurrent: () => {},
           }),
         },
         () =>
@@ -564,13 +838,7 @@ describe("gateway client capability tool filtering", () => {
             additionalInheritedToolNamesRef,
             senderIsOwner: false,
             wrapBeforeToolCallHook: false,
-            toolConstructionPlan: {
-              includeBaseCodingTools: false,
-              includeShellTools: false,
-              includeChannelTools: false,
-              includeOpenClawTools: true,
-              includePluginTools: false,
-            },
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
           }),
       );
       expect(additionalInheritedToolNamesRef.includes("github_publish")).toBe(
@@ -587,7 +855,7 @@ describe("gateway client capability tool filtering", () => {
           action: "inspect",
           publishingSessionKey: "agent:main:child",
         }),
-      ).toBe(actions);
+      ).toBe(true);
       expect(Value.Check(tool.parameters, { title: "Publish workspace" })).toBe(publishing);
       expect(Value.Check(tool.parameters, { action: "publish" })).toBe(publishing);
       expect(
@@ -598,28 +866,13 @@ describe("gateway client capability tool filtering", () => {
       ).toBe(false);
       expect(Value.Check(tool.parameters, { action: "refresh_base" })).toBe(false);
       expect(Value.Check(tool.parameters, { action: "edit" })).toBe(publishing);
-      expect(Value.Check(tool.parameters, { action: "ready" })).toBe(publishing || actions);
+      expect(Value.Check(tool.parameters, { action: "ready" })).toBe(true);
       expect(
         Value.Check(tool.parameters, { action: "ready", publishingSessionKey: "agent:main:child" }),
-      ).toBe(actions);
+      ).toBe(true);
       expect(Value.Check(tool.parameters, { action: "upload_evidence" })).toBe(false);
       if (!publishing) {
         expect(tool.description).toContain("cannot publish its own workspace");
-      } else if (!actions) {
-        expect(tool.parameters).toHaveProperty("properties", {
-          action: expect.any(Object),
-          pullRequestUrl: expect.any(Object),
-          draft: expect.any(Object),
-          title: expect.any(Object),
-          body: expect.any(Object),
-          requestId: expect.any(Object),
-          expectedHeadCommit: expect.any(Object),
-          expectedTitle: expect.any(Object),
-          expectedBody: expect.any(Object),
-        });
-        expect(tool.parameters).toHaveProperty("additionalProperties", false);
-        expect(tool.description).not.toContain("use inspect");
-        expect(tool.description).toContain("expectedHeadCommit");
       }
     },
   );
@@ -650,7 +903,7 @@ describe("gateway client capability tool filtering", () => {
       available: true,
       expected: false,
     },
-    { name: "unavailable publication", config: {}, available: false, expected: false },
+    { name: "unavailable publication", config: {}, available: false, expected: true },
     { name: "unprepared publication", config: {}, available: undefined, expected: false },
   ] satisfies {
     name: string;
@@ -666,44 +919,35 @@ describe("gateway client capability tool filtering", () => {
       tools: resolveSandboxToolPolicyForAgent(cfg, "main"),
     });
     const callers: unknown[] = [];
-    const call = vi
+    using call = vi
       .spyOn(inProcessGateway, "callInProcessGatewayTool")
       .mockImplementation(async () => {
         callers.push(getGatewayToolCallerIdentity()?.sessionKey);
         return { requestId: "publication-1", status: "requested" } as never;
       });
-    try {
-      const tools = createOpenClawCodingTools({
-        config: cfg,
-        sessionKey,
-        sandbox,
-        githubPublicationAvailable: available,
-        senderIsOwner: false,
-        wrapBeforeToolCallHook: false,
-        toolConstructionPlan: {
-          includeBaseCodingTools: false,
-          includeShellTools: false,
-          includeChannelTools: false,
-          includeOpenClawTools: true,
-          includePluginTools: false,
-        },
+
+    const tools = createOpenClawCodingTools({
+      config: cfg,
+      sessionKey,
+      sandbox,
+      githubPublicationAvailable: available,
+      senderIsOwner: false,
+      wrapBeforeToolCallHook: false,
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+    });
+    expect(hasTool(tools, "github_publish")).toBe(expected);
+    if (expected && available) {
+      await expectToolNamed(tools, "github_publish").execute("publish-1", {
+        title: "Publish fix",
       });
-      expect(hasTool(tools, "github_publish")).toBe(expected);
-      if (expected) {
-        await expectToolNamed(tools, "github_publish").execute("publish-1", {
-          title: "Publish fix",
-        });
-        expect(call).toHaveBeenCalledWith("sessions.github.publish", {
-          sessionKey,
-          idempotencyKey: "publish-1",
-          title: "Publish fix",
-        });
-        expect(callers).toEqual([sessionKey]);
-      } else {
-        expect(call).not.toHaveBeenCalled();
-      }
-    } finally {
-      call.mockRestore();
+      expect(call).toHaveBeenCalledWith("sessions.github.publish", {
+        sessionKey,
+        idempotencyKey: "publish-1",
+        title: "Publish fix",
+      });
+      expect(callers).toEqual([sessionKey]);
+    } else {
+      expect(call).not.toHaveBeenCalled();
     }
   });
 
@@ -727,6 +971,43 @@ describe("gateway client capability tool filtering", () => {
       ),
     ).toBe(false);
   });
+
+  it.each([
+    { name: "unset settings", gateway: {}, theme: true, terminal: true },
+    {
+      name: "Control UI off",
+      gateway: { controlUi: { enabled: false } },
+      theme: false,
+      terminal: true,
+    },
+    {
+      name: "terminal off",
+      gateway: { terminal: { enabled: false } },
+      theme: true,
+      terminal: false,
+    },
+    {
+      name: "both off",
+      gateway: { controlUi: { enabled: false }, terminal: { enabled: false } },
+      theme: false,
+      terminal: false,
+    },
+  ] satisfies {
+    name: string;
+    gateway: NonNullable<OpenClawConfig["gateway"]>;
+    theme: boolean;
+    terminal: boolean;
+  }[])(
+    "offers theme and terminal by feature setting with $name",
+    ({ gateway, theme, terminal }) => {
+      const tools = createOpenClawTools({
+        agentSessionKey: "agent:main:main",
+        config: { gateway },
+      });
+      expect(hasTool(tools, "theme")).toBe(theme);
+      expect(hasTool(tools, "terminal")).toBe(terminal);
+    },
+  );
 
   it("does not let tools.allow resurrect a gated tool for a channel run", () => {
     const tools = createOpenClawCodingTools({

@@ -4,8 +4,6 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionOperationEvent } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
@@ -75,83 +73,6 @@ function parseFallbackAttemptSummaries(summaries: unknown, attempts: unknown): s
   return out;
 }
 
-export function resolveChatProjectionRunId(params: {
-  localRunId?: string | null;
-  activeRunIds?: readonly string[];
-  queue?: readonly ChatQueueItem[];
-}): string | null {
-  if (params.localRunId) {
-    return params.localRunId;
-  }
-  const activeRunIds = new Set(params.activeRunIds ?? []);
-  // A session row can lag local completion. Restore its run identity only when
-  // the durable outbox independently proves that the same send is reconnecting.
-  return (
-    params.queue?.find(
-      (item) =>
-        item.sendState === "waiting-reconnect" &&
-        typeof item.sendRunId === "string" &&
-        activeRunIds.has(item.sendRunId),
-    )?.sendRunId ?? null
-  );
-}
-
-type WaitingApprovalSnapshotHost = Pick<
-  ToolStreamHost,
-  | "sessionKey"
-  | "assistantAgentId"
-  | "agentsList"
-  | "hello"
-  | "knownAgentRunIds"
-  | "waitingApprovalStatuses"
-  | "waitingApprovalResolvedIds"
->;
-
-export function reconcileWaitingApprovalsFromSnapshot(
-  host: WaitingApprovalSnapshotHost,
-  queue: readonly ExecApprovalRequest[],
-): boolean {
-  const waiting = (host.waitingApprovalStatuses ??= new Map());
-  const resolvedIds = (host.waitingApprovalResolvedIds ??= new Set());
-  const allQueuedIds = new Set(queue.map((approval) => approval.id));
-  for (const approvalId of resolvedIds) {
-    if (!allQueuedIds.has(approvalId)) {
-      resolvedIds.delete(approvalId);
-    }
-  }
-  const matchingApprovals = queue.filter(
-    (approval) =>
-      approval.kind === "exec" &&
-      approval.request.sessionKey &&
-      uiSessionEventMatches(host, approval.request.sessionKey, approval.request.agentId),
-  );
-  const queuedIds = new Set(matchingApprovals.map((approval) => approval.id));
-  let changed = false;
-  for (const approvalId of waiting.keys()) {
-    if (!queuedIds.has(approvalId)) {
-      waiting.delete(approvalId);
-      changed = true;
-    }
-  }
-  if (waiting.size > 0) {
-    return changed;
-  }
-  // On a fresh mount the inline approval card still exposes the parked request in the transcript.
-  // Spinner-label hydration across mounts needs an authoritative Gateway run-state contract and
-  // is deliberately deferred.
-  for (const approval of matchingApprovals) {
-    const runId = toTrimmedString(approval.request.runId);
-    if (!runId || !host.knownAgentRunIds?.has(runId) || resolvedIds.has(approval.id)) {
-      continue;
-    }
-    waiting.set(approval.id, {
-      runId,
-    });
-    changed = true;
-  }
-  return changed;
-}
-
 const COMPACTION_ACTIVE_STALE_TIMEOUT_MS = 5 * 60_000;
 const FALLBACK_TOAST_DURATION_MS = 8000;
 
@@ -166,18 +87,26 @@ function setCompactionStatus(
   host: ToolStreamHost,
   runId: string,
   phase: CompactionStatus["phase"],
-  itemId?: string,
+  { itemId, manualOperation }: Pick<CompactionStatus, "itemId" | "manualOperation"> = {},
 ) {
   const completed = phase === "complete";
   const previous = host.compactionStatus;
+  // A new itemless start must not inherit a completed row's item identity.
+  const startsUnkeyedOperation =
+    phase === "active" && !itemId && (previous?.phase !== "active" || Boolean(previous.itemId));
   const sameOperation =
-    previous?.runId === runId && (!itemId || !previous.itemId || previous.itemId === itemId);
+    previous?.runId === runId &&
+    !startsUnkeyedOperation &&
+    (!itemId || !previous.itemId || previous.itemId === itemId);
   const currentItemId = itemId ?? (sameOperation ? previous?.itemId : undefined);
   clearCompactionTimer(host);
   host.compactionStatus = {
     phase,
     runId,
     ...(currentItemId ? { itemId: currentItemId } : {}),
+    ...(manualOperation || (sameOperation && previous.manualOperation)
+      ? { manualOperation: true }
+      : {}),
     startedAt: sameOperation ? previous.startedAt : Date.now(),
     completedAt: completed ? Date.now() : null,
   };
@@ -206,21 +135,25 @@ export function handleSessionOperationEvent(
     return;
   }
 
-  const operationId = toTrimmedString(payload.operationId) ?? `session-compact:${sessionKey}`;
+  const operationId = toTrimmedString(payload.operationId);
+  const runId = operationId ?? `session-compact:${sessionKey}`;
+  const details: Pick<CompactionStatus, "manualOperation"> = {
+    manualOperation: operationId ? true : undefined,
+  };
 
   if (payload.phase === "start") {
-    setCompactionStatus(host, operationId, "active");
+    setCompactionStatus(host, runId, "active", details);
     return;
   }
 
   if (payload.phase !== "end") {
     return;
   }
-  if (host.compactionStatus?.runId && host.compactionStatus.runId !== operationId) {
+  if (host.compactionStatus?.runId && host.compactionStatus.runId !== runId) {
     return;
   }
   if (payload.completed === true) {
-    setCompactionStatus(host, operationId, "complete");
+    setCompactionStatus(host, runId, "complete", details);
     return;
   }
   clearCompactionTimer(host);
@@ -239,18 +172,15 @@ function handleCompactionEvent(host: ToolStreamHost, payload: AgentEventPayload)
   clearCompactionTimer(host);
 
   if (phase === "start") {
-    setCompactionStatus(host, payload.runId, "active", itemId);
+    setCompactionStatus(host, payload.runId, "active", { itemId });
     return;
   }
   if (phase === "end") {
     if (completed) {
       // Successful compaction can precede a retry; only lifecycle end completes it.
-      setCompactionStatus(
-        host,
-        payload.runId,
-        data.willRetry === true ? "retrying" : "complete",
+      setCompactionStatus(host, payload.runId, data.willRetry === true ? "retrying" : "complete", {
         itemId,
-      );
+      });
     } else {
       host.compactionStatus = null;
     }
@@ -365,6 +295,10 @@ function handleLifecycleApprovalEvent(host: ToolStreamHost, payload: AgentEventP
 }
 
 export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayload): boolean {
+  if (payload.stream === "run_status" && payload.data.phase === "preparing_tool") {
+    reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+    return true;
+  }
   if (
     payload.stream === "run_status" &&
     (payload.data.phase === "waiting_for_model" || payload.data.phase === "starting_model")

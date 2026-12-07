@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { registerResolvedAgentDir } from "../agents/agent-dir-registry.js";
+import { captureAuthProfileAuthorization } from "../agents/auth-profiles/authorization.js";
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { getRuntimeAuthProfileStoreCredentialMutationToken } from "../agents/auth-profiles/mutation-lineage.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
@@ -19,6 +20,7 @@ import {
   readPersistedSharedAuthProfileStoreRaw,
   resolveAuthProfileDatabasePath,
   writePersistedAuthProfileStateRaw,
+  writePersistedAuthProfileStoreRaw,
 } from "../agents/auth-profiles/sqlite.js";
 import {
   loadAuthProfileStoreWithoutExternalProfiles,
@@ -180,10 +182,7 @@ describe("secrets apply", () => {
   const project = (plan: SecretsApplyPlan) =>
     applyTesting.projectConfigForTest({ plan, env: fixture.env });
   const scrubPlan = () =>
-    createPlan({
-      targets: [createOpenAiProviderTarget()],
-      options: SCRUB_OPTIONS,
-    });
+    createPlan({ targets: [createOpenAiProviderTarget()], options: SCRUB_OPTIONS });
   const writeConfig = (config: unknown) => writeJsonFile(fixture.configPath, config);
   const writeStore = (store: unknown) => writeJsonFile(fixture.authStorePath, store);
   const writeProfiles = (profiles: Record<string, unknown>) =>
@@ -211,6 +210,8 @@ describe("secrets apply", () => {
     await writeJsonFile(resolveAuthProfileDatabasePath(agentDir), store);
     return store;
   };
+  const mutationRevision = (agentDir: string) =>
+    getRuntimeAuthProfileStoreCredentialMutationToken(agentDir).revision;
 
   async function configureAgents(firstAgentDir: string, secondAgentDir: string) {
     const entries = { first: { agentDir: firstAgentDir }, second: { agentDir: secondAgentDir } };
@@ -259,7 +260,7 @@ describe("secrets apply", () => {
   it("preflights and applies one-way scrub without plaintext backups", async () => {
     await fs.appendFile(
       fixture.envPath,
-      "GH_TOKEN=sk-openai-plaintext\nGITHUB_TOKEN=unmigrated-github-token\n", // pragma: allowlist secret
+      "GH_TOKEN=sk-openai-plaintext\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n", // pragma: allowlist secret
     );
     fixture.env.OPENAI_KEY_NEXT = fixture.env.OPENAI_API_KEY;
     const plan = createPlan({
@@ -312,7 +313,7 @@ describe("secrets apply", () => {
     expect((await readJsonFile(fixture.authJsonPath)).openai).toBeDefined();
 
     expect(await readText(fixture.envPath)).toBe(
-      "UNRELATED=value\nGITHUB_TOKEN=unmigrated-github-token\n",
+      "UNRELATED=value\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n",
     );
   });
 
@@ -324,19 +325,59 @@ describe("secrets apply", () => {
       { tokenRef: OPENAI_API_KEY_ENV_REF },
     ],
     [
-      "removes malformed ref residue",
+      "preserves credentials without a valid replacement ref",
       "api_key",
       { key: "sk-openai-plaintext", keyRef: "secretref-managed" }, // pragma: allowlist secret
-      {},
+      { key: "sk-openai-plaintext" }, // pragma: allowlist secret
     ],
   ] as const)("provider scrub %s", async (_name, type, fields, remaining) => {
-    await writeProfiles({ "openai:default": { type, provider: "openai", ...fields } });
+    // Seed persisted residue directly; normal writes strip inline values beside refs.
+    writePersistedAuthProfileStoreRaw(
+      createAuthProfileStoreFixture({ "openai:default": { type, provider: "openai", ...fields } }),
+      fixture.agentDir,
+    );
     await apply(scrubPlan());
     expect((await readAuthStore(fixture)).profiles["openai:default"]).toEqual({
       type,
       provider: "openai",
       ...remaining,
     });
+  });
+
+  it("preserves another agent's credential and fresh authorization during provider migration", async () => {
+    const otherDir = path.join(fixture.stateDir, "agents", "other", "agent");
+    const otherProfile = apiKey("fake-other-account-key");
+    await writeAgentStore(otherDir, { "openai:default": otherProfile });
+    await writeConfig({
+      agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+      models: { providers: { openai: createOpenAiProviderConfig() } },
+    });
+    const plan = createPlan({
+      targets: [createOpenAiProviderTarget(), createAuthTarget()],
+      options: SCRUB_OPTIONS,
+    });
+    const result = await apply(plan);
+    expect((await readAuthStore(fixture)).profiles["openai:default"]).toEqual({
+      type: "api_key",
+      provider: "openai",
+      keyRef: OPENAI_API_KEY_ENV_REF,
+    });
+    const authorization = await captureAuthProfileAuthorization({
+      profileId: "openai:default",
+      agentDir: otherDir,
+      assertCurrent() {},
+    });
+    try {
+      expect(authorization.assertCurrent).not.toThrow();
+      expect(
+        (await readAuthStore({ ...fixture, agentDir: otherDir })).profiles["openai:default"],
+      ).toEqual(otherProfile);
+      expect(result.warnings).toEqual([expect.stringContaining('Auth profile "openai:default"')]);
+      expect(result.warnings[0]).toContain(otherDir);
+      expect(result.warnings[0]).toContain("explicit auth-profile target");
+    } finally {
+      authorization.dispose();
+    }
   });
 
   it("keeps shared and implicit agent writes inside the explicitly routed state root", async () => {
@@ -375,7 +416,7 @@ describe("secrets apply", () => {
     expect(readPersistedSharedAuthProfileStoreRaw(fixture.env)).toEqual({
       version: 1,
       profiles: {
-        "openai:target-shared": { type: "api_key", provider: "openai" },
+        "openai:target-shared": apiKey("sk-target-shared"),
       },
     });
     expect(readPersistedAuthProfileStoreRaw(ambientMainDir)).toMatchObject({
@@ -476,30 +517,23 @@ describe("secrets apply", () => {
     await configureAgents(firstAgentDir, secondAgentDir);
     const firstState = { version: 1 as const, order: { openai: ["openai:preexisting"] } };
     registerResolvedAgentDir({ agentId: "first", agentDir: firstAgentDir, env: fixture.env });
-    const firstDatabase = openOpenClawAgentDatabase({
-      agentId: "first",
-      path: firstStorePath,
-    });
+    const firstDatabase = openOpenClawAgentDatabase({ agentId: "first", path: firstStorePath });
     writePersistedAuthProfileStateRaw(firstState, firstAgentDir, firstDatabase);
     replaceRuntimeAuthProfileStoreSnapshots([
       { agentDir: firstAgentDir, store: { profiles: {}, ...firstState } },
     ]);
-    const firstMutationRevision =
-      getRuntimeAuthProfileStoreCredentialMutationToken(firstAgentDir).revision;
+    const firstMutationRevision = mutationRevision(firstAgentDir);
     const plan = failSecondAgentWrite(secondAgentDir, "injected second auth store failure");
 
     await expect(apply(plan)).rejects.toThrow("injected second auth store failure");
 
     expect(await fs.stat(firstStorePath)).toBeDefined();
-    expect(readPersistedAuthProfileStoreRaw(firstAgentDir)).toBeNull();
-    expect(readPersistedAuthProfileStateRaw(firstAgentDir)).toEqual(firstState);
+    expect(persisted(firstAgentDir)).toEqual({ credentials: null, state: firstState });
     expect(getRuntimeAuthProfileStoreSnapshot(firstAgentDir)).toMatchObject({
       profiles: {},
       order: firstState.order,
     });
-    expect(
-      getRuntimeAuthProfileStoreCredentialMutationToken(firstAgentDir).revision,
-    ).toBeGreaterThan(firstMutationRevision);
+    expect(mutationRevision(firstAgentDir)).toBeGreaterThan(firstMutationRevision);
   });
 
   it.each(["credentials", "state"] as const)(
@@ -552,34 +586,27 @@ describe("secrets apply", () => {
   );
 
   it("preserves unrelated oauth profiles while applying auth-profile key ref targets", async () => {
-    await writeStore({
-      version: 1,
-      profiles: {
-        "openai:static": apiKey("sk-openai-static"), // pragma: allowlist secret
-        "openai:sidecar": {
-          type: "oauth",
-          provider: "openai",
-          oauthRef: { id: "codex-sidecar-ref", provider: "openai" },
-          email: "codex@example.invalid",
-        },
-        "anthropic:claude-cli": { provider: "claude-cli", type: "oauth" },
+    const profiles = {
+      "openai:static": apiKey("sk-openai-static"), // pragma: allowlist secret
+      "openai:sidecar": {
+        type: "oauth",
+        provider: "openai",
+        oauthRef: { id: "codex-sidecar-ref", provider: "openai" },
+        email: "codex@example.invalid",
       },
-      order: {
-        openai: ["openai:sidecar", "openai:static"],
-        "claude-cli": ["anthropic:claude-cli"],
-      },
-      lastGood: {
-        openai: "openai:sidecar",
-        "claude-cli": "anthropic:claude-cli",
-      },
-    });
-    const plan = targetPlan(createAuthTarget("main", "openai:static"));
-
-    expect((await apply(plan)).changed).toBe(true);
+      "anthropic:claude-cli": { provider: "claude-cli", type: "oauth" },
+    };
+    const order = {
+      openai: ["openai:sidecar", "openai:static"],
+      "claude-cli": ["anthropic:claude-cli"],
+    };
+    const lastGood = { openai: "openai:sidecar", "claude-cli": "anthropic:claude-cli" };
+    await writeStore({ version: 1, profiles, order, lastGood });
+    expect((await apply(targetPlan(createAuthTarget("main", "openai:static")))).changed).toBe(true);
     const store = await readAuthStore(fixture);
     expect(store).toMatchObject({
-      order: { openai: ["openai:sidecar", "openai:static"] },
-      lastGood: { "claude-cli": "anthropic:claude-cli" },
+      order: { openai: order.openai },
+      lastGood: { "claude-cli": lastGood["claude-cli"] },
     });
     expect(store.profiles).toEqual({
       "openai:static": { type: "api_key", provider: "openai", keyRef: OPENAI_API_KEY_ENV_REF },
@@ -593,6 +620,8 @@ describe("secrets apply", () => {
   });
 
   it("is idempotent on repeated write applies", async () => {
+    const envBefore = Buffer.from([0xff]);
+    await fs.writeFile(fixture.envPath, envBefore);
     const plan = scrubPlan();
 
     const first = await apply(plan);
@@ -607,6 +636,7 @@ describe("secrets apply", () => {
       config: stripVolatileConfigMeta(before.config),
     });
     expect(JSON.stringify(await readAuthStore(fixture))).toBe(storeBefore);
+    expect(await fs.readFile(fixture.envPath)).toEqual(envBefore);
   });
 
   it("rejects prototype-like plan target paths", async () => {
@@ -731,19 +761,43 @@ describe("secrets apply", () => {
     expect(nextConfig.plugins?.entries?.vault).toEqual({ enabled: true });
   });
 
-  it("scrubs config and state .env files when the config path is external", async () => {
-    const configDir = path.join(fixture.rootDir, "config");
-    const configPath = path.join(configDir, "openclaw.json");
-    const configEnvPath = path.join(configDir, ".env");
-    await fs.mkdir(configDir, { recursive: true });
-    await fs.copyFile(fixture.configPath, configPath);
-    await fs.copyFile(fixture.envPath, configEnvPath);
-    fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+  it.each(["valid", "config", "config-env", "state-env"])(
+    "safely rewrites config and external env files (%s bytes)",
+    async (encoding) => {
+      const configDir = path.join(fixture.rootDir, "config");
+      const configPath = path.join(configDir, "openclaw.json");
+      const configEnvPath = path.join(configDir, ".env");
+      await fs.mkdir(configDir, { recursive: true });
+      await fs.copyFile(fixture.configPath, configPath);
+      await fs.copyFile(fixture.envPath, configEnvPath);
+      fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+      if (encoding !== "valid") {
+        const file =
+          encoding === "config"
+            ? configPath
+            : encoding === "config-env"
+              ? configEnvPath
+              : fixture.envPath;
+        const bytes = await fs.readFile(file);
+        const marker = encoding === "config" ? "sk-openai-plaintext" : "UNRELATED=value";
+        const index = bytes.indexOf(marker);
+        expect(index).toBeGreaterThanOrEqual(0);
+        bytes[index + (encoding === "config" ? 0 : "UNRELATED=".length)] = 0xff;
+        await fs.writeFile(file, bytes);
+        const paths = [configPath, configEnvPath, fixture.envPath];
+        const before = await Promise.all(paths.map((pathname) => fs.readFile(pathname)));
+        await expect(apply(scrubPlan())).rejects.toThrow("valid UTF-8");
+        expect(await Promise.all(paths.map((pathname) => fs.readFile(pathname)))).toEqual(before);
+        return;
+      }
 
-    const applied = await apply(scrubPlan());
+      const applied = await apply(scrubPlan());
 
-    expect(applied.changedFiles).toEqual(expect.arrayContaining([configEnvPath, fixture.envPath]));
-    await expect(fs.readFile(configEnvPath, "utf8")).resolves.toBe("UNRELATED=value\n");
-    await expect(fs.readFile(fixture.envPath, "utf8")).resolves.toBe("UNRELATED=value\n");
-  });
+      expect(applied.changedFiles).toEqual(
+        expect.arrayContaining([configEnvPath, fixture.envPath]),
+      );
+      await expect(fs.readFile(configEnvPath, "utf8")).resolves.toBe("UNRELATED=value\n");
+      await expect(fs.readFile(fixture.envPath, "utf8")).resolves.toBe("UNRELATED=value\n");
+    },
+  );
 });

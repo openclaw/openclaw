@@ -7,11 +7,13 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
+import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { resolveEffectiveToolPolicy, resolveTrustedGroupId } from "./agent-tools.policy.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
@@ -40,7 +42,7 @@ import {
 import { prepareSandboxSessionTools } from "./tools/sessions-operator-authority.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
-function resolveManifestToolProfileNames(
+export function resolveManifestToolProfileNames(
   snapshot: Pick<PluginMetadataSnapshot, "plugins"> | undefined,
   profile: string | undefined,
 ): string[] {
@@ -49,16 +51,21 @@ function resolveManifestToolProfileNames(
   }
   return uniqueStrings(
     (snapshot?.plugins ?? []).flatMap((plugin) =>
-      (plugin.contracts?.tools ?? []).filter((toolName) =>
-        plugin.toolMetadata?.[toolName]?.profiles?.some((candidate) => candidate === profile),
-      ),
+      (plugin.contracts?.tools ?? [])
+        .filter((toolName) =>
+          plugin.toolMetadata?.[toolName]?.profiles?.some((candidate) => candidate === profile),
+        )
+        .flatMap((name) => manifestToolPolicyNames(plugin, name)),
     ),
   );
 }
 
 export type ConversationCapabilityProfileParams = {
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
   operatorProfileId?: string;
+  /** Captured policy owner; null excludes ambient request authority. */
+  operatorAuthority?: AdmittedRunOperatorAuthority | null;
   /** Original authenticated conversation, independent of the execution session route. */
   conversationId?: string | null;
   chatType?: string;
@@ -124,7 +131,8 @@ export function prepareConversationCapabilityProfile(params: ConversationCapabil
   return withPreparedSessionCapabilityRead(() => resolveConversationCapabilityProfile(params));
 }
 
-export function resolveConversationCapabilityProfile(params: ConversationCapabilityProfileParams) {
+/** Resolve live tool policy without constructing descriptive catalog metadata. */
+export function resolveConversationCapabilityPolicy(params: ConversationCapabilityProfileParams) {
   const messageProvider = params.messageProvider;
   const senderIsOwner = params.senderIsOwner;
   const effective = resolveEffectiveToolPolicy(params);
@@ -135,12 +143,9 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
         agentId: effective.agentId,
       }),
       senderIsOwner,
+      authority: params.operatorAuthority,
     });
-  const trustedGroup = resolveTrustedGroupId({
-    sessionKey: params.sessionKey,
-    spawnedBy: params.spawnedBy,
-    groupId: params.groupId,
-  });
+  const trustedGroup = resolveTrustedGroupId(params);
   // Group channel/space labels have no session-bound counterpart to verify
   // against; mask them whenever the trust check dropped the caller group id.
   const trustedGroupChannel = trustedGroup.dropped ? null : params.groupChannel;
@@ -155,7 +160,11 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
     ...params,
     subagentSessionKey,
     agentId: effective.agentId,
-    messageProvider: callerContext.local ? messageProvider : callerContext.channel,
+    // Local scheduled creators use the execution channel only for account lookup.
+    // Keep the run's provider unchanged for independent reply and event routing.
+    messageProvider: callerContext.local
+      ? (messageProvider ?? params.messageChannel)
+      : callerContext.channel,
     groupId: trustedGroup.groupId,
     groupChannel: trustedGroupChannel,
     groupSpace: trustedGroupSpace,
@@ -165,7 +174,13 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
     requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),
   });
-  const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
+  const {
+    groupPolicy,
+    senderPolicy,
+    subagentPolicy,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy,
+  } = requesterPolicies;
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(effective.profile),
     resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.profile),
@@ -201,7 +216,7 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
     profilePolicy,
     providerProfilePolicy,
     ...configuredOverridePolicies,
-    inheritedToolPolicy,
+    sessionInheritedToolPolicy,
     runtimeToolPolicy,
   ];
   const inheritedToolPolicyForSpawn =
@@ -215,13 +230,55 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
   ];
 
   return {
+    ...effective,
+    operatorAuthority: params.pluginExecutionAuthority,
+    sessionKey: params.sessionKey,
+    subagentSessionKey,
+    trustedGroup,
+    profilePolicy,
+    providerProfilePolicy,
+    profileAlsoAllow: mergeRuntimeToolAlsoAllowlist(effective.profileAlsoAllow),
+    providerProfileAlsoAllow: mergeRuntimeToolAlsoAllowlist(effective.providerProfileAlsoAllow),
+    groupPolicy,
+    senderPolicy,
+    sandboxPolicy: sandboxToolPolicy,
+    sandboxSessionRenameOnly,
+    subagentPolicy,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy,
+    inheritedToolPolicyForSpawn,
+    delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
+    inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
+    delegated: requesterPolicies.delegated,
+    requesterPolicySource: requesterPolicies.requesterPolicySource,
+    runtimeToolPolicyForInheritance,
+    inheritancePolicies,
+    explicitToolAllowlist: collectExplicitAllowlist(explicitToolAllowlistPolicies),
+    explicitToolOverrideAllowlist: collectExplicitAllowlist(explicitOverridePolicies),
+    explicitToolDenylist: collectExplicitDenylist(explicitToolAllowlistPolicies),
+    // A fixed listing builds plugins past sender, group and run denies; the turn policy gates calls.
+    sessionToolDenylist: collectExplicitDenylist(
+      explicitToolAllowlistPolicies.filter(
+        (policy) => ![groupPolicy, senderPolicy, runtimeToolPolicy].includes(policy),
+      ),
+    ),
+    runtimePluginToolGrant: params.runtimePluginToolGrant,
+  };
+}
+
+export function resolveConversationCapabilityProfile(params: ConversationCapabilityProfileParams) {
+  const policy = resolveConversationCapabilityPolicy(params);
+  const { trustedGroup } = policy;
+  const trustedGroupChannel = trustedGroup.dropped ? null : params.groupChannel;
+  const trustedGroupSpace = trustedGroup.dropped ? null : params.groupSpace;
+  return {
     requesterOrigin: captureRequesterOrigin({
       ...params,
       groupId: trustedGroup.groupId,
       groupChannel: trustedGroupChannel,
       groupSpace: trustedGroupSpace,
     }),
-    agentId: effective.agentId,
+    agentId: policy.agentId,
     serviceIdentity: {
       accountId: params.agentAccountId,
     },
@@ -234,7 +291,7 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
       policySessionKey: params.sessionKey,
       runSessionKey: params.runSessionKey,
       sessionId: params.sessionId,
-      messageProvider,
+      messageProvider: params.messageProvider,
       messageChannel: params.messageChannel,
       questionInputMode: resolveConversationQuestionInputMode(params),
       groupId: trustedGroup.groupId,
@@ -243,7 +300,7 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
       spawnedBy: params.spawnedBy,
     },
     sender: {
-      isOwner: senderIsOwner,
+      isOwner: params.senderIsOwner,
     },
     workspace: {
       workspaceRoot: resolveWorkspaceRoot(params.workspaceDir),
@@ -252,33 +309,7 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
         ? resolveWorkspaceRoot(params.spawnWorkspaceDir)
         : undefined,
     },
-    policy: {
-      ...effective,
-      sessionKey: params.sessionKey,
-      subagentSessionKey,
-      trustedGroup,
-      profilePolicy,
-      providerProfilePolicy,
-      profileAlsoAllow: mergeRuntimeToolAlsoAllowlist(effective.profileAlsoAllow),
-      providerProfileAlsoAllow: mergeRuntimeToolAlsoAllowlist(effective.providerProfileAlsoAllow),
-      groupPolicy,
-      senderPolicy,
-      sandboxPolicy: sandboxToolPolicy,
-      sandboxSessionRenameOnly,
-      subagentPolicy,
-      inheritedToolPolicy,
-      inheritedToolPolicyForSpawn,
-      delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
-      inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
-      delegated: requesterPolicies.delegated,
-      requesterPolicySource: requesterPolicies.requesterPolicySource,
-      runtimeToolPolicyForInheritance,
-      inheritancePolicies,
-      explicitToolAllowlist: collectExplicitAllowlist(explicitToolAllowlistPolicies),
-      explicitToolOverrideAllowlist: collectExplicitAllowlist(explicitOverridePolicies),
-      explicitToolDenylist: collectExplicitDenylist(explicitToolAllowlistPolicies),
-      runtimePluginToolGrant: params.runtimePluginToolGrant,
-    },
+    policy,
   };
 }
 

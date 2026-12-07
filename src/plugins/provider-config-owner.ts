@@ -21,19 +21,26 @@ export function hasConfiguredModelProvider(params: {
   );
 }
 
-/** Limits implicit catalogs to endpoints declared by their provider owner. */
+/** A blank authored URL selects the default endpoint, as in the models.json planner. */
+export function resolveConfiguredProviderCatalogBaseUrl(
+  config: OpenClawConfig | undefined,
+  provider: string,
+): string | undefined {
+  const baseUrl = findNormalizedProviderValue(config?.models?.providers, provider)?.baseUrl;
+  return typeof baseUrl === "string" && baseUrl.trim() === "" ? undefined : baseUrl;
+}
+
+/** Limits implicit catalogs to declared endpoints or the configured runtime origin. */
 export function isProviderCatalogSourceAllowed(params: {
   provider: string;
   config?: OpenClawConfig;
+  sourceBaseUrl?: unknown;
   plugin?: Pick<PluginManifestRecord, "modelCatalog"> & {
     providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   };
 }): boolean {
-  const configuredBaseUrl = findNormalizedProviderValue(
-    params.config?.models?.providers,
-    params.provider,
-  )?.baseUrl;
-  if (!configuredBaseUrl || !params.plugin) {
+  const configuredBaseUrl = resolveConfiguredProviderCatalogBaseUrl(params.config, params.provider);
+  if (!params.plugin) {
     return true;
   }
   const catalog = params.plugin.modelCatalog;
@@ -42,6 +49,30 @@ export function isProviderCatalogSourceAllowed(params: {
     catalog?.providers,
     alias?.provider ?? params.provider,
   );
+  const expectedBaseUrl = configuredBaseUrl ?? alias?.baseUrl ?? provider?.baseUrl;
+  if (
+    params.sourceBaseUrl !== undefined &&
+    expectedBaseUrl &&
+    catalog?.configuredEndpointDiscovery?.includes(
+      normalizeProviderId(alias?.provider ?? params.provider),
+    ) &&
+    findNormalizedProviderValue(catalog?.discovery, alias?.provider ?? params.provider) ===
+      "runtime"
+  ) {
+    const configuredUrl = normalizePluginProviderBaseUrl(expectedBaseUrl);
+    const sourceUrl =
+      typeof params.sourceBaseUrl === "string"
+        ? normalizePluginProviderBaseUrl(params.sourceBaseUrl)
+        : undefined;
+    // Removing an override returns runtime discovery to its manifest default.
+    // Static capability rows still use their declared endpoint restrictions below.
+    return Boolean(
+      configuredUrl && sourceUrl && new URL(configuredUrl).origin === new URL(sourceUrl).origin,
+    );
+  }
+  if (!configuredBaseUrl) {
+    return true;
+  }
   const baseUrls = [
     alias?.baseUrl,
     provider?.baseUrl,

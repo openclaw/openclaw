@@ -1,10 +1,16 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
-import type { ControlUiSessionPullRequestSnapshot } from "../../../../src/gateway/control-ui-contract.js";
+import type {
+  ControlUiSessionPullRequest,
+  ControlUiSessionPullRequestSnapshot,
+} from "../../../../src/gateway/control-ui-contract.js";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
+import { registerChatDetailsEnglish } from "../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createScrollPosition } from "../../lib/reactive/scroll-state.ts";
 import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { ContentPresentation } from "../../lib/solid/presentation.ts";
@@ -18,16 +24,26 @@ import {
   ChatDetailsMobileControls,
   type ChatDetailsMobilePage,
 } from "./components/chat-details-mobile-content.tsx";
+import { createDetailsProcessesPresentation } from "./components/chat-details-processes-presentation.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
-import { chatPullRequestId, retainedPublication } from "./components/chat-pull-requests.ts";
+import {
+  createProcessesPresentation,
+  isProcessesPresentationReady,
+} from "./components/chat-processes-presentation.ts";
+import {
+  chatPullRequestId,
+  publicationPullRequest,
+  retainedPublication,
+} from "./components/chat-pull-requests.ts";
 import { syncSessionPanelInputs, useSessionPanel } from "./components/chat-session-panel.tsx";
-import { createChatSessionSharingMobileAdapter } from "./components/chat-session-sharing-mobile-adapter.tsx";
+import { createChatSessionSharingMobileAdapter } from "./components/chat-session-sharing-mobile-adapter.ts";
 import type { PreparedChatSessionSharing } from "./components/chat-session-sharing-shared.tsx";
 import type { ChatSessionVersionsMobileProps } from "./components/chat-session-versions-mobile.tsx";
-import { createSessionAutomationInventory } from "./components/chat-summary-automations.tsx";
+import { createSessionAutomationInventory } from "./components/session-automation-inventory.tsx";
 import { ProcessesPanelData } from "./processes-panel-data.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatDetailsEnglish);
 
 export type MobileDetailsBindings = {
   sharing?: PreparedChatSessionSharing;
@@ -89,6 +105,7 @@ function MobileHostContent(
   nativeHost: ChatDetailsMobileHostContent,
 ) {
   const context = useOptionalApplication();
+  const gateway = context ? projectGateway(context.gateway) : undefined;
   const [requested, setRequested] = createSignal<{
     snapshot: ControlUiSessionPullRequestSnapshot | undefined;
   }>();
@@ -108,13 +125,25 @@ function MobileHostContent(
         },
       )
     : () => undefined;
+  const processPresentation = createProcessesPresentation(processes, true);
+  const detailsProcesses = createDetailsProcessesPresentation(
+    () => processes()?.snapshot.rows ?? [],
+  );
   const processData = createMemo(() => {
     const data = processes();
     if (!data) {
       return undefined;
     }
-    const { rows, error, errorKind, loading } = data.snapshot;
-    return { rows, error, errorKind, loading, refresh: () => data.refresh() };
+    const { error, errorKind, loading, hasResult } = data.snapshot;
+    return {
+      rows: detailsProcesses(),
+      presentation: processPresentation,
+      error,
+      errorKind,
+      loading,
+      hasResult,
+      refresh: () => data.refresh(),
+    };
   });
   const route = () => props.host.destination.page?.details;
   const activePeople = createMemo(() =>
@@ -204,12 +233,12 @@ function MobileHostContent(
     const owner = capturePresentation();
     return {
       ...recovery(),
-      pullRequests: owner.details.pullRequests ?? [],
-      onOpen: (request: NonNullable<ChatDetailsProps["pullRequests"]>[number]) => {
+      pullRequests: owner.details.displayPullRequests ?? owner.details.pullRequests ?? [],
+      onOpen: (request: ControlUiSessionPullRequest) => {
         if (
           owner.current() &&
           (owner.destination.page?.details?.kind ?? "root") === origin &&
-          owner.details.pullRequests?.includes(request)
+          (owner.details.displayPullRequests ?? owner.details.pullRequests)?.includes(request)
         ) {
           open({ kind: "pull-request", id: chatPullRequestId(request) }, request.title);
         }
@@ -242,7 +271,6 @@ function MobileHostContent(
           people: t("chat.mobileDetails.people"),
           taskProgress: t("sessionProgressCard.composerTitle"),
           subagents: t("chat.sessionDetails.subagents"),
-          processes: t("chat.sessionDetails.processes"),
           environment: t("chat.sessionDetails.environment"),
           context: t("chat.sessionDetails.context"),
           pullRequests: t("sessionHovercard.pullRequests"),
@@ -295,9 +323,6 @@ function MobileHostContent(
             case "people":
               open(destination, t("chat.sessionHeader.people"));
               break;
-            case "context":
-              open(destination, t("chat.sessionDetails.context"));
-              break;
             case "outputs":
               open(destination, t("chat.mobileDetails.outputs"));
               break;
@@ -347,9 +372,12 @@ function MobileHostContent(
         },
         onOpenSubagents: () => props.details.onOpenSubagents?.(),
       },
-      publicationEntry: publicationVisible()
-        ? { label: t("chat.activityPills.publication.review") }
-        : undefined,
+      // A publication whose PR is listed continues as that PR's row.
+      publicationEntry:
+        publicationVisible() &&
+        !publicationPullRequest(props.details.githubPublication, props.details.pullRequests ?? [])
+          ? { label: t("chat.activityPills.publication.review") }
+          : undefined,
     },
   }));
   const pages = createMemo<ChatDetailsMobilePage[]>(() => {
@@ -358,7 +386,6 @@ function MobileHostContent(
       { kind: "sharing", content: sharing },
       { kind: "session-access", content: sharing },
       { kind: "outputs" },
-      { kind: "context" },
       {
         kind: "automations",
         content: {
@@ -381,10 +408,7 @@ function MobileHostContent(
           sharing,
           labels: {
             people: t("chat.sessionHeader.people"),
-            viewingNow: t("presence.card.viewingNow"),
-            creator: t("chat.sessionSharing.creator"),
             owner: t("chat.sessionSharing.owner"),
-            participants: t("chat.sessionHeader.peopleParticipants"),
             mention: t("chat.sessionHeader.mention"),
             mentionPerson: (name) => t("chat.sessionHeader.mentionPerson", { name }),
             morePeople: (count) => t("chat.sessionHeader.morePeople", { count: String(count) }),
@@ -450,15 +474,16 @@ function MobileHostContent(
         selected?.kind === "pull-request-checks" ||
         selected?.kind === "pull-request-monitoring"
       ) {
-        const pullRequest = details.pullRequests?.find(
-          (request) => chatPullRequestId(request) === selected.id,
+        const pullRequests = details.displayPullRequests ?? details.pullRequests;
+        const pullRequest = pullRequests?.find(
+          (request): request is ControlUiSessionPullRequest & { taskOnly?: true } =>
+            request.state !== undefined && chatPullRequestId(request) === selected.id,
         );
+        const checkoutRequest = pullRequest?.taskOnly ? undefined : pullRequest;
         const currentRequest = () =>
-          owner.current() &&
-          pullRequest !== undefined &&
-          details.pullRequests?.includes(pullRequest);
+          owner.current() && pullRequest !== undefined && pullRequests?.includes(pullRequest);
         const openCi = (kind: "pull-request-checks" | "pull-request-monitoring", title: string) => {
-          if (currentRequest() && selected.kind === "pull-request") {
+          if (checkoutRequest && currentRequest() && selected.kind === "pull-request") {
             open({ kind, id: selected.id }, title);
           }
         };
@@ -467,9 +492,12 @@ function MobileHostContent(
           content: {
             ...recovery(),
             pullRequest,
-            onOpenChecks: () => openCi("pull-request-checks", t("chat.pullRequests.checksTitle")),
-            onOpenMonitoring: () =>
-              openCi("pull-request-monitoring", t("chat.pullRequests.ciMonitoring")),
+            onOpenChecks: checkoutRequest
+              ? () => openCi("pull-request-checks", t("chat.pullRequests.checksTitle"))
+              : undefined,
+            onOpenMonitoring: checkoutRequest
+              ? () => openCi("pull-request-monitoring", t("chat.pullRequests.ciMonitoring"))
+              : undefined,
             onDismiss: (request) => {
               if (
                 !currentRequest() ||
@@ -478,6 +506,10 @@ function MobileHostContent(
                 !details.onDismissPullRequest
               ) {
                 return;
+              }
+              // The receipt would otherwise reappear as this PR's pill.
+              if (publicationPullRequest(details.githubPublication, [request])) {
+                void details.githubPublication?.onNewAction?.();
               }
               details.onDismissPullRequest(request);
               if (props.host === owner.host && owner.host.destination === owner.destination) {
@@ -489,7 +521,7 @@ function MobileHostContent(
         });
         const ci = {
           ...recovery(),
-          pullRequest,
+          pullRequest: checkoutRequest,
           gateway: details.pullRequestsGateway,
           sessionKey: scopedSessionArtifactKey(
             details.sessionKey,
@@ -524,6 +556,21 @@ function MobileHostContent(
       <For each={pages()} keyed={(page) => page.kind}>
         {(page) => {
           const visible = () => props.presented && (route()?.kind ?? "root") === page().kind;
+          const [scrollport, setScrollport] = createSignal<HTMLDivElement>();
+          createScrollPosition(() => {
+            const owner = processes();
+            return {
+              retain:
+                page().kind === "root"
+                  ? {
+                      identity: [props.host.scopeKey, page().kind],
+                      target: scrollport(),
+                      presented: visible(),
+                      ready: isProcessesPresentationReady(owner, gateway?.read().snapshot),
+                    }
+                  : undefined,
+            };
+          });
           return (
             <ContentPresentation value={visible}>
               <div
@@ -534,7 +581,7 @@ function MobileHostContent(
               >
                 <div
                   class="chat-mobile-details-page__body"
-                  ref={[elementRef(props.details.onScrollPortRef)]}
+                  ref={[setScrollport, elementRef(props.details.onScrollPortRef)]}
                 >
                   <Show when={page().kind === "people"}>
                     <Show when={props.bindings?.peopleMentions?.status === "loading"}>

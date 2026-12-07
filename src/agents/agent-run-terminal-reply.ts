@@ -1,9 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import {
+  scanReasoningTags,
+  stripReasoningTagsFromMarkdown,
+} from "../../packages/markdown-core/src/reasoning-tags-batch.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
+import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
@@ -27,7 +32,8 @@ export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminal
   if (!text) {
     return { disposition: "empty" };
   }
-  return { disposition: "visible", text };
+  // Retained previews must not pin the full reply through a sliced/concatenated string.
+  return { disposition: "visible", text: Buffer.from(text, "utf16le").toString("utf16le") };
 }
 
 export type PreparedAgentRunTerminalReply = {
@@ -64,10 +70,27 @@ export function prepareAgentRunReplyText(rawText: string): string | undefined {
   return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(/[\r\n]\s*NO_REPLY\s*$/iu, "");
 }
 
+// An exact token after reasoning the model closed is silent; the reducer decides
+// what was reasoning. Stored-history readers keep their raw exact contract.
+function isSilentAfterClosedReasoning(rawText: string): boolean {
+  const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
+  return (
+    lastClose !== undefined &&
+    isSilentReplyText(rawText.slice(lastClose.index + lastClose.text.length)) &&
+    isSilentReplyText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
+  );
+}
+
 export function prepareAgentRunTerminalReply(params: {
   rawText?: string;
 }): PreparedAgentRunTerminalReply {
-  const text = prepareAgentRunReplyText(params.rawText ?? "");
+  const rawText = params.rawText ?? "";
+  const tagged = readTaggedReplyControl(rawText);
+  const text = tagged
+    ? tagged.text
+    : isSilentAfterClosedReasoning(rawText)
+      ? undefined
+      : prepareAgentRunReplyText(rawText);
   return {
     text: text ?? "",
     terminalReply:

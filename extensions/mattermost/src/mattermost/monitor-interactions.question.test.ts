@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const resolveOptionMock = vi.hoisted(() => vi.fn());
@@ -20,6 +21,11 @@ vi.mock("./interactions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./interactions.js")>()),
   createMattermostInteractionHandler: createInteractionHandlerMock,
 }));
+const dispatchReplyMock = vi.hoisted(() => vi.fn());
+vi.mock("./monitor-interaction-dispatch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./monitor-interaction-dispatch.js")>()),
+  dispatchMattermostInteractionReply: dispatchReplyMock,
+}));
 vi.mock("./runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-api.js")>()),
   registerPluginHttpRoute: vi.fn(() => () => {}),
@@ -37,10 +43,18 @@ const denied = { ok: false, denyReason: "channel-no-allowlist", roomLabel: "#tow
 function captureHandlers() {
   registerMattermostInteractions({
     monitor: {
-      account: { accountId: "main" },
+      account: { accountId: "main", config: {} },
       cfg: {},
       client: {},
-      core: { channel: { commands: { shouldHandleTextCommands: () => true } } },
+      core: {
+        channel: {
+          commands: { shouldHandleTextCommands: () => true },
+          routing: {
+            resolveAgentRoute: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+          },
+          inbound: { buildContext: buildChannelInboundEventContext },
+        },
+      },
       pairing: { readAllowFromStore: async () => [] },
       resources: { resolveChannelInfo: resolveChannelInfoMock },
       runtime: { error, log: vi.fn() },
@@ -51,10 +65,18 @@ function captureHandlers() {
     handleModelPickerInteraction: picker,
   } as never);
   const options = createInteractionHandlerMock.mock.calls[0]?.[0];
-  if (!options?.handleInteraction || !options.authorizeButtonClick) {
+  if (
+    !options?.handleInteraction ||
+    !options.authorizeButtonClick ||
+    !options.dispatchButtonClick
+  ) {
     throw new Error("registration did not supply interaction handlers");
   }
-  return { dispatch: options.handleInteraction, authorize: options.authorizeButtonClick };
+  return {
+    dispatch: options.handleInteraction,
+    authorize: options.authorizeButtonClick,
+    click: options.dispatchButtonClick,
+  };
 }
 let handlers: ReturnType<typeof captureHandlers>;
 function expectPrompt(response: Awaited<ReturnType<typeof handlers.dispatch>>, text: string) {
@@ -63,11 +85,7 @@ function expectPrompt(response: Awaited<ReturnType<typeof handlers.dispatch>>, t
 
 function questionInteraction(context: Record<string, unknown> = questionContext) {
   return {
-    payload: {
-      channel_id: "chan-1",
-      post_id: "post-1",
-      user_id: "user-1",
-    },
+    payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1" },
     userName: "ada",
     actionId: "question-1",
     actionName: "production",
@@ -97,12 +115,20 @@ it("submits the clicked option to the question Gateway and retires the prompt", 
   const response = await submit();
   expect(resolveOptionMock).toHaveBeenCalledTimes(1);
   expect([resolveOptionMock.mock.calls[0]?.[0], authorizeMock.mock.calls[0]?.[0]]).toMatchObject([
-    { questionId: QUESTION_ID, optionIndex: 1, senderId: "user-1" },
+    {
+      questionId: QUESTION_ID,
+      optionIndex: 1,
+      version: 2,
+      caller: { channelId: "mattermost", accountId: "main", senderId: "user-1" },
+    },
     { senderId: "user-1", channelId: "chan-1", hasControlCommand: false },
   ]);
-  expect(response?.ephemeral_text).toBe("Answer submitted.");
-  expect(response?.update?.props).toEqual({
-    attachments: [{ text: "✓ **production** selected by @ada" }],
+  expect(response).toEqual({
+    ephemeral_text: "Answer submitted.",
+    update: {
+      message: "Which environment?",
+      props: { attachments: [{ text: "✓ **production** selected by @ada" }] },
+    },
   });
   expect(picker).not.toHaveBeenCalled();
   expect(authorizeMock).toHaveBeenCalledTimes(1);
@@ -141,10 +167,7 @@ it("refuses a click whose access is lost while the Gateway read is in flight", a
 
 it.each(["terminal", "gateway failure"] as const)("keeps the prompt after %s", async (state) => {
   if (state === "terminal") {
-    resolveOptionMock.mockResolvedValue({
-      status: "already-terminal",
-      reason: "already-terminal",
-    });
+    resolveOptionMock.mockResolvedValue({ status: "already-terminal", reason: "already-terminal" });
   } else {
     resolveOptionMock.mockRejectedValue(new Error("gateway down"));
   }
@@ -166,4 +189,32 @@ it("still hands every other click to the model picker", async () => {
   expect(resolveOptionMock).not.toHaveBeenCalled();
   expect(picker).toHaveBeenCalledTimes(1);
   expect(response?.ephemeral_text).toBe("picker");
+});
+
+it.each([true, false])("keeps button command access: %s", async (authorized) => {
+  authorizeMock.mockResolvedValue({ ok: true, channelIngress: { commandAccess: { authorized } } });
+  const authorization = await handlers.authorize({
+    payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1", user_name: "ada" },
+    post: { id: "post-1" },
+    actionId: "pickb",
+  } as never);
+  // The post is already updated and acknowledged; a later policy read must not drop the turn.
+  authorizeMock.mockResolvedValue(denied);
+  await handlers.click({
+    channelId: "chan-1",
+    userId: "user-1",
+    userName: "ada",
+    actionId: "pickb",
+    actionName: "Beta",
+    callbackData: "::/pick b",
+    postId: "post-1",
+    post: { id: "post-1" },
+    admitted: authorization.ok ? authorization.admitted : undefined,
+  } as never);
+  expect(authorizeMock).toHaveBeenCalledTimes(1);
+  expect(dispatchReplyMock.mock.calls[0]?.[2]?.ctxPayload).toMatchObject({
+    BodyForAgent: "callback_data: /pick b",
+    BodyForCommands: "",
+    CommandAuthorized: authorized,
+  });
 });

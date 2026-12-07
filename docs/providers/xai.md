@@ -83,13 +83,13 @@ bundled xAI model provider reuses it as a fallback too.
 </Note>
 
 `openclaw status --usage`, `/status`, and the Control UI usage cards show
-SuperGrok quota when the xAI provider is signed in with OAuth. OpenClaw fetches
-the Grok billing window for that subscription and reports its reset time through
-the normal provider-usage surface. When xAI omits an included-usage percent on an
-otherwise valid weekly or monthly billing period, OpenClaw reports that included
-usage was omitted instead of inventing a percentage or showing generic
-"No usage data". Pay-as-you-go on-demand counters are not treated as SuperGrok
-subscription quota. API-key-only xAI setups are intentionally not
+SuperGrok quota when the xAI provider is signed in with OAuth. When usable
+included-usage data is available, OpenClaw shows the quota window and its reset
+time, if available. If xAI omits included-usage fields on an otherwise valid
+weekly or monthly billing period, OpenClaw instead shows "Included usage omitted",
+without a quota percentage or reset countdown. It does not invent a percentage
+or show generic "No usage data". Pay-as-you-go on-demand counters are not treated
+as SuperGrok subscription quota. API-key-only xAI setups are intentionally not
 shown as SuperGrok usage because xAI Console API credits and SuperGrok
 subscription quota are separate billing buckets.
 
@@ -210,7 +210,7 @@ below or under known limits.
 | xAI capability             | OpenClaw surface                        | Status                                               |
 | -------------------------- | --------------------------------------- | ---------------------------------------------------- |
 | Chat / Responses           | `xai/<model>` model provider            | Yes                                                  |
-| Context compaction         | `/compact` and threshold compaction     | Yes via `/v1/responses/compact`                      |
+| Context compaction         | `/compact` and threshold compaction     | Yes (OpenClaw checkpoint)                            |
 | Server-side web search     | `web_search` provider `grok`            | Yes                                                  |
 | Server-side X search       | `x_search` tool                         | Yes                                                  |
 | Server-side code execution | `code_execution` tool                   | Yes                                                  |
@@ -229,6 +229,11 @@ batch transcription, xAI's streaming STT WebSocket for live voice-call
 transcription, xAI's Grok Voice Agent WebSocket for Talk realtime sessions,
 and the Responses API for chat, search, and code-execution tools.
 </Note>
+
+For vision input, inline GIFs are sent to xAI as first-frame JPEG images, including
+images retained from `view_image` on later turns. Stored image bytes are unchanged.
+PNG, JPEG, and WebP inputs keep their existing formats. Encoding errors use the
+existing request failure handling.
 
 ### Legacy fast-mode compatibility
 
@@ -282,9 +287,11 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
   `x_search` and `code_execution` run on xAI's servers. xAI bills $5 per 1,000
   tool calls, plus the model's input and output tokens. With each tool's
   `enabled` setting omitted, OpenClaw exposes it only for an active xAI model.
-  A known non-xAI model provider requires an explicit per-tool `enabled: true`;
-  a missing or unresolved provider blocks the request. xAI auth is always required,
-  and `enabled: false` disables the tool for every provider.
+  A known non-xAI model provider requires an explicit per-tool `enabled: true`,
+  except that Grok OAuth sign-in exposes `x_search` without it: those searches
+  use only the OAuth subscription credential and never fall back to an API key.
+  A missing or unresolved provider blocks the request. xAI auth is always
+  required, and `enabled: false` disables the tool for every provider.
 </Warning>
 
 <AccordionGroup>
@@ -308,9 +315,11 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     - Classic modes: text-to-video, image-to-video, reference-image generation,
       remote video edit, and remote video extension
     - Video 1.5 mode: image-to-video only, with exactly one first-frame image
-    - Aspect ratios: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`;
-      classic and Video 1.5 image-to-video inherit the source image ratio when
-      omitted
+    - Classic text-to-video and reference-image generation accept `1:1`, `16:9`,
+      `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, and `5:2` (default `16:9`).
+    - When animating a first-frame image, classic and Video 1.5 always use the
+      source image's aspect ratio. `video_generate` reports a requested
+      `aspectRatio` as ignored.
     - Resolutions: classic `480P`/`720P`; Video 1.5 also supports `1080P`; all
       generation modes default to `480P`
     - Duration: 1-15 seconds for generation/image-to-video, 1-10 seconds when
@@ -374,6 +383,11 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     stored and delivered through the normal channel attachment path. Local
     reference images are converted to data URLs; remote `http(s)` references
     pass through unchanged.
+
+    For an operator-controlled private image endpoint, set `models.providers.xai.baseUrl`
+    and `models.providers.xai.request.allowPrivateNetwork: true`. Private endpoints
+    remain blocked without that opt-in. Returned image URLs and their redirects
+    cannot use this endpoint opt-in to reach other private origins.
 
     Select `xai/grok-imagine-image-2.0` explicitly to use Image 2.0; the default
     remains `xai/grok-imagine-image`. Explicit provider-qualified image model IDs
@@ -503,6 +517,10 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     - Default endpointing: `800ms`
     - Interim transcripts: enabled by default
 
+    Dictation previews retain locked chunks across short pauses. A replacement
+    connection commits those chunks as an interrupted utterance before showing
+    new speech; unconfirmed text from the old connection is discarded.
+
     Voice Call's Twilio media stream sends G.711 mu-law audio frames, so the
     xAI provider forwards those frames directly without transcoding:
 
@@ -614,12 +632,12 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
 
     | Key               | Type    | Default                   | Description                                      |
     | ----------------- | ------- | ------------------------- | ------------------------------------------------ |
-    | `enabled`         | boolean | Automatic for xAI models  | Disable, or opt in for a known non-xAI provider |
+    | `enabled`         | boolean | Automatic for xAI models and Grok OAuth | Disable, or opt in to API-key billing for a known non-xAI provider |
     | `model`           | string  | `grok-4.7`                | Model used for x_search requests                 |
     | `baseUrl`         | string  | -                         | xAI Responses base URL override                  |
     | `inlineCitations` | boolean | -                         | Include inline citations in results              |
     | `maxTurns`        | number  | -                         | Maximum conversation turns                       |
-    | `timeoutSeconds`  | number  | `30`                      | Request timeout in seconds                       |
+    | `timeoutSeconds`  | number  | `60`                      | Request timeout in seconds                       |
     | `cacheTtlMinutes` | number  | `15`                      | Cache time-to-live in minutes                    |
 
     ```json5
@@ -654,7 +672,7 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     | `enabled`        | boolean | Automatic for xAI models | Disable, or opt in for a known non-xAI provider |
     | `model`          | string  | `grok-4.7`               | Model used for code execution requests           |
     | `maxTurns`       | number  | -                        | Maximum conversation turns                       |
-    | `timeoutSeconds` | number  | `30`                     | Request timeout in seconds                       |
+    | `timeoutSeconds` | number  | `60`                     | Request timeout in seconds                       |
 
     <Note>
     This is remote xAI sandbox execution, not local [`exec`](/tools/exec).
@@ -676,43 +694,6 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
       },
     }
     ```
-
-  </Accordion>
-
-  <Accordion title="Context compaction">
-    Native `api.x.ai` Responses routes use xAI's server-side
-    [`/responses/compact`](https://docs.x.ai/developers/advanced-api-usage/context-compaction)
-    endpoint by default for manual `/compact` and threshold-driven preflight
-    compaction. The session keeps its OpenClaw transcript unchanged and stores
-    xAI's opaque checkpoint for the next request. Completion notices report
-    the provider's before and after token counts.
-
-    Disable the endpoint for one model with:
-
-    ```json5
-    {
-      agents: {
-        defaults: {
-          models: {
-            "xai/grok-4.5": {
-              params: { responsesCompactEndpoint: false },
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    Other Responses-compatible providers can opt in with
-    `params.responsesCompactEndpoint: true`; non-Responses routes ignore the
-    setting. The public OpenAI Responses API also enables this endpoint by
-    default for budget compaction and `/compact`. Its inline `context_management`
-    compaction is separately controlled by `responsesServerCompaction`.
-
-    Endpoint failures fall back to OpenClaw's client-side summarization.
-    Provider-confirmed overflow recovery never calls the endpoint because
-    xAI requires the input to fit the model context window before compaction.
-    Predicted pressure can try the endpoint before submitting the next turn.
 
   </Accordion>
 

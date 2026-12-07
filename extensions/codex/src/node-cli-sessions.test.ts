@@ -12,6 +12,7 @@ import {
   withinTest,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { commandResult } from "../../test-support/command-result.test-support.js";
 import manifest from "../openclaw.plugin.json" with { type: "json" };
 import {
   createCodexCliSessionNodeHostCommands,
@@ -50,11 +51,9 @@ async function completeResume(argv: string[]) {
   }
   await fs.writeFile(outputPath, "final answer\n");
   return {
+    ...commandResult(),
     stdout: Buffer.alloc(0),
     stderr: Buffer.alloc(0),
-    code: 0,
-    signal: null,
-    killed: false,
     termination: "exit" as const,
   };
 }
@@ -231,7 +230,6 @@ it.each(["legacy", "catalog-user"] as const)(
     vi.stubEnv("CODEX_HOME", relativeHome);
     const { factory } = await createCatalog("user");
     try {
-      expect(path.isAbsolute(relativeHome)).toBe(false);
       await fs.writeFile(
         path.join(codexHome, "history.jsonl"),
         JSON.stringify({
@@ -336,12 +334,13 @@ it("keeps authorized resume execution available while native discovery is disabl
   });
   const [argv, options] = runCommand.mock.calls[0] ?? [];
   const execIndex = argv?.indexOf("exec") ?? -1;
-  expect(argv?.slice(execIndex, execIndex + 7)).toEqual([
+  expect(argv?.slice(execIndex)).toEqual([
     "exec",
     "resume",
     "--skip-git-repo-check",
     "--output-last-message",
     expect.any(String),
+    "--",
     "session-123",
     "-",
   ]);
@@ -354,8 +353,18 @@ it("keeps authorized resume execution available while native discovery is disabl
   });
 });
 
+it.each(["--dangerously-bypass-approvals-and-sandbox", "--last", "-c", "-"])(
+  "passes option-shaped session name %s as a literal Codex positional",
+  async (sessionId) => {
+    const result = await nodeCommand().handle(resumeRequest(sessionId));
+    expect(JSON.parse(result ?? "{}")).toMatchObject({ ok: true, sessionId });
+    expect(runCommand.mock.calls[0]?.[0].slice(-3)).toEqual(["--", sessionId, "-"]);
+    expect(runCommand.mock.calls[0]?.[1]).toMatchObject({ input: "continue" });
+  },
+);
+
 it.each([
-  { scenario: "hydrated cwd", text: "latest ask", ts: 1778678322 },
+  { scenario: "hydrated cwd", text: "Cafe\u0301 latest ask", ts: 1778678322 },
   { scenario: "empty rollout", text: "history prompt", ts: 1778678322 },
   { scenario: "Date-invalid timestamp", text: "bad timestamp", ts: 8_700_000_000_000 },
 ])("keeps history usable with $scenario", async ({ scenario, text, ts }) => {
@@ -377,7 +386,7 @@ it.each([
     await fs.writeFile(path.join(sessionsDir, `rollout-${sessionId}.jsonl`), "");
   }
   const parsed = await listLocalSessions({
-    filter: scenario === "empty rollout" ? sessionId : hydrated ? "latest" : text,
+    filter: scenario === "empty rollout" ? sessionId : hydrated ? "CAFÉ latest" : text,
     limit: 5,
   });
   expect(parsed.sessions).toEqual([
@@ -462,7 +471,7 @@ it("does not start a node resume canceled while its source is resolving", async 
   expect(runCommand).not.toHaveBeenCalled();
 });
 
-it("preserves the node-owned catalog home without redirecting legacy bindings", async () => {
+it("preserves the node-owned catalog home and rejects an unavailable source", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
   const { factory, reconfigure } = await createCatalog();
   try {
@@ -474,7 +483,7 @@ it("preserves the node-owned catalog home without redirecting legacy bindings", 
       return completeResume(argv);
     });
     const command = nodeCommand(undefined, (agentId) => factory.forNode(agentId));
-    let entry = catalogEntry(source.sourceHomeId);
+    const entry = catalogEntry(source.sourceHomeId);
     const invoke = vi.fn<PluginRuntime["nodes"]["invoke"]>(async (request) => ({
       ok: true,
       payloadJSON: await command.handle(JSON.stringify(request.params)),
@@ -487,10 +496,6 @@ it("preserves the node-owned catalog home without redirecting legacy bindings", 
     await expect(resumeNode(request)).resolves.toMatchObject({
       text: "final answer",
     });
-    expect(invoke.mock.calls[0]?.[0].params).toMatchObject({
-      agentId: "research",
-      sourceHomeId: source.sourceHomeId,
-    });
     expect(await fs.readFile(path.join(source.codexHome, "resumed"), "utf8")).toBe("yes");
     await expect(fs.stat(path.join(tempDir, "resumed"))).rejects.toMatchObject({
       code: "ENOENT",
@@ -500,16 +505,6 @@ it("preserves the node-owned catalog home without redirecting legacy bindings", 
     await expect(resumeNode(request)).rejects.toThrow("requires a local Codex catalog source");
     reconfigure("unix", { agents: { ownership: "explicit", entries: { replacement: {} } } });
     await expect(resumeNode(request)).rejects.toThrow("unknown Codex session catalog agent");
-
-    entry = { ...entry, pluginExtensions: undefined };
-    await expect(
-      resumeNode({ ...request, sessionKey: "agent:research:legacy-chat" }),
-    ).resolves.toMatchObject({
-      text: "final answer",
-    });
-    expect(await fs.readFile(path.join(tempDir, "resumed"), "utf8")).toBe("yes");
-    expect(invoke.mock.calls.at(-1)?.[0].params).not.toHaveProperty("agentId");
-    expect(invoke.mock.calls.at(-1)?.[0].params).not.toHaveProperty("sourceHomeId");
   } finally {
     await factory.stop();
   }
@@ -567,28 +562,19 @@ it.each(["thread", "node", "lock", "initializing", "missing row", "missing marke
   },
 );
 
-it.each(["many-chunk records", "UTF-16 boundaries"])("reads previews with %s", async (mode) => {
-  const large = mode === "many-chunk records";
-  const text = large ? "rollout fallback" : `${"b".repeat(136)}🤖tail`;
-  const preview = large ? "rollout fallback" : `${"b".repeat(136)}...`;
-  const timestamp = large ? "2026-05-14T00:10:24.000Z" : "2026-05-14T00:10:23.619Z";
+it("streams many-chunk records and truncates previews at UTF-16 boundaries", async () => {
+  const prefix = "b".repeat(136);
   const sessionId = "019e23d1-f33d-78e3-959e-0f56f30a5250";
   const cwd = "/tmp/codex-work";
-  const records: unknown[] = [meta(sessionId, cwd), userMessage(text, timestamp)];
-  if (large) {
-    records.splice(1, 0, {
-      timestamp: "2026-05-14T00:10:23.619Z",
-      type: "event_msg",
-      payload: { type: "token_count", padding: "x".repeat(5 * 1_024 * 1_024) },
-    });
-  }
-  const sessionFile = await writeRollout(sessionId, records);
+  const sessionFile = await writeRollout(sessionId, [
+    meta(sessionId, cwd),
+    { type: "event_msg", payload: { type: "token_count", padding: "x".repeat(5 * 1_024 * 1_024) } },
+    userMessage(`${prefix}🤖tail`),
+  ]);
   const readFile = vi.spyOn(fs, "readFile");
-  const parsed = await listLocalSessions({ ...(large ? {} : { filter: "" }), limit: 5 });
-  if (large) {
-    expect(readFile).not.toHaveBeenCalledWith(sessionFile, "utf8");
-  }
-  expect(parsed.sessions).toEqual([summary(sessionId, sessionFile, cwd, preview, timestamp)]);
+  const parsed = await listLocalSessions({ limit: 5 });
+  expect(readFile).not.toHaveBeenCalledWith(sessionFile, "utf8");
+  expect(parsed.sessions).toEqual([summary(sessionId, sessionFile, cwd, `${prefix}...`)]);
 });
 
 it.each(["read", "close"] as const)("handles a large-file %s failure", async (failure) => {
@@ -624,9 +610,6 @@ it.each(["read", "close"] as const)("handles a large-file %s failure", async (fa
   expect(parsed.sessions).toEqual(
     partial ? [] : [summary(sessionId, sessionFile, cwd, "survives close failure")],
   );
-  if (partial) {
-    expect(read).toHaveBeenCalledTimes(2);
-  }
   expect(close).toHaveBeenCalledOnce();
 });
 

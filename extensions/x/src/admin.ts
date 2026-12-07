@@ -1,8 +1,12 @@
-import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { listXAccountIds, resolveDefaultXAccountId, resolveXAccount } from "./accounts.js";
+import {
+  listXAccountIds,
+  listXRuntimeAccountIds,
+  resolveXAccount,
+  resolveXAccountKey,
+} from "./accounts.js";
 import {
   mergeXAllowlist,
   normalizeXUserId,
@@ -29,6 +33,7 @@ class XAdminError extends Error {
   constructor(
     readonly code: "FORBIDDEN" | "INVALID_REQUEST",
     message: string,
+    readonly details?: { xHandleRequired: true },
   ) {
     super(message);
   }
@@ -46,6 +51,13 @@ function assertAdmin(request: Request) {
   request.sessionMutationAuthorization?.assertCurrent();
   request.sessionAccessAuthority?.assertCurrent();
   request.sessionMutationCommitGuard?.();
+}
+
+// Requests carry normalized ids; named account keys may keep their authored case.
+function hasXAccount(cfg: OpenClawConfig, accountId: string) {
+  return (
+    listXAccountIds(cfg).includes(accountId) || resolveXAccountKey(cfg, accountId) !== undefined
+  );
 }
 
 function callerIdentity(request: Request): string {
@@ -76,11 +88,11 @@ export function registerXAllowlistMethods(
     if (raw !== undefined && (typeof raw !== "string" || !raw.trim())) {
       throw new XAdminError("INVALID_REQUEST", "accountId must be a nonempty string.");
     }
-    const accountId = normalizeAccountId(raw ?? resolveDefaultXAccountId(cfg));
-    if (!listXAccountIds(cfg).includes(accountId)) {
+    const account = resolveXAccount(cfg, raw);
+    if (!hasXAccount(cfg, account.accountId)) {
       throw new XAdminError("INVALID_REQUEST", "The X account is not configured.");
     }
-    return { cfg, account: resolveXAccount(cfg, accountId) };
+    return { cfg, account };
   };
   const snapshot = async (
     request: Request,
@@ -104,7 +116,7 @@ export function registerXAllowlistMethods(
     assertAdmin(request);
     return {
       accountId: account.accountId,
-      accounts: listXAccountIds(cfg).map((accountId) => ({
+      accounts: listXRuntimeAccountIds(cfg).map((accountId) => ({
         accountId,
         username: resolveXAccount(cfg, accountId).username,
       })),
@@ -129,10 +141,11 @@ export function registerXAllowlistMethods(
         mutate: (draft) => {
           assertAdmin(request);
           const channel = draft.channels?.x;
-          if (!channel || !listXAccountIds(draft).includes(account.accountId)) {
+          if (!channel || !hasXAccount(draft, account.accountId)) {
             throw new XAdminError("INVALID_REQUEST", "The X account is no longer configured.");
           }
-          const target = channel.accounts?.[account.accountId] ?? channel;
+          const key = resolveXAccountKey(draft, account.accountId);
+          const target = (key === undefined ? undefined : channel.accounts?.[key]) ?? channel;
           target.guests = { ...target.guests, enabled };
         },
       });
@@ -145,6 +158,7 @@ export function registerXAllowlistMethods(
         throw new XAdminError(
           "INVALID_REQUEST",
           "username must be an X handle, with or without @.",
+          { xHandleRequired: true },
         );
       }
       const { cfg, account } = accountFor(request);
@@ -191,9 +205,17 @@ export function registerXAllowlistMethods(
           request.respond(true, await handler(request));
         } catch (error) {
           if (error instanceof XAdminError) {
-            request.respond(false, undefined, { code: error.code, message: error.message });
+            request.respond(false, undefined, {
+              code: error.code,
+              message: error.message,
+              ...(error.details ? { details: error.details } : {}),
+            });
           } else if (error instanceof XBudgetExceededError) {
-            request.respond(false, undefined, { code: "UNAVAILABLE", message: error.message });
+            request.respond(false, undefined, {
+              code: "UNAVAILABLE",
+              message: error.message,
+              details: { xBudgetResumesAt: error.exhaustedUntil },
+            });
           } else {
             api.logger.error(
               `X replies operation failed (${method}): ${error instanceof Error ? error.message : String(error)}`,

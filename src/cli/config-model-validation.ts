@@ -29,6 +29,7 @@ import {
 } from "../config/env-substitution.js";
 import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roster.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
+import { loadPinnedRuntimeConfigAsync } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -169,11 +170,11 @@ function collectTouchedTextModelRefs(params: {
     defaultPrimaryTouched &&
     (!previousRefs ||
       previousDefaultAgentId === undefined ||
-      resolveDefaultModelForAgent({ cfg: params.config }).provider !==
+      resolveDefaultModelForAgent({ cfg: params.config })?.provider !==
         resolveDefaultModelForAgent({
           cfg: params.previousConfig!,
           agentId: previousDefaultAgentId,
-        }).provider);
+        })?.provider);
   const touchedRefs = refs.filter((ref) => {
     if (ref.fallback && defaultPrimaryProviderChanged) {
       const previousRef = previousRefsByIdentity?.get(modelRefComparisonKey(ref));
@@ -247,11 +248,9 @@ function resolveFallbackRef(
   manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
   agentId?: string,
 ) {
-  const defaultProvider = resolveDefaultModelForAgent({
-    cfg: config,
-    agentId,
-    manifestPlugins,
-  }).provider;
+  const defaultProvider =
+    resolveDefaultModelForAgent({ cfg: config, agentId, manifestPlugins })?.provider ??
+    DEFAULT_PROVIDER;
   return resolveModelRefFromString({
     cfg: config,
     agentId,
@@ -292,11 +291,10 @@ function resolveCanonicalModelRef(
     cfg: validationConfig,
     agentId,
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: "",
     allowPluginNormalization: true,
     manifestPlugins,
   });
-  return resolved.model ? resolved : undefined;
+  return resolved?.model ? resolved : undefined;
 }
 
 function scopedModelRefComparisonKey(config: OpenClawConfig, ref: TouchedModelRef): string {
@@ -363,6 +361,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     const agentDir = resolveAgentDir(config, targetAgentId);
     const workspaceDir = resolveAgentWorkspaceDir(config, targetAgentId);
     const [modelRuntime, preparedRuntime] = await (modelModules ??= loadModelModules());
+    await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
     // Exact pins need provider hooks in their generation; a catalog-only snapshot cannot load them.
     await using lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
@@ -389,15 +388,17 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     }
     const { provider, model } = resolvedRef;
     const stores = lease.snapshot.createStores();
-    const resolution = await modelRuntime.resolveModelAsync(provider, model, agentDir, config, {
-      ...stores,
-      modelIdSource: "selected",
-      agentId: targetAgentId,
-      allowBundledStaticCatalogFallback: true,
-      ...(ref.authProfileId ? { authProfileId: ref.authProfileId } : {}),
-      preparedModelRuntime: lease.snapshot,
-      workspaceDir,
-    });
+    const resolution = await lease.run(() =>
+      modelRuntime.resolveModelAsync(provider, model, agentDir, config, {
+        ...stores,
+        modelIdSource: "selected",
+        agentId: targetAgentId,
+        allowBundledStaticCatalogFallback: true,
+        ...(ref.authProfileId ? { authProfileId: ref.authProfileId } : {}),
+        preparedModelRuntime: lease.snapshot,
+        workspaceDir,
+      }),
+    );
     return resolution.model
       ? undefined
       : (resolution.error ?? `Unknown model: ${provider}/${model}`);

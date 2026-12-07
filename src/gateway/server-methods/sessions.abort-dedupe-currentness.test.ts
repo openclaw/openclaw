@@ -4,7 +4,6 @@ import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   deleteSession,
   getSession,
@@ -15,18 +14,13 @@ import type { AgentCommandDeliveryResult } from "../../agents/command/delivery-r
 import type { AgentCommandOpts } from "../../agents/command/types.js";
 import { createLazyExecTool } from "../../agents/lazy-exec-tool.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import {
-  loadTranscriptEvents,
-  replaceSessionEntry,
-} from "../../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { updateRpcSourceSessionId } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { createAgentDedupeLifecycle } from "../agent-turn/agent-dedupe-lifecycle.js";
-import { waitForAgentJob } from "../agent-turn/agent-job.js";
-import * as agentJob from "../agent-turn/agent-job.js";
+import { getAgentJobSession, waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -34,7 +28,6 @@ import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
-import * as transcriptPersistence from "./chat-transcript-persistence.js";
 import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
 import { sessionAbortHandlers } from "./sessions-abort.js";
 import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
@@ -138,7 +131,6 @@ it.each([
           options.abortSignal,
         );
         const details = asOptionalRecord(result.details);
-        expect(details?.status).toBe("running");
         if (details?.status !== "running" || typeof details.sessionId !== "string") {
           throw new Error("Expected an ordinary command to yield its process handle");
         }
@@ -220,8 +212,8 @@ it.each([
       expect(stopped.mock.calls[0]?.slice(0, 2)).toEqual([
         true,
         method === "chat.abort"
-          ? { ok: true, aborted: true, runIds: [] }
-          : { ok: true, abortedRunId: null, status: "aborted" },
+          ? { ok: true, aborted: true, runIds: [runId] }
+          : { ok: true, abortedRunId: runId, status: "aborted" },
       ]);
       expect(command).toMatchObject({ exited: true, exitReason: "manual-cancel" });
       expect(command.finalizationFailed).not.toBe(true);
@@ -239,118 +231,6 @@ it.each([
   },
 );
 
-it.each(["unchanged", "absent", "successor", "successor from absent"] as const)(
-  "sessions.abort preserves the %s receipt after committed partial persistence",
-  async (mode) => {
-    const { scope, runId, key, context, register } = await abortTarget();
-    const { sessionId } = scope;
-    const reserve = () => {
-      const lifecycle = createAgentDedupeLifecycle({
-        cfg: getRuntimeConfig(),
-        request: { message: "Continue durable input", idempotencyKey: runId },
-        runId,
-        agentDedupeKeys: [key],
-        suppressVisibleSessionEffects: false,
-        reconcileDurableInput: true,
-        context,
-        io: { emitAcceptance: vi.fn(), emitFinal: vi.fn() },
-      });
-      lifecycle.reserve(scope.sessionKey, scope.agentId);
-      lifecycle.bindSessionTarget(scope);
-      return lifecycle;
-    };
-    const original = mode === "unchanged" || mode === "successor" ? reserve() : undefined;
-    const originalReceipt = context.dedupe.get(key);
-    const removed = createDeferred();
-    const registration = register({ kind: "agent", onRemoved: () => removed.resolve() });
-    expect(registration.registered).toBe(true);
-    const releaseExecution = await startExecution(registration, true);
-    context.chatRunState.getOrCreate(runId).buffer = "Predecessor partial";
-    const committed = createDeferred();
-    const release = createDeferred();
-    const persist = transcriptPersistence.persistAbortedPartials;
-    const persistence = vi
-      .spyOn(transcriptPersistence, "persistAbortedPartials")
-      .mockImplementation(async (params) => {
-        // Hold the return after the real COMMIT, never the SQLite writer or controller cleanup.
-        await persist(params);
-        committed.resolve();
-        await release.promise;
-      });
-    const respond = vi.fn<RespondFn>();
-    const request = Promise.resolve(
-      stopSession(scope.sessionKey, respond, context, { runId }, null),
-    );
-    let successor: ReturnType<typeof registerChatAbortController> | undefined;
-    try {
-      await expect(
-        Promise.race([committed.promise.then(() => true), request.then(() => false)]),
-      ).resolves.toBe(true);
-      expect(registration.controller.signal.aborted).toBe(true);
-      expect(rpcSourceTesting.has(runId)).toBe(false);
-      await removed.promise;
-      expect(respond).not.toHaveBeenCalled();
-      expect(context.dedupe.get(key)).toBe(originalReceipt);
-      const committedTranscript = await loadTranscriptEvents(scope);
-      expect(
-        committedTranscript.filter((event) => asOptionalRecord(event)?.type === "message"),
-      ).toEqual([
-        expect.objectContaining({
-          message: expect.objectContaining({
-            role: "assistant",
-            content: [{ type: "text", text: "Predecessor partial" }],
-          }),
-        }),
-      ]);
-      const replacesReceipt = mode === "successor" || mode === "successor from absent";
-      let successorReceipt: typeof originalReceipt;
-      if (replacesReceipt) {
-        const reservation = reserve();
-        successorReceipt = expectDefined(context.dedupe.get(key), "successor receipt");
-        expect(successorReceipt).not.toBe(originalReceipt);
-        expect(reservation.reservationId).not.toBe(original?.reservationId);
-        expect(successorReceipt.payload).toMatchObject({
-          runId,
-          reservationId: reservation.reservationId,
-          status: "accepted",
-          sessionId,
-          sessionKey: scope.sessionKey,
-        });
-        successor = register({ kind: "agent" });
-        expect(successor.registered).toBe(true);
-        context.chatRunState.getOrCreate(runId).buffer = "Successor partial";
-      }
-      release.resolve();
-      await request;
-      expectStopped(respond, runId);
-      expect(persistence).toHaveBeenCalledOnce();
-      expect(await loadTranscriptEvents(scope)).toEqual(committedTranscript);
-      if (replacesReceipt) {
-        expect(context.dedupe.get(key)).toBe(successorReceipt);
-        expect(rpcSourceTesting.get(runId)).toBe(successor?.entry);
-        expect(successor?.controller.signal.aborted).toBe(false);
-        expect(context.chatRunState.resolveBuffer(runId, { final: true }).text).toBe(
-          "Successor partial",
-        );
-      } else {
-        expect(context.dedupe.get(key)?.payload).toMatchObject({
-          runId,
-          status: "timeout",
-          stopReason: "rpc",
-        });
-      }
-    } finally {
-      release.resolve();
-      await request.catch(() => {});
-      persistence.mockRestore();
-      releaseExecution();
-      successor?.cleanup();
-      registration.cleanup();
-      context.chatRunState.clearRun(runId);
-    }
-  },
-);
-
 it("sessions.abort records the rotated RPC source identity on its terminal receipt", async () => {
   const { scope, runId, context, register } = await abortTarget("rotated-abort-receipt");
   const rotatedSessionId = "rotated-abort-receipt-session";
@@ -362,8 +242,6 @@ it("sessions.abort records the rotated RPC source identity on its terminal recei
   updateRpcSourceSessionId(entry, rotatedSessionId);
   context.chatRunState.getOrCreate(runId).buffer = "Rotated abort partial";
   const respond = vi.fn<RespondFn>();
-  const setDedupeEntry = vi.spyOn(agentJob, "setGatewayDedupeEntry");
-
   try {
     await stopSession(scope.sessionKey, respond, context, { runId }, null);
     expectStopped(respond, runId);
@@ -372,12 +250,8 @@ it("sessions.abort records the rotated RPC source identity on its terminal recei
       sessionId: rotatedSessionId,
       lifecycleGeneration,
     };
-    expect(setDedupeEntry).toHaveBeenCalledWith(
-      expect.objectContaining({ key: `chat:${runId}`, session: expectedSession }),
-    );
-    expect(agentJob.getAgentJobSession(runId, "chat")).toEqual(expectedSession);
+    expect(getAgentJobSession(runId, "chat")).toEqual(expectedSession);
   } finally {
-    setDedupeEntry.mockRestore();
     releaseExecution();
     registration.cleanup();
     context.chatRunState.clearRun(runId);

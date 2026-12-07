@@ -578,14 +578,8 @@ describe("gateway broadcaster", () => {
     });
     broadcast("unknown.future.event", { hidden: true });
 
-    expectSentEvents(pairingSocket, [
-      "heartbeat",
-      "health",
-      "tick",
-      "shutdown",
-      "update.available",
-    ]);
-    expectSentEvents(nodeSocket, ["heartbeat", "health", "tick", "shutdown", "update.available"]);
+    expectSentEvents(pairingSocket, ["health", "tick", "shutdown", "update.available"]);
+    expectSentEvents(nodeSocket, ["health", "tick", "shutdown", "update.available"]);
     expectSentEvents(readSocket, [
       "cron",
       "voicewake.changed",
@@ -597,14 +591,7 @@ describe("gateway broadcaster", () => {
       "shutdown",
       "update.available",
     ]);
-    expectSentEvents(talkSocket, [
-      "talk.mode",
-      "heartbeat",
-      "health",
-      "tick",
-      "shutdown",
-      "update.available",
-    ]);
+    expectSentEvents(talkSocket, ["talk.mode", "health", "tick", "shutdown", "update.available"]);
     const writeVisibleEvents = [
       "cron",
       "talk.mode",
@@ -619,6 +606,27 @@ describe("gateway broadcaster", () => {
     ];
     expectSentEvents(writeSocket, writeVisibleEvents);
     expectSentEvents(adminSocket, writeVisibleEvents);
+  });
+
+  it.each([
+    { scope: "operator.admin", optedIn: true, seesId: true },
+    { scope: "operator.admin", optedIn: false, seesId: false },
+    { scope: "operator.read", optedIn: true, seesId: false },
+  ])("projects update restart correlation for $scope (opted in: $optedIn)", (entry) => {
+    const socket = makeRecordingSocket();
+    const client = makeOperatorWsClient("c-update", socket, [entry.scope]);
+    if (entry.optedIn) {
+      client.connect.caps = ["shutdown-update-run-id"];
+    }
+    const { broadcast } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([client]),
+    });
+    const notice = { reason: "gateway restarting", restartExpectedMs: 1500 };
+    const updateRunId = "f26dc4be-a0cb-43f9-a051-c33cab975ac4";
+    broadcast("shutdown", { ...notice, updateRunId });
+
+    expectSentEvents(socket, ["shutdown"]);
+    expect(socket.sent[0]?.payload).toEqual(entry.seesId ? { ...notice, updateRunId } : notice);
   });
 
   it("keeps event seq contiguous per receiving client when scoped events are filtered", () => {
@@ -641,10 +649,11 @@ describe("gateway broadcaster", () => {
     broadcast("heartbeat", { ts: 1 });
     broadcast("chat.side_result", chatSideResultPayload());
     broadcast("tick", { ts: 2 });
+    broadcast("shutdown", { reason: "restart" });
 
     expect(sentEventSeq(pairingSocket)).toEqual([
-      ["heartbeat", 1],
-      ["tick", 2],
+      ["tick", 1],
+      ["shutdown", 2],
     ]);
     expect(sentEventSeq(readSocket)).toEqual([
       ["chat", 1],
@@ -653,6 +662,7 @@ describe("gateway broadcaster", () => {
       ["heartbeat", 4],
       ["chat.side_result", 5],
       ["tick", 6],
+      ["shutdown", 7],
     ]);
   });
 
@@ -817,7 +827,7 @@ describe("resolveNodeCommandAllowlist", () => {
       },
     );
 
-    expectDenied(allow, ["canvas.present", "canvas.a2ui.pushJSONL"]);
+    expectDenied(allow, ["canvas.present"]);
     expectAllowed(allow, [
       "camera.list",
       "location.get",

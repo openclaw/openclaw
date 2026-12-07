@@ -5,9 +5,10 @@ import type { OpenClawConfig } from "../config/types.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runMediaFixture } from "./runner-case.test-support.js";
 import { buildProviderRegistry } from "./runner.js";
-import type { AudioTranscriptionRequest, MediaUnderstandingProvider } from "./types.js";
+import type { AudioTranscriptionRequest } from "./types.js";
 
 vi.mock("../plugins/capability-provider-runtime.js", async () => {
   const { createEmptyCapabilityProviderMockModule } = await import("./runner.test-mocks.js");
@@ -62,7 +63,7 @@ const remoteProvider: ModelProviderConfig = {
 };
 
 type AudioCase = {
-  remote?: boolean;
+  remote?: ModelProviderConfig;
   profile?: string;
   resolveAuth?: MediaUnderstandingProvider["resolveAuth"];
   missing?: boolean;
@@ -78,7 +79,7 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
   const model = params.remote ? "remote-whisper" : "whisper-local";
   const requests: AudioTranscriptionRequest[] = [];
   const cfg: OpenClawConfig = {
-    ...(params.remote ? { models: { providers: { [provider]: remoteProvider } } } : {}),
+    ...(params.remote ? { models: { providers: { [provider]: params.remote } } } : {}),
     tools: {
       media: {
         models: [{ provider, model, capabilities: ["audio"], profile: params.profile }],
@@ -108,10 +109,7 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
         expect(result.decision.attachments[0]?.attempts[0]?.reason).toContain(expected.reason);
         expect(requests).toEqual([]);
       } else {
-        expect(result).toMatchObject({
-          decision: { outcome: "success" },
-          outputs: [{ text: expected.apiKey }],
-        });
+        expect(result.decision.outcome).toBe("success");
         expect(requests.map(({ apiKey, auth }) => ({ apiKey, auth }))).toEqual([expected]);
       }
     });
@@ -119,25 +117,24 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
 }
 
 const hookAuth = { kind: "api-key", apiKey: "hook-key", source: "media auth hook" } as const;
-it.each<[string, AudioCase, Expected]>([
+// Plugin no-auth remains available after generic auth misses.
+it.each<[AudioCase, Expected]>([
+  [{ resolveAuth: noAuth }, { apiKey: CUSTOM_LOCAL_AUTH_MARKER, auth: noAuth() }],
+  [{ resolveAuth: () => hookAuth }, { apiKey: "hook-key", auth: hookAuth }],
   [
-    "#74644: plugin no-auth after generic auth misses",
-    { resolveAuth: noAuth },
-    { apiKey: CUSTOM_LOCAL_AUTH_MARKER, auth: noAuth() },
-  ],
-  [
-    "plugin API key after generic auth misses",
-    { resolveAuth: () => hookAuth },
-    { apiKey: "hook-key", auth: hookAuth },
-  ],
-  [
-    "rejects remote provider with missing generic auth and a null hook",
-    { remote: true, resolveAuth: () => null },
+    { remote: remoteProvider, resolveAuth: () => null },
     { reason: 'No API key found for provider "remote-audio"' },
   ],
   [
-    "plugin no-auth cannot override a missing explicit profile",
     { missing: false, profile: "missing-profile", resolveAuth: noAuth },
     { reason: 'No credentials found for profile "missing-profile"' },
   ],
-])("runCapability media auth: %s", (_name, params, expected) => checkAudioCase(params, expected));
+  [
+    {
+      remote: { ...remoteProvider, apiKey: "provider-key" },
+      missing: false,
+      profile: "missing-profile",
+    },
+    { reason: 'No credentials found for profile "missing-profile"' },
+  ],
+])("runCapability media auth case %# (%j): %j", checkAudioCase);

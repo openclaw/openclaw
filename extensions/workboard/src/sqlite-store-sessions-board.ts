@@ -1,5 +1,6 @@
 import {
   createDefaultWorkboardSessionsBoardSpec,
+  normalizeWorkboardSessionsBoardSpec,
   patchWorkboardSessionsBoardSpec,
   type WorkboardSessionPlacement,
   type WorkboardSessionsBoard,
@@ -7,7 +8,6 @@ import {
 } from "@openclaw/workboard-contract";
 import {
   executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   runSqliteImmediateTransactionSync,
@@ -16,6 +16,10 @@ import type {
   PersistedWorkboardBoard,
   WorkboardSessionPlacementWrite,
 } from "./persistence-types.js";
+import {
+  SESSION_REFERENCE_FIELDS,
+  type SessionReferenceEdits,
+} from "./sessions-board-references.js";
 import type { WorkboardSqlConnection } from "./sqlite-store-schema.js";
 
 type SessionsBoardDatabase = {
@@ -60,10 +64,44 @@ export class WorkboardSqliteSessionsBoardStore {
     return { ...board, kind: "sessions", sessions: board.sessions };
   }
 
-  update(boardId: string, patch: unknown): WorkboardSessionsBoard {
+  update(
+    boardId: string,
+    patch: unknown,
+    referenceEdits?: SessionReferenceEdits,
+  ): WorkboardSessionsBoard {
     return runSqliteImmediateTransactionSync(this.db, () => {
       const current = this.get(boardId);
-      const sessions = patchWorkboardSessionsBoardSpec(current.sessions, patch);
+      let sessions = patchWorkboardSessionsBoardSpec(current.sessions, patch);
+      if (referenceEdits) {
+        const added = new Set(referenceEdits.added);
+        const scope = { ...sessions.scope };
+        let preserved = false;
+        // Merge against the live stored spec, including references added by another writer.
+        for (const field of SESSION_REFERENCE_FIELDS) {
+          const before = new Set(current.sessions.scope?.[field]);
+          const desired = new Set(scope[field]);
+          // A concurrent removal must not turn an unchanged reference into an unverified add.
+          for (const key of desired) {
+            if (!before.has(key) && !added.has(key)) {
+              throw new Error("Could not verify the saved session references. Refresh and retry.");
+            }
+          }
+          const removable = new Set(referenceEdits.removable[field]);
+          const desiredSize = desired.size;
+          for (const key of before) {
+            if (!removable.has(key)) {
+              desired.add(key);
+            }
+          }
+          if (desired.size !== desiredSize) {
+            preserved = true;
+            scope[field] = [...desired];
+          }
+        }
+        if (preserved) {
+          sessions = normalizeWorkboardSessionsBoardSpec({ ...sessions, scope });
+        }
+      }
       const updatedAt = Math.max(Date.now(), current.updatedAt + 1);
       executeSqliteQuerySync(
         this.db,
@@ -150,41 +188,35 @@ export class WorkboardSqliteSessionsBoardStore {
         throw new Error(`Unknown sessions board column: ${placement.columnId}`);
       }
       const query = getNodeSqliteKysely<SessionsBoardDatabase>(this.db);
-      const current = executeSqliteQueryTakeFirstSync(
-        this.db,
-        query
-          .selectFrom("workboard_session_placements")
-          .select("updated_at")
-          .where("board_id", "=", boardId)
-          .where("session_key", "=", placement.sessionKey),
-      );
-      if (current?.updated_at !== placement.expectedUpdatedAt) {
-        return false;
+      const values = {
+        column_id: placement.columnId,
+        source: "operator" as const,
+        reason: placement.reason,
+        facts_hash: "",
+        updated_at: Math.max(placement.updatedAt, (placement.expectedUpdatedAt ?? -1) + 1),
+      };
+      if (placement.expectedUpdatedAt === undefined) {
+        return (
+          executeSqliteQuerySync(
+            this.db,
+            query
+              .insertInto("workboard_session_placements")
+              .values({ board_id: boardId, session_key: placement.sessionKey, ...values })
+              .onConflict((conflict) => conflict.columns(["board_id", "session_key"]).doNothing()),
+          ).numAffectedRows === 1n
+        );
       }
-      executeSqliteQuerySync(
-        this.db,
-        query
-          .insertInto("workboard_session_placements")
-          .values({
-            board_id: boardId,
-            session_key: placement.sessionKey,
-            column_id: placement.columnId,
-            source: "operator",
-            reason: placement.reason,
-            facts_hash: "",
-            updated_at: Math.max(placement.updatedAt, (current?.updated_at ?? -1) + 1),
-          })
-          .onConflict((conflict) =>
-            conflict.columns(["board_id", "session_key"]).doUpdateSet((eb) => ({
-              column_id: eb.ref("excluded.column_id"),
-              source: eb.ref("excluded.source"),
-              reason: eb.ref("excluded.reason"),
-              facts_hash: eb.ref("excluded.facts_hash"),
-              updated_at: eb.ref("excluded.updated_at"),
-            })),
-          ),
+      return (
+        executeSqliteQuerySync(
+          this.db,
+          query
+            .updateTable("workboard_session_placements")
+            .set(values)
+            .where("board_id", "=", boardId)
+            .where("session_key", "=", placement.sessionKey)
+            .where("updated_at", "=", placement.expectedUpdatedAt),
+        ).numAffectedRows === 1n
       );
-      return true;
     });
   }
 }

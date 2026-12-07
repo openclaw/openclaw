@@ -77,6 +77,11 @@ that use these surfaces before upgrading the host.
 | `agent-harness-runtime`: `HeartbeatToolResponse`, `HEARTBEAT_RESPONSE_TOOL_NAME`, and `normalizeHeartbeatToolResponse`                                                             | Remove the `heartbeat_respond` tool and fallback. Publish the ordinary terminal reply through the harness completion contract.                                                                            |
 | Private `provider-model-shared`: `GPT5_HEARTBEAT_PROMPT_OVERLAY` and `GPT5_FRIENDLY_PROMPT_OVERLAY`                                                                                | Remove heartbeat overlays. `GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY` remains available to its existing consumers.                                                                                               |
 
+Reply options `isHeartbeat`, `useHeartbeatFailureCopy`, `heartbeatModelOverride`,
+`enableHeartbeatTool`, `forceHeartbeatTool`, and `continuesConversation`, heartbeat
+typing policy, and context-engine `isHeartbeat` callback parameters are also
+removed. Use ordinary admitted turns and automation configuration instead.
+
 For asynchronous plugin work, capture the original destination before awaiting
 that work, then pass the opaque target to `enqueueSessionEvent`. Check the
 receipt's `accepted` result before committing producer bookkeeping and its
@@ -177,6 +182,21 @@ tool argument and result masking. Remove its import and pass arguments unchanged
 There is no replacement or compatibility masking path. Logging and diagnostic
 redaction helpers remain available.
 
+### Gateway tool call connection options
+
+The `gatewayUrl` and `gatewayToken` options were removed from the options
+argument of `callGatewayTool` and `listNodes` in
+`openclaw/plugin-sdk/agent-harness-runtime`. The options now accept only
+`timeoutMs`. Every call uses the run's configured
+Gateway connection: the hosting Gateway for an agent run it admitted, otherwise
+`gateway.mode`, `gateway.remote.*`, and the Gateway environment variables.
+There is no per-call URL or credential.
+
+Drop both fields from the options you pass. A JavaScript caller that still
+passes them is not rejected; the fields are ignored. TypeScript callers that
+pass them in an object literal get a type error until they are removed. To
+reach another Gateway, configure `gateway.remote.url` and its credentials.
+
 ### Process-global API-provider publication
 
 `registerApiProvider(...)` and `unregisterApiProviders(...)` were removed from
@@ -230,7 +250,7 @@ handler never runs.
 `openclaw/plugin-sdk/testing` was repo-local and excluded from shipped package
 artifacts, so it was removed before its 2026-07-28 `removeAfter` date. Repository
 tests use focused subpaths such as `plugin-sdk/plugin-test-runtime`,
-`plugin-sdk/channel-test-helpers`, `plugin-sdk/channel-target-testing`,
+`plugin-sdk/channel-test-helpers`,
 `plugin-sdk/test-env`, and `plugin-sdk/test-fixtures`.
 
 ### Credential prompt builder
@@ -244,11 +264,48 @@ repeating their values. The acknowledgment stays factual and non-alarming. It al
 returns the private login-code handoff guidance and the terminal setup route when
 neither control tool is available.
 
-The legacy string argument is deprecated from 2026-09-09 and remains supported
-through 2026-11-30. It is accepted and ignored: availability is unknown, so the
-helper returns only the private handoff line. Replace strings with
-`{ controlToolsAvailable }`; the string form is eligible for removal starting
-2026-12-01. The helper itself is not deprecated.
+The legacy string argument was deprecated on 2026-09-09. It remains supported
+after its 2026-11-30 review date until a published-plugin artifact sweep confirms
+that no supported caller still passes it. It is accepted and ignored:
+availability is unknown, so the helper returns only the private handoff line.
+Replace strings with `{ controlToolsAvailable }`. The helper itself is not
+deprecated.
+
+### Agent-core compaction summarizer
+
+`compact` and `generateSummary` from `openclaw/plugin-sdk/agent-core` ran the
+sampling compaction summarizer, which OpenClaw replaced with one checkpoint
+written by the session model. Both names remain importable so existing plugins
+still load, but a call throws `PluginCapabilityRemovedError` with code
+`PLUGIN_CAPABILITY_REMOVED`. Compact a session through the Gateway
+`sessions.compact` method, or own compaction in a context engine plugin.
+`shouldCompact` keeps working. The `CompactionSummaryPrompt` type was removed.
+
+`generateSummary` was also removed from `openclaw/plugin-sdk/agent-sessions`.
+That export is gone, so a plugin that imports it from that subpath fails to
+load.
+
+### Compaction providers
+
+`api.registerCompactionProvider(...)` was removed together with the
+`agents.defaults.compaction.provider` setting. OpenClaw writes every compaction
+checkpoint itself, so a separate summarization backend has no caller. A plugin
+that still calls it fails registration with
+`api.registerCompactionProvider is not a function`, and none of its other tools,
+hooks or engines register. Remove the call. To own how a session is compacted,
+register a context engine with `api.registerContextEngine(...)`: OpenClaw calls
+its `compact()` for `/compact`, `sessions.compact` and overflow recovery, and
+skips its own automatic checkpoint when the engine sets `ownsCompaction`.
+
+`openclaw doctor --fix` deletes `compaction.provider` from existing configs. A
+`compaction.provider: "lossless-claw"` setting moves to the context-engine slot.
+
+### Anthropic server compaction plan
+
+`resolveAnthropicServerCompactionPlan` was removed from
+`openclaw/plugin-sdk/provider-stream-shared` together with Anthropic server-side
+compaction and the `anthropicServerCompaction` model parameter. It has no
+replacement: compaction always runs through the OpenClaw checkpoint.
 
 ## Migration reference
 

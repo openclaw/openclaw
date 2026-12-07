@@ -13,6 +13,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { WizardSession } from "../wizard/session.js";
 import { runRemoteGatewayInferenceOnboarding } from "./onboard-remote-gateway.js";
+import { createTestRuntime as makeRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   callGateway: vi.fn<typeof import("../gateway/call.js").callGatewayCli>(),
@@ -70,14 +71,6 @@ function runWithGatewayMocks(dependencies: {
     dependencies.target ?? makeTarget(),
     dependencies.runtime ?? makeRuntime(),
   );
-}
-
-function makeRuntime(): RuntimeEnv {
-  return {
-    log: vi.fn(),
-    error: vi.fn(),
-    exit: vi.fn() as unknown as RuntimeEnv["exit"],
-  };
 }
 
 function makeLocalConfig(): OpenClawConfig {
@@ -512,7 +505,12 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       expect(text).not.toHaveBeenCalled();
       expect(process.argv).not.toContain(secret);
       expect(
-        JSON.stringify([prompter.note, prompter.outro, runtime.log, runtime.error]),
+        JSON.stringify([
+          vi.mocked(prompter.note).mock.calls,
+          vi.mocked(prompter.outro).mock.calls,
+          vi.mocked(runtime.log).mock.calls,
+          vi.mocked(runtime.error).mock.calls,
+        ]),
       ).not.toContain(secret);
     },
   );

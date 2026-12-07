@@ -12,29 +12,20 @@ import {
   resolveSessionAgentId,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
-import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
-import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
-import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { registerUncaughtExceptionHandler } from "../infra/unhandled-rejections.js";
-import { setConsoleSubsystemFilter } from "../logging/console.js";
+import { setConsoleSubsystemFilter, withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { runCommandWithTimeout } from "../process/exec.js";
-import {
-  buildWindowsCmdExeCommandLine,
-  isWindowsBatchCommand,
-  resolveTrustedWindowsCmdExe,
-} from "../process/windows-command.js";
 import {
   normalizeAgentId,
   normalizeMainKey,
@@ -51,6 +42,11 @@ import {
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
 import { createTuiAuthChildOwner } from "./tui-auth-child.js";
+import {
+  resolveCodexCliBin,
+  resolveLocalAuthSpawnInvocation,
+  runLocalProviderLogin,
+} from "./tui-auth-invocation.js";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { createCommandHandlers } from "./tui-command-handlers.js";
@@ -73,6 +69,8 @@ import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 import { createSessionActions } from "./tui-session-actions.js";
+import { matchesTuiSessionSelection } from "./tui-session-events.js";
+import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import {
@@ -93,7 +91,6 @@ import type {
 import { buildWaitingStatusMessage, defaultWaitingPhrases } from "./tui-waiting.js";
 
 const OPENAI_CODEX_PROVIDER = "openai";
-const CODEX_CLI_LOOKUP_TIMEOUT_MS = 5_000;
 const TUI_AUTH_COMMAND_MAX_CHARS = 320;
 const SESSION_SUBSCRIPTION_MAX_ATTEMPTS = 5;
 const SESSION_SUBSCRIPTION_RETRY_DELAY_MS = 25;
@@ -110,62 +107,6 @@ type RunTuiOptions = TuiOptions & {
   config?: OpenClawConfig;
   title?: string;
 };
-
-/** Resolve the absolute path to the `codex` CLI binary, or `null` if not installed. */
-export async function resolveCodexCliBin(): Promise<string | null> {
-  if (process.platform === "win32") {
-    const pathEnv = process.env.PATH ?? process.env.Path ?? "";
-    // Prefer npm's runnable PATHEXT launcher, but retain bare-only native installs.
-    return (
-      resolveExecutableFromPathEnv("codex", pathEnv, process.env, {
-        includeExtensionless: false,
-      }) ??
-      resolveExecutableFromPathEnv("codex", pathEnv, process.env, {
-        includeExtensionless: true,
-      }) ??
-      null
-    );
-  }
-  try {
-    const result = await runCommandWithTimeout(["which", "codex"], {
-      killSignal: "SIGKILL",
-      maxOutputBytes: 64 * 1024,
-      timeoutMs: CODEX_CLI_LOOKUP_TIMEOUT_MS,
-    });
-    if (result.code !== 0 || result.termination !== "exit") {
-      return null;
-    }
-    return result.stdout.trim().split(/\r?\n/)[0]?.trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-export function resolveLocalAuthSpawnInvocation(params: { command: string; args: string[] }): {
-  args: string[];
-  command: string;
-  options: { windowsHide?: true; windowsVerbatimArguments?: true };
-} {
-  const platform = process.platform;
-  if (!isWindowsBatchCommand(params.command.trim(), platform)) {
-    return { command: params.command, args: params.args, options: {} };
-  }
-  return {
-    command: resolveTrustedWindowsCmdExe(platform),
-    args: ["/d", "/s", "/c", buildWindowsCmdExeCommandLine(params.command, params.args)],
-    options: { windowsHide: true, windowsVerbatimArguments: true },
-  };
-}
-
-export function resolveTuiLocalAuthCliInvocation(params: { provider?: string }) {
-  const provider = params.provider?.trim();
-  return resolveCurrentOpenClawCliInvocation([
-    "models",
-    "auth",
-    "login",
-    ...(provider ? ["--provider", provider] : []),
-  ]);
-}
 
 export function formatTuiAuthCommandArgv(command: string, args: readonly string[]): string {
   const value = sanitizeRenderableLine(redactToolPayloadText(JSON.stringify([command, ...args])));
@@ -517,41 +458,29 @@ export function createTuiConnectionLineage() {
   };
 }
 
-function formatActiveGatewayTuiRefusal(identity: GatewayLockIdentity): string {
-  return `A Gateway is running for this state directory (pid ${identity.pid}, port ${identity.port}). Run without --local to use it, or stop the Gateway first (${formatCliCommand("openclaw gateway stop")}).`;
-}
-
-/** Hold canonical state ownership for the complete lifetime of a local TUI. */
-export async function withEmbeddedTuiStateLock<T>(
-  run: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const { acquireEmbeddedStateLock, createEmbeddedStateSignalBridge } =
-    await import("../infra/embedded-state-lock.js");
-  const signalBridge = createEmbeddedStateSignalBridge();
-  let stateLock: Awaited<ReturnType<typeof acquireEmbeddedStateLock>> | undefined;
-  try {
-    stateLock = await acquireEmbeddedStateLock({
-      signal: signalBridge.signal,
-      formatActiveGatewayRefusal: formatActiveGatewayTuiRefusal,
-    });
-    return await run(signalBridge.signal);
-  } finally {
-    try {
-      await stateLock?.release();
-    } finally {
-      signalBridge.dispose();
-    }
-  }
-}
-
 export async function runTui(opts: RunTuiOptions): Promise<TuiResult> {
-  if (opts.local === true && opts.backend === undefined) {
-    return await withEmbeddedTuiStateLock(async () => await runTuiUnlocked(opts));
-  }
-  return await runTuiUnlocked(opts);
+  const previousConsoleSubsystemFilter = loggingState.consoleSubsystemFilter;
+  return await withConsoleSubsystemsSuppressed(async () => {
+    if (opts.local === true && opts.backend === undefined) {
+      // A local TUI holds canonical state ownership for its complete lifetime.
+      const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
+      return await runWithLocalStateOwner({
+        method: "tui --local",
+        params: {},
+        target: "agent state",
+        onForeignOwner: "refuse",
+        onlineAlternative: "Omit --local to connect to the Gateway.",
+        runLocal: () => runTuiUnlocked(opts, previousConsoleSubsystemFilter),
+      });
+    }
+    return await runTuiUnlocked(opts, previousConsoleSubsystemFilter);
+  });
 }
 
-async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
+async function runTuiUnlocked(
+  opts: RunTuiOptions,
+  previousConsoleSubsystemFilter: string[] | null,
+): Promise<TuiResult> {
   const isLocalMode = opts.local === true || opts.backend !== undefined;
   const config =
     opts.config ??
@@ -588,6 +517,8 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
   let exitRequested = false;
   let exitResult: TuiResult = { exitReason: "exit" };
   const authChild = createTuiAuthChildOwner();
+  const authAbort = new AbortController();
+  let authCompletion: Promise<void> | undefined;
   let statusTimer: NodeJS.Timeout | null = null;
   let statusIntervalMs = 0;
   let statusStartedAt: number | null = null;
@@ -614,6 +545,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       if (currentAgentId === value) {
         return;
       }
+      chatLog.dismissBtw();
       currentAgentId = value;
       invalidateSessionRunOwnership();
       notifySessionChanged();
@@ -622,6 +554,9 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       return currentSessionKey;
     },
     set currentSessionKey(value: string) {
+      if (!matchesTuiSessionSelection(this, { agentId: currentAgentId, sessionKey: value })) {
+        chatLog.dismissBtw();
+      }
       currentSessionKey = value;
       notifySessionChanged();
     },
@@ -645,8 +580,10 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       return sessionGenerations.get(key) ?? 0;
     },
     set sessionGeneration(value: number) {
-      const key = generationKey();
-      sessionGenerations.set(key, Math.max(this.sessionGeneration, value));
+      if (value > this.sessionGeneration) {
+        sessionGenerations.set(generationKey(), value);
+        chatLog.dismissBtw();
+      }
     },
     activeChatRunId: null,
     pendingSubmit: null,
@@ -680,15 +617,6 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
           tlsFingerprint: opts.tlsFingerprint,
         });
   }
-  const previousConsoleSubsystemFilter = isLocalMode
-    ? loggingState.consoleSubsystemFilter
-      ? [...loggingState.consoleSubsystemFilter]
-      : null
-    : null;
-  if (isLocalMode) {
-    setConsoleSubsystemFilter(["__openclaw_tui_quiet__"]);
-  }
-
   const tui = new TuiMainScreen(new TuiProcessTerminal());
   const programStatus = createTuiProgramStatusReporter(tui.terminal);
   const dedupeBackspace = createBackspaceDeduper();
@@ -727,7 +655,13 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       chatLog.addSystem(notice, { coalesceConsecutive: true });
     }
   };
-  const editor = new CustomEditor(tui, editorTheme);
+  let editor = new CustomEditor(tui, editorTheme);
+  const sessionEditors = new Map<string, CustomEditor>();
+  const editorKey = (agentId: string, key: string) =>
+    JSON.stringify([
+      agentId,
+      key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
+    ]);
   const root = new Container();
   for (const component of [header, chatLog, statusContainer, footer, questionStatus, editor]) {
     root.addChild(component);
@@ -878,10 +812,21 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     ownsConnection: (generation) => generation === connectionGeneration && !exitRequested,
   });
 
-  const updateHeader = () => {
-    const sessionLabel = formatSessionKey(
-      sessionRestore.provisionalSessionKey ?? state.currentSessionKey,
-    );
+  let visibleEditorKey: string | undefined;
+  const updateHeaderAndEditor = () => {
+    const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
+    const nextKey = editorKey(state.currentAgentId, displayedSession);
+    if (visibleEditorKey && visibleEditorKey !== nextKey) {
+      submitBurst.flush();
+      // /new parks the original editor before creation so later input cannot enter its undo stack.
+      if (!sessionEditors.has(visibleEditorKey)) {
+        sessionEditors.set(visibleEditorKey, editor);
+      }
+      showEditor(sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme));
+      sessionEditors.delete(nextKey);
+    }
+    visibleEditorKey = nextKey;
+    const sessionLabel = formatSessionKey(displayedSession);
     const agentLabel = formatAgentLabel(state.currentAgentId);
     const title = opts.title ?? "openclaw tui";
     const text = `${title} - ${client.connection.url} - agent ${agentLabel} - session ${sessionLabel}`;
@@ -1049,19 +994,15 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
 
   const withTuiSuspended = async <T>(work: () => Promise<T>): Promise<T> => {
     await drainAndStopTuiSafely(tui);
-    if (isLocalMode) {
-      setConsoleSubsystemFilter(previousConsoleSubsystemFilter);
-    }
+    setConsoleSubsystemFilter(previousConsoleSubsystemFilter);
     try {
       return await work();
     } finally {
       if (!exitRequested) {
-        if (isLocalMode) {
-          setConsoleSubsystemFilter(["__openclaw_tui_quiet__"]);
-        }
+        setConsoleSubsystemFilter(["__openclaw_tui_quiet__"]);
         tui.start();
         tui.setFocus(editor);
-        updateHeader();
+        updateHeaderAndEditor();
         updateFooter();
         tui.requestRender(true);
       }
@@ -1069,32 +1010,30 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
   };
 
   const runAuthFlow = isLocalMode
-    ? async (params: { provider?: string }) =>
-        await withTuiSuspended(async () => {
+    ? (params: { provider?: string }) => {
+        authAbort.signal.throwIfAborted();
+        if (authCompletion) {
+          throw new Error("TUI auth flow is already running");
+        }
+        const run = withTuiSuspended(async () => {
           const provider = params.provider?.trim() || undefined;
 
           // Codex owns its auth store; the command handler already resolves the session provider.
           const codexBin = provider === OPENAI_CODEX_PROVIDER ? await resolveCodexCliBin() : null;
 
-          let command: string;
-          let args: string[];
-          let cwd: string;
-          if (codexBin) {
-            command = codexBin;
-            args = ["login"];
-            cwd = resolveUsableCwd();
-          } else {
-            const invocation = resolveTuiLocalAuthCliInvocation({ provider });
-            ({ command, args, cwd } = invocation);
+          if (!codexBin) {
+            return await runLocalProviderLogin(provider, authAbort.signal);
           }
 
+          const command = codexBin;
+          const args = ["login"];
           const invocation = resolveLocalAuthSpawnInvocation({ command, args });
           const commandArgv = formatTuiAuthCommandArgv(command, args);
           tuiAuthLog.info(`auth child spawn: argv=${commandArgv}`);
           try {
             const result = await authChild.spawnAndWait(() =>
               spawn(invocation.command, invocation.args, {
-                cwd,
+                cwd: resolveUsableCwd(),
                 env: process.env,
                 stdio: "inherit",
                 ...invocation.options,
@@ -1103,12 +1042,6 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
             const outcome = `argv=${commandArgv} exitCode=${String(result.exitCode)} signal=${String(result.signal)}`;
             if (result.exitCode === 0 && !result.signal) {
               tuiAuthLog.info(`auth child finished: ${outcome}`);
-              if (!codexBin) {
-                await reloadSharedAuthStoreOwnership();
-                // The auth child persisted outside this process. Invalidate the
-                // published generation so retained local runtimes rebuild from it.
-                clearRuntimeAuthProfileStoreSnapshots();
-              }
             } else {
               tuiAuthLog.error(`auth child failed: ${outcome}`);
             }
@@ -1119,7 +1052,15 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
             );
             throw error;
           }
-        })
+        });
+        authCompletion = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run.finally(() => {
+          authCompletion = undefined;
+        });
+      }
     : undefined;
 
   const updateFooter = () => {
@@ -1144,7 +1085,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, editor);
+  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor);
   const promptContext = {
     client,
     chatLog,
@@ -1173,6 +1114,19 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     },
   };
 
+  function showEditor(next: CustomEditor) {
+    if (editor === next) {
+      return;
+    }
+    root.removeChild(editor);
+    editor = next;
+    bindEditor();
+    root.addChild(editor);
+    if (!tui.hasOverlay()) {
+      tui.setFocus(editor);
+    }
+  }
+
   const initialSessionAgentId = initialSessionInput ? state.currentAgentId : null;
   const sessionActions = createSessionActions({
     client,
@@ -1185,16 +1139,17 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     initialSessionInput,
     initialSessionAgentId,
     resolveSessionSelection,
-    updateHeader,
+    updateHeader: updateHeaderAndEditor,
     updateFooter,
     updateAutocompleteProvider,
     setActivityStatus,
     invalidateRunOwnership: () => invalidateSessionRunOwnership(),
     clearLocalRunIds: localRunIds.clear,
     rememberSessionKey: sessionMemory.remember,
+    flushEditorSubmit: () => submitBurst.flush(),
     onSessionSelection: () => {
       sessionRestore.supersede();
-      updateHeader();
+      updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
     },
@@ -1209,17 +1164,19 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reconcileReconnect = false) => {
+  const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot();
+    const result = await loadHistorySnapshot({
+      preserveBtw: reason === "toggle-thinking" || reason === "reconnect",
+    });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
       // History can adopt a newer run before returning; terminal outcomes
       // still belong only to the unchanged run captured before the request.
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
-      if (reconcileReconnect && recoveredRunId && recoveredRunId === state.activeChatRunId) {
+      if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
         reconcileReconnectRun(result.runOutcome);
       }
       restoreConnectionNotices();
@@ -1312,6 +1269,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       return;
     }
     exitRequested = true;
+    authAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
     // Exit owns the input boundary before transport teardown can race a buffered submit.
@@ -1331,14 +1289,10 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
           localCli.shutdown(),
           sessionMemoryClosed,
           authChildClosed,
+          authCompletion,
           autocompleteReady,
         ]);
-        const failures = results.flatMap((outcome) =>
-          outcome.status === "rejected" ? [outcome.reason] : [],
-        );
-        if (failures.length > 0) {
-          throw new AggregateError(failures, "TUI command cleanup failed");
-        }
+        throwSettledAggregate(results, "TUI command cleanup failed");
       },
       stopClient: () => client.stop(),
       stopTui: () => drainAndStopTuiSafely(tui),
@@ -1384,6 +1338,28 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     applySessionMutationResult,
     loadHistory,
     setSession,
+    beginNewSessionDraft: () => {
+      const agent = currentAgentId;
+      const source = editorKey(agent, currentSessionKey);
+      const previous = editor;
+      const draft = new CustomEditor(tui, editorTheme);
+      sessionEditors.set(source, previous);
+      showEditor(draft);
+      applyAutocompleteProvider();
+      return (createdKey) => {
+        if (createdKey) {
+          sessionEditors.set(editorKey(agent, createdKey), draft);
+          return;
+        }
+        // No new chat owns this input. Keep it available with the original command history.
+        if (editor === draft) {
+          submitBurst.flush();
+          sessionEditors.delete(source);
+          showEditor(previous);
+        }
+        previous.insertTextAtCursor(draft.getExpandedText());
+      };
+    },
     refreshAgents,
     abortActive,
     setActivityStatus,
@@ -1407,7 +1383,9 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     tui.requestRender();
   };
   const submitHandler = createEditorSubmitHandler({
-    editor,
+    get editor() {
+      return editor;
+    },
     handleCommand,
     sendMessage,
     handleBangLine: localShell.runLocalShellLine,
@@ -1423,17 +1401,6 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     onCapture: opts.onSubmitBurstCaptured,
   });
   disposeSubmitBurst = submitBurst.dispose;
-  editor.onSubmit = submitBurst;
-
-  editor.onEscape = () => {
-    if (chatLog.hasVisibleBtw()) {
-      chatLog.dismissBtw();
-      tui.requestRender();
-      return;
-    }
-    localCli.cancel();
-    void abortActive();
-  };
   const handleCtrlC = () => {
     const now = Date.now();
     const decision = resolveTuiCtrlCAction({
@@ -1460,32 +1427,47 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     chatLog.addSystem("press ctrl+c again to exit");
     tui.requestRender();
   };
-  editor.onCtrlC = handleCtrlC;
-  editor.onCtrlD = requestExit;
-  editor.onCtrlO = () => {
-    state.toolsExpanded = !state.toolsExpanded;
-    chatLog.setToolsExpanded(state.toolsExpanded);
-    // Ctrl+O is presentation-only; preserve busy activity so the status loader
-    // does not disappear before the run lifecycle ends.
-    setActivityStatus(
-      resolveTuiToolsToggleActivityStatus({
-        currentStatus: state.activityStatus,
-        toolsExpanded: state.toolsExpanded,
-      }),
-    );
-    tui.requestRender();
-  };
-  editor.onCtrlL = openModelSelector;
-  editor.onCtrlG = () => {
-    void openAgentSelector();
-  };
-  editor.onCtrlP = () => {
-    void openSessionSelector();
-  };
-  editor.onCtrlT = () => {
-    state.showThinking = !state.showThinking;
-    void loadHistory();
-  };
+
+  function bindEditor() {
+    editor.onSubmit = submitBurst;
+
+    editor.onEscape = () => {
+      if (chatLog.hasVisibleBtw()) {
+        chatLog.dismissBtw();
+        tui.requestRender();
+        return;
+      }
+      localCli.cancel();
+      void abortActive();
+    };
+    editor.onCtrlC = handleCtrlC;
+    editor.onCtrlD = requestExit;
+    editor.onCtrlO = () => {
+      state.toolsExpanded = !state.toolsExpanded;
+      chatLog.setToolsExpanded(state.toolsExpanded);
+      // Ctrl+O is presentation-only; preserve busy activity so the status loader
+      // does not disappear before the run lifecycle ends.
+      setActivityStatus(
+        resolveTuiToolsToggleActivityStatus({
+          currentStatus: state.activityStatus,
+          toolsExpanded: state.toolsExpanded,
+        }),
+      );
+      tui.requestRender();
+    };
+    editor.onCtrlL = openModelSelector;
+    editor.onCtrlG = () => {
+      void openAgentSelector();
+    };
+    editor.onCtrlP = () => {
+      void openSessionSelector();
+    };
+    editor.onCtrlT = () => {
+      state.showThinking = !state.showThinking;
+      void loadHistory("toggle-thinking");
+    };
+  }
+  bindEditor();
 
   tui.addInputListener((data) => {
     // A visible overlay owns Enter even while an inline BTW card remains visible.
@@ -1567,15 +1549,15 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       }
       for (const initialize of [
         refreshAgents,
-        () => sessionRestore.restore(connectedGeneration),
+        () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
         () => {
-          updateHeader();
+          updateHeaderAndEditor();
           updateFooter();
           updateAutocompleteProvider();
           return refreshQuestions();
         },
         () => refreshPendingPrompts(ownsConnection),
-        () => loadHistory(reconnected),
+        () => loadHistory(reconnected ? "reconnect" : undefined),
       ]) {
         await initialize();
         if (!ownsConnection()) {
@@ -1629,6 +1611,9 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     connectionGeneration += 1;
     state.isConnected = false;
     connectionLineage.disconnect();
+    for (const [runId, text] of retireTuiPrivateCommandDisplay(state)) {
+      chatLog.retireAssistantDisplay(runId, text);
+    }
     state.historyLoaded = false;
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
@@ -1686,9 +1671,6 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       disposeStatus();
       disposeEventHandlers();
       promptControllers.forEach((controller) => controller.dispose());
-      if (isLocalMode) {
-        setConsoleSubsystemFilter(previousConsoleSubsystemFilter);
-      }
       cleanupTerminalLossHandler?.();
       cleanupTerminalLossHandler = undefined;
       process.off("SIGINT", handleCtrlC);
@@ -1703,7 +1685,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
       await sessionRestore.preview();
     }
     if (!exitRequested) {
-      updateHeader();
+      updateHeaderAndEditor();
       setConnectionStatus(isLocalMode ? "starting local runtime" : "connecting");
       updateFooter();
       tui.start();
@@ -1719,4 +1701,3 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
   }
   return exitResult;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

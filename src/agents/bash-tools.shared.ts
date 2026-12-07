@@ -1,7 +1,9 @@
 import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion";
+import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
-import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/workspace-mounts.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/fs-bridge.types.js";
+import type { SandboxContext } from "./sandbox/types.js";
 
 const CHUNK_LIMIT = 8 * 1024;
 
@@ -20,6 +22,28 @@ export type BashSandboxConfig = {
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
 };
+
+/** Exec placement inside a provisioned session sandbox. */
+export function createBashSandboxConfig(
+  sandbox: SandboxContext,
+  readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[],
+): BashSandboxConfig {
+  const backend = sandbox.backend;
+  return {
+    containerName: sandbox.containerName,
+    workspaceDir: sandbox.workspaceDir,
+    containerWorkdir: sandbox.containerWorkdir,
+    workdirValidation: backend?.workdirValidation,
+    validateWorkdir: backend?.validateWorkdir?.bind(backend),
+    discardPreparedWorkdir: backend?.discardPreparedWorkdir?.bind(backend),
+    workdirRoots: backend?.workdirRoots,
+    readOnlyWorkspaceSkillMounts,
+    env: backend?.env ?? sandbox.docker.env,
+    prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
+    buildExecSpec: backend?.buildExecSpec.bind(backend),
+    finalizeExec: backend?.finalizeExec?.bind(backend),
+  };
+}
 
 export function buildSandboxEnv(params: {
   defaultPath: string;
@@ -139,15 +163,4 @@ export function deriveSessionName(command: string): string | undefined {
 function tokenizeCommand(command: string): string[] {
   const matches = command.match(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g) ?? [];
   return matches.map((token) => stripQuotes(token)).filter(Boolean);
-}
-
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
 }

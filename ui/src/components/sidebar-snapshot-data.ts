@@ -1,10 +1,16 @@
+import { SESSION_AGENT_ATTENTION_ICON_IDS } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
+import { SIDEBAR_NAVIGATION_VIEWS } from "../app-navigation.ts";
 import type { SidebarSessionSection } from "../lib/sessions/grouping.ts";
 import { bootRosterSchema } from "../lib/sessions/session-boot-roster-schema.ts";
 import * as json from "../lib/snapshot-json.ts";
+import { resolveChatSnapshotSessionKey } from "../pages/chat/session-snapshot-key.ts";
 
 const text = json.text;
 const optionalText = json.optional(text);
+const optionalNumber = json.optional(json.number);
+const optionalBoolean = json.optional(json.boolean);
+const optionalNullableText = json.optional(json.nullable(text));
 const identity = json.object({ type: json.literal("profile"), id: text });
 const userFields = {
   id: text,
@@ -14,8 +20,46 @@ const userFields = {
   identity: json.optional(identity),
 };
 const user = json.object(userFields);
+const sessionKey = json.refine(text, (key) => !isIncognitoSessionKey(key));
+const attention = json.enumeration([
+  "none",
+  "error",
+  "question",
+  "approval",
+  ...SESSION_AGENT_ATTENTION_ICON_IDS,
+]);
+const childrenState = {
+  attention: json.optional(attention),
+  runningChildCount: optionalNumber,
+  queuedChildCount: optionalNumber,
+  unreadChildCount: optionalNumber,
+};
+const state = json.object({
+  pinnable: json.optional(json.literal(false)),
+  childCount: optionalNumber,
+  unread: optionalBoolean,
+  isRunVisuallyActive: optionalBoolean,
+  hasAutomation: optionalBoolean,
+  status: json.optional(
+    json.enumeration(["queued", "running", "done", "failed", "interrupted", "killed", "timeout"]),
+  ),
+  ...childrenState,
+  ownAttention: json.optional(attention),
+  subagentSummary: json.optional(json.object(childrenState)),
+  workSession: optionalBoolean,
+  acpSession: optionalBoolean,
+  workspaceKind: json.optional(json.enumeration(["worktree", "checkout"])),
+  pullRequest: json.optional(
+    json.object({
+      numbers: json.array(json.number, 20),
+      state: json.enumeration(["open", "draft", "merged", "closed"]),
+    }),
+  ),
+  pullRequestCount: optionalNumber,
+  hasApproval: optionalBoolean,
+});
 const sessionFields = {
-  key: json.refine(text, (key) => !isIncognitoSessionKey(key)),
+  key: sessionKey,
   label: text,
   agentId: optionalText,
   subtitle: optionalText,
@@ -23,24 +67,30 @@ const sessionFields = {
     json.object({ subtitle: optionalText, narration: optionalText, toolName: optionalText }),
   ),
   childrenDisplayMode: json.optional(
-    json.enumeration(["collapsed-by-user", "expanded", "expanded-fully"]),
+    json.enumeration(["collapsed-by-user", "expanded", "expanded-by-user", "expanded-fully"]),
   ),
+  childLoadParentKeys: json.optional(json.array(sessionKey)),
   icon: optionalText,
   color: optionalText,
   pinned: json.boolean,
-  archived: json.optional(json.boolean),
+  archived: optionalBoolean,
+  snoozedUntil: optionalNumber,
   isChild: json.boolean,
   category: optionalText,
   boardFace: json.optional(json.enumeration(["chat", "dashboard"])),
   incognito: json.optional(json.literal(false)),
+  state: json.optional(state),
 };
 export type SidebarSnapshotSession = json.SnapshotObject<typeof sessionFields> & {
   children: SidebarSnapshotSession[];
 };
-const session: json.SnapshotReader<SidebarSnapshotSession> = json.object({
-  ...sessionFields,
-  children: json.lazy(() => json.array(session)),
-});
+const session: json.SnapshotReader<SidebarSnapshotSession> = json.refine(
+  json.object({
+    ...sessionFields,
+    children: json.lazy(() => json.array(session)),
+  }),
+  (row) => row.children.length === 0 || row.childLoadParentKeys !== undefined,
+);
 const sectionId = json.checked(
   (value): value is SidebarSessionSection<unknown>["id"] =>
     typeof value === "string" &&
@@ -53,10 +103,10 @@ export const sidebarSnapshotSchema = json.object({
   }),
   roster: json.nullable(bootRosterSchema),
   mode: json.enumeration(["chip", "roster"]),
-  navigationView: json.enumeration(["pages", "sessions", "online"]),
-  pages: json.array(session),
-  pageScopeId: json.nullable(text),
+  grouping: json.optional(json.enumeration(["none", "category", "person", "project"])),
+  navigationView: json.enumeration(SIDEBAR_NAVIGATION_VIEWS),
   pinnedSessions: json.array(session),
+  ownerScopedPinKeys: json.optional(json.array(sessionKey)),
   entries: json.array(
     json.refine(
       text,
@@ -64,7 +114,7 @@ export const sidebarSnapshotSchema = json.object({
         !entry.startsWith("session:") || !isIncognitoSessionKey(entry.slice("session:".length)),
     ),
   ),
-  sessions: json.array(session),
+  issuesCount: optionalNumber,
   sections: json.array(
     json.object({
       id: sectionId,
@@ -78,8 +128,8 @@ export const sidebarSnapshotSchema = json.object({
         }),
       ),
       project: json.optional(json.object({ name: text, path: text })),
-      groups: json.optional(json.boolean),
-      work: json.optional(json.boolean),
+      groups: optionalBoolean,
+      work: optionalBoolean,
       rows: json.array(session),
       totalRowCount: json.number,
       visibleRowCount: json.number,
@@ -93,8 +143,8 @@ export const sidebarSnapshotSchema = json.object({
       id: text,
       name: text,
       mainKey: text,
-      avatar: json.optional(json.nullable(text)),
-      textAvatar: json.optional(json.nullable(text)),
+      avatar: optionalNullableText,
+      textAvatar: optionalNullableText,
       role: optionalText,
       model: optionalText,
     }),
@@ -108,6 +158,13 @@ export const sidebarSnapshotSchema = json.object({
       id: text,
       label: text,
       icon: optionalText,
+      href: json.optional(
+        json.refine(text, (href) => {
+          const url = URL.parse(href, "https://sidebar.invalid");
+          return url !== null && !href.startsWith("//") && href === url.pathname + url.search;
+        }),
+      ),
+      parentKey: optionalText,
       placement: optionalText,
       path: optionalText,
       slug: optionalText,
@@ -118,7 +175,7 @@ export const sidebarSnapshotSchema = json.object({
       ...userFields,
       watchedSessions: json.array(text, 0),
       entries: json.optional(
-        json.array(json.object({ ts: json.number, lastActivityAt: json.optional(json.number) }), 1),
+        json.array(json.object({ ts: json.number, lastActivityAt: optionalNumber }), 1),
       ),
     }),
   ),
@@ -143,11 +200,13 @@ export const sidebarSnapshotSchema = json.object({
   ),
   ownerId: json.nullable(text),
   involvingMe: json.boolean,
+  windowKeys: json.array(sessionKey),
+  rowFloor: json.number,
   footer: json.nullable(user),
   brand: json.object({
     name: text,
     agentId: optionalText,
-    textAvatar: json.optional(json.nullable(text)),
+    textAvatar: optionalNullableText,
     avatar: json.nullable(text),
     icon: text,
     iconUrl: optionalText,
@@ -157,5 +216,83 @@ export const sidebarSnapshotSchema = json.object({
 export type SidebarSnapshotModel = json.SnapshotValue<typeof sidebarSnapshotSchema>;
 
 export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | null {
-  return json.parseSnapshot(sidebarSnapshotSchema, value);
+  const model = json.parseSnapshot(sidebarSnapshotSchema, value);
+  // Older owner-scoped snapshots cannot identify which sidebar pins match.
+  // Leave other cached views usable and let the live roster recapture this one.
+  if (
+    model?.ownerId &&
+    !model.ownerScopedPinKeys &&
+    model.entries.some((entry) => entry.startsWith("session:"))
+  ) {
+    return null;
+  }
+  // Old navigation rows with a shared page id cannot identify the link they opened.
+  if (model?.plugins.some((tab) => !tab.href && tab.key !== `${tab.pluginId}/${tab.id}`)) {
+    return null;
+  }
+  return model;
+}
+
+export function removeSidebarSnapshotSession(
+  model: SidebarSnapshotModel,
+  key: string,
+): SidebarSnapshotModel {
+  const host = { assistantAgentId: model.roster?.agentId, agentsList: model.routingDefaults };
+  const deleted = resolveChatSnapshotSessionKey(host, { sessionKey: key });
+  let changed = false;
+  const retain = (row: { key: string; agentId?: string }) => {
+    const keep =
+      resolveChatSnapshotSessionKey(host, { sessionKey: row.key, agentId: row.agentId }) !==
+      deleted;
+    changed ||= !keep;
+    return keep;
+  };
+  const prune = (rows: SidebarSnapshotSession[]): SidebarSnapshotSession[] => {
+    const kept: SidebarSnapshotSession[] = [];
+    for (const row of rows) {
+      if (retain(row)) {
+        kept.push({
+          ...row,
+          children: prune(row.children),
+          childLoadParentKeys: row.childLoadParentKeys?.filter((parentKey) =>
+            retain({ key: parentKey }),
+          ),
+        });
+      }
+    }
+    return kept;
+  };
+  const next = {
+    ...model,
+    windowKeys: model.windowKeys.filter((value) => retain({ key: value })),
+    pinnedSessions: prune(model.pinnedSessions),
+    ...(model.ownerScopedPinKeys && {
+      ownerScopedPinKeys: model.ownerScopedPinKeys.filter((value) => retain({ key: value })),
+    }),
+    entries: model.entries.filter(
+      (entry) => !entry.startsWith("session:") || retain({ key: entry.slice(8) }),
+    ),
+    sections: model.sections.map((section) => {
+      const rows = prune(section.rows);
+      const removed = section.rows.length - rows.length;
+      return {
+        ...section,
+        rows,
+        totalRowCount: Math.max(0, section.totalRowCount - removed),
+        visibleRowCount: Math.min(section.visibleRowCount, rows.length),
+        collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
+      };
+    }),
+    roster: model.roster && {
+      ...model.roster,
+      result: {
+        ...model.roster.result,
+        sessions: model.roster.result.sessions.filter(retain),
+      },
+    },
+  };
+  if (next.roster) {
+    next.roster.result.count = next.roster.result.sessions.length;
+  }
+  return changed ? next : model;
 }

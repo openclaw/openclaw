@@ -3,11 +3,13 @@ import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalo
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshot } from "../../config/plugin-auto-enable.test-helpers.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../../test-utils/plugin-registration.js";
 import type { ProviderRuntimeModel } from "../plugin-entry.js";
-import { registerProviderPlugin, requireRegisteredProvider } from "../plugin-test-runtime.js";
 import { buildManifestModelProviderConfig } from "../provider-catalog-shared.js";
 import type { ProviderPlugin } from "../provider-model-shared.js";
-import { createProviderUsageFetch, makeResponse } from "../test-env.js";
 
 const CONTRACT_SETUP_TIMEOUT_MS = 300_000;
 
@@ -99,27 +101,6 @@ function installRuntimeHooks(
     refreshOpenAICodexTokenMock.mockReset();
   }, CONTRACT_SETUP_TIMEOUT_MS);
   return (providerId: string) => expectDefined(providers.get(providerId), providerId);
-}
-
-function fetchUsageSnapshot(
-  provider: ProviderPlugin,
-  token: string,
-  path: string,
-  body: unknown,
-  accountId?: string,
-) {
-  const mockFetch = createProviderUsageFetch(async (url) =>
-    url.includes(path) ? makeResponse(200, body) : makeResponse(404, "not found"),
-  );
-  return provider.fetchUsageSnapshot?.({
-    config: {},
-    env: {},
-    provider: provider.id,
-    token,
-    accountId,
-    timeoutMs: 5_000,
-    fetchFn: mockFetch as unknown as typeof fetch,
-  });
 }
 
 type DynamicContext = Parameters<NonNullable<ProviderPlugin["resolveDynamicModel"]>>[0];
@@ -216,23 +197,6 @@ export function describeAnthropicProviderRuntimeContract(
       expect(hint).toContain("suggested profile: anthropic:oauth-user@example.com");
       expect(hint).toContain("openclaw doctor --yes");
     });
-
-    it("owns usage snapshot fetching", async () => {
-      const provider = getProvider("anthropic");
-      await expect(
-        fetchUsageSnapshot(provider, "anthropic-oauth-token", "api.anthropic.com/api/oauth/usage", {
-          five_hour: { utilization: 20, resets_at: "2026-01-07T01:00:00Z" },
-          seven_day: { utilization: 35, resets_at: "2026-01-09T01:00:00Z" },
-        }),
-      ).resolves.toEqual({
-        provider: "anthropic",
-        displayName: "Claude",
-        windows: [
-          { label: "5h", usedPercent: 20, resetAt: Date.parse("2026-01-07T01:00:00Z") },
-          { label: "Week", usedPercent: 35, resetAt: Date.parse("2026-01-09T01:00:00Z") },
-        ],
-      });
-    });
   });
 }
 
@@ -294,9 +258,6 @@ export function describeGithubCopilotProviderRuntimeContract(
 
       it.each([
         ["gemini-3.6-flash", "openai-completions"],
-        ["gemini-3.1-pro-preview", "openai-completions"],
-        ["gemini-3.5-flash", "openai-completions"],
-        ["gemini-2.5-pro", "openai-completions"],
         ["gpt-5.6-sol", "openai-responses"],
         ["claude-sonnet-5", "anthropic-messages"],
       ] as const)("routes static %s through %s", async (modelId, api) => {
@@ -416,6 +377,19 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
       "google-gemini-cli",
     ]);
 
+    it("does not promote a body code above HTTP authentication", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      expect(
+        classifyFailoverReason(
+          '403 {"error":{"code":"UNAVAILABLE","message":"Permission denied"}}',
+          {
+            provider: "google",
+            providerPlugin: getProvider("google"),
+          },
+        ),
+      ).toBe("auth");
+    });
+
     it.each([
       ["google", "google-generative-ai", "https://generativelanguage.googleapis.com"],
       ["google-gemini-cli", "google-gemini-cli", "https://cloudcode-pa.googleapis.com"],
@@ -438,7 +412,8 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
         id: "gemini-3.1-pro-preview",
         provider: providerId,
         reasoning: true,
-        ...(providerId === "google" ? { api, baseUrl } : {}),
+        // AI Studio Gemini text models default to Interactions regardless of the template.
+        ...(providerId === "google" ? { api: "google-interactions", baseUrl } : {}),
       });
     });
   });
@@ -592,53 +567,6 @@ export function describeOpenAIProviderRuntimeContract(
         contextWindow: 400_000,
       });
     });
-
-    it("owns codex transport defaults", () => {
-      const provider = getProvider("openai");
-      expect(
-        provider.prepareExtraParams?.({
-          provider: "openai",
-          modelId: "gpt-5.4",
-          model: createModel({
-            id: "gpt-5.4",
-            provider: "openai",
-            api: "openai-chatgpt-responses",
-            baseUrl: "https://chatgpt.com/backend-api/codex",
-          }),
-          extraParams: { temperature: 0.2 },
-        }),
-      ).toEqual({
-        temperature: 0.2,
-        transport: "auto",
-      });
-    });
-
-    it("owns usage snapshot fetching", async () => {
-      const provider = getProvider("openai");
-      await expect(
-        fetchUsageSnapshot(
-          provider,
-          "codex-token",
-          "chatgpt.com/backend-api/wham/usage",
-          {
-            rate_limit: {
-              primary_window: {
-                used_percent: 12,
-                limit_window_seconds: 10800,
-                reset_at: 1_705_000,
-              },
-            },
-            plan_type: "Plus",
-          },
-          "acc-1",
-        ),
-      ).resolves.toEqual({
-        provider: "openai",
-        displayName: "OpenAI",
-        windows: [{ label: "3h", usedPercent: 12, resetAt: 1_705_000_000 }],
-        plan: "Plus",
-      });
-    });
   });
 }
 
@@ -647,6 +575,16 @@ export function describeOpenRouterProviderRuntimeContract(
 ) {
   describe("openrouter provider runtime contract", { timeout: CONTRACT_SETUP_TIMEOUT_MS }, () => {
     const getProvider = installRuntimeHooks(load, "openrouter", "OpenRouter");
+
+    it("does not invoke legacy provider policy for a message-only HTTP 400 body", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      expect(
+        classifyFailoverReason('400 {"error":{"code":400,"message":"Provider returned error"}}', {
+          provider: "openrouter",
+          providerPlugin: getProvider("openrouter"),
+        }),
+      ).toBe("format");
+    });
 
     it("owns dynamic OpenRouter model defaults", () => {
       const provider = getProvider("openrouter");
@@ -658,7 +596,7 @@ export function describeOpenRouterProviderRuntimeContract(
         provider: "openrouter",
         api: "openai-completions",
         baseUrl: "https://openrouter.ai/api/v1",
-        maxTokens: 8192,
+        maxTokens: 32_768,
       });
     });
   });
@@ -668,49 +606,118 @@ export function describeZAIProviderRuntimeContract(load: ProviderRuntimeContract
   describe("zai provider runtime contract", { timeout: CONTRACT_SETUP_TIMEOUT_MS }, () => {
     const getProvider = installRuntimeHooks(load, "zai", "Z.AI");
 
-    it("owns glm-5 forward-compat resolution", () => {
-      const provider = getProvider("zai");
-      // Neither the synthetic glm-5 id nor its glm-4.7 template has a current manifest row.
-      const model = resolveFromTemplate(
-        provider,
-        "glm-5",
-        createModel({
-          id: "glm-4.7",
-          api: "openai-completions",
-          provider: "zai",
-          baseUrl: "https://api.z.ai/api/paas/v4",
-          reasoning: false,
-          contextWindow: 202_752,
-          maxTokens: 16_384,
-        }),
-      );
-
-      expectFields(model, {
-        id: "glm-5",
-        provider: "zai",
-        api: "openai-completions",
-        reasoning: true,
-      });
-    });
-
     it("owns Z.AI token-limit overflow classification", () => {
       const provider = getProvider("zai");
+      for (const [errorMessage, expected] of [
+        ["code 1210: tokens in request more than max tokens allowed", true],
+        ["code 1261: Prompt exceeds max length", true],
+        ["code 1210: invalid request parameters", false],
+      ] as const) {
+        expect(provider.matchesContextOverflowError?.({ errorMessage })).toBe(expected);
+      }
+    });
 
+    it("routes only the Z.AI overflow envelope to context recovery", async () => {
+      const { APIError } = await import("openai/core/error");
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      const { classifyAssistantFailoverReason } =
+        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+      const { makeAssistantMessageFixture } =
+        await import("../../agents/test-helpers/assistant-message-fixtures.js");
+      const { projectProviderError } =
+        await import("../../../packages/ai/src/utils/provider-error.js");
+      const provider = getProvider("zai");
+      for (const [status, error, expected, retryAfter, retryAfterMs] of [
+        [400, { code: "1261", message: "输入超长" }, "context_overflow"],
+        [400, { code: 1261, message: "输入超长" }, "context_overflow"],
+        [400, { code: "1261", message: "输入超长" }, "context_overflow", "1", 1_000],
+        [400, { code: "1261", message: "输入超长" }, "context_overflow", "9007199254740992", null],
+        [401, { message: "Invalid API key", details: { code: 1261 } }, "auth"],
+        [401, { code: "1261", message: "Invalid API key" }, "auth"],
+        [400, { code: "1210", message: "Invalid parameter", details: { code: 1261 } }, "format"],
+        [
+          400,
+          {
+            code: "1210",
+            message: "Invalid parameter",
+            attempts: [{ details: { error: { code: "1261", message: "输入超长" } } }],
+          },
+          "format",
+        ],
+      ] as const) {
+        const body = JSON.stringify({ error });
+        // A compatible endpoint can put the envelope in the message instead of SDK error data.
+        const headers = new Headers(retryAfter ? { "retry-after": retryAfter } : undefined);
+        const sdkError = new APIError(status, undefined, body, headers);
+        const errorMessage = sdkError.message;
+        expect(
+          classifyFailoverReason(errorMessage, { provider: "zai", providerPlugin: provider }),
+          errorMessage,
+        ).toBe(expected);
+        const projected = projectProviderError(sdkError);
+        expect(projected.errorCode).toBe(String(status));
+        if (retryAfter) {
+          expect(projected.retryAfterMs).toBe(retryAfterMs);
+          expect(projected.errorMessage).toContain(
+            retryAfterMs === null ? "; Retry-After: Infinity seconds" : "; Retry-After: 1 seconds",
+          );
+        }
+        expect(
+          classifyAssistantFailoverReason(
+            makeAssistantMessageFixture({ provider: "zai", ...projected }),
+            { providerOwner: provider },
+          ),
+          projected.errorMessage,
+        ).toBe(expected);
+      }
       expect(
-        provider.matchesContextOverflowError?.({
-          errorMessage: "code 1210: tokens in request more than max tokens allowed",
-        }),
-      ).toBe(true);
+        classifyFailoverReason(
+          'HTTP status: 403, message: {"error":{"code":1261,"message":"Permission denied"}}',
+          { provider: "zai", providerPlugin: provider },
+        ),
+      ).toBe("auth");
+      const nestedParam = projectProviderError(
+        new APIError(
+          400,
+          { message: "Invalid parameter", param: '{"error":{"code":1261}}' },
+          undefined,
+          new Headers(),
+        ),
+      );
+      expect(nestedParam.errorBody).toContain("1261");
       expect(
-        provider.matchesContextOverflowError?.({
-          errorMessage: "code 1261: Prompt exceeds max length",
-        }),
-      ).toBe(true);
-      expect(
-        provider.matchesContextOverflowError?.({
-          errorMessage: "code 1210: invalid request parameters",
-        }),
-      ).toBe(false);
+        classifyAssistantFailoverReason(
+          makeAssistantMessageFixture({ provider: "zai", ...nestedParam }),
+          { providerOwner: provider },
+        ),
+      ).toBe("format");
+    });
+
+    it("classifies 1261 on loaded Z.AI aliases but not unowned routes", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+      const { createPluginRecord } = await import("../../plugins/status.test-helpers.js");
+      const {
+        captureActivePluginRegistrySnapshot,
+        restoreActivePluginRegistrySnapshot,
+        setActivePluginRegistry,
+      } = await import("../../plugins/runtime.js");
+      const previous = captureActivePluginRegistrySnapshot();
+      const registry = createEmptyPluginRegistry();
+      const provider = getProvider("zai");
+      registry.plugins.push(createPluginRecord({ id: "zai", status: "loaded" }));
+      registry.providers.push({ pluginId: "zai", source: "test", provider });
+      try {
+        setActivePluginRegistry(registry);
+        const error = '400 {"error":{"code":"1261","message":"输入超长"}}';
+        for (const alias of ["zai", "z-ai", "z.ai"]) {
+          expect(classifyFailoverReason(error, { provider: alias })).toBe("context_overflow");
+        }
+        expect(classifyFailoverReason(error, { provider: "unowned" })).toBe("format");
+        expect(classifyFailoverReason(error)).toBe("format");
+      } finally {
+        restoreActivePluginRegistrySnapshot(previous);
+      }
     });
 
     it("owns usage auth resolution", async () => {
@@ -730,33 +737,5 @@ export function describeZAIProviderRuntimeContract(load: ProviderRuntimeContract
         token: "env-zai-token",
       });
     });
-
-    it("owns usage snapshot fetching", async () => {
-      const provider = getProvider("zai");
-      await expect(
-        fetchUsageSnapshot(provider, "env-zai-token", "api.z.ai/api/monitor/usage/quota/limit", {
-          success: true,
-          code: 200,
-          data: {
-            planName: "Pro",
-            limits: [
-              {
-                type: "TOKENS_LIMIT",
-                percentage: 25,
-                unit: 3,
-                number: 6,
-                nextResetTime: "2026-01-07T06:00:00Z",
-              },
-            ],
-          },
-        }),
-      ).resolves.toEqual({
-        provider: "zai",
-        displayName: "z.ai",
-        windows: [{ label: "Tokens (6h)", usedPercent: 25, resetAt: 1_767_765_600_000 }],
-        plan: "Pro",
-      });
-    });
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

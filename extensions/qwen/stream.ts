@@ -1,7 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeProviderId } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  normalizeProviderId,
+  resolveProviderEndpoint,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import {
   createPayloadPatchStreamWrapper,
   isOpenAICompatibleThinkingEnabled,
@@ -15,19 +18,22 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isQwen38ModelId,
+  isQwen4MaxModelId,
   isQwenTokenPlanDeepSeekV4ModelId,
   isQwenTokenPlanGlmModelId,
   isQwenTokenPlanKimiModelId,
   isQwenTokenPlanThinkingOnlyModelId,
   QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID,
   QWEN_TOKEN_PLAN_PROVIDER_ID,
+  QWEN_TOKEN_PLAN_CN_BASE_URL,
+  QWEN_TOKEN_PLAN_GLOBAL_BASE_URL,
   supportsQwenTokenPlanGlmMaxThinking,
 } from "./models.js";
 
 type QwenThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
 type QwenThinkingFormat = string | undefined;
 type QwenThinkingContract =
-  | { family: "qwen-3.8" }
+  | { family: "qwen"; modelGeneration: "3.8" | "4" }
   | { family: "deepseek-v4" }
   | { family: "kimi" }
   | { family: "glm"; supportsMax: boolean };
@@ -82,12 +88,30 @@ function isQwenTokenPlanProviderId(providerId: string): boolean {
   );
 }
 
+function resolveQwenStreamProviderId(ctx: ProviderWrapStreamFnContext): string | undefined {
+  if (isQwenProviderId(ctx.provider)) {
+    return ctx.provider;
+  }
+  const endpoint = resolveProviderEndpoint(ctx.model?.baseUrl);
+  if (endpoint.endpointClass !== "modelstudio-native") {
+    return undefined;
+  }
+  // Custom names keep their identity; the physical endpoint selects payload constraints.
+  return endpoint.hostname === new URL(QWEN_TOKEN_PLAN_CN_BASE_URL).hostname ||
+    endpoint.hostname === new URL(QWEN_TOKEN_PLAN_GLOBAL_BASE_URL).hostname
+    ? QWEN_TOKEN_PLAN_PROVIDER_ID
+    : "qwen";
+}
+
 function resolveQwenThinkingContract(
   providerId: string,
   modelId: string,
 ): QwenThinkingContract | undefined {
   if (isQwen38ModelId(modelId)) {
-    return { family: "qwen-3.8" };
+    return { family: "qwen", modelGeneration: "3.8" };
+  }
+  if (isQwen4MaxModelId(modelId)) {
+    return { family: "qwen", modelGeneration: "4" };
   }
   if (!isQwenTokenPlanProviderId(providerId)) {
     return undefined;
@@ -104,10 +128,11 @@ function resolveQwenThinkingContract(
   return undefined;
 }
 
-function patchQwen38Payload(
+function patchQwenEffortPayload(
   payload: Record<string, unknown>,
   thinkingLevel: QwenThinkingLevel,
   enableThinking: boolean,
+  modelGeneration: "3.8" | "4",
 ): void {
   delete payload.thinking;
   // An explicit token budget owns reasoning depth; Qwen rejects it together
@@ -116,12 +141,14 @@ function patchQwen38Payload(
     delete payload.reasoning_effort;
     return;
   }
-  payload.reasoning_effort =
-    thinkingLevel === "minimal" || thinkingLevel === "low"
-      ? "low"
-      : thinkingLevel === "medium"
-        ? "medium"
-        : "xhigh";
+  if (thinkingLevel === "minimal" || thinkingLevel === "low") {
+    payload.reasoning_effort = "low";
+  } else if (modelGeneration === "3.8") {
+    payload.reasoning_effort = thinkingLevel === "medium" ? "medium" : "xhigh";
+  } else {
+    payload.reasoning_effort =
+      thinkingLevel === "xhigh" || thinkingLevel === "max" ? "xhigh" : "high";
+  }
 }
 
 function patchTokenPlanDeepSeekV4Payload(
@@ -212,8 +239,18 @@ function createQwenThinkingPayloadPatch(
     } else {
       payloadObj.enable_thinking = enableThinking;
     }
-    if (isQwen38ModelId(model.id) && effectiveThinkingFormat === undefined) {
-      patchQwen38Payload(payloadObj, effectiveThinkingLevel, enableThinking);
+    // A prepared logical contract owns mapping; physical IDs are a standalone fallback.
+    const qwenGeneration = tokenPlanContract
+      ? tokenPlanContract.family === "qwen"
+        ? tokenPlanContract.modelGeneration
+        : undefined
+      : isQwen4MaxModelId(model.id)
+        ? "4"
+        : isQwen38ModelId(model.id)
+          ? "3.8"
+          : undefined;
+    if (qwenGeneration && effectiveThinkingFormat === undefined) {
+      patchQwenEffortPayload(payloadObj, effectiveThinkingLevel, enableThinking, qwenGeneration);
     } else if (tokenPlanContract?.family === "deepseek-v4") {
       // DashScope's OpenAI endpoint uses enable_thinking, while DeepSeek V4
       // also requires replay reasoning_content and high/max effort mapping.
@@ -265,7 +302,11 @@ export function createQwenThinkingWrapper(
 export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   // Simple completions use dispatch aliases; payload policy follows the original wire API.
   const sourceApi = ctx.sourceApi ?? ctx.model?.api;
-  if (!isQwenProviderId(ctx.provider) || (sourceApi && sourceApi !== "openai-completions")) {
+  if (sourceApi && sourceApi !== "openai-completions") {
+    return undefined;
+  }
+  const streamProviderId = resolveQwenStreamProviderId(ctx);
+  if (!streamProviderId) {
     return undefined;
   }
   const thinkingFormat = ctx.model
@@ -279,12 +320,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   }
   const tokenPlanContract = explicitLegacyThinkingFormat
     ? undefined
-    : resolveQwenThinkingContract(ctx.provider, ctx.modelId);
-  const tokenPlanProvider = isQwenTokenPlanProviderId(ctx.provider);
+    : resolveQwenThinkingContract(streamProviderId, ctx.modelId);
+  const tokenPlanProvider = isQwenTokenPlanProviderId(streamProviderId);
   // The picker catalog is intentionally curated; direct Token Plan refs still
   // need provider constraints unless an explicit transport format owns them.
   const useWireConstraints =
-    (tokenPlanProvider || tokenPlanContract?.family === "qwen-3.8") &&
+    (tokenPlanProvider || tokenPlanContract?.family === "qwen") &&
     !explicitLegacyThinkingFormat &&
     thinkingFormat === undefined;
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);
@@ -331,7 +372,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               if (
                 !forceThinking &&
                 (rawThinkingLevel === "off" ||
-                  (tokenPlanContract?.family === "qwen-3.8" && rawThinkingLevel === "none"))
+                  (tokenPlanContract?.family === "qwen" && rawThinkingLevel === "none"))
               ) {
                 enableThinking = false;
               }
@@ -356,11 +397,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                   }
                 }
               }
-              if (tokenPlanContract?.family === "qwen-3.8") {
-                patchQwen38Payload(
+              if (tokenPlanContract?.family === "qwen") {
+                patchQwenEffortPayload(
                   payload,
                   normalizeQwenThinkingLevel(rawThinkingLevel),
                   enableThinking,
+                  tokenPlanContract.modelGeneration,
                 );
               } else if (tokenPlanContract?.family === "deepseek-v4") {
                 const deepSeekLevel =

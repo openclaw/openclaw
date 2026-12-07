@@ -1,17 +1,16 @@
-import { createMemo, lazy, Loading, Show, untrack } from "solid-js";
+import { createMemo, lazy, Show, untrack } from "solid-js";
+import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
-import { isChatRunWorking } from "./chat-composer-state.ts";
+import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatQueue = lazy(() => import("./chat-composer-queue.tsx"), {
   export: "renderChatQueueSolid",
 });
-const SessionProgressCard = lazy(
-  () => import("../../../components/session-progress-card-solid.tsx"),
-  {
-    export: "SessionProgressCard",
-  },
-);
+const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.tsx"), {
+  export: "ComposerProgressCard",
+});
 
 export function ComposerQueue(view: { composer: ChatComposerProps; showAbortableUi: boolean }) {
   const canAct = () =>
@@ -24,7 +23,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
         view.composer.queuedEdit?.source
       }
     >
-      <Loading>
+      <ChatLazyBoundary>
         <ChatQueue
           queue={view.composer.queue}
           displayQueue={view.composer.displayQueue}
@@ -35,10 +34,14 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
           onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}
           onQueueMove={view.composer.onQueueMove}
+          queuePaused={view.composer.queuePaused}
+          onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
+          onQueueClear={view.composer.onQueueClear}
           queuedEdit={view.composer.queuedEdit}
           onQueueRemove={view.composer.onQueueRemove}
+          onQueueCopy={view.composer.onQueueCopy}
         />
-      </Loading>
+      </ChatLazyBoundary>
     </Show>
   );
 }
@@ -68,34 +71,37 @@ export function ComposerProgress(view: { composer: ChatComposerProps; shown: boo
       }
     >
       <div class="agent-chat__progress-float" hidden={!view.shown}>
-        <Loading>
-          <SessionProgressCard
-            card={view.composer.progressCard}
-            placement="composer"
-            onDismiss={view.composer.onDismissProgressCard}
-            sessionStatus={view.composer.selectedSession?.status}
-            startedAt={view.composer.selectedSession?.startedAt}
-            endedAt={view.composer.selectedSession?.endedAt}
-            hasActiveRun={isChatRunWorking(view.composer)}
-            collapseComposerByDefault={view.composer.collapseTaskProgress}
-            composerDisclosureContext={{
-              presented: view.shown,
-              gatewayScope: view.composer.gatewayScope,
-              sessionIdentity: view.composer.progressCardIdentity,
-              cardLifetime: view.composer.progressCardLifetime,
-              readingHistory: view.composer.readingHistory,
-              getTranscriptElement: view.composer.getTranscriptElement,
-              onManipulate: view.composer.onProgressManipulate,
-            }}
-            refreshAction={
-              view.composer.connected && view.composer.canSend
-                ? view.composer.progressCardRefresh
-                : undefined
-            }
-            onClearSaved={view.composer.onClearSavedProgressCard}
-          />
-        </Loading>
+        <ChatLazyBoundary>
+          <ComposerProgressCard composer={view.composer} shown={view.shown} />
+        </ChatLazyBoundary>
       </div>
+    </Show>
+  );
+}
+
+const InviteAccess = lazy(() => import("./chat-invite-access.tsx"), { export: "ChatInviteAccess" });
+export function ComposerInviteAccess(view: {
+  composer: ChatComposerProps;
+  context: ReturnType<typeof createChatComposerContext>;
+}) {
+  return (
+    <Show
+      when={
+        view.composer.mentionDirectory?.inviteAccessAvailable &&
+        view.composer.mentions?.some((mention) => mention.access !== undefined)
+      }
+    >
+      <ChatLazyBoundary>
+        <InviteAccess
+          text={view.context.visibleDraft}
+          mentions={view.composer.mentions ?? []}
+          options={view.context.state.mentionMenu.selectedInviteOptions}
+          onChange={(mentions) => {
+            view.context.mentionMenuHost.commitDraft(view.context.visibleDraft, mentions);
+            focusComposerInput(view.context.mentionMenuHost.getTextarea(), { preventScroll: true });
+          }}
+        />
+      </ChatLazyBoundary>
     </Show>
   );
 }

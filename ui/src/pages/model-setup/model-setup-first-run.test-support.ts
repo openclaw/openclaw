@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SystemAgentSetupDetectResult, WizardNextResult } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGateway } from "../../app/context.ts";
@@ -55,17 +55,6 @@ export const runningStep = (step: NonNullable<WizardNextResult["step"]>) => ({
   status: "running" as const,
   step,
 });
-
-export function configSnapshot(config: Record<string, unknown> = {}, hash = "hash-1") {
-  return {
-    config,
-    sourceConfig: config,
-    raw: JSON.stringify(config),
-    hash,
-    valid: true,
-    issues: [],
-  };
-}
 
 export const detection: SystemAgentSetupDetectResult = {
   candidates: [],
@@ -121,8 +110,10 @@ export function createFirstRunContext(refreshError?: string, beforeRefresh?: () 
   const base = createContext();
   // Replace the base capability only after installing the publishing Gateway.
   base.runtimeConfig.dispose();
-  const { request } = base;
-  const client = createTestGatewayClient(request);
+  const { request, setupOptions } = base;
+  const client = createTestGatewayClient((...args) =>
+    (args[0] === "openclaw.setup.options" ? setupOptions : request)(...args),
+  );
   const snapshot = {
     ...base.snapshot,
     client,
@@ -176,6 +167,7 @@ export function createFirstRunContext(refreshError?: string, beforeRefresh?: () 
     client,
     context,
     request,
+    setupOptions,
     snapshot,
     publishGatewaySnapshot: publication.publish,
   };
@@ -196,7 +188,7 @@ export function mountDetection(
 
 export function modalButton(page: ParentNode, label: string) {
   return [...page.querySelectorAll<HTMLButtonElement>("openclaw-modal-dialog button")].find(
-    (button) => button.textContent?.trim() === label,
+    (button) => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label,
   );
 }
 

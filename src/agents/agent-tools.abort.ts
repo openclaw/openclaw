@@ -1,5 +1,11 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  attachInternalToolExecutionPreparer,
+  getInternalToolExecutionPreparer,
+} from "../../packages/agent-core/src/internal-hooks.js";
+import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import { AsyncContext } from "../shared/async-context.js";
 /**
  * Combines per-call cancellation with run-level aborts while preserving
  * identity-backed metadata on wrapped tools.
@@ -7,11 +13,49 @@ import { createAbortError } from "../infra/abort-signal.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
-import {
-  attachInternalToolExecutionPreparer,
-  getInternalToolExecutionPreparer,
-} from "./runtime/internal-hooks.js";
-import { registerTrustedToolNoStartError } from "./tool-result-error.js";
+import { markToolExecutionNotStarted as registerTrustedToolNoStartError } from "./tool-effect-receipt.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+
+export type ToolTurnHandoff = { readonly code: "sessions_yield"; readonly turnHandoff: true };
+type ToolTurnHandoffReceipt = {
+  status: "started";
+  async: true;
+  yielded?: true;
+  message: string;
+};
+const acceptedHandoffs = new WeakMap<
+  object,
+  { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt; owner?: object }
+>();
+
+type ToolTurnHandoffContext = { owner: object; toolCallId: () => string };
+const toolTurnHandoffContext = new AsyncContext<ToolTurnHandoffContext>(
+  Symbol.for("openclaw.toolTurnHandoffContext"),
+);
+
+/** A Code Mode cell owns the row that carries a handoff accepted by one of its guest calls. */
+export function runWithToolTurnHandoffContext<T>(context: ToolTurnHandoffContext, run: () => T): T {
+  return toolTurnHandoffContext.run(context, run);
+}
+
+/** Host-only acceptance evidence; guest JSON and ordinary aborts cannot mint a handoff. */
+export function createToolTurnHandoff(
+  toolCallId: string | undefined,
+  receipt: ToolTurnHandoffReceipt,
+): ToolTurnHandoff {
+  const reason = { code: "sessions_yield", turnHandoff: true } as const;
+  const context = toolTurnHandoffContext.getStore();
+  acceptedHandoffs.set(reason, {
+    toolCallId: context?.toolCallId() ?? toolCallId,
+    owner: context?.owner,
+    receipt,
+  });
+  return reason;
+}
+
+export function readToolTurnHandoff(reason: unknown) {
+  return typeof reason === "object" && reason !== null ? acceptedHandoffs.get(reason) : undefined;
+}
 
 function throwAbortError(): never {
   throw registerTrustedToolNoStartError(createAbortError("Aborted"));
@@ -34,6 +78,10 @@ export function raceWithAbortSignal<T>(
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       signal.removeEventListener("abort", onAbort);
+      // A steer keeps the run alive, so tool cleanup must settle before it can resume.
+      if (signal.reason instanceof ToolInterruptedByUser) {
+        return;
+      }
       const reason = yieldRunSignal?.reason as
         | { code?: unknown; turnHandoff?: unknown }
         | undefined;
@@ -69,10 +117,17 @@ export function raceWithAbortSignal<T>(
 }
 
 function isTurnYieldCall(tool: AnyAgentTool, args: unknown): boolean {
+  const input = asOptionalObjectRecord(args);
   return (
     tool.name === "sessions_yield" ||
-    (tool.name === "plugins" && asOptionalObjectRecord(args)?.action === "reloadAndResume") ||
-    (tool.name === "github_publish" && asOptionalObjectRecord(args)?.action === "prepare_pr")
+    (tool.name === "plugins" && input?.action === "reloadAndResume") ||
+    (tool.name === "github_publish" &&
+      (input?.action === "prepare_pr" ||
+        ((input?.action ?? "publish") === "publish" &&
+          // A participant's publication always hands off, even without a workspace path.
+          (typeof input?.workspacePath === "string" ||
+            getGatewayToolCallerIdentity()?.operatorAuthority?.participationCeiling !==
+              undefined))))
   );
 }
 

@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   redactPublicSupportDiagnosticLine,
   redactSupportDiagnosticLine,
@@ -9,6 +9,8 @@ import {
   sanitizeSupportConfigValue,
   sanitizeSupportSnapshotValue,
 } from "./diagnostic-support-redaction.js";
+import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "./secret-redaction-registry.test-support.js";
 
 function fakeAwsSecretAccessKey(): string {
   return fakeRepeatedToken(["A", "b", "9", "/"]);
@@ -47,7 +49,23 @@ describe("diagnostic support redaction", () => {
   const npmLayoutRefusal =
     "The npm global install layout cannot stage a candidate. Reinstall with npm into its default global layout, then retry the update.";
 
+  it("redacts newly registered secrets on the next capture", () => {
+    const context = { env: {}, stateDir: tempDir };
+    try {
+      const values = [{ source: "workspace" }, { source: "bundled" }, { source: "project" }];
+      expect(sanitizeSupportSnapshotValue(values, context)).toEqual(values);
+      registerSecretValueForRedaction("source");
+      expect(sanitizeSupportSnapshotValue({ source: "workspace" }, context)).toEqual({
+        "<identifier#1>": "workspace",
+      });
+    } finally {
+      resetSecretRedactionRegistryForTest();
+    }
+  });
+
   it.each([
+    "Update database backup volume: needs 8.5 GiB; available 7.8 GiB",
+    "Update database rollback volume: needs 80 MiB; available 70 MiB",
     "schema migration required",
     "database schema newer than candidate",
     "plugin load failed",
@@ -57,7 +75,10 @@ describe("diagnostic support redaction", () => {
     "native module missing",
     "native module ABI mismatch",
     "startup ran out of memory",
-  ])("admits only the exact startup template %s", (message) => {
+    "Package rollback stat changed: fields=size,mtimeNs,ctimeNs",
+    "Package rollback stat changed: fields=dev,ino,mode,uid,gid,nlink,size,mtimeNs,ctimeNs",
+    "Package rollback original inode unavailable",
+  ])("admits only the exact public diagnostic template %s", (message) => {
     const context = { env: {}, stateDir: tempDir };
     expect(redactPublicSupportDiagnosticLine(message, context)).toBe(message);
     expect(redactPublicSupportDiagnosticLine(`${message} private-tenant`, context)).toBe(
@@ -98,6 +119,18 @@ describe("diagnostic support redaction", () => {
       allowed ? line : "[redacted-diagnostic]",
     );
   });
+
+  it.each(["size,private-customer", "size; before=private-value"])(
+    "rejects private values in package stat classifications: %s",
+    (fields) => {
+      expect(
+        redactPublicSupportDiagnosticLine(`Package rollback stat changed: fields=${fields}`, {
+          env: {},
+          stateDir: tempDir,
+        }),
+      ).toBe("[redacted-diagnostic]");
+    },
+  );
 
   it.each([
     [
@@ -168,6 +201,21 @@ describe("diagnostic support redaction", () => {
   });
 
   it.each([
+    ["Invalid package dist content inventory", " at /private/example/inventory.json"],
+    ["Invalid package dist content inventory", ": private-reason token=synthetic-private-token"],
+    [
+      "Invalid package dist content inventory: malformed metadata",
+      " at /private/example/inventory.json",
+    ],
+    ["Invalid package dist content inventory entry: malformed metadata", " for private-tenant"],
+    [
+      "Invalid package dist content inventory: content mismatch",
+      ` at /private/example/index.js: ${"a".repeat(64)}`,
+    ],
+    [
+      "Invalid package dist content inventory: executable permission mismatch",
+      " on private-host.example token=synthetic-private-token",
+    ],
     ["attempt state write refused", " for private-tenant at /private/example/state.sqlite"],
     ["sentinel transaction refused", " on private-host.example"],
     ["sentinel transaction unavailable", " for token=synthetic-private-token"],
@@ -175,7 +223,7 @@ describe("diagnostic support redaction", () => {
     ["SQLite file generation changed while reading", ": /private/example/openclaw.sqlite"],
     ["SQLite file generation did not stabilize", " during confirmation: /private/example/a.sqlite"],
     [
-      "SQLite source did not stabilize",
+      "SQLite source did not stabilize; (reason=wal-copy-unstable, attempts=10)",
       " after 3 read-only inspection attempts: /private/x.sqlite",
     ],
     ["SQLite WAL commit header is unavailable or changing", ": /private/example/a.sqlite"],
@@ -195,6 +243,10 @@ describe("diagnostic support redaction", () => {
   });
 
   it.each([
+    "(reason=private-customer, attempts=10)",
+    "(reason=source-disappeared, attempts=1000)",
+    "(reason=source-disappeared, attempts=1.5)",
+    "(reason=source-disappeared, attempts=0)",
     "ERR_PNPM_PRIVATE_CUSTOMER",
     "ERR_OSSL_PRIVATE_CUSTOMER",
     "EPRIVATE_CUSTOMER",
@@ -245,6 +297,41 @@ describe("diagnostic support redaction", () => {
     expect(sanitizeSupportSnapshotValue(200, redaction, "statusCode")).toBe(200);
     expect(sanitizeSupportConfigValue(15555551212, redaction, "ownerId")).toBe("<redacted>");
     expect(sanitizeSupportConfigValue(18789, redaction, "port")).toBe(18789);
+  });
+
+  it("retains config value sanitization around credential argument pairs", () => {
+    const redaction = { env: { HOME: tempDir }, stateDir: tempDir };
+    const opaque = "Zx81SyntheticOpaqueCredential4f9a0c2e77b1";
+    expect(
+      sanitizeSupportConfigValue(
+        {
+          args: ["--token", "--dash-prefixed-value", "--port", "8080"],
+          extraArgs: [`--password-file=${opaque}\n${opaque}`, "__OPENCLAW_REDACTED__"],
+          mcpArgs: ["--url", `https://user:${opaque}@mcp.example/sse`, `${tempDir}/config.json`],
+          values: [
+            "--token",
+            { args: ["--api-key", opaque] },
+            "harmless",
+            ["--github-pat", opaque],
+          ],
+        },
+        redaction,
+      ),
+    ).toEqual({
+      args: ["--token", "<redacted>", "--port", "8080"],
+      extraArgs: ["--password-file=<redacted>", "<redacted>"],
+      mcpArgs: [
+        "--url",
+        "https://<redacted>:<redacted>@mcp.example/sse",
+        "$OPENCLAW_STATE_DIR/config.json",
+      ],
+      values: [
+        "--token",
+        { args: ["--api-key", "<redacted>"] },
+        "harmless",
+        ["--github-pat", "<redacted>"],
+      ],
+    });
   });
 
   it("blocks prototype keys and caps support sanitizer width", () => {
@@ -433,6 +520,25 @@ describe("diagnostic support redaction", () => {
         maxLength: redactedPathPrefix.length + 5,
       }),
     ).toBe(`${redactedPathPrefix}abcd${truncationSuffix}`);
+  });
+
+  it("redacts absolute path prefixes after the working directory disappears", () => {
+    const home = path.join(os.tmpdir(), "support-redaction-home");
+    const stateDir = path.join(home, ".openclaw");
+    const redaction = { env: { HOME: home }, stateDir };
+    // Post-update failure diagnostics run after the old install root may be removed.
+    const cwd = vi.spyOn(process, "cwd").mockImplementation(() => {
+      throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" });
+    });
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        expect(redactSupportString(`failed at ${stateDir}/logs/gateway.log`, redaction)).toBe(
+          "failed at $OPENCLAW_STATE_DIR/logs/gateway.log",
+        );
+      }
+    } finally {
+      cwd.mockRestore();
+    }
   });
 
   it("redacts Windows USERPROFILE paths when HOME is unset", () => {

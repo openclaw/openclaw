@@ -9,6 +9,10 @@ import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
 import {
+  bindSessionMcpStoreOwner,
+  inheritSessionMcpStoreOwner,
+} from "../config/sessions/session-mcp-store-admission.js";
+import {
   composeSessionSourceAssertion,
   prepareSessionSourceAuthority,
   type SessionSourceAssertion,
@@ -25,13 +29,10 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
-import {
-  captureCronJobMessageActionAuthority,
-  captureCronJobMessageSourceAuthority,
-  captureCronJobStandingGrantAuthority,
-} from "./active-jobs.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
-import type { MintedScheduledExecution } from "./execution-context-admission.js";
+import { bindDashboardDiscordRead } from "./discord-read-account.js";
+import { resolveScheduledSenderBit } from "./execution-context-registry.js";
+import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
 /** Owns one cron tool admission and its private message grant through settlement. */
@@ -43,6 +44,8 @@ export function prepareCronRunAdmission(params: {
   runId: string;
   sessionId?: string;
   sessionKey: string;
+  storeAdmission?: object;
+  sourceReplySessionKey?: string;
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   channelRequester?: CronAuthenticatedChannelRequester;
@@ -53,10 +56,19 @@ export function prepareCronRunAdmission(params: {
   onAdmitted?: (context: AdmittedRunContext) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   resolveGatewayContext?: GatewayContextResolver;
-  /** Minted per occurrence; bound to the admitted run and released with it. */
-  scheduledExecution?: MintedScheduledExecution;
+  /** Minted from the run's admitted occurrence; bound to the admitted run and released with it. */
+  scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
+  const { result } = params.scheduledExecution;
+  if (result.status !== "ready") {
+    // A scheduled run starts only with its admitted context; the run record and the
+    // job's failure notice carry this refusal.
+    const cause = result.status === "fail" ? result.error : `its conversation is ${result.reason}`;
+    throw new Error(
+      `This automation's access could not be admitted (${cause}), so the run did not start.${result.status === "fail" ? "" : " Recreate the automation from a chat that still has access."}`,
+    );
+  }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =
     params.resolveGatewayContext ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
@@ -87,7 +99,7 @@ export function prepareCronRunAdmission(params: {
       bindGatewayContextResolver(admitted, resolveGatewayContext);
       assertAdmitted = resolveAdmittedRunActiveAssertion(admitted);
       params.onAdmitted?.(admitted);
-      params.scheduledExecution?.bind(() => readAdmittedSource()());
+      params.scheduledExecution.bind(admitted.operationalRunInstance, () => readAdmittedSource()());
     },
   });
   const preparedRunAdmission = params.executionIdentity?.onPostAdmission
@@ -96,18 +108,17 @@ export function prepareCronRunAdmission(params: {
         params.executionIdentity.onPostAdmission,
       )
     : basePreparedRunAdmission;
-  const scheduledMessageAuthority =
-    scheduledToolPolicy && isRuntimeToolAllowed("message", params.toolsAllow)
-      ? captureCronJobMessageActionAuthority({ jobId: params.jobId, operationalRunInstance })
-      : undefined;
-  const scheduledMessageSourceAuthority = scheduledMessageAuthority
-    ? captureCronJobMessageSourceAuthority({ jobId: params.jobId, operationalRunInstance })
-    : undefined;
+  const scheduledMessage =
+    scheduledToolPolicy && isRuntimeToolAllowed("message", params.toolsAllow);
   const deliveryAttemptFence = params.deliveryAttemptFence;
-  if (scheduledMessageAuthority && !deliveryAttemptFence) {
-    preparedRunAdmission.close();
-    throw new Error("scheduled message authority requires its occurrence delivery fence");
-  }
+  const assertAdmittedRun = Object.assign(() => readAdmittedSource()(), {
+    prepareSessionSource: () => prepareSessionSourceAuthority(readAdmittedSource()),
+  });
+  const assertRunCurrent = composeSessionSourceAssertion([
+    assertAdmittedRun,
+    deliveryAttemptFence?.standingGrantAuthority?.assertCurrent ??
+      deliveryAttemptFence?.assertCurrent,
+  ]);
   // This opaque token remains unusable until this exact operational instance
   // is admitted by the live occurrence. Scheduled runners redeem the same host grant.
   const messageActionTurnCapability = deliveryAttemptFence
@@ -115,28 +126,31 @@ export function prepareCronRunAdmission(params: {
         agentId: params.agentId,
         runId,
         sessionKey: params.sessionKey,
+        sourceReplySessionKey: params.sourceReplySessionKey,
         sessionId: params.sessionId,
         requesterAccountId:
-          scheduledMessageAuthority && scheduledToolPolicy?.mode === "account"
+          scheduledMessage && scheduledToolPolicy?.mode === "account"
             ? scheduledToolPolicy.ownerAccountId
             : undefined,
         deliveryAttempt: {
           beforeAttempt: () => deliveryAttemptFence.beforeAttempt(),
           assertCurrent: composeSessionSourceAssertion([
-            Object.assign(() => readAdmittedSource()(), {
-              prepareSessionSource: () => prepareSessionSourceAuthority(readAdmittedSource()),
-            }),
+            assertAdmittedRun,
             deliveryAttemptFence.assertCurrent,
           ]),
         },
-        ...(scheduledMessageAuthority && scheduledToolPolicy
+        ...(scheduledMessage && scheduledToolPolicy
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
-                assertCurrent: scheduledMessageAuthority,
-                ...(scheduledMessageSourceAuthority
-                  ? { assertSourceCurrent: scheduledMessageSourceAuthority }
-                  : {}),
+                discordReadAccountFor: bindDashboardDiscordRead(
+                  params.cfg,
+                  params.agentId,
+                  scheduledToolPolicy,
+                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                ),
+                assertCurrent: assertRunCurrent,
+                assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),
               },
             }
@@ -144,20 +158,26 @@ export function prepareCronRunAdmission(params: {
         expiresWithRun: true,
       })
     : undefined;
+  inheritSessionMcpStoreOwner(params.storeAdmission, operationalRunInstance);
   const close = () => {
-    params.scheduledExecution?.release();
+    bindSessionMcpStoreOwner(operationalRunInstance, undefined);
+    params.scheduledExecution.release();
     revokeMessageActionTurnCapability(messageActionTurnCapability);
     preparedRunAdmission.close();
   };
   return {
     preparedRunAdmission,
-    standingGrantAuthority: captureCronJobStandingGrantAuthority({
-      jobId: params.jobId,
-      operationalRunInstance,
-    }),
+    standingGrantAuthority: deliveryAttemptFence?.standingGrantAuthority
+      ? {
+          ...deliveryAttemptFence.standingGrantAuthority,
+          assertCurrent: assertRunCurrent,
+        }
+      : undefined,
     messageActionTurnCapability,
     /** The minted execution context once the run is admitted. */
-    readScheduledExecution: () => params.scheduledExecution?.current(),
+    readScheduledExecution: () => params.scheduledExecution.current(),
+    /** The run's one sender bit, shared by every runtime candidate. */
+    scheduledSender: resolveScheduledSenderBit(params.scheduledExecution.result),
     close,
     finish: async () => {
       await drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance).finally(close);

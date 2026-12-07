@@ -5,12 +5,18 @@ import type {
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
+import type { SessionDisplayPullRequest } from "../../../lib/session-pull-request-presentation.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type { DetailsSnapshotPatch } from "../chat-details-snapshot.ts";
+import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
 import type { ChatSessionProgressProps } from "./chat-composer-types.ts";
-import type { ChatOutputsDesktopProps } from "./chat-outputs.tsx";
+import type { ChatOutputsDesktopProps } from "./chat-outputs-data.ts";
 import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
+import type { ChatSessionSharingState } from "./chat-session-sharing-shared.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+
+export type ChatProcessShowRequest = { instanceId: string | null; fromDetails: boolean };
 
 type ChatDetailsWorkspace = { root: string | null; label: string | null; branch?: string };
 
@@ -40,8 +46,9 @@ export type ChatDetailsEnvironmentProps = {
 };
 
 export type ChatDetailsEnvironmentDesktopProps = ChatDetailsEnvironmentProps & {
+  observing?: boolean;
   work?: ChatPullRequestsProps;
-  /** Forward the native header's placement facts/actions; mobile has its own destination. */
+  /** The native header supplies the machine menu only when it has an action or a machine to show. */
   placement?: ChatPanePlacementProps;
 };
 
@@ -55,7 +62,7 @@ type ChatDetailsDesktopPresentation = {
   /** Localized section labels supplied by the host's copy owner. */
   peopleLabel: string;
   outputsLabel: string;
-  /** Localized Working, without the ellipsis in common.working. */
+  /** Localized Working label. */
   subagentsWorkingLabel: string;
 };
 
@@ -71,10 +78,6 @@ type ChatDetailsEnvironmentData = Pick<
 
 /** Published assistant-artifact/dashboard facts and real destination/icon operations. */
 export type ChatDetailsOutputs = ChatOutputsDesktopProps;
-export type ChatDetailsOutputsIcons = Pick<
-  ChatDetailsOutputs,
-  "renderArtifactIcon" | "renderViewAllIcon"
->;
 
 // Both the composing view and Details consume this contract; child components
 // must not import their parent renderer to recover accepted pane facts.
@@ -82,15 +85,21 @@ export type ChatDetailsProps = ChatSessionProgressProps &
   Pick<
     ChatThreadProps,
     | "selectedSession"
+    | "userId"
     | "subagentSessions"
     | "subagentParentKey"
     | "subagentSessionsHydrated"
-    | "subagentSessionsRead"
+    | "subagentSessionsUnavailable"
     | "onOpenSubagent"
     | "onOpenSubagents"
     | "personActivity"
     | "onScrollPortRef"
   > & {
+    sharing?: ChatSessionSharingState;
+    cachedDetails?: ChatDetailsSnapshot;
+    /** The session observation has accepted current facts; cached rows are display only. */
+    sessionFactsReady?: boolean;
+    onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;
     desktopPresentation?: ChatDetailsDesktopPresentation;
     desktopDisclosures?: ChatDetailsDesktopDisclosures;
     environment?: ChatDetailsEnvironmentData;
@@ -99,6 +108,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     retainOutputs?: () => (() => void) | undefined;
     /** Details consumes the unfiltered progress projection, independently of Show in chat. */
     progressCardError?: "access-denied" | "unavailable";
+    progressCardRefreshReserved?: boolean;
     showTaskProgress?: boolean;
     onShowTaskProgressChange?: (shown: boolean) => void;
     onSessionSelect?: (sessionKey: string) => void;
@@ -107,6 +117,8 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     onCollapseTaskProgressChange?: (collapsed: boolean) => void;
     onOpenTaskProgressSettings?: () => void;
     pullRequests?: ControlUiSessionPullRequest[];
+    /** Includes recorded task PRs without treating them as current-checkout facts. */
+    displayPullRequests?: SessionDisplayPullRequest[];
     pullRequestsGateway?: ApplicationGateway;
     pullRequestsSessionId?: string;
     pullRequestsBranch?: ControlUiSessionBranch;
@@ -115,9 +127,9 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     onOpenSessionDiff?: () => void;
     onOpenWorkspace?: () => void;
     /** Opens this pane's Processes panel; absent where the pane has none. */
-    onOpenProcesses?: () => void;
+    onOpenProcesses?: (instanceId?: string) => void;
     onCompact?: () => void | Promise<unknown>;
-    onDismissPullRequest?: (pullRequest: ControlUiSessionPullRequest) => void;
+    onDismissPullRequest?: ChatPullRequestsProps["onDismiss"];
     onDismissPullRequestsBranch?: (branch: ControlUiSessionBranch) => void;
     githubPublication?: GitHubPublicationView;
   };

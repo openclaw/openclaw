@@ -36,10 +36,9 @@ export class SessionLabelOwnerIndex {
       }
       delete this.store[sessionKey];
     }
-    const cloned = structuredClone(entry);
-    this.store[primaryKey] = cloned;
-    this.#add(primaryKey, cloned.label);
-    return cloned;
+    this.store[primaryKey] = entry;
+    this.#add(primaryKey, entry.label);
+    return entry;
   }
 
   #add(sessionKey: string, label: string | undefined): void {
@@ -59,6 +58,7 @@ type SessionModelOverrideSelection = Pick<
   | "modelOverrideSource"
   | "modelOverrideRouteResolution"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
 >;
 
 export function selectSessionModelOverride(
@@ -70,6 +70,7 @@ export function selectSessionModelOverride(
     modelOverrideSource: entry.modelOverrideSource,
     modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
     agentRuntimeOverride: entry.agentRuntimeOverride,
+    agentRuntimeOverrideSource: entry.agentRuntimeOverrideSource,
   };
 }
 
@@ -100,10 +101,18 @@ export function inheritSessionSelection(
       ? { modelOverrideRouteResolution: parentEntry.modelOverrideRouteResolution }
       : {}),
     ...(inheritModelSelection && parentEntry.agentRuntimeOverride
-      ? { agentRuntimeOverride: parentEntry.agentRuntimeOverride }
+      ? {
+          agentRuntimeOverride: parentEntry.agentRuntimeOverride,
+          ...(parentEntry.agentRuntimeOverrideSource
+            ? { agentRuntimeOverrideSource: parentEntry.agentRuntimeOverrideSource }
+            : {}),
+        }
       : {}),
     ...(parentEntry.contextWindow ? { contextWindow: parentEntry.contextWindow } : {}),
     ...(parentEntry.thinkingLevel ? { thinkingLevel: parentEntry.thinkingLevel } : {}),
+    ...(parentEntry.cyberAccessProgram !== undefined
+      ? { cyberAccessProgram: parentEntry.cyberAccessProgram }
+      : {}),
     ...(parentEntry.fastMode !== undefined ? { fastMode: parentEntry.fastMode } : {}),
     ...(parentEntry.toolOverrides ? { toolOverrides: parentEntry.toolOverrides } : {}),
     ...(parentEntry.verboseLevel ? { verboseLevel: parentEntry.verboseLevel } : {}),

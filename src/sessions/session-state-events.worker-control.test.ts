@@ -21,6 +21,7 @@ const edge = vi.hoisted(() => {
       databasePath: "/synthetic/state.sqlite",
       coordinationKey: "captured-shared-state",
       identity: { key: "file:1:1", canonicalPath: "/synthetic/state.sqlite" },
+      isCurrent: () => true,
       assertCurrent: vi.fn(),
     },
   } satisfies OpenClawStateWorkerContext;
@@ -53,7 +54,12 @@ const edge = vi.hoisted(() => {
 });
 
 vi.mock("node:sqlite", () => edge.forbid("DatabaseSync"));
-vi.mock("node:worker_threads", () => ({ isMainThread: true, threadId: 0, Worker: edge.forbidden }));
+vi.mock("node:worker_threads", () => ({
+  isMainThread: true,
+  threadId: 0,
+  workerData: null,
+  Worker: edge.forbidden,
+}));
 vi.mock("node:child_process", () =>
   edge.forbid("spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"),
 );

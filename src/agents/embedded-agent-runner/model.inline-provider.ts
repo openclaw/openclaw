@@ -1,7 +1,7 @@
 /**
  * Converts inline provider model config into runtime model definitions.
  */
-import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import { normalizeResolvedPricing, omitNullRequestHeaders } from "@openclaw/llm-core";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
@@ -13,6 +13,7 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { isStringOption } from "../../utils/string-readers.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { isSecretRefHeaderValueMarker } from "../model-auth-markers.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -34,6 +35,7 @@ export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindo
 };
 
 export type InlineProviderConfig = {
+  name?: string;
   baseUrl?: string;
   api?: ModelDefinitionConfig["api"];
   models?: ModelDefinitionConfig[];
@@ -126,7 +128,7 @@ export function buildInlineProviderModels(
       models: entry?.models,
       normalizeModelId: (modelId) => modelId.trim(),
     });
-    return Array.from(models.values()).map((model) => {
+    return Array.from(models.values(), (model) => {
       const api = normalizeResolvedTransportApi(model.api ?? entry?.api);
       const configuredBaseUrl = model.baseUrl ?? entry?.baseUrl;
       const baseUrl =
@@ -164,11 +166,11 @@ export function buildInlineProviderModels(
               provider: trimmed,
               baseUrl: requestConfig.baseUrl ?? baseUrl,
               api: requestConfig.api ?? model.api,
-              headers: requestConfig.headers,
+              headers: omitNullRequestHeaders(requestConfig.headers),
             },
             providerRequest,
           ),
-          entry?.localService,
+          configuredLocalService(entry),
         ),
         options.providerMetadataOwners,
       );

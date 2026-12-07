@@ -134,11 +134,10 @@ export function projectGatewayUrlForDiagnostics(url: string): string {
   return redactSensitiveUrlLikeString(url);
 }
 
-type GatewayConnectionDetailResolvers = {
-  getRuntimeConfig?: () => OpenClawConfig;
-  resolveConfigPath?: (env: NodeJS.ProcessEnv) => string;
-  resolveGatewayPort?: (cfg?: OpenClawConfig, env?: NodeJS.ProcessEnv) => number;
-};
+export const GATEWAY_PAIRING_APPROVAL_HINT =
+  "On the Gateway host, run `openclaw devices approve --latest` to preview the pending request. " +
+  "Review the preview, then run the printed `openclaw devices approve <requestId>` command to approve it. " +
+  "Or approve it in that Gateway's Control UI (Settings -> Devices). Then retry.";
 
 /** Build gateway target details and reject unsafe remote plaintext websocket URLs. */
 export function buildGatewayConnectionDetailsWithResolvers(
@@ -151,7 +150,11 @@ export function buildGatewayConnectionDetailsWithResolvers(
     localPortOverride?: number;
     serviceTargetUrl?: string;
   } = {},
-  resolvers: GatewayConnectionDetailResolvers = {},
+  resolvers: {
+    getRuntimeConfig?: () => OpenClawConfig;
+    resolveConfigPath?: (env: NodeJS.ProcessEnv) => string;
+    resolveGatewayPort?: (cfg?: OpenClawConfig, env?: NodeJS.ProcessEnv) => number;
+  } = {},
 ): GatewayConnectionDetails {
   const config = options.config ?? resolvers.getRuntimeConfig?.() ?? {};
   const configPath =

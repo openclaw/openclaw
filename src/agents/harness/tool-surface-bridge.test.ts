@@ -1,27 +1,39 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { parseAgentProfileV2Yaml } from "agentprofiles";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import * as logger from "../../logger.js";
+import { buildPluginToolMetadataKey, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
-import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agent-tool-availability.js";
+import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
+import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { projectAgentToolDefinition } from "../prepared-tool-surface.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
+import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
+import * as builtInModelProfiles from "../model-profiles/built-in.js";
+import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
-import {
-  TOOL_CALL_RAW_TOOL_NAME,
-  createToolSearchTools,
-  buildToolSchemaDirectoryPrompt,
-} from "../tool-search.js";
-import { prepareAgentToolSurfacePresentation } from "../tool-surface-plan.js";
+import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.js";
+import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { createAgentsWaitTool } from "../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../tools/sessions-spawn-tool.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "./prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./tool-surface-bridge.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "./tool-surface-runtime.js";
 
 type RuntimeOptions = Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0];
 const runtimes: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>[] = [];
@@ -58,6 +70,8 @@ function searchTools(runtime: ReturnType<typeof rawRuntime>, withExecutor = fals
   });
 }
 const toolNames = (items: ReturnType<typeof tools>) => items.map((tool) => tool.name);
+const catalogNames = (runtime: ReturnType<typeof rawRuntime>) =>
+  runtime.toolSearchCatalogRef?.current?.entries.map((entry) => entry.name);
 const searchControlNames = ["tool_search", "tool_describe", "dispatch_action"];
 const getTool = (items: ReturnType<typeof tools>, name: string) =>
   expectDefined(
@@ -83,9 +97,332 @@ afterEach(() => {
     runtime.cleanup();
   }
   clearRuntimeConfigSnapshot();
+  vi.restoreAllMocks();
+});
+
+it("certifies plugin reads only from the concrete direct or dispatchable binding", () => {
+  const tool = createStubTool("read_claim");
+  const key = buildPluginToolMetadataKey("fixture", tool.name);
+  const policy = (definitions: (typeof tool)[]) => collectPluginToolRoutes(definitions).get(key);
+  expect(policy([tool])).toBeUndefined();
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  expect(policy([tool])).toBe("direct");
+  expect(policy([tool, createStubTool(tool.name)])).toBeUndefined();
+  const dispatcher = createStubTool("dispatch_action");
+  const catalog = [
+    {
+      id: "openclaw:fixture:read_claim",
+      name: tool.name,
+      source: "openclaw" as const,
+      sourceName: "fixture",
+      description: tool.description,
+      tool,
+    },
+  ];
+  expect(collectPluginToolRoutes([dispatcher], catalog).get(key)).toBeUndefined();
+  expect(
+    collectPluginToolRoutes([bindGatewayToolPolicyControl(dispatcher)], catalog).get(key),
+  ).toBe("dispatch");
+  const executor = markCodeModeControlTool(createStubTool("exec"));
+  const client = {
+    ...catalog[0]!,
+    source: "client" as const,
+    id: "client:Read_Claim",
+    name: "Read_Claim",
+    tool: createStubTool("Read_Claim"),
+  };
+  expect(collectPluginToolRoutes([executor], [...catalog, client]).get(key)).toEqual({
+    callableName: "read_claim",
+  });
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false, ownerUnverified: true });
+  expect(collectPluginToolRoutes([dispatcher], catalog).get(key)).toBeUndefined();
 });
 
 describe("createAgentHarnessToolSurfaceRuntime", () => {
+  it.each(["direct", "catalog"] as const)(
+    "keeps refused %s definitions out of the callable guidance",
+    (mode) => {
+      const runtime = createRuntime({
+        tools: {
+          codeMode: false,
+          toolSearch:
+            mode === "catalog"
+              ? { enabled: true, mode: "tools", include: [{ name: "refused_catalog" }] }
+              : false,
+        },
+      });
+      const refused = ["refused_direct", "refused_catalog"].map((name) => {
+        const source = createStubTool(name);
+        setPluginToolMeta(source, { pluginId: "fixture", optional: false });
+        return markAgentToolExecutionUnavailable(
+          copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable this turn")),
+        );
+      });
+      const surface = runtime.compactTools([createStubTool("callable_direct"), ...refused]);
+      const policy = surface.promptToolPolicy.apply();
+
+      expect(policy.tools.map((tool) => tool.name)).toContain("refused_direct");
+      if (mode === "catalog") {
+        expect(catalogNames(runtime)).toContain("refused_catalog");
+      } else {
+        expect(policy.tools.map((tool) => tool.name)).toContain("refused_catalog");
+      }
+      expect(policy.callableToolNames).toContain("callable_direct");
+      expect(policy.callableToolNames).not.toContain("refused_direct");
+      expect(policy.callableToolNames).not.toContain("refused_catalog");
+    },
+  );
+
+  it.each(["code-mode", "tool-search"] as const)(
+    "does not count a hidden catalog behind execution-denied %s controls",
+    async (mode) => {
+      const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+      const codeMode = mode === "code-mode";
+      const runtime = createRuntime({
+        tools: { codeMode, toolSearch: codeMode ? false : { enabled: true, mode: "tools" } },
+      });
+      const catalog = Array.from({ length: 65 }, (_, index) => createStubTool(`hidden_${index}`));
+      const surface = runtime.compactTools(catalog);
+      const deniedControls = surface.tools.map((tool) =>
+        gateAgentToolExecution(tool, "outside requester authority"),
+      );
+      for (const control of deniedControls) {
+        expect((await control.execute("denied-control", {})).details).toMatchObject({
+          gated: true,
+        });
+      }
+      const policy = createAgentHarnessPromptToolPolicy({
+        tools: deniedControls,
+        catalogRef: runtime.toolSearchCatalogRef,
+        codeModeControlsEnabled: codeMode,
+        diagnosticIdentity: { sessionKey: `agent:main:denied-controls-${mode}` },
+      });
+      const applied = policy.apply();
+      expect(warn).not.toHaveBeenCalled();
+      // Reachability diagnostics and guidance do not alter stable offered definitions.
+      expect(applied.tools.map((tool) => tool.name)).toEqual(
+        surface.tools.map((tool) => tool.name),
+      );
+      expect(applied.callableToolNames).toEqual([]);
+      expect(runtime.toolSearchCatalogRef?.current?.entries).toHaveLength(65);
+    },
+  );
+
+  it.each(["direct", "code-mode", "tool-search"] as const)(
+    "warns once per session/catalog above 64 effective tools (%s)",
+    (mode) => {
+      const codeMode = mode === "code-mode";
+      const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+      const config: OpenClawConfig = {
+        tools: {
+          codeMode,
+          toolSearch: mode === "tool-search" ? { enabled: true, mode: "tools" } : false,
+        },
+      };
+      const sessionKey = `agent:main:large-catalog-${mode}`;
+      const catalog = Array.from({ length: 65 }, (_, index) =>
+        createStubTool(index === 0 ? "read" : `catalog_${index}`),
+      );
+      const compact = (key: string, selected = catalog) => {
+        const surface = createRuntime(config, { sessionKey: key }).compactTools(selected);
+        surface.promptToolPolicy.apply();
+        return surface;
+      };
+      compact(sessionKey, catalog.slice(0, 64));
+      compact(sessionKey, [
+        ...catalog.slice(0, 64),
+        gateAgentToolExecution(catalog[64]!, "not authorized"),
+      ]);
+      const restricted = createRuntime(config, { sessionKey }).compactTools(catalog);
+      expect(warn).not.toHaveBeenCalled();
+      restricted.promptToolPolicy.apply({
+        toolsAllow: catalog.slice(0, 64).map((tool) => tool.name),
+      });
+      expect(warn).not.toHaveBeenCalled();
+      const surface = compact(sessionKey);
+      expect(surface.tools).toHaveLength(codeMode ? 2 : mode === "tool-search" ? 4 : 65);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("catalog contains 65 tools"));
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.stringContaining("not the provider-advertised tool count"),
+      );
+      compact(sessionKey, catalog.toReversed());
+      expect(warn).toHaveBeenCalledTimes(1);
+      compact(sessionKey, [...catalog.slice(0, 64), createStubTool("replacement")]);
+      compact(`${sessionKey}-other`);
+      expect(warn).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(["tools", "directory"] as const)(
+    "preserves selectors across shared harness and worker %s projections",
+    (mode) => {
+      const config: OpenClawConfig = {
+        tools: {
+          codeMode: false,
+          toolSearch: {
+            mode,
+            include: [{ source: "mcp" }],
+            exclude: [{ name: "remote_frequent" }],
+          },
+        },
+      };
+      const configuredSearch = structuredClone(config.tools?.toolSearch);
+      const presentation = preparePresentation({ config });
+      for (const supportsDeferredToolCalls of [true, false]) {
+        const runtime = rawRuntime({
+          presentation: structuredClone(presentation),
+          supportsDeferredToolCalls,
+        });
+        const remote = tools(["remote_deferred", "remote_frequent"]);
+        for (const target of remote) {
+          setPluginToolMeta(target, { pluginId: "bundle-mcp", optional: false });
+        }
+        const surface = runtime.compactTools([...tools(["native_direct"]), ...remote], {
+          prepared: { preserveToolNames: [] },
+        });
+        expect(toolNames(surface.tools)).toEqual([
+          ...searchControlNames,
+          "native_direct",
+          "remote_frequent",
+        ]);
+        expect(catalogNames(runtime)).toEqual(["remote_deferred"]);
+        const policy = surface.promptToolPolicy.apply();
+        expect(policy.callableToolNames).toEqual(
+          expect.arrayContaining(["native_direct", "remote_frequent", "remote_deferred"]),
+        );
+        expect(policy.toolSchemaDirectoryPrompt).not.toContain("native_direct");
+        expect(policy.toolSchemaDirectoryPrompt).toContain(
+          mode === "directory" && supportsDeferredToolCalls
+            ? "Call a unique name directly"
+            : "Call dispatch_action",
+        );
+      }
+      expect(config.tools?.toolSearch).toEqual(configuredSearch);
+    },
+  );
+
+  it("uses a selected profile's mode and search limits in local and placed Tool Search controls", async () => {
+    const resolveFixture = prepareOpenClawModelProfiles(
+      {
+        schemaVersion: 2,
+        profiles: [
+          parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+          {
+            apiVersion: "agentprofiles.io/v2",
+            kind: "AgentProfile",
+            metadata: { namespace: "openclaw", name: "fixture" },
+            extends: "openclaw/base",
+            spec: {
+              "openclaw.ai": {
+                schemaVersion: 1,
+                embedded: {
+                  chat: {
+                    defaults: {
+                      tools: {
+                        toolSearch: { mode: "directory", searchDefaultLimit: 1, maxSearchLimit: 2 },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        bindings: [{ profileId: "openclaw/fixture", selector: { canonicalModelId: "fixture" } }],
+      },
+      { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
+    );
+    vi.spyOn(builtInModelProfiles, "resolveBuiltInModelProfile").mockImplementation(resolveFixture);
+    const params: Omit<RuntimeOptions, "modelToolsEnabled"> = {
+      config: { tools: { codeMode: false } },
+      modelProvider: "test",
+      modelId: "fixture",
+    };
+    const local = rawRuntime(params);
+    const placed = rawRuntime({ presentation: structuredClone(preparePresentation(params)) });
+
+    const surfaces = [local, placed].map((runtime) =>
+      runtime.compactTools(tools(["fixture_alpha", "fixture_beta", "fixture_gamma"])),
+    );
+    const searches = surfaces.map((surface) => {
+      expect(surface.catalog.catalogRegistered).toBe(true);
+      expect(surface.promptToolPolicy.apply().toolSchemaDirectoryPrompt).toContain(
+        "Call a unique name directly",
+      );
+      return getTool(surface.tools, "tool_search");
+    });
+    expect(expectDefined(searches[0], "local search").parameters).toEqual(
+      expectDefined(searches[1], "placed search").parameters,
+    );
+    for (const search of searches) {
+      const defaultResult = await search.execute("profile-default", { query: "fixture" });
+      const limitedResult = await search.execute("profile-maximum", {
+        query: "fixture",
+        limit: 10,
+      });
+      expect(defaultResult.details).toHaveLength(1);
+      expect(limitedResult.details).toHaveLength(2);
+    }
+  });
+
+  it("keeps constructed directory controls and catalog selection stable after caller edits", async () => {
+    const selected = { name: "fixture_*" };
+    const excluded = { name: "fixture_skip" };
+    const settings = {
+      mode: "directory" as "directory" | "tools",
+      searchDefaultLimit: 1,
+      maxSearchLimit: 2,
+      include: [selected],
+      exclude: [excluded],
+    };
+    const runtime = rawRuntime({ config: { tools: { codeMode: false, toolSearch: settings } } });
+    const targets = tools(["fixture_alpha", "fixture_beta", "fixture_gamma", "fixture_skip"]);
+    const initial = runtime.compactTools(targets);
+    const search = getTool(initial.tools, "tool_search");
+
+    settings.mode = "tools";
+    settings.searchDefaultLimit = 3;
+    settings.maxSearchLimit = 3;
+    selected.name = "gone";
+    excluded.name = "fixture_alpha";
+    settings.include.push({ name: "new" });
+    settings.exclude.length = 0;
+
+    const updated = runtime.compactTools(targets);
+    expect(catalogNames(runtime)).toEqual(["fixture_alpha", "fixture_beta", "fixture_gamma"]);
+    expect(updated.promptToolPolicy.apply().toolSchemaDirectoryPrompt).toContain(
+      "Call a unique name directly",
+    );
+    const defaultResult = await search.execute("retained-default", { query: "fixture" });
+    const limitedResult = await search.execute("retained-maximum", { query: "fixture", limit: 10 });
+    expect(defaultResult.details).toHaveLength(1);
+    expect(limitedResult.details).toHaveLength(2);
+  });
+
+  it("keeps a transported Tool Search presentation within the protocol cap", () => {
+    const presentation = preparePresentation({ config: { tools: { codeMode: false } } });
+    const incoming = {
+      ...presentation,
+      toolSearch: { ...presentation.toolSearch, searchDefaultLimit: 90, maxSearchLimit: 100 },
+    };
+    const runtime = rawRuntime({ presentation: incoming });
+    expect(runtime.plan.toolSearchConfig).toMatchObject({
+      searchDefaultLimit: 50,
+      maxSearchLimit: 50,
+    });
+    expect(incoming.toolSearch.maxSearchLimit).toBe(100);
+  });
+
+  it("ignores Tool Search selectors when independent Code Mode is engaged", () => {
+    const runtime = createRuntime({
+      tools: { codeMode: true, toolSearch: { include: [], exclude: [{ name: "*" }] } },
+    });
+    const surface = runtime.compactTools(tools(["read", "native_target"]));
+    expect(toolNames(surface.tools)).toEqual(["exec", "wait"]);
+    expect(catalogNames(runtime)).toEqual(["native_target", "read"]);
+  });
+
   it.each([
     ["automatic Code Mode", "auto", true, false, ["exec", "wait", "fixture_direct"]],
     ["direct tools", false, false, false, ["fixture_read", "fixture_direct"]],
@@ -98,7 +435,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       const params = { config, model, modelProvider: "test", modelId: "model" };
       const presentation = preparePresentation(params);
       const local = rawRuntime(params);
-      const worker = rawRuntime({ presentation: structuredClone(presentation) });
+      const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+        presentation: structuredClone(presentation),
+        modelToolsEnabled: true,
+      });
+      runtimes.push(worker);
       const buildTools = () => {
         const read = createStubTool("fixture_read");
         read.execute = async () => ({
@@ -149,28 +490,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     const { toolSchemaDirectoryPrompt: restricted } = policy.apply({
       toolsAllow: ["fixture_allowed"],
     });
-    expect(restricted).toBe(
-      buildToolSchemaDirectoryPrompt(
-        { config: runtime.config, catalogRef: runtime.toolSearchCatalogRef },
-        { contextTokenBudget: 8_000 },
-      ),
-    );
     expect(restricted).toContain("fixture_allowed");
     expect(restricted).not.toContain("fixture_denied");
     expect(expectDefined(restricted, "restricted directory").length).toBeLessThanOrEqual(800);
     expect(policy.apply({ toolsAllow: [] }).toolSchemaDirectoryPrompt).toBeUndefined();
     expect(policy.apply().toolSchemaDirectoryPrompt).toBe(full);
-  });
-
-  it("uses structured calls without deferred dispatch support", () => {
-    const config: OpenClawConfig = { tools: { toolSearch: { mode: "directory" } } };
-    const runtime = createRuntime(config, { supportsDeferredToolCalls: false });
-    const surface = runtime.compactTools([...searchTools(runtime), ...tools(["fixture_hidden"])]);
-    const guidance = surface.promptToolPolicy.apply().toolSchemaDirectoryPrompt;
-    expect(runtime.plan.toolSearchConfig.mode).toBe("tools");
-    expect(guidance?.includes("Call a unique deferred tool name directly")).toBe(false);
-    expect(guidance?.includes("Deferred names are not directly callable")).toBe(true);
-    expect(config.tools?.toolSearch).toEqual({ mode: "directory" });
   });
 
   it("keeps overlapping allowlists callable through the code surface", () => {
@@ -196,8 +520,6 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     expect(toolSchemaDirectoryPrompt).toContain("- web_search ");
     expect(toolSchemaDirectoryPrompt).not.toContain("- web_fetch ");
     expect(toolSchemaDirectoryPrompt).not.toContain("- memory_search ");
-    expect(runtime.codeModeControlsEnabled).toBe(true);
-    expect(runtime.toolSearchControlsEnabled).toBe(false);
   });
 
   it("keeps browser callable through automatic Tool Search for message-tool-only replies with lean disabled", async () => {
@@ -319,7 +641,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
   it.each(
     [true, false].flatMap((lean) => ["agentId", "sessionKey"].map((scope) => ({ lean, scope }))),
   )(
-    "preserves lean=$lean directory presentation across worker projection via $scope",
+    "preserves lean=$lean filtering and names-only worker directories via $scope",
     ({ lean, scope }) => {
       const config: OpenClawConfig = {
         agents: {
@@ -339,14 +661,14 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       const surface = runtime.compactTools([lookup, createStubTool("browser")]);
       const prompt = surface.promptToolPolicy.apply().toolSchemaDirectoryPrompt;
-      expect(prompt).toContain("- fixture_lookup (core)");
-      expect(prompt?.includes("Search the local archive.")).toBe(!lean);
-      expect(prompt?.includes("- browser (core)")).toBe(!lean);
+      expect(prompt?.split("\n")[0]).toBe(
+        lean ? "Deferred tools: fixture_lookup" : "Deferred tools: browser, fixture_lookup",
+      );
+      expect(prompt).not.toContain("Search the local archive.");
       const projected = worker.compactTools([lookup], { prepared: { preserveToolNames: [] } });
       const directory = projected.promptToolPolicy.apply().toolSchemaDirectoryPrompt;
-      expect(directory?.split("\n").filter((line) => line.startsWith("- "))).toEqual([
-        lean ? "- fixture_lookup (core)" : "- fixture_lookup (core): Search the local archive.",
-      ]);
+      expect(directory?.split("\n")[0]).toBe("Deferred tools: fixture_lookup");
+      expect(directory).not.toContain("Search the local archive.");
     },
   );
 

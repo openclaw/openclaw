@@ -1,27 +1,36 @@
-import { createMemo, Errored, For, Loading, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  Errored,
+  For,
+  Loading,
+  refresh,
+  Show,
+} from "solid-js";
 import { deviceSettingsGroupLabelKey } from "../../app-navigation.ts";
 import type {
   NativeDeviceSettingsCapability,
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
-import { NativeVoiceControls } from "./talk-device-controls.tsx";
+import { NativeVoiceControls, voiceControlErrorFallback } from "./talk-device-controls.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
 type DeviceLocaleSelection = { primary: string; additional: string[] };
-const pendingDeviceLocales = new WeakMap<
-  NativeDeviceSettingsCapability,
-  Partial<DeviceLocaleSelection>
->();
+type PendingDeviceLocales = Partial<DeviceLocaleSelection> & {
+  errors: Partial<Record<keyof DeviceLocaleSelection, string>>;
+};
+const pendingDeviceLocales = new WeakMap<NativeDeviceSettingsCapability, PendingDeviceLocales>();
 
-function deviceLocaleSelection(
-  capability: NativeDeviceSettingsCapability,
-): DeviceLocaleSelection | null {
+function deviceLocaleSelection(capability: NativeDeviceSettingsCapability) {
   const locale = capability.snapshot?.voice.locale;
   if (!locale) {
     return null;
@@ -30,9 +39,11 @@ function deviceLocaleSelection(
   const primary = pending?.primary ?? locale.primary;
   return {
     primary,
+    available: locale.available,
     additional: [...new Set(pending?.additional ?? locale.additional)].filter(
       (id) => id !== primary,
     ),
+    error: pending?.errors.primary ?? pending?.errors.additional ?? null,
   };
 }
 
@@ -40,76 +51,84 @@ function changeDeviceLocales(
   capability: NativeDeviceSettingsCapability,
   change: Partial<DeviceLocaleSelection>,
 ) {
-  const desired = Object.assign(pendingDeviceLocales.get(capability) ?? {}, change);
+  const desired: PendingDeviceLocales = Object.assign(
+    pendingDeviceLocales.get(capability) ?? { errors: {} },
+    change,
+  );
   pendingDeviceLocales.set(capability, desired);
+  const writes: Promise<void>[] = [];
   for (const key of ["additional", "primary"] as const) {
     const value = change[key];
     if (value === undefined) {
       continue;
     }
-    capability.set(`voice.locale.${key}`, value, () => {
-      // Native settles before publishing its snapshot. Do not retire a newer edit.
-      if (desired[key] === value) {
-        delete desired[key];
-      }
-      if (
-        desired.primary === undefined &&
-        desired.additional === undefined &&
-        pendingDeviceLocales.get(capability) === desired
-      ) {
-        pendingDeviceLocales.delete(capability);
-      }
-    });
+    delete desired.errors[key];
+    writes.push(
+      capability.set(`voice.locale.${key}`, value, (error) => {
+        // Native settles before publishing its snapshot. Do not retire a newer edit.
+        if (desired[key] === value) {
+          if (error) {
+            desired.errors[key] = formatUiError(error);
+          } else {
+            delete desired[key];
+            delete desired.errors[key];
+          }
+        }
+        if (
+          desired.primary === undefined &&
+          desired.additional === undefined &&
+          pendingDeviceLocales.get(capability) === desired
+        ) {
+          pendingDeviceLocales.delete(capability);
+        }
+      }),
+    );
   }
+  return Promise.all(writes);
 }
 
 export type VoiceWakeEditorState =
   | { kind: "unavailable" }
   | { kind: "ready"; text: string; phase: "saved" | "pending" | "saving" };
 
-function VoiceWakeWriteStatus(props: {
-  saving: boolean;
-  readWriteResult: () => void;
-  onRetry: () => void;
+function VoiceWakeSection(props: {
+  notice?: JSX.Element;
+  status?: string | null;
+  control?: JSX.Element;
 }) {
-  const savedLabel = () => {
-    props.readWriteResult();
-    return t("configPage.deviceTalk.saved");
-  };
   return (
-    <Errored
-      fallback={(error, reset) => (
-        <div class="callout danger" role="alert">
-          {formatUiError(error())}
-          <button
-            class="btn btn--sm"
-            type="button"
-            onClick={() => {
-              props.onRetry();
-              reset();
-            }}
-          >
-            {t("common.retry")}
-          </button>
-        </div>
-      )}
-    >
-      <Loading
-        fallback={
-          <span class="muted" role="status">
-            {t("common.saving")}
+    <SettingsSection title={t("configPage.deviceTalk.triggerWords")} notice={props.notice}>
+      <SettingsRow
+        setting="talkPage.triggerWords"
+        title={
+          <span class="row">
+            {t("configPage.deviceTalk.triggerWords")}
+            <span class="settings-row__value" role="status">
+              {props.status}
+            </span>
           </span>
         }
-      >
-        <span class="muted" role="status">
-          {props.saving ? t("common.saving") : savedLabel()}
-        </span>
-      </Loading>
+        description={t("configPage.deviceTalk.triggerWordsHint")}
+        stacked
+        control={props.control}
+      />
+    </SettingsSection>
+  );
+}
+
+function VoiceWakeWriteFailure(props: { readWriteResult: () => void; onRetry: () => void }) {
+  const outcome = () => {
+    props.readWriteResult();
+    return null;
+  };
+  return (
+    <Errored fallback={voiceControlErrorFallback(() => props.onRetry())}>
+      <Loading>{outcome()}</Loading>
     </Errored>
   );
 }
 
-function VoiceWakeControls(props: {
+function VoiceWakeReady(props: {
   state: VoiceWakeEditorState;
   saving: boolean;
   readWriteResult: () => void;
@@ -118,33 +137,46 @@ function VoiceWakeControls(props: {
 }) {
   const ready = () => props.state.kind === "ready";
   const text = createMemo(() => (props.state.kind === "ready" ? props.state.text : ""));
-  // An empty draft still resets only the status boundary, preserving the editor.
+  // An empty draft still resets only the failure boundary, preserving the editor.
   const statusDraft = createMemo(() => ({ text: text() }));
+  const status = () => {
+    if (props.saving) {
+      return t("common.saving");
+    }
+    // A failed write stays pending; its notice replaces this label.
+    return props.state.kind === "ready" && props.state.phase === "saved"
+      ? t("configPage.deviceTalk.saved")
+      : null;
+  };
   return (
-    <>
-      {ready() && (
-        <textarea
-          class="settings-input"
-          aria-label={t("configPage.deviceTalk.triggerWords")}
-          rows={4}
-          value={text()}
-          onInput={(event) => props.onInput(event.currentTarget.value)}
-        />
-      )}
-      {props.state.kind === "unavailable" ? (
-        <span class="muted">{t("configPage.deviceTalk.triggerWordsUnavailable")}</span>
-      ) : (
-        <Show when={statusDraft()} keyed>
-          {(_draft) => (
-            <VoiceWakeWriteStatus
-              saving={props.saving}
-              readWriteResult={props.readWriteResult}
-              onRetry={props.onRetry}
-            />
-          )}
-        </Show>
-      )}
-    </>
+    <VoiceWakeSection
+      status={ready() ? status() : null}
+      notice={
+        ready() && (
+          <Show when={statusDraft()} keyed>
+            {(_draft) => (
+              <VoiceWakeWriteFailure
+                readWriteResult={props.readWriteResult}
+                onRetry={props.onRetry}
+              />
+            )}
+          </Show>
+        )
+      }
+      control={
+        ready() ? (
+          <textarea
+            class="settings-input"
+            aria-label={t("configPage.deviceTalk.triggerWords")}
+            rows={4}
+            value={text()}
+            onInput={(event) => props.onInput(event.currentTarget.value)}
+          />
+        ) : (
+          <span class="muted">{t("configPage.deviceTalk.triggerWordsUnavailable")}</span>
+        )
+      }
+    />
   );
 }
 
@@ -158,50 +190,34 @@ export function VoiceWakeEditor(props: {
 }) {
   // Only an admitted read re-arms loading; reconnecting a retained draft keeps the editor.
   const scope = createMemo(() => props.scope);
+  const failure = voiceControlErrorFallback(() => props.onRetry());
   return (
-    <SettingsSection title={t("configPage.deviceTalk.triggerWords")}>
-      <SettingsRow
-        title={t("configPage.deviceTalk.triggerWords")}
-        description={t("configPage.deviceTalk.triggerWordsHint")}
-        stacked
-        control={
-          <Errored
-            fallback={(error, reset) => (
-              <div class="callout danger" role="alert">
-                {formatUiError(error())}
-                <button
-                  class="btn btn--sm"
-                  type="button"
-                  onClick={() => {
-                    props.onRetry();
-                    reset();
-                  }}
-                >
-                  {t("common.retry")}
-                </button>
-              </div>
-            )}
-          >
-            <Loading
-              on={scope()}
-              fallback={
-                <span class="muted" role="status">
-                  {t("common.loading")}
-                </span>
-              }
-            >
-              <VoiceWakeControls
-                state={props.readState()}
-                saving={props.saving}
-                readWriteResult={props.readWriteResult}
-                onInput={props.onInput}
-                onRetry={props.onRetry}
+    <Errored fallback={(error, reset) => <VoiceWakeSection notice={failure(error, reset)} />}>
+      <Loading
+        on={scope()}
+        fallback={
+          <VoiceWakeSection
+            control={
+              <textarea
+                class="settings-input"
+                aria-label={t("configPage.deviceTalk.triggerWords")}
+                aria-busy="true"
+                rows={4}
+                disabled
               />
-            </Loading>
-          </Errored>
+            }
+          />
         }
-      />
-    </SettingsSection>
+      >
+        <VoiceWakeReady
+          state={props.readState()}
+          saving={props.saving}
+          readWriteResult={props.readWriteResult}
+          onInput={props.onInput}
+          onRetry={props.onRetry}
+        />
+      </Loading>
+    </Errored>
   );
 }
 
@@ -212,13 +228,20 @@ function DeviceVoiceSettings(props: {
 }) {
   const voice = () => props.snapshot.voice;
   const microphone = () => voice().microphone;
-  const languageOptions = createMemo(() =>
-    (voice().locale?.available ?? []).map(({ id, name }) => ({ value: id, label: name })),
-  );
-  const locale = createMemo(() => {
+  // Choices and selection share one optimistic frame during overlapping native edits.
+  const [locale, setLocale] = createOptimistic(() => {
     // Reading the published snapshot invalidates the pending-intent overlay.
     void props.snapshot;
     return deviceLocaleSelection(props.capability);
+  });
+  // Keep the controls owned by availability, not each optimistic selection frame.
+  const hasLocale = createMemo(() => locale() !== null);
+  const changeLocales = action(function* (completion: ReturnType<typeof changeDeviceLocales>) {
+    setLocale(deviceLocaleSelection(props.capability));
+    yield completion;
+    // Other edits may still hold this transition open after this write settles.
+    setLocale(deviceLocaleSelection(props.capability));
+    void refresh(locale);
   });
   return (
     <>
@@ -227,26 +250,30 @@ function DeviceVoiceSettings(props: {
         snapshot={props.snapshot}
         presentationRetired={props.presentationRetired}
       />
-      {locale() && (
+      {hasLocale() && (
         <SettingsSelectRow
+          setting="device.voice.locale.primary"
           title={t("configPage.deviceTalk.primaryLanguage")}
           value={locale()!.primary}
-          options={languageOptions()}
+          options={locale()!.available.map(({ id, name }) => ({ value: id, label: name }))}
           onChange={(value) => {
             const current = deviceLocaleSelection(props.capability);
             if (current) {
-              changeDeviceLocales(props.capability, {
-                primary: value,
-                ...(current.additional.includes(value)
-                  ? { additional: current.additional.filter((id) => id !== value) }
-                  : {}),
-              });
+              void changeLocales(
+                changeDeviceLocales(props.capability, {
+                  primary: value,
+                  ...(current.additional.includes(value)
+                    ? { additional: current.additional.filter((id) => id !== value) }
+                    : {}),
+                }),
+              );
             }
           }}
         />
       )}
-      {locale() && (
+      {hasLocale() && (
         <SettingsRow
+          setting="device.voice.locale.additional"
           title={t("configPage.deviceTalk.additionalLanguages")}
           stacked
           control={
@@ -254,7 +281,7 @@ function DeviceVoiceSettings(props: {
               <For each={locale()!.additional} keyed={(id) => id}>
                 {(id) => {
                   const name = () =>
-                    languageOptions().find((option) => option.value === id())?.label ?? id();
+                    locale()?.available.find((language) => language.id === id())?.name ?? id();
                   return (
                     <div>
                       {name()}
@@ -265,9 +292,11 @@ function DeviceVoiceSettings(props: {
                         onClick={() => {
                           const current = deviceLocaleSelection(props.capability);
                           if (current) {
-                            changeDeviceLocales(props.capability, {
-                              additional: current.additional.filter((value) => value !== id()),
-                            });
+                            void changeLocales(
+                              changeDeviceLocales(props.capability, {
+                                additional: current.additional.filter((value) => value !== id()),
+                              }),
+                            );
                           }
                         }}
                       >
@@ -289,30 +318,54 @@ function DeviceVoiceSettings(props: {
                     select.value !== current.primary &&
                     !current.additional.includes(select.value)
                   ) {
-                    changeDeviceLocales(props.capability, {
-                      additional: [...current.additional, select.value],
-                    });
+                    void changeLocales(
+                      changeDeviceLocales(props.capability, {
+                        additional: [...current.additional, select.value],
+                      }),
+                    );
                     select.value = "";
                   }
                 }}
               >
                 <option value="">{t("configPage.deviceTalk.addLanguage")}</option>
                 <For
-                  each={languageOptions().filter(
-                    ({ value }) =>
-                      value !== locale()!.primary && !locale()!.additional.includes(value),
+                  each={locale()!.available.filter(
+                    ({ id }) => id !== locale()!.primary && !locale()!.additional.includes(id),
                   )}
-                  keyed={(option) => option.value}
+                  keyed={false}
                 >
-                  {(option) => <option value={option().value}>{option().label}</option>}
+                  {(option) => <option value={option().id}>{option().name}</option>}
                 </For>
               </select>
             </>
           }
         />
       )}
+      {locale()?.error && (
+        <InlineAlert tone="danger" role="alert">
+          {locale()!.error}
+          <button
+            class="btn btn--sm"
+            type="button"
+            onClick={() => {
+              const pending = pendingDeviceLocales.get(props.capability);
+              if (pending) {
+                void changeLocales(
+                  changeDeviceLocales(props.capability, {
+                    ...(pending.errors.primary ? { primary: pending.primary } : {}),
+                    ...(pending.errors.additional ? { additional: pending.additional } : {}),
+                  }),
+                );
+              }
+            }}
+          >
+            {t("common.retry")}
+          </button>
+        </InlineAlert>
+      )}
       {microphone() && (
         <SettingsRow
+          setting="talkPage.microphoneTest"
           title={t("configPage.deviceTalk.microphoneTest")}
           control={
             <button
@@ -340,7 +393,10 @@ export function DeviceTalk(props: {
     <>
       {props.capability && (
         <SettingsSection title={t(deviceSettingsGroupLabelKey(props.snapshot))}>
-          <Loading on={props.capability} fallback={<SettingsRow title={t("common.loading")} />}>
+          <Loading
+            on={props.capability}
+            fallback={<SettingsRow info title={t("common.loading")} />}
+          >
             {(props.snapshot ?? initialSnapshot()) && (
               <DeviceVoiceSettings
                 presentationRetired={props.presentationRetired}

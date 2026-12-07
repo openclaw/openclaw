@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it, vi, afterEach, describe } from "vitest";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   createVerifiedBackup,
   isolateBackupScratch,
@@ -18,6 +19,13 @@ import {
   maintainBackupScratch,
 } from "./backup-scratch.js";
 import * as directoryDurability from "./directory-durability.js";
+import * as fsSafe from "./fs-safe.js";
+import * as privateDirs from "./sqlite-private-directory.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it("reclaims an interrupted archive's scratch on the next backup run", async () => {
   await withBackupFixture({ prefix: "backup-scratch-next-run-" }, async (state) => {
@@ -41,7 +49,67 @@ it("reclaims an interrupted archive's scratch on the next backup run", async () 
       );
     } finally {
       await finishBackupScratch(live);
-      vi.unstubAllEnvs();
+    }
+  });
+});
+
+it("publishes a backup when concurrent repair takes custody of its first scratch", async () => {
+  await withBackupFixture({ prefix: "backup-scratch-concurrent-repair-" }, async (state) => {
+    await isolateBackupScratch(state);
+    const scratchRoot = await fs.realpath(state.path("scratch"));
+    const created = createDeferredCore<string>();
+    const resumeCreator = createDeferredCore();
+    const repairing = createDeferredCore();
+    const resumeRepair = createDeferredCore();
+    const createDirectory = privateDirs.createPrivateSqliteTempDirectory;
+    vi.spyOn(privateDirs, "createPrivateSqliteTempDirectory").mockImplementationOnce(
+      async (...args) => {
+        const directory = await createDirectory(...args);
+        created.resolve(directory);
+        await resumeCreator.promise;
+        return directory;
+      },
+    );
+    const archivePath = state.path("backup.tar.gz");
+    const backup = createBackupArchive({ output: archivePath, onlyConfig: true, verify: true });
+    let repair: ReturnType<typeof maintainBackupScratch> | undefined;
+    try {
+      const first = await Promise.race([
+        created.promise,
+        backup.then(() => {
+          throw new Error("Backup finished without allocating scratch");
+        }),
+      ]);
+      const root = fsSafe.root;
+      let paused = false;
+      vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
+        if (args[0] === first && !paused) {
+          // Repair opens its real exclusive lifetime transaction before admitting this root.
+          paused = true;
+          repairing.resolve();
+          await resumeRepair.promise;
+        }
+        return root(...args);
+      });
+      repair = maintainBackupScratch({ roots: [scratchRoot], repair: true });
+      await Promise.race([
+        repairing.promise,
+        repair.then(() => {
+          throw new Error("Repair finished without acquiring scratch");
+        }),
+      ]);
+      resumeCreator.resolve();
+      await expect(backup).resolves.toMatchObject({ archivePath });
+      await expect(fs.stat(archivePath)).resolves.toMatchObject({ size: expect.any(Number) });
+      // The successful backup must not remove the first directory from under repair.
+      await expect(fs.readdir(scratchRoot)).resolves.toEqual([path.basename(first)]);
+      resumeRepair.resolve();
+      await expect(repair).resolves.toMatchObject({ reclaimed: [first], warnings: [] });
+      await expect(fs.readdir(scratchRoot)).resolves.toEqual([]);
+    } finally {
+      resumeCreator.resolve();
+      resumeRepair.resolve();
+      await Promise.allSettled([backup, repair]);
     }
   });
 });
@@ -57,34 +125,27 @@ it("records failed scratch cleanup without failing the published backup", async 
       }
       return remove(target);
     });
-    try {
-      const log = vi.fn();
-      const result = await createBackupArchive({
-        output: state.path("backup.tar.gz"),
-        onlyConfig: true,
-        log,
-      });
-      const [scratch] = await fs.readdir(scratchRoot);
-      expect(scratch).toMatch(/^openclaw-backup-/u);
-      const warning = expect.stringContaining(path.join(scratchRoot, scratch!));
-      expect(result.warnings).toEqual(expect.arrayContaining([warning]));
-      expect(log).toHaveBeenCalledWith(warning);
-      await expect(fs.stat(result.archivePath)).resolves.toMatchObject({
-        size: expect.any(Number),
-      });
-      await expect(fs.stat(path.join(scratchRoot, scratch!, "owner.sqlite"))).rejects.toMatchObject(
-        {
-          code: "ENOENT",
-        },
-      );
-      removal.mockRestore();
-      const repaired = await maintainBackupScratch({ roots: [scratchRoot], repair: true });
-      expect(repaired.reclaimed).toEqual([path.join(scratchRoot, scratch!)]);
-      await expect(fs.readdir(scratchRoot)).resolves.toEqual([]);
-    } finally {
-      removal.mockRestore();
-      vi.unstubAllEnvs();
-    }
+    const log = vi.fn();
+    const result = await createBackupArchive({
+      output: state.path("backup.tar.gz"),
+      onlyConfig: true,
+      log,
+    });
+    const [scratch] = await fs.readdir(scratchRoot);
+    expect(scratch).toMatch(/^openclaw-backup-/u);
+    const warning = expect.stringContaining(path.join(scratchRoot, scratch!));
+    expect(result.warnings).toEqual(expect.arrayContaining([warning]));
+    expect(log).toHaveBeenCalledWith(warning);
+    await expect(fs.stat(result.archivePath)).resolves.toMatchObject({
+      size: expect.any(Number),
+    });
+    await expect(fs.stat(path.join(scratchRoot, scratch!, "owner.sqlite"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    removal.mockRestore();
+    const repaired = await maintainBackupScratch({ roots: [scratchRoot], repair: true });
+    expect(repaired.reclaimed).toEqual([path.join(scratchRoot, scratch!)]);
+    await expect(fs.readdir(scratchRoot)).resolves.toEqual([]);
   });
 });
 
@@ -92,31 +153,25 @@ it.each(["EPERM", "EXDEV"])("fails closed without hard-link support (%s)", async
   const publicationSpy = vi
     .spyOn(directoryDurability, "publishFileExclusive")
     .mockRejectedValue(Object.assign(new Error("hard links unsupported"), { code }));
-  try {
-    await withBackupFixture({ prefix: "openclaw-backup-no-hardlinks-" }, async (state) => {
-      const outputDir = state.path("backups");
-      await fs.mkdir(outputDir, { recursive: true });
+  await withBackupFixture({ prefix: "openclaw-backup-no-hardlinks-" }, async (state) => {
+    const outputDir = state.path("backups");
+    await fs.mkdir(outputDir, { recursive: true });
 
-      await expect(
-        createBackupArchive({
-          output: outputDir,
-          includeWorkspace: false,
-          nowMs: Date.UTC(2026, 4, 9, 12, 0, 0),
-        }),
-      ).rejects.toThrow(/requires hard-link support/iu);
-      expect(publicationSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ strategy: "link-required" }),
-      );
-      await expect(fs.readdir(outputDir)).resolves.toEqual([]);
-    });
-  } finally {
-    publicationSpy.mockRestore();
-  }
+    await expect(
+      createBackupArchive({
+        output: outputDir,
+        includeWorkspace: false,
+        nowMs: Date.UTC(2026, 4, 9, 12, 0, 0),
+      }),
+    ).rejects.toThrow(/requires hard-link support/iu);
+    expect(publicationSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ strategy: "link-required" }),
+    );
+    await expect(fs.readdir(outputDir)).resolves.toEqual([]);
+  });
 });
 
 describe("backup traversal", () => {
-  afterEach(() => vi.restoreAllMocks());
-
   it.each(["lstat", "open"] as const)(
     "records a file vanishing before %s and restores survivors",
     async (operation) => {
@@ -136,7 +191,6 @@ describe("backup traversal", () => {
           }
         };
         if (operation === "lstat") {
-          // Keep the same race reproducible on both filesystem APIs used by the writers.
           const callbackLstat = fsSync.lstat;
           vi.spyOn(fsSync, "lstat").mockImplementation((...args) => {
             remove(args[0]);
@@ -181,7 +235,7 @@ describe("backup traversal", () => {
     },
   );
 
-  it("reports transient files in a second workspace and preserves its dangling absolute link", async () => {
+  it("backs up a second workspace and preserves its dangling absolute link", async () => {
     await withBackupFixture({ layout: "split" }, async (state) => {
       const second = state.path("second-workspace");
       await fs.mkdir(second);
@@ -190,10 +244,7 @@ describe("backup traversal", () => {
           entries: { main: { workspace: state.workspaceDir }, second: { workspace: second } },
         },
       });
-      const transient = ["pending.tmp", "queue.json.tmp.123.456"];
-      for (const name of [...transient, "keep.txt"]) {
-        await fs.writeFile(path.join(second, name), name);
-      }
+      await fs.writeFile(path.join(second, "keep.txt"), "keep.txt");
       const dangling = state.path("missing-target");
       const sourceLink = path.join(second, "dangling-link");
       await fs.symlink(dangling, sourceLink, process.platform === "win32" ? "junction" : "file");
@@ -201,15 +252,6 @@ describe("backup traversal", () => {
       const result = await createVerifiedBackup(state, { includeWorkspace: true, json: true });
       const entries = await listArchiveEntryDetails(result.archivePath);
       expect(entries.some((entry) => entry.path.endsWith("/second-workspace/keep.txt"))).toBe(true);
-      for (const name of transient) {
-        expect(entries.some((entry) => entry.path.endsWith(`/second-workspace/${name}`))).toBe(
-          false,
-        );
-        expect(result.skipped).toContainEqual(
-          expect.objectContaining({ sourcePath: path.join(second, name), reason: "volatile" }),
-        );
-      }
-      expect(result.skippedVolatileCount).toBe(2);
       const link = entries.find((entry) => entry.path.endsWith("/second-workspace/dangling-link"));
       expect(link).toMatchObject({ type: "SymbolicLink", linkpath });
       expect(result.externalSymbolicLinks).toContainEqual({

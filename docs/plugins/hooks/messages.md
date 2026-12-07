@@ -72,6 +72,11 @@ does not block ordinary agent sessions. Omitted, empty, malformed, or partly
 unknown eligibility lists remain unrestricted. Missing or unknown dispatch
 context also keeps the hook eligible.
 
+For ACP dispatch, a thrown `reply_dispatch` error or timeout ends the turn as a
+task error. The host does not try another handler or the ordinary agent runtime:
+the invoked handler may already have started work. Missing handlers and explicit
+declines retain their fallback behavior.
+
 Use message hooks for channel-level routing and delivery policy:
 
 - `message_received`: observe inbound content, sender, `threadId`,
@@ -131,6 +136,12 @@ Decision rules:
   delivery, including replies routed back to the originating channel.
   Handlers run sequentially and each handler sees the latest payload produced
   by higher-priority handlers.
+- In native webchat, changing the text of the final failure reply changes the
+  notice in live chat, reloaded history, and the session list. The run still
+  fails immediately. An unchanged, canceled, or empty reply keeps the original
+  failure notice, as does a hook that fails or times out without a rewrite.
+  If the Gateway stops before the hook settles, the original notice is still
+  available after restart. Provider policy notices retain their required wording.
 - `reply_payload_sending` payloads do not expose runtime trust markers such as
   `trustedLocalMedia`; plugins can edit payload shape but cannot grant local
   media trust.

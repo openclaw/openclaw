@@ -13,9 +13,10 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { enqueuePluginNextTurnInjection } from "../../plugins/host-hook-state.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
+import { withAgentPromptProjects } from "../prompt-projects.js";
 import { awaitAgentHarnessAgentEndHook } from "./lifecycle-hook-helpers.js";
 import { resolveAgentHarnessBeforePromptBuildResult as buildBase } from "./prompt-compaction-hook-helpers.js";
 
@@ -183,6 +184,46 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     expect(retained[0]).not.toBe(retained[1]);
     expect(messages[0]!.content[0]!.arguments.nested.value).toBe("original");
   });
+  it("re-runs authorized enrichment for each fallback candidate of one turn", async () => {
+    // Synthetic stand-in for a recall owner that checks live eligibility per model.
+    const eligibleModels = new Set(["primary", "fallback"]);
+    const seen: unknown[] = [];
+    installHooks(
+      promptHook(
+        (event, ctx) => {
+          const { modelId } = ctx as PluginHookAgentContext;
+          seen.push([modelId, (event as { continuity?: unknown }).continuity]);
+          return eligibleModels.has(modelId ?? "")
+            ? { prependContext: `private recall for ${modelId}` }
+            : undefined;
+        },
+        { requiresToolAuthority: true },
+      ),
+    );
+    const build = (modelId: string, state: "resumed" | "invalidated") =>
+      buildPrompt({
+        ctx: { sessionKey: "agent:main:main", sessionId: "session-1", modelId },
+        toolAuthority: toolAuthority(),
+        continuity: { state, history: "none" },
+      });
+    const prompts = await withAgentPromptProjects(async () => {
+      const primary = (await build("primary", "resumed")).prompt;
+      const fallback = (await build("fallback", "invalidated")).prompt;
+      // Eligibility revoked between attempts: the next candidate gets no enrichment.
+      eligibleModels.clear();
+      return [primary, fallback, (await build("fallback", "invalidated")).prompt];
+    });
+    expect(prompts).toEqual([
+      "private recall for primary\n\nhello",
+      "private recall for fallback\n\nhello",
+      "hello",
+    ]);
+    expect(seen).toEqual([
+      ["primary", { state: "resumed", history: "none" }],
+      ["fallback", { state: "invalidated", history: "none" }],
+      ["fallback", { state: "invalidated", history: "none" }],
+    ]);
+  });
   it("preserves registration chaining while isolating prepare and authorized dispatches", async () => {
     const messages = [{ role: "user", content: [{ type: "text", text: "original" }] }];
     const calls: string[] = [];
@@ -231,6 +272,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     });
     expect(calls).toEqual(["prepare", "first", "second", "build", "authorized"]);
     expect(result.prompt).toBe("prepare\n\nfirst\n\nsecond\n\nauthorized\n\nhello");
+    expect(result).not.toHaveProperty("systemPromptReplaced");
     expect(messages[0]!.content[0]!.text).toBe("original");
   });
   it("classifies restrictive globs before building system instructions", async () => {
@@ -253,6 +295,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     expect(build).toHaveBeenCalledWith({ toolsAllow, hasToolRestrictions: true });
     expect(result).toMatchObject({
       toolsAllow,
+      systemPromptReplaced: true,
       threadDeveloperInstructions: "hook replacement",
       turnDeveloperInstructions:
         "---\n\nOpenClaw plugin-injected system context. This block is not workspace file content.\n\nbefore replacement\n\n---\n\n---\n\nOpenClaw plugin-injected system context. This block is not workspace file content.\n\nafter replacement\n\n---",
@@ -261,38 +304,4 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     });
     expect(result.developerInstructions).not.toContain("policy-filtered base");
   });
-
-  it.each([
-    ["only", "read", "beat", "beat\n\nread"],
-    ["ordered", "hello", "beat", "beat\n\nprompt\n\nhello"],
-    ["user", "hello", "should not appear", "hello"],
-  ] as const)(
-    "dispatches heartbeat contributions for %s turns",
-    async (mode, prompt, contribution, expected) => {
-      const calls: string[] = [];
-      const handler = vi.fn(() => {
-        calls.push("heartbeat");
-        return { prependContext: contribution };
-      });
-      const hooks = [promptHook(handler, { hookName: "heartbeat_prompt_contribution" })];
-      if (mode === "ordered") {
-        hooks.push(
-          promptHook(() => {
-            calls.push("before_prompt_build");
-            return { prependContext: "prompt" };
-          }),
-        );
-      }
-      installHooks(...hooks);
-      const result = await buildPrompt({
-        prompt,
-        messages: mode === "only" ? () => Promise.reject(new Error("History unavailable")) : [],
-        ctx: { trigger: mode === "user" ? "user" : "heartbeat" },
-      });
-      expect(handler).toHaveBeenCalledTimes(mode === "user" ? 0 : 1);
-      const orderedCalls = ["heartbeat", ...(mode === "ordered" ? ["before_prompt_build"] : [])];
-      expect(calls).toEqual(mode === "user" ? [] : orderedCalls);
-      expect(result).toMatchObject({ prompt: expected, developerInstructions: "base" });
-    },
-  );
 });

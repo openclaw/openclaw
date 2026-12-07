@@ -21,7 +21,7 @@ openclaw gateway run   # equivalent, explicit form
   <Accordion title="Startup behavior">
     - Unexpected startup failures print a redacted `[openclaw] Reason:` without requiring debug mode, including in managed service logs. Use `--debug` or `OPENCLAW_DEBUG=1` to include stack traces.
     - Agent requests wait for the current startup model runtime publication, including when a config refresh replaces the initial publication while startup is still preparing authentication.
-    - Deferred agent database preparation retries publication after an overlapping config or secrets refresh or a transient schema-admission change before admitting sessions, up to four attempts. Database opening and migration run once; exhausted retries or a genuine database failure retain the startup refusal.
+    - Deferred agent database preparation retries publication after an overlapping config or secrets refresh or a transient schema-admission change before admitting sessions, up to four attempts. Opening and migration separately retry classified SQLite lock failures with bounded backoff and fresh deletion and file-identity checks. Exhausted locks retain a degraded refusal with guidance to close competing processes and restart; genuine database failures remain terminal. Publication retries do not repeat opening or migration.
     - Worker placement recovery waits through transient SQLite lock contention with up to five attempts and capped backoff (about 37 seconds including SQLite's busy waits). If the lock persists, startup fails with guidance to run `openclaw doctor` or `openclaw gateway status --deep`. Other recovery errors fail immediately.
     - Refuses to start unless `gateway.mode=local` is set in `~/.openclaw/openclaw.json`. Use `--allow-unconfigured` for ad-hoc/dev runs; it bypasses the guard without writing or repairing config.
     - Startup automatically applies rule-based, prompt-free legacy-key migrations to eligible invalid single-file configs, including in non-interactive service runs. It writes only after full validation, including plugins, and keeps the previous config in the `.bak` ring. Configs using `$include`, Nix-managed configs, and configs written by a newer version are excluded. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
@@ -34,9 +34,9 @@ openclaw gateway run   # equivalent, explicit form
     - `openclaw onboard --mode local` and `openclaw setup` write `gateway.mode=local`. If the config file exists but `gateway.mode` is missing, that is treated as damaged/clobbered config and the Gateway refuses to guess `local` for you — re-run onboarding, set the key manually, or pass `--allow-unconfigured`.
     - Binding beyond loopback without auth is blocked.
     - `--bind` values `lan`, `tailnet`, and `custom` resolve over IPv4-only paths; IPv6-only bring-your-own-host setups need an IPv4 sidecar or proxy in front of the Gateway.
-    - `SIGUSR2` triggers an in-process restart when authorized. `commands.restart` (default: enabled) gates externally-sent `SIGUSR2`; set it to `false` to block manual OS-signal restarts. The agent-facing `gateway` tool is read-only; agents request restart through the `openclaw` delegation tool. Effective Full Access, including Default (Full Access), authorizes permitted delegated changes without an approval prompt; restricted runs require human approval. See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
+    - `SIGUSR2` triggers an in-process restart when authorized. `commands.restart` (default: enabled) gates externally-sent `SIGUSR2`; set it to `false` to block manual OS-signal restarts. The agent-facing `gateway` tool exposes owner-requested `restart`, `update.run`, and `update.cleanup`; cleanup keeps the Gateway serving. External-chat restarts and updates also honor `commands.restart`. These runtime-owned actions preserve owner/operator authorization and explicit tool restrictions. Other delegated setup changes follow effective permissions. See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
     - `SIGUSR1` is reserved for Node's inspector, so attaching a debugger does not restart the Gateway. Prefer `openclaw gateway restart` for restarts; update manual restart scripts to send `SIGUSR2`.
-    - `SIGINT`/`SIGTERM` stop the process but do not restore custom terminal state — if you wrap the CLI in a TUI or raw-mode input, restore the terminal yourself before exit.
+    - `SIGINT` and `SIGTERM` stop the Gateway gracefully. On Unix, a terminal hangup (`SIGHUP`) does the same; it does not reload configuration. These signals do not restore custom terminal state — if you wrap the CLI in a TUI or raw-mode input, restore the terminal yourself before exit.
     - A foreground Gateway does not follow the lifetime of the process that started it. OpenClaw's own launchers, such as Node runtime recovery, forward stop signals and stop their Gateway when they exit. A shell or wrapper script that does not forward signals leaves the Gateway serving after the wrapper is killed. Signal the Gateway process itself (process title `openclaw-gateway`), or forward signals from the wrapper (for example `exec openclaw gateway run`).
 
   </Accordion>
@@ -150,32 +150,13 @@ openclaw gateway auth-token --show
 
 The command resolves `gateway.auth.token`, `OPENCLAW_GATEWAY_TOKEN`, and configured SecretRefs, then prints only the token. It requires an interactive terminal and refuses redirected or piped output so the credential does not silently enter command logs. Treat the terminal output as a secret.
 
-If no persistent token is configured, run `openclaw doctor --generate-gateway-token`, restart the Gateway, and then rerun the command. Generic `openclaw config get` output remains redacted, including `--json`.
+If no persistent token is configured, run `openclaw doctor --generate-gateway-token`, restart the Gateway, and then rerun the command. On Windows PowerShell, a Restricted execution policy blocks npm's `openclaw.ps1` shim before Doctor starts; use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy) instead of changing the execution policy. Generic `openclaw config get` output remains redacted, including `--json`.
 
-## Recover an unverifiable state lock
+<a id="recover-an-unverifiable-state-lock" />
 
-Gateways that share a state directory must share one owner. A Gateway in another
-container or PID namespace cannot verify that the recorded process has exited.
-It therefore keeps the lock even after its heartbeat stops. Heartbeat age alone
-never authorizes takeover.
+## Wait for a previous container
 
-If startup reports an unverifiable owner, inspect the recorded holder:
-
-```bash
-openclaw gateway recover-lock
-```
-
-The output includes the holder PID, host/PID namespace, heartbeat age, and an exact
-`openclaw gateway recover-lock --confirm <fingerprint>` command. First stop the
-holder through its original service manager or container. Then run the displayed
-command with the same state directory/profile as the failed startup, and start the
-Gateway again. Recovery explicitly removes the inspected lock records and Gateway
-owner lease. It refuses a locally verified live holder, a renewed heartbeat, or
-any record replaced or changed since inspection. If it refuses because something
-changed, inspect again; do not delete the lock files manually.
-
-A process that exited in the same verifiable PID namespace still recovers
-automatically. The explicit command is needed for crashed owners whose death
-cannot be verified from the new process, including containers with separate PID
-namespaces. `openclaw gateway recover-lock --json` exposes the inspection and
-confirmation command for operator tooling.
+A replacement Gateway waits for the previous Gateway to stop or for its
+heartbeat to go stale. Stop the previous container through its service manager
+if it is still running; do not remove the state lock. See [Container restarts
+and replacements](/gateway/gateway-lock#container-restarts-and-replacements).

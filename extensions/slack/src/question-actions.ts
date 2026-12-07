@@ -31,7 +31,6 @@ export function decodeSlackQuestionAction(value: unknown): SlackQuestionAction |
 }
 
 type ResolveQuestionParams = Parameters<typeof questionGatewayRuntime.resolveOption>[0];
-type QuestionResolver = typeof questionGatewayRuntime.resolveOption;
 
 export async function resolveSlackQuestionAction(params: {
   action: SlackQuestionAction;
@@ -39,15 +38,17 @@ export async function resolveSlackQuestionAction(params: {
   accountId: string;
   userId: string;
   respond: (text: string) => Promise<void>;
-  resolveQuestion?: QuestionResolver;
 }): Promise<void> {
-  let result: Awaited<ReturnType<QuestionResolver>>;
+  let result:
+    | Awaited<ReturnType<typeof questionGatewayRuntime.resolveOption>>
+    | { status: "denied" };
   try {
-    result = await (params.resolveQuestion ?? questionGatewayRuntime.resolveOption)({
+    result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.action.questionId,
       optionIndex: params.action.optionIndex,
-      senderId: params.userId,
+      version: 2,
+      caller: { channelId: "slack", accountId: params.accountId, senderId: params.userId },
       clientDisplayName: `Slack question (${params.accountId})`,
     });
   } catch {
@@ -56,7 +57,11 @@ export async function resolveSlackQuestionAction(params: {
   }
   await params
     .respond(
-      result.status === "answered" ? "Answer submitted." : "This question was already answered.",
+      result.status === "answered"
+        ? "Answer submitted."
+        : result.status === "denied"
+          ? "Only the person who started this turn can answer this question."
+          : "This question was already answered.",
     )
     .catch(() => {});
 }

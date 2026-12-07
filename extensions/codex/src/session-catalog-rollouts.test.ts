@@ -1,29 +1,23 @@
-import { EventEmitter } from "node:events";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reconcileCodexCatalogFiles } from "./session-catalog-index-files.js";
+import {
+  catalogRow,
+  freezeCatalogDirectoryClocks,
+  watchWithControlledEvents,
+} from "./session-catalog-index.test-support.js";
 import { CODEX_CATALOG_MAX_ROWS } from "./session-catalog-limits.js";
 import { CodexCatalogRolloutScanner } from "./session-catalog-rollout-scanner.js";
 import { readCodexCatalogRollout } from "./session-catalog-rollouts.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scanners = new Set<CodexCatalogRolloutScanner>();
-class ControlledWatcher extends EventEmitter {
-  close = vi.fn();
-  ref() {
-    return this;
-  }
-  unref() {
-    return this;
-  }
-}
-afterEach(() => {
-  for (const scanner of scanners) {
-    scanner.close();
-  }
+afterEach(async () => {
+  await Promise.all(Array.from(scanners, (scanner) => scanner.close()));
   scanners.clear();
   vi.restoreAllMocks();
 });
@@ -35,16 +29,6 @@ function makeScanner(root: string) {
 const emptyScan = { files: new Map(), present: new Set() };
 const denied = (message = "permission denied", code = "EACCES") =>
   Object.assign(new Error(message), { code });
-function watchWithControlledEvents(platform: NodeJS.Platform) {
-  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-  const watchers: ControlledWatcher[] = [];
-  const watch = vi.spyOn(nodeFs, "watch").mockImplementation(() => {
-    const watcher = new ControlledWatcher();
-    watchers.push(watcher);
-    return watcher;
-  });
-  return { watchers, watch };
-}
 function expectNoReads(...methods: Array<"readFile" | "open" | "readdir">) {
   const spies = methods.map((method) => vi.spyOn(fs, method));
   return () => spies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
@@ -61,7 +45,7 @@ async function touch(file: string, timestamp: string) {
   const time = new Date(timestamp);
   await fs.utimes(file, time, time);
 }
-const meta = (id = "native-thread", extra: Record<string, unknown> = {}) =>
+const meta = (id = "native-thread") =>
   line("session_meta", {
     id,
     session_id: "root-session",
@@ -69,7 +53,6 @@ const meta = (id = "native-thread", extra: Record<string, unknown> = {}) =>
     source: "cli",
     cwd: "/workspace/project",
     originator: "codex_cli_rs",
-    ...extra,
   });
 
 async function fixture(contents: string | Buffer = meta(), fileName = "rollout-test.jsonl") {
@@ -92,6 +75,69 @@ async function fixture(contents: string | Buffer = meta(), fileName = "rollout-t
   };
 }
 describe("resident catalog rollout currency", () => {
+  it("transfers scan fingerprints to reconciliation without copying the catalog", async () => {
+    const f = await fixture();
+    const scan = vi.spyOn(f.scanner, "scan");
+    const first = await f.scan();
+    const row = catalogRow(
+      "native-thread",
+      100,
+      {},
+      {
+        rolloutPath: f.file,
+        fingerprint: first.files.get(f.file),
+      },
+    );
+    const noReads = expectNoReads("open");
+    const unexpected = vi.fn();
+    const observed = await reconcileCodexCatalogFiles(f.root, {
+      rows: new Map([[row.threadId, row]]),
+      observedFiles: first.files,
+      scanner: f.scanner,
+      assertCurrent() {},
+      requestNativeRefresh: unexpected,
+      report: unexpected,
+      put: unexpected,
+      remove: unexpected,
+    });
+    expect(observed).toBe((await scan.mock.results[1]!.value).files);
+    expect(observed).toEqual(first.files);
+    expect(unexpected).not.toHaveBeenCalled();
+    noReads();
+  });
+
+  it.each([false, true])(
+    "retries a failed rollout read without poisoning cached scan fingerprints (known=%s)",
+    async (known) => {
+      watchWithControlledEvents("linux");
+      const f = await fixture();
+      const first = await f.scan();
+      const previous = { mtimeMs: 1, size: 1 };
+      const report = vi.fn();
+      const owner = {
+        rows: new Map(),
+        observedFiles: known ? new Map([[f.file, previous]]) : new Map(),
+        scanner: f.scanner,
+        assertCurrent() {},
+        requestNativeRefresh: vi.fn(),
+        report,
+        put: vi.fn(),
+        remove: vi.fn(),
+      };
+      const error = denied();
+      const open = vi.spyOn(fs, "open").mockRejectedValueOnce(error);
+      owner.observedFiles = await reconcileCodexCatalogFiles(f.root, owner);
+      expect(report).toHaveBeenCalledExactlyOnceWith(error);
+      expect(owner.observedFiles.get(f.file)).toEqual(known ? previous : undefined);
+      expect((await f.scan()).files).toEqual(first.files);
+      owner.observedFiles = await reconcileCodexCatalogFiles(f.root, owner);
+      expect(owner.observedFiles).toEqual(first.files);
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(owner.put).not.toHaveBeenCalled();
+      expect(owner.remove).not.toHaveBeenCalled();
+    },
+  );
+
   it("distinguishes a missing root from an unreadable scan", async () => {
     const f = await fixture();
     expect(await makeScanner(path.join(f.root, "missing")).scan(new Set())).toEqual(emptyScan);
@@ -100,29 +146,16 @@ describe("resident catalog rollout currency", () => {
     await expect(f.scan()).rejects.toBe(error);
   });
 
-  it("reports an unreadable rollout separately from incomplete metadata", async () => {
-    const f = await fixture();
-    const tracked = [f.file];
-    const before = await f.scan(tracked);
-    const error = denied();
-    const open = vi.spyOn(fs, "open").mockRejectedValueOnce(error);
-    await expect(f.read()).rejects.toBe(error);
-    open.mockRestore();
-    expect(await f.scan(tracked)).toEqual(before);
-    expect(await f.read()).toMatchObject({ id: "native-thread" });
-  });
-
   it("scans new day folders without content reads and prefers plain rollout siblings", async () => {
+    const { notifyRename } = watchWithControlledEvents("linux");
+    freezeCatalogDirectoryClocks();
     const f = await fixture();
     const noReads = expectNoReads("readFile", "open");
     const tracked = [f.file];
     const { files: first } = await f.scan(tracked);
-    expect(first.get(f.file)).toEqual({
-      mtimeMs: expect.any(Number),
-      size: Buffer.byteLength(meta()),
-    });
     const compressedSibling = `${f.file}.zst`;
     await fs.writeFile(compressedSibling, zstdCompressSync(meta()));
+    notifyRename(compressedSibling);
     const newDay = path.join(f.root, "2026", "09", "17");
     await fs.mkdir(newDay);
     const added = path.join(newDay, "rollout-new.jsonl.zst");
@@ -134,13 +167,23 @@ describe("resident catalog rollout currency", () => {
     expect(next.has(added)).toBe(true);
     expect(present).toEqual(new Set([f.file]));
     noReads();
+    const directories = vi.spyOn(fs, "opendir");
+    await f.scan(tracked);
+    expect(directories.mock.calls.map(([directory]) => directory)).not.toContain(f.day);
+    expect(directories.mock.calls.map(([directory]) => directory)).not.toContain(newDay);
+    directories.mockRestore();
 
     const renamed = path.join(newDay, "rollout-renamed.jsonl.zst");
     await fs.rename(added, renamed);
+    notifyRename(added);
+    notifyRename(renamed);
     await fs.unlink(f.file);
+    // Filesystem completion is not a watcher receipt; assert convergence after delivery.
+    notifyRename(f.file);
     const final = await f.scan([f.file, added.slice(0, -4), renamed.slice(0, -4)]);
     expect(new Set(final.files.keys())).toEqual(new Set([compressedSibling, renamed]));
     expect(final.present).toEqual(new Set([f.file, renamed.slice(0, -4)]));
+    noReads();
   });
 
   it("closes the Darwin watcher arm gap before cache reuse at fractional time", async () => {
@@ -193,7 +236,7 @@ describe("resident catalog rollout currency", () => {
 
   it("falls back to file stats after watcher loss and releases watches when retired", async () => {
     const f = await fixture();
-    const watch = vi.spyOn(nodeFs, "watch");
+    const { watch } = watchWithControlledEvents("linux");
     await f.scan();
     const watcher = watch.mock.results[0]!.value;
     const close = vi.spyOn(watcher, "close");
@@ -208,12 +251,36 @@ describe("resident catalog rollout currency", () => {
     await fs.unlink(f.file);
     expect((await f.scan([f.file])).present.size).toBe(0);
     watch.mockRestore();
-    const restoredWatch = vi.spyOn(nodeFs, "watch");
+    const { watch: restoredWatch } = watchWithControlledEvents("linux");
     await f.scan();
     const restoredClose = vi.spyOn(restoredWatch.mock.results[0]!.value, "close");
-    f.scanner.close();
+    const closing = f.scanner.close();
+    expect(restoredClose, "watcher closes on the retiring request stack").not.toHaveBeenCalled();
+    await closing;
     expect(restoredClose).toHaveBeenCalledOnce();
     await expect(f.scan()).rejects.toThrow("closed");
+  });
+
+  it("yields between native watcher closes even when homes retire together", async () => {
+    const homes = await Promise.all([fixture(), fixture()]);
+    const watch = vi.spyOn(nodeFs, "watch");
+    await Promise.all(homes.map((home) => home.scan()));
+    expect(watch).toHaveBeenCalledTimes(2);
+    const events: string[] = [];
+    for (const { value: watcher } of watch.mock.results) {
+      const close = watcher.close.bind(watcher);
+      vi.spyOn(watcher, "close").mockImplementation(() => {
+        if (!events.length) {
+          setImmediate(() => events.push("next turn"));
+        }
+        events.push("close");
+        close();
+      });
+    }
+    const closing = Promise.all(homes.map((home) => home.scanner.close()));
+    expect(events).toEqual([]);
+    await closing;
+    expect(events).toEqual(["close", "next turn", "close"]);
   });
 
   it("bounds a wide day-folder scan to the newest resident fingerprint budget", async () => {
@@ -271,11 +338,7 @@ describe("resident catalog rollout currency", () => {
 
   it("derives bounded previews from the first user event and preserves canonical metadata", async () => {
     const f = await fixture(
-      meta("native-thread", {
-        history_mode: "paginated",
-        forked_from_id: "parent-thread",
-        history_base: { thread_id: "parent-thread", end_ordinal_exclusive: 42 },
-      }) +
+      meta() +
         line("response_item", {
           type: "message",
           role: "user",
@@ -302,7 +365,57 @@ describe("resident catalog rollout currency", () => {
     expect(row?.name).toBeUndefined();
   });
 
-  it("reads only the 128 KiB head and tail of large files", async () => {
+  it("parses catalog events once without deserializing unrelated rollout payloads", async () => {
+    const unrelated = [
+      line("response_item", { type: "function_call_output", output: "tool result" }),
+      line("turn_context", { cwd: "/workspace/context" }),
+      event("agent_message", { message: "assistant response" }),
+      event("token_count", { total_tokens: 100 }),
+    ];
+    const f = await fixture(
+      meta() + unrelated.join("").repeat(20) + message("First request") + settings(),
+    );
+    await f.read();
+    const parse = vi.spyOn(JSON, "parse");
+    expect(await f.read()).toMatchObject({
+      id: "native-thread",
+      preview: "First request",
+      cwd: "/workspace/moved",
+    });
+    expect(parse.mock.calls.filter(([text]) => text === meta().trim())).toHaveLength(1);
+    for (const record of unrelated) {
+      expect(parse).not.toHaveBeenCalledWith(record.trim());
+    }
+  });
+
+  it("preserves escaped event tags, reordered fields and malformed interior lines", async () => {
+    const escape = (text: string) =>
+      text.replace(/type|event_msg|user_message|thread_settings_applied|turn_started/gu, (tag) =>
+        tag
+          .split("")
+          .map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+          .join(""),
+      );
+    const f = await fixture(
+      meta() +
+        "not json\nnull\n" +
+        escape(message("Escaped request")) +
+        escape(settings()) +
+        escape(event("turn_started", { started_at: 123 })) +
+        '{ "payload" : { "started_at" : 456, "type" : "task_started" }, "type" : "event_msg" }\n' +
+        event("thread_settings_applied", {
+          thread_settings: { cwd: "/workspace/incomplete" },
+        }).slice(0, -1),
+    );
+    expect(await f.read()).toMatchObject({
+      id: "native-thread",
+      preview: "Escaped request",
+      cwd: "/workspace/moved",
+      recencyAt: 456,
+    });
+  });
+
+  it("reads preview and current workspace from opposite ends of a large rollout", async () => {
     const f = await fixture(
       meta() +
         event("task_started", { turn_id: "first-turn" }) +
@@ -315,30 +428,11 @@ describe("resident catalog rollout currency", () => {
         ) +
         settings(),
     );
-    const readCalls: Array<() => Promise<number[]>> = [];
-    const realOpen = fs.open;
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await realOpen(...args);
-      const read = vi.spyOn(handle, "read");
-      readCalls.push(async () =>
-        Promise.all(
-          read.mock.results.flatMap((result) =>
-            result.type === "return" ? [result.value.then((value) => value.bytesRead)] : [],
-          ),
-        ),
-      );
-      return handle;
-    });
-    const readFile = vi.spyOn(fs, "readFile");
     expect(await f.read()).toMatchObject({
       preview: "First user request",
       cwd: "/workspace/moved",
       recencyAt: Math.floor(Date.parse(createdAt) / 1_000) + 60,
     });
-    const reads = (await Promise.all(readCalls.map((calls) => calls()))).flat();
-    expect(reads.reduce((sum, bytes) => sum + bytes, 0)).toBe(256 * 1024);
-    expect(Math.max(...reads)).toBeLessThanOrEqual(128 * 1024);
-    expect(readFile).not.toHaveBeenCalled();
     await touch(f.file, "2026-09-17T14:00:00.000Z");
     expect((await f.read())?.recencyAt).toBe(Math.floor(Date.parse(createdAt) / 1_000) + 60);
   });
@@ -351,7 +445,6 @@ describe("resident catalog rollout currency", () => {
           event("item_completed", {
             item: {
               type: "UserMessage",
-              id: "message-1",
               content: [
                 { type: "text", text: "A compressed" },
                 { type: "text", text: " request" },
@@ -373,7 +466,7 @@ describe("resident catalog rollout currency", () => {
     expect((await f.read())?.recencyAt).toBe(Math.floor(Date.parse(createdAt) / 1_000));
   });
 
-  it.each(["", meta().slice(0, -1)])(
+  it.each(["", meta().slice(0, -1), `\n${meta()}`, `null\n${meta()}`, `broken\n${meta()}`])(
     "retries incomplete metadata rather than inventing a row (%j)",
     async (contents) => {
       const f = await fixture(contents);

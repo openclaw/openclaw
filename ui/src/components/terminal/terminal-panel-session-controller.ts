@@ -1,4 +1,5 @@
 import { t } from "../../i18n/index.ts";
+import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import {
   TerminalConnection,
@@ -14,7 +15,10 @@ import {
   createTerminalSessionBootOperations,
 } from "./terminal-panel-session-boot.ts";
 import { TerminalPanelSessionRecovery } from "./terminal-panel-session-recovery.ts";
-import { focusTerminalSession } from "./terminal-panel-session-rendering.ts";
+import {
+  focusTerminalSession,
+  repaintTerminalSession,
+} from "./terminal-panel-session-rendering.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
@@ -29,6 +33,8 @@ import { createTerminalIntentQueue, terminalIntentQueue } from "./terminal-pendi
 import type { TerminalIntentHost } from "./terminal-pending-actions.ts";
 import { createTerminalTabReadiness } from "./terminal-tab-readiness.ts";
 import { TerminalTaskQueue } from "./terminal-task-queue.ts";
+
+registerTerminalEnglish();
 
 /** Owns gateway PTY sessions and the Ghostty controllers bound to them. */
 export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
@@ -213,12 +219,21 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   }
 
   function removeTab(tab: TerminalPanelSessionTab): void {
+    const wasActive = state.activeId === tab.id;
     disposeTab(tab);
     const tabs = state.tabs.filter((entry) => entry.id !== tab.id);
     updateState({
       tabs,
-      activeId: state.activeId === tab.id ? (tabs.at(-1)?.id ?? null) : state.activeId,
+      activeId: wasActive ? (tabs.at(-1)?.id ?? null) : state.activeId,
     });
+    const replacement = tabs.at(-1);
+    if (wasActive && replacement) {
+      void host.updateComplete.then(() => {
+        if (state.activeId === replacement.id) {
+          repaintTerminalSession(replacement);
+        }
+      });
+    }
   }
 
   const { openSessionNow, attachSession } = createTerminalSessionBootOperations({
@@ -446,6 +461,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
         void resumeTransport();
         return;
       }
+      if (action.kind === "restore") {
+        void api.restoreSessions();
+        return;
+      }
       void ownedIntentQueue.queue(action);
     },
     connectHost(): void {
@@ -468,6 +487,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       // Read after binding: the queue reloads its persisted record for the first
       // panel in a document, so an earlier read would miss a carried-over intent.
       updateState({ booting: ownedIntentQueue.hasActions });
+      if (state.booting) {
+        // A panel mounted to carry out a request (the agent's terminal_show, a dock
+        // handoff) shows that terminal; the session list is the empty panel's landing.
+        host.resetTerminalSessionPicker();
+      }
     },
     /** A retained standalone dock can become the destination without remounting. */
     activateHost(): void {
@@ -566,10 +590,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       recovery.persist();
       closeEmptyPanel();
     },
-    switchTo(tabId: string): void {
+    switchTo(tabId: string, focus = true): void {
       updateState({ activeId: tabId });
       const tab = state.tabs.find((entry) => entry.id === tabId);
-      void focusTerminalSession(tab, host.updateComplete);
+      void focusTerminalSession(tab, host.updateComplete, focus);
     },
   };
 
@@ -588,7 +612,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     discard: (tab) => discardCancelledTab(tab),
     exited: (tab) => handleExit(tab.id, { reason: "disconnected", exitCode: null }),
     setBooting: (booting) => updateState({ booting }),
-    setError: (text) => api.setError(text),
+    setError: (text, retryAction) => api.setError(text, retryAction),
   });
 
   let refreshError: TerminalPanelError | null = null;

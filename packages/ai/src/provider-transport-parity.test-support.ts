@@ -122,7 +122,7 @@ export function registerParityHostLifecycle() {
   });
 }
 
-export async function captureAnthropicRequest(
+export async function captureAnthropicExchange(
   implementation: "provider" | "transport",
   options: {
     model?: Partial<Model<"anthropic-messages">>;
@@ -138,9 +138,12 @@ export async function captureAnthropicRequest(
     thinkingOverride?: { type: "disabled" } | { type: "enabled"; budget_tokens: number };
     headers?: Record<string, string>;
     cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
-    anthropicServerCompaction?: boolean;
-    anthropicCompactThreshold?: number;
     contextManagement?: unknown;
+    /** Responses for the first requests, in order, before the scripted success. */
+    leadingResponses?: readonly (() => Response)[];
+    onClaudeCodeVersionRequired?: (version: string) => void;
+    onFastModeUnsupported?: (modelId: string) => void;
+    onPayloadPatch?: (payload: Record<string, unknown>) => void;
   } = {},
 ) {
   const requests: Array<{ payload: Record<string, unknown>; headers: Headers }> = [];
@@ -148,15 +151,13 @@ export async function captureAnthropicRequest(
   const info: string[] = [];
   const capabilities = getAiTransportHost().resolveProviderRequestCapabilities({});
   const fetchMock: typeof fetch = async (_input, init) => {
-    if (typeof init?.body !== "string") {
-      throw new Error("Expected a JSON Anthropic request body");
-    }
-    const payload: unknown = JSON.parse(init.body);
+    const payload: unknown = JSON.parse(await new Request(_input, init).text());
     if (!isRecord(payload)) {
       throw new Error("Expected an Anthropic request object");
     }
     requests.push({ payload, headers: new Headers(init?.headers) });
-    return createAnthropicResponse(options.events ?? anthropicEvents);
+    const leading = options.leadingResponses?.[requests.length - 1];
+    return leading ? leading() : createAnthropicResponse(options.events ?? anthropicEvents);
   };
   configureAiTransportHost({
     ...getAiTransportHost(),
@@ -181,8 +182,8 @@ export async function captureAnthropicRequest(
     cacheRetention: options.cacheRetention,
     headers: options.headers,
     cacheTtlPruning: options.cacheTtlPruning,
-    anthropicServerCompaction: options.anthropicServerCompaction,
-    anthropicCompactThreshold: options.anthropicCompactThreshold,
+    onClaudeCodeVersionRequired: options.onClaudeCodeVersionRequired,
+    onFastModeUnsupported: options.onFastModeUnsupported,
     onPayload: (payload: unknown) => {
       if (!isRecord(payload)) {
         throw new Error("Expected an Anthropic request object");
@@ -193,6 +194,7 @@ export async function captureAnthropicRequest(
       if (options.contextManagement !== undefined) {
         payload.context_management = options.contextManagement;
       }
+      options.onPayloadPatch?.(payload);
     },
   } as const;
   const [{ streamSimpleAnthropic }, { createAnthropicMessagesTransportStreamFn: createTransport }] =
@@ -209,8 +211,18 @@ export async function captureAnthropicRequest(
           requestContext,
           streamOptions,
         );
-  const result = await stream.result();
-  expect(result.stopReason).toBe("stop");
+  const eventTrace = [];
+  for await (const event of stream) {
+    eventTrace.push(event);
+  }
+  return { requests, terminal: await stream.result(), eventTrace, warnings, info };
+}
+
+export async function captureAnthropicRequest(
+  ...args: Parameters<typeof captureAnthropicExchange>
+) {
+  const { requests, terminal, warnings, info } = await captureAnthropicExchange(...args);
+  expect(terminal.stopReason).toBe("stop");
   expect(requests).toHaveLength(1);
   const [request] = requests;
   if (!request) {

@@ -2,11 +2,13 @@ import { readFileSync } from "node:fs";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { scrollChatThreadToTop, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import {
   exactButton,
   polledAttribute,
   polledClipboard,
   polledCount,
+  polledFocus,
 } from "./chat-presentation.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -24,10 +26,12 @@ const code =
 const tableMarkdown = "| Name | Value |\n| --- | --- |\n| alpha | 1 |\n| café | `<ready>` |";
 const tableText = "Name\tValue\nalpha\t1\ncafé\t<ready>";
 const selectionParagraph = "Select just these words for the clipboard.";
+const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const assistantMarkdown = [
   selectionParagraph,
+  fractionSentence,
   `\`\`\`ts\n${code}\n\`\`\``,
-  tableMarkdown,
+  tableMarkdown + "\n| Half | \\[\\frac{1}{2}\\] |",
   "[Reference](https://example.com/copy-reference)",
   "- [ ] Keep this item unchecked",
 ].join("\n\n");
@@ -59,6 +63,48 @@ async function withClipboard(run: (page: Page) => Promise<void>) {
 }
 
 suite.define(() => {
+  it("keeps an expanded table on append and retires it when the same chat resets", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const sessionKey = "agent:main:main";
+      const original = message("assistant", "original-table", 1, [
+        { type: "text", text: tableMarkdown },
+      ]);
+      const gateway = await installMockGateway(page, { sessionKey, historyMessages: [original] });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      await exactButton(page, "Expand table").click();
+      const dialog = page.getByRole("dialog", { name: "Expanded table" });
+      const close = exactButton(dialog, "Close expanded table");
+      await polledFocus(close).toBe(true);
+
+      const note = message("user", "table-note", 2, [{ type: "text", text: "One more note." }]);
+      await gateway.setHistoryMessages([original, note]);
+      await gateway.emitGatewayEvent("session.message", {
+        sessionKey,
+        messageId: note["__openclaw"].id,
+        messageSeq: note["__openclaw"].seq,
+        message: note,
+      });
+      await page.getByText("One more note.", { exact: true }).waitFor({ state: "attached" });
+      await polledFocus(close).toBe(true);
+
+      const replacement = message("assistant", "replacement-table", 1, [
+        { type: "text", text: "| Name |\n| --- |\n| Replacement |" },
+      ]);
+      await gateway.setHistoryMessages([replacement]);
+      await gateway.emitGatewayEvent("sessions.changed", { sessionKey, reason: "reset" });
+      const row = page.locator('.chat-bubble[data-entry-id="replacement-table"]');
+      await row.waitFor({ state: "attached" });
+      await polledCount(dialog).toBe(0);
+
+      const expand = exactButton(row, "Expand table");
+      await expand.click();
+      await dialog.getByRole("cell", { name: "Replacement" }).waitFor();
+      await page.keyboard.press("Escape");
+      await polledFocus(expand).toBe(true);
+    });
+  });
+
   it.each(["unavailable", "rejecting"])(
     "copies expanded-table TSV when clipboard.writeText is %s",
     async (clipboardMode) => {
@@ -114,7 +160,9 @@ suite.define(() => {
         ],
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      await scrollChatThreadToTop(page);
+      await waitForChatScrollIdle(page);
       const user = page.locator('.chat-bubble[data-entry-id="copy-user"]');
       const assistant = page.locator('.chat-bubble[data-entry-id="copy-assistant"]');
       const menu = page.locator(".chat-reply-context-menu");
@@ -134,13 +182,21 @@ suite.define(() => {
       await copy(codeBlock.locator(".code-block-viewport"), "Copy code", code);
 
       const table = assistant.locator(".markdown-table");
-      await copy(table.locator("td").first(), "Copy table", tableText);
+      await table.locator(".katex").waitFor();
+      const mathTableText = tableText + "\nHalf\t\\[\\frac{1}{2}\\]";
+      await copy(table.locator("td").first(), "Copy table", mathTableText);
       await exactButton(table, "Expand table").click();
       const expandedTable = page.locator(".markdown-table-dialog");
       await expandedTable.waitFor({ state: "visible" });
-      await copy(expandedTable.locator("td").first(), "Copy table", tableText);
+      await copy(expandedTable.locator("td").first(), "Copy table", mathTableText);
       await exactButton(expandedTable, "Close expanded table").click();
       await expandedTable.waitFor({ state: "detached" });
+
+      const sentence = assistant.locator("p").filter({ hasText: "The probability is" });
+      const fraction = sentence.locator(".katex");
+      await fraction.waitFor();
+      await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await copy(fraction, "Copy", fractionSentence);
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();

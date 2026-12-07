@@ -2,7 +2,6 @@ import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elic
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
@@ -112,46 +111,14 @@ export async function runAcpAgentCommand(params: {
   let stopReason: string | undefined;
   let resultStatus: "completed" | "cancelled" | undefined;
   let terminalOutcome: "blocked" | undefined;
-  const { resolveAcpSessionCwd } = await loadAcpSessionIdentifiersRuntime();
-  const sessionCwd = resolveAcpSessionCwd(params.acpResolution.meta) ?? params.workspaceDir;
-  const hasTranscriptMedia = Boolean(params.opts.transcriptMedia?.length);
+  const transcriptMedia = params.opts.transcriptMedia;
   const suppressUserTurnPersistence =
     params.opts.suppressPromptPersistence === true ||
-    (params.opts.transcriptMessage === "" && !hasTranscriptMedia);
-  const userTurnTranscriptRecorder =
-    params.opts.userTurnTranscriptRecorder ??
-    (params.suppressVisibleSessionEffects
-      ? undefined
-      : createUserTurnTranscriptRecorder({
-          ...(!suppressUserTurnPersistence
-            ? {
-                message: projectAgentHarnessTranscriptMessageForDisplay({
-                  hidden: params.opts.privateCompletion === true,
-                  inputProvenance: params.opts.inputProvenance,
-                  message: buildPersistedUserTurnMessage({
-                    text: params.transcriptBody || undefined,
-                    media: params.opts.transcriptMedia,
-                    senderIsOwner: params.opts.senderIsOwner,
-                    provenance: params.opts.inputProvenance,
-                  }),
-                }),
-              }
-            : {}),
-          target: {
-            agentId: params.sessionAgentId,
-            sessionId: params.sessionId,
-            expectedSessionId: params.sessionId,
-            sessionKey: params.sessionKey,
-            sessionEntry: params.sessionEntry,
-            sessionStore: params.sessionStore,
-            storePath: params.storePath,
-            threadId: params.opts.threadId,
-            cwd: sessionCwd,
-            config: params.cfg,
-          },
-          beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-          errorContext: "ACP command user turn transcript",
-        }));
+    (params.opts.transcriptMessage === "" && !transcriptMedia?.length);
+  let userRecorder = suppressUserTurnPersistence
+    ? undefined
+    : params.opts.userTurnTranscriptRecorder;
+  let sessionCwd: string;
   try {
     const {
       resolveAcpAgentPolicyError,
@@ -176,19 +143,49 @@ export async function runAcpAgentCommand(params: {
     }
 
     const acpImageAttachments = resolveInlineAgentImageAttachments(params.opts.images);
+    const { resolveAcpSessionCwd } = await loadAcpSessionIdentifiersRuntime();
+    sessionCwd = resolveAcpSessionCwd(params.acpResolution.meta) ?? params.workspaceDir;
     assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
     const admittedRunContext = await params.preparedRunAdmission.admit("acp");
-    const assertInputCurrent = composeSessionSourceAssertion(
-      [params.preparedRunAdmission.assertSourceCurrent],
-      (assertSource) => {
-        assertSource();
-        assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
-        params.opts.abortSignal?.throwIfAborted();
-        if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
-          throw new Error("ACP run authority is no longer active");
-        }
-      },
-    );
+    if (
+      !userRecorder &&
+      !suppressUserTurnPersistence &&
+      !params.suppressVisibleSessionEffects &&
+      (params.transcriptBody || transcriptMedia?.length)
+    ) {
+      // A direct command can arrive without the Gateway's input recorder.
+      userRecorder = createUserTurnTranscriptRecorder({
+        message: buildPersistedUserTurnMessage({
+          text: params.transcriptBody,
+          media: transcriptMedia,
+          senderIsOwner: params.opts.senderIsOwner,
+          provenance: params.opts.inputProvenance,
+        }),
+        target: {
+          agentId: params.sessionAgentId,
+          sessionId: params.sessionId,
+          expectedSessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.sessionEntry,
+          sessionStore: params.sessionStore,
+          storePath: params.storePath,
+          threadId: params.opts.threadId,
+          cwd: sessionCwd,
+          config: params.cfg,
+        },
+        beforeMessageWrite: (write) => {
+          const message = runAgentHarnessBeforeMessageWriteHook(write);
+          return message
+            ? projectAgentHarnessTranscriptMessageForDisplay({
+                hidden: params.opts.privateCompletion === true,
+                inputProvenance: params.opts.inputProvenance,
+                message,
+              })
+            : null;
+        },
+        errorContext: "ACP command user turn transcript",
+      });
+    }
     const isElicitationActive = () => {
       if (
         params.opts.abortSignal?.aborted === true ||
@@ -238,19 +235,22 @@ export async function runAcpAgentCommand(params: {
       signal: params.opts.abortSignal,
       onElicitation,
       onBeforePrompt: async () => {
-        assertInputCurrent();
+        params.opts.abortSignal?.throwIfAborted();
         if (
-          userTurnTranscriptRecorder &&
-          !suppressUserTurnPersistence &&
-          !userTurnTranscriptRecorder.hasPersisted() &&
-          !(await userTurnTranscriptRecorder.persistApproved({
-            beforeFreshMessageCommit: assertInputCurrent,
+          userRecorder &&
+          !userRecorder.hasPersisted() &&
+          !(await userRecorder.persistApproved({
+            beforeFreshMessageCommit: () => params.opts.abortSignal?.throwIfAborted(),
           }))
         ) {
           throw new Error("ACP input could not enter the session transcript");
         }
         await params.opts.onExecutionStarted?.();
-        assertInputCurrent();
+        assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
+        params.opts.abortSignal?.throwIfAborted();
+        if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
+          throw new Error("This agent run is no longer active. Start a new turn to retry.");
+        }
       },
       onLifecycle: (event) => {
         if (event.type === "prompt_submitted") {
@@ -341,17 +341,15 @@ export async function runAcpAgentCommand(params: {
     const transcriptResult = await attemptExecutionRuntime.persistAcpTurnTranscript({
       assistantIdempotencyKey: params.runId,
       body: params.body,
-      transcriptBody: params.transcriptBody,
+      transcriptBody: suppressUserTurnPersistence ? "" : params.transcriptBody,
       inputProvenance: params.opts.inputProvenance,
       privateCompletion: params.opts.privateCompletion,
-      userTurnTranscriptRecorder,
-      ...(!userTurnTranscriptRecorder &&
-      params.opts.suppressPromptPersistence !== true &&
-      params.opts.transcriptMedia?.length
+      userTurnTranscriptRecorder: userRecorder,
+      ...(!userRecorder && !suppressUserTurnPersistence && transcriptMedia?.length
         ? {
             userInput: {
               text: params.transcriptBody,
-              media: params.opts.transcriptMedia,
+              media: transcriptMedia,
             },
           }
         : {}),

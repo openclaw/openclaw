@@ -6,6 +6,7 @@ import {
   onAgentEvent as registerAgentEventListener,
   resetAgentEventsForTest,
 } from "../infra/agent-events.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
@@ -45,6 +46,7 @@ import {
   normalizeAskUserParams,
   reserveAskUserPromptDelivery,
 } from "./tools/ask-user-tool.js";
+import { createDeploymentQuestion } from "./tools/ask-user-tool.test-support.js";
 import * as gatewayTransport from "./tools/gateway.js";
 import { createSecretsTool } from "./tools/secrets-tool.js";
 import { markCoreTtsToolResult } from "./tools/tts-tool-result-provenance.js";
@@ -120,53 +122,69 @@ function questionButton(questionId: string, optionValue: string) {
   return { label: optionValue, action: { type: "question", questionId, optionValue } };
 }
 
-describe("progress_card compatibility plan events", () => {
-  it("emits the typed full plan snapshot after a successful write", async () => {
-    const { ctx, onAgentEvent } = createTestContext();
-    ctx.params.onToolResult = vi.fn();
-    ctx.shouldEmitToolResult = () => true;
-    ctx.shouldEmitToolOutput = () => true;
-    const emitted: CapturedAgentEvent[] = [];
-    const unsubscribe = registerAgentEventListener((event) => emitted.push(event));
-    try {
-      await executeTool(ctx, {
-        toolName: "progress_card",
-        toolCallId: "plan-1",
-        args: {
-          markdown: "Implementation underway",
-          plan: [
-            { step: "Inspect", status: "completed" },
-            { step: "Patch", status: "in_progress" },
-          ],
+describe("automation check activity", () => {
+  it.each(["success", "error", "approval-pending"] as const)(
+    "hides routine activity but preserves %s attention",
+    async (outcome) => {
+      const { ctx, onAgentEvent } = createTestContext();
+      const claim = claimAgentRunContext(
+        ctx.params.runId,
+        {
+          cronRunsByJobId: new Map([["job", { nextCheckEnabled: false, assertCurrent: () => {} }]]),
         },
-        result: textResult("Progress card updated (rev 2, 1/2 done)", {
-          revision: 2,
-          steps: { completed: 1, total: 2 },
+        { trackOwner: true, ownsContext: true },
+      );
+      onTestFinished(() => releaseAgentRunContext(ctx.params.runId, claim));
+      ctx.params.onToolResult = vi.fn();
+      ctx.shouldEmitToolResult = () => true;
+      ctx.shouldEmitToolOutput = () => true;
+      const toolName = outcome === "approval-pending" ? "exec" : "automations";
+      await startTool(ctx, { toolName, toolCallId: "quiet-call", args: {} });
+      expect(onAgentEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stream: "tool",
+          data: expect.objectContaining({ phase: "start", hideFromChannelProgress: true }),
         }),
-      });
-      await Promise.resolve();
-
-      const expected = {
-        stream: "plan",
-        data: {
-          phase: "update",
-          title: "Plan updated",
-          source: "openclaw",
-          explanation: "1/2 complete",
-          steps: [
-            { step: "Inspect", status: "completed" },
-            { step: "Patch", status: "in_progress" },
-          ],
-        },
-      };
-      expect(onAgentEvent).toHaveBeenCalledWith(expected);
-      expect(emitted).toContainEqual(expect.objectContaining(expected));
+      );
       expect(ctx.emitToolSummary).not.toHaveBeenCalled();
-      expect(ctx.emitToolOutput).not.toHaveBeenCalled();
-    } finally {
-      unsubscribe();
-    }
-  });
+      updateTool(ctx, {
+        toolName,
+        toolCallId: "quiet-call",
+        partialResult: textResult("Checking..."),
+      });
+      expect(onAgentEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stream: "tool",
+          data: expect.objectContaining({ phase: "update", hideFromChannelProgress: true }),
+        }),
+      );
+      await endTool(ctx, {
+        toolName,
+        toolCallId: "quiet-call",
+        isError: outcome === "error",
+        result:
+          outcome === "approval-pending"
+            ? resultWithDetails({
+                status: "approval-pending",
+                approvalId: "approval",
+                command: "echo check",
+                host: "gateway",
+              })
+            : textResult(outcome === "error" ? "The check failed." : "Recorded."),
+      });
+      const result = onAgentEvent.mock.calls
+        .map(([event]) => event)
+        .find((event) => event.stream === "tool" && event.data.phase === "result");
+      expect(result?.data.hideFromChannelProgress === true).toBe(outcome === "success");
+      expect(result?.data.isError).toBe(outcome === "error");
+      if (outcome === "success") {
+        expect(ctx.emitToolOutput).not.toHaveBeenCalled();
+      }
+      if (outcome === "approval-pending") {
+        expect(onAgentEvent).toHaveBeenCalledWith(expect.objectContaining({ stream: "approval" }));
+      }
+    },
+  );
 });
 
 const requireRecord = createRequireRecord("record", "expected-label-object");
@@ -221,17 +239,7 @@ describe("handleToolExecutionStart read path checks", () => {
     const onToolResult = vi.fn(() => delivered.resolve());
     ctx.params.onToolResult = onToolResult;
     const args = {
-      questions: [
-        {
-          id: "deploy_target",
-          header: "Target",
-          question: "Where should this deploy?",
-          options: [
-            { label: "Staging (Recommended)", description: "Safer default" },
-            { label: "Production" },
-          ],
-        },
-      ],
+      questions: [createDeploymentQuestion("Target")],
     };
 
     const pending = startTool(ctx, { toolName: "ask_user", toolCallId: "ask-call-1", args });
@@ -395,7 +403,9 @@ describe("handleToolExecutionStart read path checks", () => {
           );
         } else {
           await expect(outcome).resolves.toMatchObject({
-            error: new Error("credential-request prompt delivery failed"),
+            error: expect.objectContaining({
+              message: expect.stringContaining("Open a trusted Control UI or native app and retry"),
+            }),
           });
           expect(gatewayCall).toHaveBeenCalledWith(
             "question.resolve",
@@ -762,25 +772,24 @@ describe("handleToolExecutionEnd MCP App channel view tracking", () => {
   });
 });
 
-describe("handleToolExecutionEnd MCP connect action tracking", () => {
-  it("retains only a successful HTTP(S) connect action", async () => {
-    const { ctx } = createTestContext();
+it.each([false, true])("retains HTTP(S) sign-in recovery (tool failed: %s)", async (isError) => {
+  const { ctx } = createTestContext();
 
-    await endTool(ctx, {
-      toolName: "mcp_connect",
-      toolCallId: "mcp-connect",
-      result: resultWithDetails({
-        mcpConnect: {
-          serverName: "calendar",
-          authorizationUrl: "https://auth.example/authorize?state=opaque",
-        },
-      }),
-    });
+  await endTool(ctx, {
+    toolName: "mcp_connect",
+    toolCallId: "mcp-connect",
+    isError,
+    result: resultWithDetails({
+      mcpConnect: {
+        serverName: "calendar",
+        authorizationUrl: "https://auth.example/authorize?state=opaque",
+      },
+    }),
+  });
 
-    expect(ctx.state.latestMcpConnectAction).toEqual({
-      serverName: "calendar",
-      authorizationUrl: "https://auth.example/authorize?state=opaque",
-    });
+  expect(ctx.state.latestMcpConnectAction).toEqual({
+    serverName: "calendar",
+    authorizationUrl: "https://auth.example/authorize?state=opaque",
   });
 });
 
@@ -917,26 +926,6 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
     expect(resultEvent?.data).not.toHaveProperty("args");
   });
 
-  it("records preview suppression for a confirmed current-source poll", async () => {
-    const { ctx } = createTestContext();
-    ctx.params.sourceReplyDeliveryMode = "automatic";
-    await executeTool(ctx, {
-      toolName: "message",
-      toolCallId: "tool-message-source-poll",
-      args: {
-        action: "poll",
-        provider: "telegram",
-        target: "chat-poll",
-        pollQuestion: "Preferred default?",
-        pollOption: ["Tell me right away", "Only important"],
-      },
-      result: { ok: true, pollId: "poll-1", details: { sourceReplyRoute: "current-source" } },
-    });
-    expect(ctx.state.currentSourceMessagingToolSentTextsNormalized).toEqual(["preferred default?"]);
-    expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(true);
-    expect(ctx.state.messagingToolSentTexts).toEqual([]);
-  });
-
   it.each([
     ["the exact source route", "account-1", "chat123", "thread-1", true],
     ["the same target in another account", "account-2", "chat123", "thread-1", false],
@@ -1016,7 +1005,7 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
       },
       result: { ok: true, thread: { id: "thread-1" } },
     });
-    expect(ctx.state.currentSourceMessagingToolSentTextsNormalized).toEqual([]);
+    expect(ctx.state.currentSourceMessagingToolSentTexts).toEqual([]);
     expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(false);
     expect(ctx.state.messagingToolSentTexts).toEqual([]);
     expect(ctx.state.messagingToolSentMediaUrls).toEqual([]);
@@ -1434,7 +1423,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
     );
     expect(text).toContain("no interactive approval client is currently available");
     expect(text).toContain(
-      "Print the Control UI URL with `openclaw dashboard --no-open`, open it in a browser, then use the approval inbox.",
+      "Print the web app URL with `openclaw dashboard --no-open`, open it in a browser, then use the approval inbox.",
     );
     expect(text).toContain(
       "Inspect the node's effective exec policy with `openclaw approvals get --node node-mac-1`.",
@@ -1455,56 +1444,40 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
     ]);
     const [
       { normalizeAgentRunTerminalReceipt },
-      { createUsageAccumulator },
-      { createEmbeddedRunContextRecoveryState },
+      { createTerminalPreparationInput },
       { prepareEmbeddedRunTerminal },
     ] = await Promise.all([
       import("./agent-run-terminal-receipt.js"),
-      import("./embedded-agent-runner/usage-accumulator.js"),
-      import("./embedded-agent-runner/run/context-recovery-state.js"),
+      import("./embedded-agent-runner/run/terminal-preparation.test-support.js"),
       import("./embedded-agent-runner/run/terminal-preparation.js"),
     ]);
-    const prepared = prepareEmbeddedRunTerminal({
-      runParams: {
+    const prepared = prepareEmbeddedRunTerminal(
+      createTerminalPreparationInput({
         admittedRunContext: createTestAdmittedRunContext("run-test"),
-        sessionId: "session-test-id",
-        runId: "run-test",
-        workspaceDir: "/tmp/openclaw-test",
-        prompt: "run",
-        trigger: "user",
-        timeoutMs: 60_000,
-      },
-      attempt: {
-        terminal: { kind: "ok" },
-        sessionIdUsed: "session-test-id",
-        messagesSnapshot: [],
-        assistantTexts: [],
-        toolMetas: ctx.state.toolMetas.flatMap(({ toolName, ...entry }) =>
-          toolName ? [{ ...entry, toolName }] : [],
-        ),
-        lastAssistant: undefined,
-        didSendViaMessagingTool: false,
-        messagingToolSentTexts: [],
-        messagingToolSentMediaUrls: [],
-        messagingToolSentTargets: [],
-        cloudCodeAssistFormatError: false,
-        replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-        itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
-      },
-      provider: "openai",
-      model: "gpt-5.4",
-      activeErrorContext: { provider: "openai", model: "gpt-5.4" },
-      authProfileStore: { version: 1, profiles: {} },
-      sessionIdUsed: "session-test-id",
-      outerContextTokenMeta: {},
-      usageAccumulator: createUsageAccumulator(),
-      contextRecoveryState: createEmbeddedRunContextRecoveryState(),
-      resolvedToolResultFormat: "markdown",
-      terminalState: {
-        outcome: { reason: "completed", status: "ok", stopReason: "stop" },
-        signalOwnedInterruption: false,
-      },
-    });
+        runParams: {
+          sessionId: "session-test-id",
+          runId: "run-test",
+          prompt: "run",
+        },
+        attempt: {
+          terminal: { kind: "ok" },
+          sessionIdUsed: "session-test-id",
+          messagesSnapshot: [],
+          assistantTexts: [],
+          toolMetas: ctx.state.toolMetas.flatMap(({ toolName, ...entry }) =>
+            toolName ? [{ ...entry, toolName }] : [],
+          ),
+          lastAssistant: undefined,
+          didSendViaMessagingTool: false,
+          messagingToolSentTexts: [],
+          messagingToolSentMediaUrls: [],
+          messagingToolSentTargets: [],
+          cloudCodeAssistFormatError: false,
+          replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+          itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
+        },
+      }),
+    );
     expect(
       normalizeAgentRunTerminalReceipt(Reflect.get(prepared.agentMeta, "terminalReceipt"))
         ?.successfulToolNames,
@@ -1743,33 +1716,6 @@ describe("handleToolExecutionEnd derived tool events", () => {
       }
     },
   );
-
-  it("emits patch summary events for apply_patch results", async () => {
-    const { ctx, onAgentEvent } = createTestContext();
-
-    await executeTool(ctx, {
-      toolName: "apply_patch",
-      toolCallId: "tool-patch-summary",
-      args: { patch: "*** Begin Patch" },
-      result: resultWithDetails({
-        summary: { added: ["a.ts"], modified: ["b.ts"], deleted: ["c.ts"] },
-      }),
-    });
-
-    const patchEvent = requireRecord(
-      onAgentEvent.mock.calls
-        .map((call) => call[0])
-        .find((event) => (event as { stream?: string })?.stream === "patch"),
-      "patch event",
-    );
-    expectRecordFields(patchEvent.data, "patch event data", {
-      itemId: "patch:tool-patch-summary",
-      added: ["a.ts"],
-      modified: ["b.ts"],
-      deleted: ["c.ts"],
-      summary: "1 added, 1 modified, 1 deleted",
-    });
-  });
 });
 
 describe("messaging tool media URL tracking", () => {
@@ -1968,6 +1914,47 @@ describe("messaging tool media URL tracking", () => {
       });
     },
   );
+
+  it("keeps a send batched with other work as progress after a steer clears the last assistant", async () => {
+    const { ctx } = createTestContext();
+    ctx.params.sourceReplyDeliveryMode = "message_tool_only";
+    ctx.consumeToolSendReceipt = () => ({
+      details: {
+        messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+      },
+    });
+    ctx.state.lastAssistant = {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "tool-ack", name: "message", arguments: {} },
+        { type: "toolCall", id: "tool-read", name: "read", arguments: {} },
+      ],
+    } as unknown as ToolHandlerContext["state"]["lastAssistant"];
+
+    await startTool(ctx, {
+      toolName: "message",
+      toolCallId: "tool-ack",
+      args: { action: "send", message: "checking now" },
+    });
+    ctx.state.lastAssistant = undefined;
+    await endTool(ctx, {
+      toolName: "message",
+      toolCallId: "tool-ack",
+      isError: false,
+      result: resultWithDetails({
+        status: "ok",
+        deliveryStatus: "sent",
+        sourceReplySink: "internal-ui",
+        idempotencyKey: "batched-ack",
+        sourceReply: { text: "checking now" },
+      }),
+    });
+
+    expect(ctx.state.messagingToolSourceReplyPayloads).toEqual([
+      expect.objectContaining({ text: "checking now", sourceReplyFinal: false }),
+    ]);
+    expect(ctx.state.sourceReplyDeliveryState).not.toBe("delivered");
+  });
 
   it("commits internal-ui source replies from successful message sends", async () => {
     const { ctx } = createTestContext();
@@ -2421,5 +2408,3 @@ describe("handleToolExecutionEnd media emission", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

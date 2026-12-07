@@ -8,6 +8,7 @@ import {
   decorativeEmoji,
   decorativePrefix,
 } from "../../packages/terminal-core/src/decorative-emoji.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import {
   resolveAgentWorkspaceDir,
@@ -29,15 +30,13 @@ import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plu
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
-import { shortenHomePath } from "../utils.js";
+import { displayPath } from "../utils.js";
 import { resolveOptionFromCommand } from "./cli-utils.js";
 import { formatCliCommand } from "./command-format.js";
-import {
-  ExpectedCliError,
-  formatCliJsonFailure,
-  rethrowExpectedCliError,
-} from "./failure-output.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
+import { formatCliJsonFailure, rethrowExpectedCliError } from "./failure-output.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -45,7 +44,11 @@ import { runNativeHookRelayCli, type NativeHookRelayCliOptions } from "./native-
 import { requestExitAfterOneShotOutput } from "./one-shot-exit.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import type { RunPluginUpdateCommandParams } from "./plugins-update-command.js";
-import { formatCliRequirements, formatCliStatusTable } from "./skills-hooks-cli.format.js";
+import {
+  formatCliRequirements,
+  formatCliStatusTable,
+  formatInventoryListCommand,
+} from "./skills-hooks-cli.format.js";
 
 type HooksReportOptions = {
   agent?: string;
@@ -71,7 +74,7 @@ function formatHookStatus(hook: HookStatusEntry, detailed = false): string {
         ? "missing requirements"
         : "missing";
   return theme.error(
-    `✗ ${detailed ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}` : reason}`,
+    terminalText`✗ ${detailed ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}` : reason}`,
   );
 }
 
@@ -132,7 +135,7 @@ function formatHooksList(report: HookStatusReport, opts: HooksListOptions): stri
 
   if (hooks.length === 0) {
     return opts.eligible
-      ? `No eligible hooks found. Run \`${formatCliCommand("openclaw hooks list")}\` to see all hooks.`
+      ? `No eligible hooks found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see all hooks.`
       : "No hooks found.";
   }
 
@@ -143,14 +146,14 @@ function formatHooksList(report: HookStatusReport, opts: HooksListOptions): stri
     sourceColumn: { key: "Source", header: "Source", minWidth: 12, flex: true },
     verbose: opts.verbose,
     rows: hooks.map((hook) => {
-      const emoji = hook.emoji ?? decorativeEmoji("🔗");
-      const name = theme.command(hook.name);
+      const emoji = terminalText`${hook.emoji ?? decorativeEmoji("🔗")}`;
+      const name = theme.command(terminalText`${hook.name}`);
       return {
         Status: formatHookStatus(hook),
         Hook: emoji ? `${emoji} ${name}` : name,
-        Description: theme.muted(hook.description),
-        Source: hook.managedByPlugin ? `plugin:${hook.pluginId ?? "unknown"}` : hook.source,
-        Missing: opts.verbose ? theme.warn(formatHookMissingSummary(hook)) : "",
+        Description: theme.muted(terminalText`${hook.description}`),
+        Source: terminalText`${hook.managedByPlugin ? `plugin:${hook.pluginId ?? "unknown"}` : hook.source}`,
+        Missing: opts.verbose ? theme.warn(terminalText`${formatHookMissingSummary(hook)}`) : "",
       };
     }),
   });
@@ -166,7 +169,7 @@ function formatHookInfo(
       const failure = formatCliJsonFailure(`Hook "${hookName}" not found.`);
       return JSON.stringify({ ...failure, hook: hookName }, null, 2);
     }
-    return `Hook "${hookName}" not found. Run \`${formatCliCommand("openclaw hooks list")}\` to see available hooks.`;
+    return terminalText`Hook "${hookName}" not found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see available hooks.`;
   }
 
   if (opts.json) {
@@ -181,27 +184,27 @@ function formatHookInfo(
     );
   }
 
-  const emoji = hook.emoji ?? decorativeEmoji("🔗");
+  const emoji = terminalText`${hook.emoji ?? decorativeEmoji("🔗")}`;
   const lines = [
-    `${emoji ? `${emoji} ` : ""}${theme.heading(hook.name)} ${formatHookStatus(hook, true)}`,
+    `${emoji ? `${emoji} ` : ""}${theme.heading(terminalText`${hook.name}`)} ${formatHookStatus(hook, true)}`,
     "",
-    hook.description,
+    terminalText`${hook.description}`,
     "",
     theme.heading("Details:"),
-    `${theme.muted("  Source:")} ${hook.source}${hook.managedByPlugin ? ` (${hook.pluginId ?? "unknown"})` : ""}`,
-    `${theme.muted("  Path:")} ${shortenHomePath(hook.filePath)}`,
-    `${theme.muted("  Handler:")} ${shortenHomePath(hook.handlerPath)}`,
+    `${theme.muted("  Source:")} ${terminalText`${hook.source}${hook.managedByPlugin ? ` (${hook.pluginId ?? "unknown"})` : ""}`}`,
+    `${theme.muted("  Path:")} ${displayPath(hook.filePath)}`,
+    `${theme.muted("  Handler:")} ${displayPath(hook.handlerPath)}`,
   ];
   if (hook.homepage) {
-    lines.push(`${theme.muted("  Homepage:")} ${hook.homepage}`);
+    lines.push(`${theme.muted("  Homepage:")} ${terminalText`${hook.homepage}`}`);
   }
   if (hook.events.length > 0) {
-    lines.push(`${theme.muted("  Events:")} ${hook.events.join(", ")}`);
+    lines.push(`${theme.muted("  Events:")} ${terminalText`${hook.events.join(", ")}`}`);
   }
   if (hook.unknownEvents.length > 0) {
     lines.push(
       theme.warn(
-        `  ⚠ Event${hook.unknownEvents.length === 1 ? "" : "s"} not emitted by core (likely typo): ${hook.unknownEvents.join(", ")}`,
+        terminalText`  ⚠ Event${hook.unknownEvents.length === 1 ? "" : "s"} not emitted by core (likely typo): ${hook.unknownEvents.join(", ")}`,
       ),
     );
   }
@@ -209,7 +212,7 @@ function formatHookInfo(
     lines.push(theme.muted("  Managed by plugin; enable/disable via hooks CLI not available."));
   }
   if (hook.blockedReason) {
-    lines.push(`${theme.muted("  Blocked reason:")} ${hook.blockedReason}`);
+    lines.push(`${theme.muted("  Blocked reason:")} ${terminalText`${hook.blockedReason}`}`);
   }
 
   lines.push(...formatCliRequirements(hook, HOOK_REQUIREMENT_GROUPS, hook.configChecks));
@@ -257,7 +260,7 @@ function formatHooksCheck(report: HookStatusReport, opts: HooksReportOptions): s
         reasons.unshift(hook.blockedReason);
       }
       const emoji = hook.emoji ?? decorativeEmoji("🔗");
-      lines.push(`  ${emoji ? `${emoji} ` : ""}${hook.name} - ${reasons.join("; ")}`);
+      lines.push(terminalText`  ${emoji ? `${emoji} ` : ""}${hook.name} - ${reasons.join("; ")}`);
     }
   }
 
@@ -320,7 +323,8 @@ async function withHooksReport<T>(
 async function loadHooksReport<T>(
   agentId: string | undefined,
   consume: (report: HookStatusReport) => T,
-): Promise<T> {
+): Promise<T | undefined> {
+  const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const target = resolveHooksReportTarget(config, agentId);
   const { callGateway } = await import("../gateway/call.js");
@@ -329,12 +333,16 @@ async function loadHooksReport<T>(
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
+      signal,
       params: { agentId: target.agentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
     });
   } catch (error) {
+    if (signal?.aborted) {
+      return undefined;
+    }
     if (
       !(await canFallbackToImplicitLocalGateway({
         config,
@@ -348,7 +356,7 @@ async function loadHooksReport<T>(
     // Only implicit local Gateways may use offline or older-Gateway discovery.
     return withHooksReport(config, target, consume);
   }
-  return consume(report);
+  return signal?.aborted ? undefined : consume(report);
 }
 
 function resolveHookSelection(
@@ -379,18 +387,26 @@ function writeHooksOutput(value: string, json: boolean | undefined): void {
   defaultRuntime.log(value);
 }
 
+function hooksCliFailure(message: string): ExpectedCliError {
+  // Owner remedies span lines (Config:/Fix:); keep the breaks, strip controls per line.
+  const humanOutput = `${theme.error("Error:")} ${message
+    .split("\n")
+    .map((line) => terminalText`${line}`)
+    .join("\n")}`;
+  return new ExpectedCliError({ message, humanOutput, machineOutput: message });
+}
+
 async function runOneShotHooksCliAction(
   action: () => Promise<number | void>,
   failureOwner: "command" | "root" = "command",
 ): Promise<void> {
   const result = await action().catch((err: unknown) => {
     rethrowExpectedCliError(err);
-    const message = formatErrorMessage(err);
-    const humanOutput = `${theme.error("Error:")} ${message}`;
+    const failure = hooksCliFailure(formatErrorMessage(err));
     if (failureOwner === "root") {
-      throw new ExpectedCliError({ message, humanOutput, machineOutput: message });
+      throw failure;
     }
-    defaultRuntime.error(humanOutput);
+    defaultRuntime.error(failure.humanOutput);
     defaultRuntime.exit(1);
     throw new Error("unreachable");
   });
@@ -411,15 +427,17 @@ export function registerHooksCli(program: Command): void {
     Boolean(opts?.json || hooks.opts<{ json?: boolean }>().json);
   hooks.hook("preAction", (_thisCommand, actionCommand) => {
     const parentAgent = hooks.opts<{ agent?: string }>().agent;
+    // preAction runs outside runOneShotHooksCliAction; plain errors would reach the
+    // root renderer as a generic failure and hide these messages.
     if (parentAgent !== undefined && !parentAgent.trim()) {
-      throw new Error("--agent must not be blank");
+      throw hooksCliFailure("--agent must not be blank");
     }
     if (
       parentAgent &&
       actionCommand !== hooks &&
       !new Set(["list", "info", "check", "enable", "disable"]).has(actionCommand.name())
     ) {
-      throw new Error(
+      throw hooksCliFailure(
         `openclaw hooks ${actionCommand.name()} does not support --agent; the option only selects an owner for read-only hook reports.`,
       );
     }
@@ -430,11 +448,13 @@ export function registerHooksCli(program: Command): void {
     (opts: HooksListOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const output = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => format(report, { ...opts, json }),
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const output = await loadHooksReport(agent, (report) =>
+          format(report, { ...opts, json, agent }),
         );
-        writeHooksOutput(output, json);
+        if (output !== undefined) {
+          writeHooksOutput(output, json);
+        }
       }, "root");
   const runHooksList = reportAction(formatHooksList);
 
@@ -455,16 +475,17 @@ export function registerHooksCli(program: Command): void {
     .action(async (name, opts: HooksReportOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const result = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => {
-            const hook = resolveHookSelection(report, name);
-            return {
-              output: formatHookInfo(hook, name, { ...opts, json }),
-              exitCode: hook ? 0 : 1,
-            };
-          },
-        );
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const result = await loadHooksReport(agent, (report) => {
+          const hook = resolveHookSelection(report, name);
+          return {
+            output: formatHookInfo(hook, name, { json, agent }),
+            exitCode: hook ? 0 : 1,
+          };
+        });
+        if (result === undefined) {
+          return undefined;
+        }
         writeHooksOutput(result.output, json);
         return result.exitCode;
       }, "root"),
@@ -539,8 +560,8 @@ export function registerHooksCli(program: Command): void {
                 ? `${theme.success("✓")} Enabled hook:`
                 : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
               const formattedName = selectedHook.emoji
-                ? `${selectedHook.emoji} ${theme.command(selectedHook.name)}`
-                : decorativePrefix("🔗", theme.command(selectedHook.name));
+                ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
+                : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
               defaultRuntime.log(`${prefix} ${formattedName}`);
             },
           });

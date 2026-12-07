@@ -10,6 +10,7 @@ import {
 import { classifyGatewayStaleInstall } from "../gateway/stale-install.js";
 import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { preserveReplyPayloadMediaSelectionCore } from "../infra/outbound/reply-media-entries.js";
+import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
 
@@ -31,7 +32,7 @@ export type { OutboundMessageIdentity } from "../channels/message/outbound-echo.
 export {
   bindIngressLifecycleToReplyOptions,
   createChannelIngressDrain,
-  // Narrow drain seam by maintainer decision (#108924): factory, lifecycle binding,
+  // Narrow drain seam: factory, lifecycle binding,
   // tuning constants, and processPidFromOwnerId (telegram transport display). All other
   // claim/retry/adoption internals stay core-owned; test helpers live on the
   // private-local plugin-state-test-runtime subpath.
@@ -127,10 +128,11 @@ export { resolveOutboundSendDep } from "../infra/outbound/send-deps.js";
 export type { OutboundSendDeps } from "../infra/outbound/send-deps.js";
 export { sanitizeForPlainText } from "../infra/outbound/sanitize-text.js";
 export { logTypingFailure } from "../channels/logging.js";
+export { createChannelProgressDraftGate } from "../channels/progress-draft-gate.js";
+export { resolveChannelStreamingChunkMode } from "../channels/streaming-config-readers.js";
 export {
   buildChannelProgressDraftLine,
   buildChannelProgressDraftLineForEntry,
-  createChannelProgressDraftGate,
   formatChannelProgressDraftLine,
   formatChannelProgressDraftLineForEntry,
   formatChannelProgressDraftText,
@@ -149,7 +151,6 @@ export {
   resolveChannelProgressDraftMaxLines,
   resolveChannelStreamingBlockCoalesce,
   resolveChannelStreamingBlockEnabled,
-  resolveChannelStreamingChunkMode,
   resolveChannelStreamingNativeTransport,
   resolveChannelStreamingPreviewCommandText,
   resolveChannelStreamingPreviewToolProgress,
@@ -174,7 +175,7 @@ export {
 } from "../channels/progress-draft-compositor.js";
 export { formatChannelProgressDraftDiffStat } from "../channels/progress-draft-diffstat.js";
 
-/** @deprecated The streaming.progress.render key was retired (#122927). */
+/** @deprecated The streaming.progress.render key was retired. */
 export type ChannelProgressDraftRenderMode = "rich" | "text";
 
 /**
@@ -275,6 +276,21 @@ export const deliverStructuredInboundReplyWithMessageSendContext: ChannelDurable
     return await mod.deliverStructuredInboundReplyWithMessageSendContextCore(...args);
   };
 
+function omitDeprecatedMirror(
+  params: DurableMessageSendContextParams,
+): DurableMessageSendContextParams {
+  if (params.mirror === undefined) {
+    return params;
+  }
+  warnPluginSdkDeprecation({
+    family: "outbound-mirror",
+    method: "durable-send mirror",
+    replacement: "automatic destination transcript recording",
+  });
+  const { mirror: _mirror, ...delivery } = params;
+  return delivery;
+}
+
 /** Sends a durable message batch without eager-loading channel message runtime internals. */
 export async function sendDurableMessageBatch(
   /**
@@ -283,7 +299,7 @@ export async function sendDurableMessageBatch(
   params: DurableMessageSendContextParams,
 ): Promise<DurableMessageBatchSendResult> {
   const mod = await loadChannelMessageRuntimeModule();
-  return await mod.sendDurableMessageBatchCore(params);
+  return await mod.sendDurableMessageBatchCore(omitDeprecatedMirror(params));
 }
 
 /** Runs work inside a durable message send context loaded through the SDK lazy boundary. */
@@ -298,7 +314,7 @@ export async function withDurableMessageSendContext<T>(
   run: (ctx: DurableMessageSendContext) => Promise<T>,
 ): Promise<T> {
   const mod = await loadChannelMessageRuntimeModule();
-  return await mod.withDurableMessageSendContextCore(params, run);
+  return await mod.withDurableMessageSendContextCore(omitDeprecatedMirror(params), run);
 }
 
 export {

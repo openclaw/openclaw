@@ -1,13 +1,16 @@
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ChatSendShortcut } from "../../../app/settings.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
+import { isMobileBrowserPlatform, keepMobileReturnNative } from "../../../lib/browser-platform.ts";
+import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../../lib/ime.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -31,13 +34,15 @@ import {
   paneDomId,
   scheduleTextareaHeightAdjustment,
 } from "./chat-composer-dom.ts";
-import { createComposerEmojiMenu, EmojiMenu } from "./chat-composer-emoji.tsx";
+import { createComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
+import { EmojiMenu } from "./chat-composer-emoji.tsx";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
-import { ChatModelControls, type ChatModelControlsProps } from "./chat-model-controls.tsx";
+import { ChatModelControls } from "./chat-model-controls.tsx";
+import type { ChatModelControlsProps } from "./chat-model-controls.types.ts";
 import { ComposerDictationStatus } from "./chat-voice-activity.tsx";
 import { DirectDictationView } from "./direct-dictation-view.tsx";
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const SIDE_CHAT_QUESTION_MAX_LENGTH = 400;
 
@@ -46,7 +51,9 @@ export function sessionRailQuestion(companion: ChatSessionCompanionThread): stri
     companion.draft.trim() ||
     (companion.attachments?.some((attachment) => attachment.mimeType.startsWith("image/"))
       ? t("chat.rail.askImageQuestion")
-      : "")
+      : companion.attachments?.some((attachment) => attachment.selectionAnnotation)
+        ? t("chat.rail.askSelectionQuestion")
+        : "")
   );
 }
 
@@ -58,6 +65,7 @@ export function sessionRailQuestion(companion: ChatSessionCompanionThread): stri
  */
 export function SessionRailComposer(props: {
   sessionKey: string;
+  agentId?: string | null;
   companion: ChatSessionCompanionThread;
   modelControls?: ChatModelControlsProps;
   client: GatewayBrowserClient | null;
@@ -77,25 +85,52 @@ export function SessionRailComposer(props: {
   const emojiMenu = createComposerEmojiMenu();
   const inputHandle = createChatAttachmentInputHandle();
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
+  const [settled, setSettled] = createSignal(false);
+  const application = useOptionalApplication();
   const dictationControl = new DirectDictationControl({
     textarea: createDirectDictationTextarea(() => textarea ?? null),
     getClient: () => props.client,
     isConnected: () => props.connected,
     // Follow-ups stay editable while an answer is pending; submit owns that gate.
     canCommit: () => props.connected,
-    onMessage: (message) => props.onDraftChange?.(message.slice(0, SIDE_CHAT_QUESTION_MAX_LENGTH)),
-    onError: (message) => showToast({ message }),
+    onMessage: (message) => props.onDraftChange?.(message),
+    onError: (message) => showToast({ severity: "error", message }),
     onSubmit: () => props.submit(),
+    onOpenDictationSettings: application ? () => application.navigate("talk") : undefined,
   });
   const dictation = projectOwner(dictationControl, (owner) => owner);
-  onCleanup(() => {
-    emojiMenu.dispose();
-    dictation.dispose();
-    dictationControl.dispose();
+  onSettled(() => {
     if (textarea) {
-      disconnectTextareaOverflowObserver(textarea);
+      observeTextareaOverflow(textarea);
+      scheduleTextareaHeightAdjustment(textarea);
     }
+    setSettled(true);
+    return () => {
+      emojiMenu.dispose();
+      dictationControl.dispose();
+      if (textarea) {
+        disconnectTextareaOverflowObserver(textarea);
+      }
+    };
   });
+  const pendingAskId = () => props.companion.turns.find((turn) => turn.status === "pending")?.askId;
+  const stop = async () => {
+    const askId = pendingAskId();
+    if (!props.client || !askId) {
+      return;
+    }
+    try {
+      await props.client.request("sessions.companion.reset", {
+        sessionKey: props.sessionKey,
+        ...(props.agentId ? { agentId: props.agentId } : {}),
+        cancelAskId: askId,
+      });
+    } catch {
+      if (pendingAskId() === askId) {
+        showToast({ severity: "error", message: t("chat.rail.askStopFailed") });
+      }
+    }
+  };
   const dictationActive = createMemo(() => dictation.read().active);
   // Dictation admission reads these inputs synchronously; a changed input re-prepares it.
   const dictationRevision = createMemo(() => ({
@@ -126,6 +161,9 @@ export function SessionRailComposer(props: {
     });
   };
   const keydown = (event: KeyboardEvent) => {
+    if (keepMobileReturnNative(event)) {
+      return;
+    }
     if (isComposingKeyboardEvent(event) || emojiMenu.handleKeydown(event, paneId())) {
       return;
     }
@@ -160,7 +198,11 @@ export function SessionRailComposer(props: {
         pendingReads={props.attachmentProps.attachmentReads?.pendingReads ?? 0}
       />
       <div class="agent-chat__composer-lede">
-        <ComposerDictationStatus readDictation={() => dictation.read().dictation} />
+        <Show when={props.companion.commentsSaving}>
+          <div class="muted chat-session-rail__save-status" role="status">
+            {t("common.saving")}
+          </div>
+        </Show>
       </div>
       <div class="agent-chat__composer-input-row">
         <label class="agent-chat__composer-combobox chat-session-rail__prompt">
@@ -170,8 +212,13 @@ export function SessionRailComposer(props: {
             maxlength={SIDE_CHAT_QUESTION_MAX_LENGTH}
             autocomplete="off"
             aria-label={t("chat.rail.askLabel")}
+            enterkeyhint="enter"
             aria-keyshortcuts={
-              props.sendShortcut === "enter" ? "Enter" : "Control+Enter Meta+Enter"
+              isMobileBrowserPlatform()
+                ? undefined
+                : props.sendShortcut === "enter"
+                  ? "Enter"
+                  : "Control+Enter Meta+Enter"
             }
             aria-autocomplete="list"
             aria-controls={emojiMenu.open ? paneDomId(paneId(), "emoji-menu-listbox") : undefined}
@@ -232,8 +279,6 @@ export function SessionRailComposer(props: {
               (element) => {
                 textarea = element;
                 props.textareaRef(element);
-                observeTextareaOverflow(element);
-                scheduleTextareaHeightAdjustment(element);
               },
             ]}
           />
@@ -242,7 +287,7 @@ export function SessionRailComposer(props: {
           </span>
         </label>
       </div>
-      <div class="agent-chat__composer-footer">
+      <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
         <div class="agent-chat__composer-lead">
           <ChatComposerPlusMenu
             menu={{
@@ -267,26 +312,46 @@ export function SessionRailComposer(props: {
               </div>
             )}
           </Show>
+          <ComposerDictationStatus readDictation={() => dictation.read().dictation} />
           <div class="agent-chat__composer-actions">
-            <DirectDictationView
-              control={dictationControl}
-              ownerKey={props.sessionKey}
-              inputDeviceId={props.inputDeviceId}
-              renderRevision={dictationRevision()}
-            />
-            <Show when={!dictationActive()}>
+            {/* Preparing dictation starts capability reads and follows the settled rail. */}
+            <Show when={settled()}>
+              <DirectDictationView
+                control={dictationControl}
+                ownerKey={props.sessionKey}
+                inputDeviceId={props.inputDeviceId}
+                renderRevision={dictationRevision()}
+              />
+            </Show>
+            <Show
+              when={pendingAskId() && props.client}
+              fallback={
+                <Show when={!dictationActive()}>
+                  <button
+                    class="chat-send-btn"
+                    type="submit"
+                    aria-label={t("chat.rail.askSubmit")}
+                    disabled={
+                      !props.connected ||
+                      props.pending ||
+                      Boolean(props.attachmentProps.attachmentReads?.pendingReads) ||
+                      !sessionRailQuestion(props.companion)
+                    }
+                  >
+                    <Icon name="arrowUp" />
+                  </button>
+                </Show>
+              }
+            >
               <button
-                class="chat-send-btn"
-                type="submit"
-                aria-label={t("chat.rail.askSubmit")}
-                disabled={
-                  !props.connected ||
-                  props.pending ||
-                  Boolean(props.attachmentProps.attachmentReads?.pendingReads) ||
-                  !sessionRailQuestion(props.companion)
-                }
+                class="chat-send-btn chat-send-btn--stop"
+                type="button"
+                aria-label={t("chat.rail.askStop")}
+                title={t("chat.rail.askStop")}
+                disabled={!props.connected}
+                onClick={() => void stop()}
               >
-                <Icon name="arrowUp" />
+                <Icon name="stop" />
               </button>
             </Show>
           </div>

@@ -39,27 +39,6 @@ type LegacySelfLike = {
   };
 };
 
-type LegacyReplyLike = {
-  quote?: {
-    context?: WhatsAppReplyContext;
-    id?: string;
-    body?: string;
-    sender?: {
-      displayName?: string;
-      jid?: string;
-      e164?: string;
-    };
-  };
-};
-
-type LegacyMentionsLike = {
-  group?: {
-    mentions?: {
-      jids?: string[];
-    };
-  };
-};
-
 function normalizeDeviceScopedJid(jid: string | null | undefined): string | null {
   return jid ? jid.replace(/:\d+/, "") : null;
 }
@@ -71,6 +50,7 @@ function isLidJid(jid: string | null | undefined): boolean {
 export function resolveComparableIdentity(
   identity: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
   authDir?: string,
+  lookupLid = true,
 ): WhatsAppIdentity {
   const rawJid = normalizeDeviceScopedJid(identity?.jid);
   const rawLid = normalizeDeviceScopedJid(identity?.lid);
@@ -80,7 +60,7 @@ export function resolveComparableIdentity(
     identity?.e164 != null
       ? normalizeE164(identity.e164)
       : ((jid ? jidToE164(jid, authDir ? { authDir } : undefined) : null) ??
-        (lid ? jidToE164(lid, authDir ? { authDir } : undefined) : null));
+        (lid && lookupLid ? jidToE164(lid, authDir ? { authDir } : undefined) : null));
   return {
     ...identity,
     jid,
@@ -91,8 +71,10 @@ export function resolveComparableIdentity(
 
 export function getComparableIdentityValues(
   identity: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
+  authDir?: string,
+  lookupLid = true,
 ): string[] {
-  const resolved = resolveComparableIdentity(identity);
+  const resolved = resolveComparableIdentity(identity, authDir, lookupLid);
   return [resolved.e164, resolved.jid, resolved.lid].filter((value): value is string =>
     Boolean(value),
   );
@@ -132,7 +114,18 @@ export function getSelfIdentity(msg: LegacySelfLike, authDir?: string): WhatsApp
 }
 
 export function getReplyContext(
-  msg: LegacyReplyLike,
+  msg: {
+    quote?: {
+      context?: WhatsAppReplyContext;
+      id?: string;
+      body?: string;
+      sender?: {
+        displayName?: string;
+        jid?: string;
+        e164?: string;
+      };
+    };
+  },
   authDir?: string,
 ): WhatsAppReplyContext | null {
   if (msg.quote?.context) {
@@ -159,7 +152,13 @@ export function getReplyContext(
 }
 
 export function getMentionIdentities(
-  msg: LegacyMentionsLike,
+  msg: {
+    group?: {
+      mentions?: {
+        jids?: string[];
+      };
+    };
+  },
   authDir?: string,
 ): WhatsAppIdentity[] {
   return (msg.group?.mentions?.jids ?? []).map((jid) =>

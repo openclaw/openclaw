@@ -6,8 +6,11 @@ const UPDATE_DEV_TARGET_REF_ENV = "OPENCLAW_UPDATE_DEV_TARGET_REF";
 const TRACKED_DEV_TARGET_PREFIX = "openclaw-dev-target:v1:";
 const MAX_TRACKED_DEV_TARGET_PAYLOAD_LENGTH = 4096;
 
+/** Position in the original implicit window; explicit pins never acquire a cursor. */
+export type HistoricalDevCursor = { tip: string; at: string; replayFrom?: string };
+export type HistoricalDevTarget = { sha: string; cursor?: HistoricalDevCursor };
 export type DevUpdateTarget =
-  | { mode: "detached"; ref: string }
+  | { mode: "detached"; ref: string; cursor?: HistoricalDevCursor }
   | { mode: "tracked"; upstreamRef: string; upstreamSha: string };
 
 export type TrackedDevUpdateTarget = Extract<DevUpdateTarget, { mode: "tracked" }>;
@@ -15,11 +18,6 @@ export type TrackedDevUpdateTarget = Extract<DevUpdateTarget, { mode: "tracked" 
 export function isFullGitObjectId(value: string): boolean {
   return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(value);
 }
-
-type DevUpdateTargetEnvParseResult =
-  | { status: "absent" }
-  | { status: "valid"; target: DevUpdateTarget }
-  | { status: "invalid" };
 
 function isValidTargetPart(value: unknown): value is string {
   return (
@@ -76,7 +74,9 @@ export function devUpdateTargetFromGitTarget(
   };
 }
 
-function parseDevUpdateTargetEnv(env: NodeJS.ProcessEnv): DevUpdateTargetEnvParseResult {
+function parseDevUpdateTargetEnv(
+  env: NodeJS.ProcessEnv,
+): { status: "absent" } | { status: "valid"; target: DevUpdateTarget } | { status: "invalid" } {
   const value = env[UPDATE_DEV_TARGET_REF_ENV]?.trim();
   if (!value) {
     return { status: "absent" };

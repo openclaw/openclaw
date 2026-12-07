@@ -29,6 +29,7 @@ import {
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
+import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import type { AcceptedWorkerInferenceSessionDrain } from "./inference-control-internal.js";
 import {
   createWorkerInferenceStore,
@@ -45,30 +46,27 @@ const ENVIRONMENT_ID = "environment-inference-store";
 const REQUEST: WorkerInferenceStartParams = {
   runEpoch: 3,
   sessionId: "session-inference-store",
-  runId: "run-inference-store",
+  runId: "inference-store-run",
   turnId: "turn-inference-store",
   modelRef: { provider: "fixture-provider", model: "fixture-model" },
-  context: { messages: [] },
+  context: {
+    messages: [{ role: "user", content: '🐚é\n"\ud800', timestamp: 1 }],
+    tools: [{ name: "lookup", description: "Find a fixture", parameters: { type: "object" } }],
+  },
   options: {},
 };
-const IDENTITY: WorkerConnectionIdentity = {
-  environmentId: ENVIRONMENT_ID,
+const TURN_CLAIM: NonNullable<WorkerConnectionIdentity["turnClaim"]> = {
+  sessionId: REQUEST.sessionId,
+  claimId: "claim-store",
+  runId: REQUEST.runId,
+  placementGeneration: 4,
+  owner: { kind: "worker", environmentId: ENVIRONMENT_ID, ownerEpoch: REQUEST.runEpoch },
+};
+const IDENTITY: WorkerConnectionIdentity = createWorkerConnectionIdentity(TURN_CLAIM, {
   credentialHash: ["fixture", "digest"].join("-"),
   bundleHash: ["fixture", "bundle", "digest"].join("-"),
-  sessionId: REQUEST.sessionId,
-  runId: REQUEST.runId,
-  turnClaim: {
-    sessionId: REQUEST.sessionId,
-    claimId: "claim-store",
-    runId: REQUEST.runId,
-    placementGeneration: 4,
-    owner: { kind: "worker", environmentId: ENVIRONMENT_ID, ownerEpoch: REQUEST.runEpoch },
-  },
-  ownerEpoch: REQUEST.runEpoch,
-  rpcSetVersion: 1,
   protocolFeatures: ["worker-inference-v1"],
-  credentialExpiresAtMs: 10_000,
-};
+});
 const PROVIDER_ERROR: WorkerInferenceTerminalOutcome = {
   type: "error",
   reason: "provider-error",
@@ -175,7 +173,10 @@ describe("worker inference SQLite store", async () => {
         sessionKey: "agent:main:inference-store",
         storePath: path.join(root, "sessions.sqlite"),
       },
-      request: REQUEST,
+      request: {
+        ...REQUEST,
+        modelRef: { model: REQUEST.modelRef.model, provider: REQUEST.modelRef.provider },
+      },
       sink,
     });
     if (!result.ok) {
@@ -199,8 +200,9 @@ describe("worker inference SQLite store", async () => {
     };
     claimOpenClawStateOwnership("inference-owner", options);
     expect(openOpenClawStateDatabase(options)).toBe(database);
+    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
     await expect(
-      createWorkerInferenceStore(options).recoverPending(PROVIDER_ERROR),
+      createWorkerInferenceStore({ path: database.path }).recoverPending(PROVIDER_ERROR),
     ).rejects.toThrow("is externally supervised by inference-owner");
   });
 

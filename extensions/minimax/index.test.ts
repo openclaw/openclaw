@@ -16,10 +16,11 @@ import type {
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import minimaxPlugin from "./index.js";
+import { resolveThinkingProfile } from "./provider-policy-api.js";
 
 const m31Model: Model<"anthropic-messages"> = {
-  id: "MiniMax-M3.1-Flash-Preview",
-  name: "MiniMax M3.1 Flash Preview",
+  id: "MiniMax-M3.1-Flash",
+  name: "MiniMax M3.1 Flash",
   provider: "minimax",
   api: "anthropic-messages",
   baseUrl: "https://api.minimaxi.com/anthropic",
@@ -30,8 +31,8 @@ const m31Model: Model<"anthropic-messages"> = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 
-vi.mock("./oauth.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./oauth.runtime.js")>()),
+vi.mock("./oauth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./oauth.js")>()),
   loginMiniMaxPortalOAuth: vi.fn(async () => ({
     access: "minimax-oauth-access-token",
     refresh: "minimax-oauth-refresh-token",
@@ -141,6 +142,77 @@ describe("minimax provider hooks", () => {
       "fetch",
       vi.fn(async () => Response.json({ data: [{ id: "MiniMax-M3" }] })),
     );
+  });
+
+  it.each(["minimax", "minimax-portal"])(
+    "uses the accepted account row on %s",
+    async (providerId) => {
+      const provider = providerId === "minimax" ? apiProvider : portalProvider;
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({
+          data: [
+            {
+              id: "MiniMax-M3",
+              reasoning: true,
+              capabilities: { image_input: { supported: false }, thinking: { supported: false } },
+              architecture: { input_modalities: ["text", "image"] },
+              top_provider: { context_length: 8192, max_completion_tokens: 512 },
+            },
+            { id: "MiniMax-M3", deprecated: true, context_length: 64000 },
+            {
+              id: "minimax-test-fixture",
+              reasoning: true,
+              architecture: { input_modalities: ["text"] },
+              model_info: { context_length: 4096, output_token_limit: 256 },
+            },
+            {
+              id: "sample-media",
+              capabilities: { image_input: { supported: true }, thinking: { supported: true } },
+            },
+            { id: "retired-fixture", archived: true },
+          ],
+        }),
+      );
+      const result = await runCatalog(provider, {
+        resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+      });
+      const models = result && "provider" in result ? result.provider.models : [];
+      expect(models.map(({ id }) => id).toSorted()).toEqual([
+        "MiniMax-M3",
+        "minimax-test-fixture",
+        "sample-media",
+      ]);
+      expect(models.find(({ id }) => id === "sample-media")).toMatchObject({
+        reasoning: true,
+        input: ["text", "image"],
+      });
+      expect(models.find(({ id }) => id === "MiniMax-M3")).toMatchObject({
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 8192,
+        maxTokens: 512,
+      });
+      expect(models.find(({ id }) => id === "minimax-test-fixture")).toMatchObject({
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 4096,
+        maxTokens: 256,
+      });
+      expect(models.find(({ id }) => id === "minimax-test-fixture")?.compat).not.toHaveProperty(
+        "codeMode",
+      );
+    },
+  );
+
+  it("does not use anonymous discovery when a selected API secret is unresolved", async () => {
+    const result = await runCatalog(apiProvider, {
+      resolveProviderApiKey: () => ({ apiKey: "MINIMAX_API_KEY", profileId: "minimax:test" }),
+    });
+    expect(result).toMatchObject({
+      providers: {},
+      outcomes: [{ status: "unavailable", profileId: "minimax:test" }],
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -273,6 +345,7 @@ describe("minimax provider hooks", () => {
     ["minimax", "MiniMax-M3", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "adaptive"],
     ["minimax", "MiniMax-M2.7", "off"],
+    ["minimax", "MiniMax-M3.1-Flash-BOGUS", "adaptive"],
   ])("defaults %s/%s thinking to %s", (providerId, modelId, defaultLevel) => {
     const provider = providerId === "minimax" ? apiProvider : portalProvider;
     expect(provider.resolveThinkingProfile?.({ provider: provider.id, modelId })).toMatchObject({
@@ -280,48 +353,131 @@ describe("minimax provider hooks", () => {
     });
   });
 
-  it("discovers M3.1 with its mandatory five-level thinking profile on both auth routes", async () => {
-    for (const provider of [apiProvider, portalProvider]) {
-      const ref = { provider: provider.id, modelId: m31Model.id };
-      const catalog = await provider.staticCatalog?.run({ env: {}, config: {} } as never);
-      const models =
-        catalog && "providers" in catalog ? catalog.providers[provider.id]?.models : [];
-      expect(models?.find((model) => model.id === "MiniMax-M3.1-Flash-Preview")).toEqual(
-        expect.objectContaining({
-          id: "MiniMax-M3.1-Flash-Preview",
-          input: ["text", "image"],
-          contextWindow: 1_000_000,
-          reasoning: true,
-          compat: { codeMode: "preferred" },
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        }),
-      );
-      expect(provider.resolveThinkingProfile?.(ref)).toEqual({
-        levels: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }, { id: "max" }],
-        defaultLevel: "max",
-      });
-      expect(
-        provider.resolveDynamicModel?.({
-          ...ref,
-          modelId: ref.modelId.toLowerCase(),
-          providerConfig: {},
-        } as never),
-      ).toMatchObject({ id: "MiniMax-M3.1-Flash-Preview", api: "anthropic-messages" });
-    }
-  });
+  it.each(["low", "medium", "max"] as const)(
+    "accepts profile %s through both cold and registered MiniMax policies",
+    (requestedDefaultLevel) => {
+      for (const modelId of [m31Model.id, " minimax-m3.1-flash "]) {
+        for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
+          expect(
+            resolve?.({
+              provider: "minimax",
+              modelId,
+              agentRuntime: "openclaw",
+              modelProfileDefaultThinkingLevel: requestedDefaultLevel,
+            }),
+          ).toEqual({
+            levels: [
+              { id: "low" },
+              { id: "medium" },
+              { id: "high" },
+              { id: "xhigh" },
+              { id: "max" },
+            ],
+            defaultLevel: "max",
+            requestedDefaultLevel,
+          });
+        }
+      }
+    },
+  );
 
   it.each([
-    [undefined, "max", m31Model.maxTokens, 500],
-    ["low", "low", m31Model.maxTokens, 500],
-    ["high", "high", 128, 500],
-    ["adaptive", "max", 128, undefined],
+    ["minimax-portal", "MiniMax-M3.1-Flash", "openclaw", "max"],
+    ["minimax", "MiniMax-M3.1-Flash-Preview", "openclaw", "max"],
+    ["minimax", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M2.7", "openclaw", "off"],
+    ["minimax", "MiniMax-M3.1-Flash", "codex", "max"],
+    ["minimax", "MiniMax-M3.1-Flash", undefined, "max"],
+  ] as const)(
+    "keeps the legacy profile for %s/%s on %s",
+    (provider, modelId, agentRuntime, defaultLevel) => {
+      const registered = provider === "minimax" ? apiProvider : portalProvider;
+      for (const resolve of [resolveThinkingProfile, registered.resolveThinkingProfile]) {
+        const profile = resolve?.({
+          provider,
+          modelId,
+          agentRuntime,
+          modelProfileDefaultThinkingLevel: "low",
+        });
+        expect(profile).toMatchObject({ defaultLevel });
+        expect(profile ?? {}).not.toHaveProperty("requestedDefaultLevel");
+      }
+    },
+  );
+
+  it.each([
+    ["MiniMax-M3.1-Flash", { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
+    ["MiniMax-M3.1-Flash-Preview", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+  ] as const)(
+    "discovers %s with its mandatory five-level thinking profile on both auth routes",
+    async (modelId, cost) => {
+      for (const provider of [apiProvider, portalProvider]) {
+        const ref = { provider: provider.id, modelId };
+        const catalog = await provider.staticCatalog?.run({ env: {}, config: {} } as never);
+        const models =
+          catalog && "providers" in catalog ? catalog.providers[provider.id]?.models : [];
+        expect(models?.find((model) => model.id === modelId)).toEqual(
+          expect.objectContaining({
+            id: modelId,
+            input: ["text", "image"],
+            contextWindow: 1_000_000,
+            reasoning: true,
+            compat: { codeMode: "preferred", supportsTemperature: false },
+            cost,
+          }),
+        );
+        expect(provider.resolveThinkingProfile?.(ref)).toEqual({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }, { id: "max" }],
+          defaultLevel: "max",
+        });
+        expect(
+          provider.resolveDynamicModel?.({
+            ...ref,
+            modelId: ref.modelId.toLowerCase(),
+            providerConfig: {},
+          } as never),
+        ).toMatchObject({ id: modelId, api: "anthropic-messages" });
+      }
+    },
+  );
+
+  it.each([
+    [undefined, "max", m31Model.maxTokens, 500, m31Model.id, undefined],
+    ["low", "low", m31Model.maxTokens, 500, m31Model.id, undefined],
+    ["high", "high", 128, 500, m31Model.id, undefined],
+    ["adaptive", "max", 128, undefined, m31Model.id, undefined],
+    [undefined, "max", m31Model.maxTokens, 500, "MiniMax-M3.1-Flash-Preview", undefined],
+    ["low", "low", m31Model.maxTokens, 500, "MiniMax-M3.1-Flash-Preview", undefined],
+    [undefined, "low", 128, 500, m31Model.id, "low"],
+    [undefined, "medium", 128, 500, m31Model.id, "medium"],
+    [undefined, "max", 128, 500, m31Model.id, "max"],
+    ["high", "high", 128, 500, m31Model.id, "low"],
   ] as const)(
     "sends M3.1 effort %s as %s (model cap: %s, request cap: %s)",
-    async (thinkingLevel, effort, modelMaxTokens, requestedMaxTokens) => {
+    async (thinkingLevel, effort, modelMaxTokens, requestedMaxTokens, modelId, profileDefault) => {
       for (const provider of [apiProvider, portalProvider]) {
+        const profile =
+          profileDefault === undefined
+            ? undefined
+            : provider.resolveThinkingProfile?.({
+                provider: provider.id,
+                modelId,
+                agentRuntime: "openclaw",
+                modelProfileDefaultThinkingLevel: profileDefault,
+              });
+        const selectedThinkingLevel =
+          thinkingLevel ?? profile?.requestedDefaultLevel ?? profile?.defaultLevel ?? undefined;
+        if (selectedThinkingLevel === "ultra") {
+          throw new Error("MiniMax does not expose ultra effort");
+        }
+        const expectedEffort =
+          profileDefault !== undefined && provider.id === "minimax-portal" && !thinkingLevel
+            ? "max"
+            : effort;
         for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
           const model = {
             ...m31Model,
+            id: modelId,
             maxTokens: modelMaxTokens,
             provider: provider.id,
             api:
@@ -332,7 +488,7 @@ describe("minimax provider hooks", () => {
             provider: provider.id,
             modelId: model.id,
             sourceApi: "anthropic-messages",
-            thinkingLevel,
+            thinkingLevel: selectedThinkingLevel,
             streamFn: (runtimeModel, context, options) =>
               streamSimpleAnthropic(
                 { ...runtimeModel, api: "anthropic-messages" },
@@ -351,7 +507,7 @@ describe("minimax provider hooks", () => {
                 makeAgentAssistantMessage({
                   api: "anthropic-messages",
                   provider: provider.id,
-                  model: m31Model.id,
+                  model: modelId,
                   content: [
                     {
                       type: "thinking",
@@ -368,7 +524,7 @@ describe("minimax provider hooks", () => {
             {
               apiKey: "synthetic-minimax-key",
               maxTokens: requestedMaxTokens,
-              reasoning: thinkingLevel === "adaptive" ? undefined : thinkingLevel,
+              reasoning: selectedThinkingLevel === "adaptive" ? undefined : selectedThinkingLevel,
               // M3.1 uses adaptive effort; manual budgets must not disable signed replay.
               thinkingBudgets:
                 modelMaxTokens === m31Model.maxTokens
@@ -384,7 +540,7 @@ describe("minimax provider hooks", () => {
           expect(payload).toMatchObject({
             thinking: { type: "adaptive" },
             max_tokens: Math.min(requestedMaxTokens ?? m31Model.maxTokens, modelMaxTokens),
-            output_config: { effort },
+            output_config: { effort: expectedEffort },
           });
           expect(payload).not.toHaveProperty("thinking.budget_tokens");
           expect(payload).toHaveProperty("messages.1.content.0", {
@@ -413,6 +569,21 @@ describe("minimax provider hooks", () => {
       });
     }
   });
+
+  it.each(["xhigh", "max"] as const)(
+    "keeps session M3.1 effort %s when the runtime caps reasoning at high",
+    async (thinkingLevel) => {
+      const payload: Record<string, unknown> = {};
+      const wrapped = apiProvider.wrapStreamFn?.({
+        provider: "minimax",
+        modelId: m31Model.id,
+        thinkingLevel,
+        streamFn: payloadStream(payload),
+      });
+      void wrapped?.(m31Model, { messages: [] }, { reasoning: "high" });
+      expect(payload.output_config).toEqual({ effort: thinkingLevel });
+    },
+  );
 
   it("keeps M3.1 request shaping away from openai-completions", async () => {
     const payload = { thinking: { type: "disabled" } };
@@ -495,7 +666,7 @@ describe("minimax provider hooks", () => {
       assertCurrent,
     } as never);
 
-    const { loginMiniMaxPortalOAuth } = await import("./oauth.runtime.js");
+    const { loginMiniMaxPortalOAuth } = await import("./oauth.js");
     expect(vi.mocked(loginMiniMaxPortalOAuth)).toHaveBeenCalledWith(
       expect.objectContaining({ assertCurrent }),
     );
@@ -543,9 +714,10 @@ describe("minimax provider hooks", () => {
         runtimeBaseUrl ? modelConfig(baseUrl) : undefined,
       );
       if (!allowed) {
-        await expect(result).rejects.toThrow(
-          "openclaw models auth login --provider minimax-portal",
-        );
+        await expect(result).rejects.toMatchObject({
+          name: "ProviderAuthFailure",
+          reason: "refresh_rejected",
+        });
         expect(fetchMock).not.toHaveBeenCalled();
         return;
       }

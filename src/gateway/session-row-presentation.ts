@@ -1,12 +1,16 @@
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/session-row-fields.js";
+import { prepareRunningBackgroundProcessCount } from "../agents/bash-process-observation.js";
+import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
+import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
-import { registerSerializedJsonArray, serializedJsonArrayBytes } from "./serialized-json.js";
+import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
 import type { VisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -17,44 +21,65 @@ import {
 } from "./session-identity-projection.js";
 import { retainSessionListBaseMiss } from "./session-list-diagnostics.js";
 import type { SessionEntrySelection, SessionListFilteredEntries } from "./session-list-filters.js";
-import type { SessionListView } from "./session-list-view-cache.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import {
+  shareSessionRowFacts,
+  sessionRowFactEncodingBytes,
+  type SessionListView,
+} from "./session-list-view-cache.js";
+import { presentSessionPin, usesLegacySessionPins } from "./session-pin-compatibility.js";
+import {
+  resolveRequestedSessionAgentId,
+  tryResolveSessionCompatibilityOwnerAgentId,
+} from "./session-request-agent.js";
+import {
+  definedSessionRowFields,
+  freezeSessionRow,
   sessionRowId,
+  sameSessionRowFacts,
   sessionRowsRevision,
   type SessionRowGeneration,
 } from "./session-row-identity.js";
-import type { SessionRowReadView } from "./session-row-prepared-read.js";
-import type * as records from "./session-row-projection-record.js";
+import {
+  projectPreparedSessionRunState,
+  toProjectedSessionSharingTarget,
+  prepareLinkedSessionEntryFilter,
+  prepareSessionRowSharing,
+  type SessionRowReadView,
+} from "./session-row-prepared-read.js";
+import * as records from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   prepareSessionRowPublicationView,
+  retainSessionRowView,
   type PublicationView,
   type SessionRowView,
 } from "./session-row-publication.js";
 import {
-  registerSessionRowEncoding,
-  serializeSessionRow,
+  registerSerializedSessionRowArray,
   sessionRowEncodingBytes,
 } from "./session-row-serialization.js";
 import {
   authorizeIncognitoSessionTarget,
-  authorizeSessionAgentRun,
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
-import { prepareProjectedSessionSharing } from "./session-sharing.js";
+import { isTitlePending } from "./session-title-state.js";
 import { matchesSessionArchiveFilter, resolveSessionChildOwners } from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
-  projectGatewaySessionRunState,
 } from "./session-utils-display.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
+type PersonalPinOrder = ReadonlyMap<string, number> | null;
+
 type PresentationOptions = Readonly<
-  Omit<records.SnapshotOptions, "now" | "active" | "subagentRuns" | "preparedFacts"> & {
+  Omit<
+    records.SnapshotOptions,
+    "now" | "active" | "subagentRuns" | "preparedFacts" | "preparedRunState"
+  > & {
     includeActivitySummary?: boolean;
+    personalPins?: PersonalPinOrder;
     rowMode?: SessionsListParams["rowMode"];
     omitSentinelChildren?: boolean;
     childArchiveFilter?: SessionsListParams["archived"];
@@ -63,101 +88,9 @@ type PresentationOptions = Readonly<
 
 const DEFAULT_PRESENTATION_OPTIONS: PresentationOptions = {};
 
-function sameFacts(previous: readonly unknown[] | undefined, current: readonly unknown[]) {
-  if (previous?.length !== current.length) {
-    return false;
-  }
-  for (let i = 0; i < current.length; i++) {
-    if (current[i] !== previous[i]) {
-      return false;
-    }
-  }
-  return true;
-}
+const INACTIVE_RUN = { active: false } as const;
+type ActiveRunStates = Map<records.Row["generation"], ReturnType<VisibleActiveSessionRunProjector>>;
 
-function toProjectedSessionSharingTarget(record: records.MaterializedRow): SessionSharingTarget {
-  return {
-    agentId: record.agentId,
-    canonicalKey: record.key,
-    entry: record.entry,
-    storeKey: record.key,
-    storeKeys: [record.key],
-    storePath: record.storeTarget.storePath,
-  };
-}
-
-/** Immutable row identities own field preparation; fact indexes stay response-local. */
-function createSessionRowFactSharing<T extends GatewaySessionRow>() {
-  const prepared = new WeakMap<T, { facts: [string, Partial<T>][]; bytes: number }>();
-  const share = (sessions: T[]) => {
-    type SharedFact = { fact: Partial<T>; rows: number[] };
-    const candidates = new Map<string, SharedFact>();
-    const rows: GatewaySessionRow[] = [];
-    sessions.forEach((row, index) => {
-      const { key, kind, updatedAt, sessionId, rowMode } = row;
-      rows.push({ key, kind, updatedAt, sessionId, rowMode });
-      let facts = prepared.get(row)?.facts;
-      if (!facts) {
-        facts = [];
-        let bytes = 0;
-        for (const field in row) {
-          const value = row[field];
-          // Keep required fields and the projection marker readable without expanding the table.
-          if (
-            value === undefined ||
-            ["key", "kind", "updatedAt", "sessionId", "rowMode"].includes(field)
-          ) {
-            continue;
-          }
-          const fact: Partial<T> = {};
-          fact[field] = value;
-          const encoded = JSON.stringify(fact);
-          facts.push([encoded, fact]);
-          bytes += encoded.length * 2;
-        }
-        prepared.set(row, { facts, bytes });
-      }
-      for (const [encoded, fact] of facts) {
-        const candidate = candidates.get(encoded);
-        if (candidate) {
-          candidate.rows.push(index);
-        } else {
-          candidates.set(encoded, { fact, rows: [index] });
-        }
-      }
-    });
-    // Facts with the same recipients share one reference, including common scalar defaults.
-    const groups = new Map<string, SharedFact>();
-    for (const candidate of candidates.values()) {
-      if (candidate.rows.length < 2) {
-        Object.assign(rows[candidate.rows[0]!]!, candidate.fact);
-        continue;
-      }
-      const key = candidate.rows.join(",");
-      const group = groups.get(key);
-      if (group) {
-        Object.assign(group.fact, candidate.fact);
-      } else {
-        groups.set(key, { fact: { ...candidate.fact }, rows: candidate.rows });
-      }
-    }
-    const sharedFacts: Partial<T>[] = [];
-    for (const group of groups.values()) {
-      const reference = sharedFacts.push(group.fact) - 1;
-      for (const index of group.rows) {
-        (rows[index]!.sharedFacts ??= []).push(reference);
-      }
-    }
-    return { sessions: rows, sharedFacts };
-  };
-  return {
-    share,
-    encodingBytes: (row: T) => prepared.get(row)?.bytes ?? 0,
-  };
-}
-
-const { share: shareSessionRowFacts, encodingBytes: sessionRowFactEncodingBytes } =
-  createSessionRowFactSharing<GatewaySessionRow>();
 const sharedLists = new WeakMap<
   GatewaySessionRow[],
   ReturnType<typeof shareSessionRowFacts> & { rowsRevision: string }
@@ -174,7 +107,7 @@ export function shareSidebarSessionRows(
   let shared = sharedLists.get(rows);
   if (!shared) {
     shared = { ...shareSessionRowFacts(rows), rowsRevision: sessionRowsRevision(rows) };
-    registerSerializedJsonArray(shared.sessions, shared.sessions.map(serializeSessionRow));
+    registerSerializedSessionRowArray(shared.sessions);
     sharedLists.set(rows, shared);
   }
   const baseRevision = ifRowsRevision?.startsWith(SESSION_ROWS_DELTA_PREFIX)
@@ -189,7 +122,8 @@ export function shareSidebarSessionRows(
       ? undefined
       : rowHistory?.find((previous) => previous.revision === baseRevision);
   if (baseRevision !== undefined && previousGeneration) {
-    const previous = new Map(Array.from(previousGeneration.ids, (id, index) => [id, index]));
+    const previous = new Map<number, number>();
+    previousGeneration.ids.forEach((id, index) => previous.set(id, index));
     const changed: GatewaySessionRow[] = [];
     const order = rows.map(
       (row) =>
@@ -197,7 +131,7 @@ export function shareSidebarSessionRows(
     );
     if (changed.length < rows.length) {
       const delta = shareSessionRowFacts(changed);
-      registerSerializedJsonArray(delta.sessions, delta.sessions.map(serializeSessionRow));
+      registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
         rowsRevision: shared.rowsRevision,
@@ -214,32 +148,64 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
+/** Only physical ancestors of a live candidate can acquire its activity. */
+function readExecutionAncestorIds(
+  projection: SessionRowProjection,
+  candidates: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const pending = projection
+    .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+    .filter((row) => isSubagentSessionKey(row.key));
+  const ancestors = new Set<string>();
+  for (const child of pending) {
+    for (const parent of projection.readLinkedWorkParents(child)) {
+      const id = records.identity(parent);
+      if (!ancestors.has(id)) {
+        ancestors.add(id);
+        pending.push(parent);
+      }
+    }
+  }
+  return ancestors;
+}
+
 /** Sharing decisions remain recipient-local; only their identical presented results are reused. */
 export function prepareSessionRowPublication(
   projection: SessionRowProjection,
   now: number,
   read: SessionRowReadView = projection,
+  legacyPins = usesLegacySessionPins,
 ) {
   const view = prepareSessionRowPublicationView(projection);
+  let activeRuns: Map<VisibleActiveSessionRunProjector, ActiveRunStates> | undefined;
+  let subagentRuns: SessionRowReadView["state"]["rowContext"]["subagentRuns"] | undefined;
   return (client?: GatewayClient | null, projectRun?: VisibleActiveSessionRunProjector) => {
-    const recipient = prepareSessionRowRecipient(read, client, view);
+    const recipient = prepareSessionRowRecipient(read, client, view, legacyPins);
     let presentation: ReturnType<typeof prepareProjectedSessionPresentation> | undefined;
     return {
       getAudienceKey() {
-        return JSON.stringify([
-          recipient.sharing.getCacheKey(),
-          recipient.presentFastMode("ultrafast"),
-          recipient.publicationState?.factsRevision,
-        ]);
+        // Fixed-domain prefixes keep the opaque sharing key intact without re-encoding it.
+        return `${recipient.omitSharedPins ? 1 : 0}:${recipient.presentFastMode("ultrafast") === true ? 0 : 1}:${recipient.publicationState?.factsRevision ?? ""}:${recipient.sharing.getCacheKey()}`;
       },
       // Event fanout needs display structures only on an audience miss, after live authority.
       getPresentation() {
+        if (subagentRuns?.revision !== recipient.rowContext.subagentRuns.revision) {
+          subagentRuns = recipient.rowContext.subagentRuns.atTime(now);
+        }
+        let runStates = projectRun && activeRuns?.get(projectRun);
+        if (projectRun && !runStates) {
+          runStates = new Map();
+          (activeRuns ??= new Map()).set(projectRun, runStates);
+        }
         return (presentation ??= prepareProjectedSessionPresentation(
           read,
           client,
           now,
           projectRun,
           recipient,
+          runStates,
+          subagentRuns,
+          (candidates) => readExecutionAncestorIds(projection, candidates),
         ));
       },
     };
@@ -250,27 +216,19 @@ function prepareSessionRowRecipient(
   projection: SessionRowReadView,
   client?: GatewayClient | null,
   publication?: PublicationView,
+  legacyPins = usesLegacySessionPins,
 ) {
-  const { cfg, policyConfig, rowContext } = projection.state;
-  const presentFastMode = prepareSessionFastModePresentation(client);
-  const models =
-    client === undefined
-      ? undefined
-      : prepareOperatorModelPresentation({ cfg, policyConfig, client });
-  const publicationState = publication?.();
-  const sharing = prepareProjectedSessionSharing({
-    cfg: policyConfig,
-    client: client ?? null,
-    isMember: (value, identityId) =>
-      projection
-        .readMembership({
-          agentId: value.agentId,
-          key: value.storeKey,
-          storePath: value.storePath,
-        })
-        ?.has(identityId) ?? false,
-  });
-  return { cfg, policyConfig, rowContext, presentFastMode, models, publicationState, sharing };
+  const { state, sharing } = prepareSessionRowSharing(projection, client);
+  const { cfg, policyConfig, rowContext } = state;
+  return {
+    cfg,
+    policyConfig,
+    rowContext,
+    presentFastMode: prepareSessionFastModePresentation(client),
+    publicationState: publication?.(),
+    sharing,
+    omitSharedPins: client !== undefined && !legacyPins(client),
+  };
 }
 
 /** Recreate after yields: the caller identity and clock belong to one synchronous presentation. */
@@ -280,24 +238,41 @@ export function prepareProjectedSessionPresentation(
   now = Date.now(),
   projectRun?: VisibleActiveSessionRunProjector,
   recipient = prepareSessionRowRecipient(projection, client),
+  sharedActiveRuns?: ActiveRunStates,
+  subagentRuns = recipient.rowContext.subagentRuns.atTime(now),
+  readExecutionAncestors?: (identities: ReadonlySet<string>) => ReadonlySet<string>,
 ) {
-  const { cfg, policyConfig, rowContext, presentFastMode, models, publicationState, sharing } =
-    recipient;
+  let activeRuns = sharedActiveRuns;
+  const { cfg, policyConfig, rowContext, presentFastMode, publicationState, sharing } = recipient;
+  const entryFilter = client === undefined ? undefined : sharing.entryFilter;
+  const models =
+    client === undefined
+      ? undefined
+      : prepareOperatorModelPresentation({ cfg, policyConfig, client });
   const publicationRows = publicationState?.rows;
-  const subagentRuns = rowContext.subagentRuns.atTime(now);
+  const countBackgroundProcesses = prepareRunningBackgroundProcessCount();
   const preparedRowContext = { ...rowContext, subagentRuns };
   const runState = (
     key: string,
-    {
-      entry,
-      parsedKey,
-    }: Pick<records.MaterializedRow["materialized"]["source"], "entry" | "parsedKey">,
+    source: Pick<records.MaterializedRow["materialized"]["source"], "entry" | "parsedKey">,
+    visibleDescendantActivity?: boolean,
   ) =>
-    projectGatewaySessionRunState({ key, entry, parsedKey, now, rowContext: preparedRowContext });
+    projectPreparedSessionRunState(key, source, now, preparedRowContext, visibleDescendantActivity);
   const active = (
-    record: Pick<records.MaterializedRow, "key" | "entry" | "agentId" | "storeTarget">,
-  ) =>
-    projectRun?.({
+    record: Pick<
+      records.MaterializedRow,
+      "key" | "entry" | "agentId" | "storeTarget" | "generation"
+    >,
+  ) => {
+    if (!projectRun) {
+      return undefined;
+    }
+    const previous = activeRuns?.get(record.generation);
+    if (previous) {
+      return previous;
+    }
+    // A row generation owns its exact store/agent/incarnation; display facts share one publication.
+    const state = projectRun({
       storePath: record.storeTarget.storePath,
       requestedKey: record.key,
       canonicalKey: record.key,
@@ -305,6 +280,9 @@ export function prepareProjectedSessionPresentation(
       agentId: record.agentId,
       defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, record.key),
     });
+    (activeRuns ??= new Map()).set(record.generation, state);
+    return state;
+  };
   const target = (query: records.Lookup) => {
     const record = projection.describe(query);
     return record ? toProjectedSessionSharingTarget(record) : null;
@@ -314,7 +292,94 @@ export function prepareProjectedSessionPresentation(
   const profileId = profile
     ? projectSessionParticipant({ type: "profile", id: profile.id }, profiles).identity.id
     : undefined;
-  const listView = (opts: SessionsListParams, selection = false): SessionListView => {
+  const readLinkedEntry = prepareLinkedSessionEntryFilter(
+    projection,
+    entryFilter,
+    sharing.sessionCap === "invited" ? sharing.identity?.id : undefined,
+  );
+  const canReadLinkedEntry: typeof readLinkedEntry = (key, entry, agentId, storePath) => {
+    const owner = agentId ? undefined : resolveRequestedSessionAgentId(cfg, key, undefined, "read");
+    return readLinkedEntry(
+      key,
+      entry,
+      agentId ?? (owner?.ok ? owner.agentId : undefined),
+      storePath,
+    );
+  };
+  let executingCandidates: ReadonlySet<string> | undefined;
+  const executionCandidates = () =>
+    (executingCandidates ??= projectRun?.candidateSessionIdsOrKeys?.());
+  const isExecutionCandidate = (row: { key: string; entry: { sessionId: string } }) => {
+    const candidates = executionCandidates();
+    return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
+  };
+  let executionAncestors: ReadonlySet<string> | undefined;
+  const mayHaveChildExecution = (
+    record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
+  ) => {
+    const candidates = executionCandidates();
+    if (!projectRun || candidates?.size === 0) {
+      return false;
+    }
+    // Callers supplying only an exact projector cannot disprove a candidate.
+    if (!candidates || !readExecutionAncestors) {
+      return true;
+    }
+    executionAncestors ??= readExecutionAncestors(candidates);
+    return executionAncestors.has(records.identity(record));
+  };
+  const childExecution = (link: {
+    key: string;
+    entry: { sessionId: string };
+    agentId?: string;
+    storePath?: string;
+  }) => {
+    if (!projectRun || !isSubagentSessionKey(link.key) || !isExecutionCandidate(link)) {
+      return undefined;
+    }
+    return projectRun({
+      requestedKey: link.key,
+      canonicalKey: link.key,
+      sessionId: link.entry.sessionId,
+      agentId: link.agentId,
+      storePath: link.storePath,
+      defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, link.key),
+    });
+  };
+  const activeChild = (link: Parameters<typeof childExecution>[0]) =>
+    childExecution(link)?.active === true;
+  const subagentDescendants = (
+    record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
+    hasChildren: boolean,
+    publishedLinks?: records.MaterializedRow["materialized"]["source"]["childLinks"],
+  ) => {
+    const linked = hasChildren
+      ? projection.readLinkedSubagentWork(
+          { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+          preparedRowContext,
+          now,
+          entryFilter ? canReadLinkedEntry : undefined,
+          publishedLinks,
+          mayHaveChildExecution(record) ? activeChild : undefined,
+        )
+      : undefined;
+    return {
+      active:
+        linked?.active === true ||
+        (!entryFilter &&
+          (preparedRowContext.subagentRuns.countActiveDescendantRuns(record.key) > 0 ||
+            preparedRowContext.projectedSubagentActivity?.has(record.key) === true)),
+      expiresAt: Math.min(
+        preparedRowContext.subagentRuns.nextChangeAt(record.key, Boolean(entryFilter)),
+        linked?.expiresAt ?? Infinity,
+      ),
+    };
+  };
+  const listView = (
+    opts: SessionsListParams,
+    selection = false,
+    personalPins?: PersonalPinOrder,
+  ): SessionListView => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
     if (selection) {
       delete query.rowMode;
@@ -325,54 +390,59 @@ export function prepareProjectedSessionPresentation(
     const key = JSON.stringify([
       client === undefined,
       sharing.getCacheKey(),
+      personalPins === null ? false : personalPins && [...personalPins.keys()],
       presentFastMode("ultrafast"),
-      Object.entries(query).toSorted(([left], [right]) => left.localeCompare(right)),
+      // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
+      Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
     ]);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
-  const viewer = (value: SessionSharingTarget, sharingRole = sharing.roleForTarget(value)) => ({
-    visibility: resolveSessionVisibility(value.entry),
-    ...(profileId && !value.entry.incognito && !isIncognitoSessionKey(value.canonicalKey)
-      ? {
-          hiddenFromInvolvingMe:
-            (rowContext.identityProjection?.involvement ?? projectSessionProfileInvolvements)(
-              value.entry,
-              profiles,
-            ).get(profileId)?.hidden ?? false,
-        }
-      : {}),
-    sharingRole,
-    sendDisabledReason:
-      authorizeSessionAgentRun(
-        { cfg: policyConfig, client: client ?? null, target: value },
-        { policy: sharing.policy },
-      )?.message ??
-      sharing.authorizeTarget(value, sharingRole)?.message ??
-      (resolveSendPolicy({ cfg, entry: value.entry, sessionKey: value.canonicalKey }) === "deny"
-        ? "send blocked by session policy"
-        : null),
-  });
-  const projectModels = (row: GatewaySessionRow, view?: SessionRowView) => {
-    const projected = models?.session(row) ?? row;
-    if (projected === row || !view) {
-      return projected;
-    }
-    const variants = (view.modelRows ??= []);
-    for (const existing of variants) {
-      if (
-        existing.modelProvider === projected.modelProvider &&
-        existing.model === projected.model &&
-        existing.activeModelProvider === projected.activeModelProvider &&
-        existing.activeModel === projected.activeModel &&
-        existing.contextBudgetStatus === projected.contextBudgetStatus
-      ) {
-        return existing;
-      }
-    }
-    const snapshot = Object.freeze(projected);
-    variants.push(snapshot);
-    return snapshot;
+  const viewerFacts: Partial<GatewaySessionRow> = {};
+  const viewer = (
+    value: SessionSharingTarget,
+    rowMode: PresentationOptions["rowMode"],
+    unscopedHostRoot: boolean,
+  ) => {
+    const sharingRole = sharing.roleForTarget(value);
+    viewerFacts.visibility = resolveSessionVisibility(value.entry);
+    viewerFacts.hiddenFromInvolvingMe =
+      profileId && !value.entry.incognito && !isIncognitoSessionKey(value.canonicalKey)
+        ? ((rowContext.identityProjection?.involvement ?? projectSessionProfileInvolvements)(
+            value.entry,
+            profiles,
+          ).get(profileId)?.hidden ?? false)
+        : undefined;
+    viewerFacts.sharingRole = sharingRole;
+    const access = sharing.accessForTarget(value);
+    viewerFacts.invitedAccess =
+      access.invitedAccessCeiling &&
+      (access.access === "read" || access.access === "suggest" || access.access === "send")
+        ? access.access
+        : undefined;
+    viewerFacts.invitedPermission =
+      viewerFacts.invitedAccess === "send"
+        ? intersectSessionPermissionModes(
+            sharing.invitedPermission,
+            value.entry.permissionMode ?? "full",
+          )
+        : undefined;
+    // Summary modes omit this diagnostic; their disclosure still uses current sharing facts.
+    viewerFacts.sendDisabledReason =
+      rowMode === "sidebar" || rowMode === "dashboard"
+        ? undefined
+        : (sharing.authorizeRun(value, true)?.message ??
+          sharing.authorizeTarget(value, sharingRole, true)?.message ??
+          (resolveSendPolicy({ cfg, entry: value.entry, sessionKey: value.canonicalKey }) === "deny"
+            ? "send blocked by session policy"
+            : null));
+    viewerFacts.workspaceReadDisabledReason =
+      rowMode === "sidebar" || rowMode === "dashboard"
+        ? undefined
+        : (sharing.authorizeWorkspaceRead(value, unscopedHostRoot)?.message ?? null);
+    return viewerFacts;
   };
+  const projectModels = (row: GatewaySessionRow, view?: SessionRowView) =>
+    models?.session(row, view && (view.modelRows ??= [])) ?? row;
   const optionKeys = new WeakMap<PresentationOptions, string>();
   const optionKey = (options: PresentationOptions) => {
     let key = optionKeys.get(options);
@@ -398,160 +468,222 @@ export function prepareProjectedSessionPresentation(
     record: records.MaterializedRow,
     options: PresentationOptions,
   ): GatewaySessionRow | null => {
+    const backgroundProcessCount = countBackgroundProcesses(
+      record.materialized.source.backgroundProcessScope,
+    );
     const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
       entry: record.entry,
-      parsedKey: record.materialized.source.parsedKey,
+      parsedKey: record.selection.parsedKey,
       now,
       subagentRuns,
     });
-    let excludedChildKeys = options.excludedChildKeys;
-    if (!excludedChildKeys && client !== undefined) {
-      let excluded: Set<string> | undefined;
-      for (const { key, entry } of record.materialized.source.childLinks ?? []) {
-        if (sharing.entryFilter?.(key, entry) === false) {
-          (excluded ??= new Set()).add(key);
+    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
+    const sourceSwarm = fullRow ? record.materialized.row.swarm : undefined;
+    const visibility =
+      !options.excludedChildKeys && entryFilter
+        ? projection.readChildVisibility(
+            record,
+            sharing.getCacheKey(),
+            canReadLinkedEntry,
+            (query) => projection.selectEntries(query),
+            fullRow,
+          )
+        : undefined;
+    const excludedChildKeys = options.excludedChildKeys ?? visibility?.excludedChildKeys;
+    let excludedSwarmKeys = visibility?.excludedSwarmKeys;
+    // Explicit exclusions override linked-child disclosure, but swarm rows still require authority.
+    if (options.excludedChildKeys) {
+      const excluded = new Set<string>();
+      for (const group of sourceSwarm?.groups ?? []) {
+        for (const { sessionKey } of group.children ?? []) {
+          if (
+            excludedChildKeys?.has(sessionKey) ||
+            (entryFilter &&
+              projection
+                .selectEntries({ key: sessionKey })
+                .some(
+                  (child) =>
+                    !canReadLinkedEntry(
+                      child.key,
+                      child.entry,
+                      child.agentId,
+                      child.storeTarget.storePath,
+                    ),
+                ))
+          ) {
+            excluded.add(sessionKey);
+          }
         }
       }
-      excludedChildKeys = excluded;
+      excludedSwarmKeys = excluded.size ? excluded : undefined;
     }
-    const sourceSwarm =
-      options.rowMode === "sidebar" || options.rowMode === "dashboard"
-        ? undefined
-        : record.materialized.row.swarm;
-    let excludedSwarmKeys: Set<string> | undefined;
-    for (const group of sourceSwarm?.groups ?? []) {
-      for (const { sessionKey } of group.children ?? []) {
-        if (
-          excludedChildKeys?.has(sessionKey) ||
-          (client !== undefined &&
-            projection
-              .selectEntries({ key: sessionKey })
-              .some((child) => sharing.entryFilter?.(child.key, child.entry) === false))
-        ) {
-          (excludedSwarmKeys ??= new Set()).add(sessionKey);
-        }
-      }
-    }
+    let childActivity = projection.readChildActivity(
+      record,
+      now,
+      excludedChildKeys,
+      options.excludedChildKeys ? {} : visibility?.revision,
+    );
     // Writers replace materialized facts; only live run, placement and clock facts need
     // comparison here. These witnesses never grant disclosure to another recipient.
+    let temporal = runState(record.key, record.materialized.source);
+    if (!temporal.directActive && !childActivity.hasDirectlyWorkingChild) {
+      const aggregate = temporal.fields.hasActiveSubagentRun || childActivity.hasActiveSubagentRun;
+      const links = record.materialized.source.childLinks;
+      const physical = !aggregate && Boolean(links?.length) && mayHaveChildExecution(record);
+      if ((entryFilter && aggregate) || physical) {
+        const admitted = excludedChildKeys?.size
+          ? links?.filter((link) => !excludedChildKeys.has(link.key))
+          : links;
+        const visible = physical
+          ? projection.readLinkedSubagentWork(
+              { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+              preparedRowContext,
+              now,
+              entryFilter ? canReadLinkedEntry : undefined,
+              admitted,
+              activeChild,
+              true,
+            ).active
+          : subagentDescendants(record, Boolean(links?.length), admitted).active;
+        temporal = runState(record.key, record.materialized.source, visible);
+        if (childActivity.hasActiveSubagentRun !== visible) {
+          childActivity = { ...childActivity, hasActiveSubagentRun: visible };
+        }
+      }
+    }
     let published = publicationRows?.get(record.materialized);
-    if (publicationRows) {
+    if (publicationState) {
       const liveModel = resolveProjectedAgentRunModel({
         agentId: record.agentId,
         sessionId: record.entry.sessionId,
         index: rowContext.projectedAgentRuns,
       });
-      const temporal = runState(record.key, record.materialized.source);
-      facts.length = 0;
-      facts.push(
-        record.fallbackModel,
-        liveModel?.provider,
-        liveModel?.model,
-        liveModel === null,
-        childOwnerSessionKeys,
-        temporal.subagentRun?.model,
-        temporal.subagentOwner,
-        temporal.fields.status,
-        temporal.fields.lastRunError,
-        temporal.fields.suppressErrorNotice,
-        temporal.fields.subagentRunState,
-        temporal.fields.hasActiveSubagentRun,
-        temporal.fields.startedAt,
-        temporal.fields.endedAt,
-        temporal.fields.runtimeMs,
-        // Transient owners can cycle without publishing a row; retire the earlier sample.
-        run?.active,
-        run?.status,
-        preparedFacts,
-        resolveActiveSessionAgentStatus(record.entry.agentStatus, now),
-        // Active budgeted goals can stamp budgetLimitedAt from enriched usage at this clock.
+      // Overwrite before truncating: clearing length first discards V8's backing storage.
+      facts[0] = record.fallbackModel;
+      facts[1] = liveModel?.provider;
+      facts[2] = liveModel?.model;
+      facts[3] = liveModel === null;
+      facts[4] = childOwnerSessionKeys;
+      facts[5] = temporal.subagent?.model;
+      facts[6] = temporal.subagent?.ownerSessionKey;
+      facts[7] = temporal.fields.status;
+      facts[8] = temporal.fields.lastRunError;
+      facts[9] = temporal.fields.suppressErrorNotice;
+      facts[10] = temporal.fields.subagentRunState;
+      facts[11] = temporal.fields.hasActiveSubagentRun;
+      facts[12] = temporal.fields.startedAt;
+      facts[13] = temporal.fields.endedAt;
+      facts[14] = temporal.fields.runtimeMs;
+      // Transient owners can cycle without publishing a row; retire the earlier sample.
+      facts[15] = run?.active;
+      facts[16] = run?.status;
+      facts[17] = preparedFacts;
+      facts[18] = isTitlePending(record);
+      facts[19] = resolveActiveSessionAgentStatus(record.entry.agentStatus, now);
+      // Active budgeted goals can stamp budgetLimitedAt from enriched usage at this clock.
+      facts[20] =
         record.entry.goal?.status === "active" && record.entry.goal.tokenBudget !== undefined
           ? now
-          : undefined,
-        run?.runIds?.length,
-      );
+          : undefined;
+      facts[21] = run?.runIds?.length;
+      // A changed child fact retires timestamped views even when the aggregate stays equal.
+      facts[22] = childActivity.revision;
+      facts[23] = backgroundProcessCount;
+      facts.length = 24;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
         }
       }
-      for (const child of record.materialized.source.childLinks ?? []) {
-        const { key, entry, parsedKey } = child;
-        const childActive = runState(key, child).fields.hasActiveSubagentRun;
-        facts.push(
-          key,
-          childActive,
-          resolveSessionChildOwners({
-            key,
-            entry,
-            parsedKey,
-            now,
-            subagentRuns,
-            hasActiveRun: childActive,
-          }).includes(record.key),
+      if (!sameSessionRowFacts(published?.facts, facts)) {
+        // Prior views may supply immutable fields, but must not keep retired row graphs alive.
+        // Reusing audience variants is best effort across garbage collection.
+        const previousViews = publicationState.previousViews.get(
+          record.materialized.publicationIdentity,
         );
-      }
-      if (!sameFacts(published?.facts, facts)) {
-        published = { facts, views: new Map(), target: toProjectedSessionSharingTarget(record) };
-        publicationRows.set(record.materialized, published);
+        published = {
+          facts,
+          views: new Map(),
+          previousViews,
+          target: toProjectedSessionSharingTarget(record),
+        };
+        publicationState.rows.set(record.materialized, published);
+        publicationState.previousViews.set(
+          record.materialized.publicationIdentity,
+          new WeakRef(published.views),
+        );
         facts = [];
       }
     }
     const views = published?.views;
     const value = published?.target ?? toProjectedSessionSharingTarget(record);
-    const viewerFacts = client === undefined ? undefined : viewer(value);
+    const recipientView =
+      client === undefined
+        ? undefined
+        : viewer(value, options.rowMode, record.materialized.source.unscopedHostRoot);
+    const includeActivitySummary = options.includeActivitySummary !== false && fullRow;
     const canEnsure =
-      client !== undefined && preparedFacts?.activitySummary
+      includeActivitySummary && client !== undefined && preparedFacts?.activitySummary
         ? !authorizeIncognitoSessionTarget({
             client: client ?? null,
             sessionKey: value.canonicalKey,
             target: value,
-          }) && !sharing.authorizeTarget(value, viewerFacts?.sharingRole)
+          }) && !sharing.authorizeTarget(value, recipientView?.sharingRole, true)
         : undefined;
     const signature = views && optionKey(options);
-    recipientFacts.length = 0;
-    recipientFacts.push(
-      viewerFacts?.visibility,
-      viewerFacts?.hiddenFromInvolvingMe,
-      viewerFacts?.sharingRole,
-      viewerFacts?.sendDisabledReason,
-      canEnsure,
-      excludedChildKeys?.size ?? 0,
-      excludedSwarmKeys?.size ?? 0,
-    );
-    if (excludedChildKeys) {
-      for (const key of excludedChildKeys) {
-        recipientFacts.push(key);
-      }
-    }
-    if (excludedSwarmKeys) {
-      for (const key of excludedSwarmKeys) {
-        recipientFacts.push(key);
-      }
-    }
+    recipientFacts[0] = recipientView?.visibility;
+    recipientFacts[1] = recipientView?.hiddenFromInvolvingMe;
+    recipientFacts[2] = recipientView?.sharingRole;
+    recipientFacts[3] = recipientView?.sendDisabledReason;
+    recipientFacts[4] = canEnsure;
+    recipientFacts[5] = visibility
+      ? visibility.childKey
+      : excludedChildKeys && JSON.stringify([...excludedChildKeys]);
+    recipientFacts[6] = visibility
+      ? visibility.swarmKey
+      : excludedSwarmKeys && JSON.stringify([...excludedSwarmKeys]);
+    recipientFacts[7] = recipientView?.workspaceReadDisabledReason;
+    const personalPin = options.personalPins
+      ? personalSessionPinRank(options.personalPins, record.key, record.entry, now) > 0
+      : recipient.omitSharedPins || options.personalPins === null
+        ? null
+        : undefined;
+    recipientFacts[8] = recipientView?.invitedAccess;
+    recipientFacts[9] = recipientView?.invitedPermission;
+    recipientFacts[10] = personalPin;
+    recipientFacts[11] = childActivity.hasActiveSubagentRun;
+    recipientFacts.length = 12;
     const variants = signature === undefined ? undefined : views?.get(signature);
-    if (variants) {
-      for (const cached of variants) {
-        if (sameFacts(cached.facts, recipientFacts)) {
-          return projectModels(cached.row, cached);
-        }
-      }
+    const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
+    if (current) {
+      return projectModels(current.row, current);
     }
+    const previous =
+      signature === undefined
+        ? undefined
+        : published?.previousViews
+            ?.deref()
+            ?.get(signature)
+            ?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     const row = projection.present(record, {
       ...options,
       now,
       subagentRuns,
       active: run?.active,
       excludedChildKeys,
+      childActivity,
       preparedFacts,
+      preparedRunState: temporal,
+      backgroundProcessCount,
     });
+    presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);
     row.effectiveFastMode = presentFastMode(row.effectiveFastMode);
-    if (sourceSwarm) {
+    if (sourceSwarm && excludedSwarmKeys) {
       row.swarm = { ...sourceSwarm, groups: [] };
       for (const group of sourceSwarm.groups) {
         row.swarm.groups.push({
@@ -567,11 +699,11 @@ export function prepareProjectedSessionPresentation(
         run.runIds === undefined ? {} : { activeRunIds: run.runIds },
       );
     }
-    if (options.includeActivitySummary === false) {
+    if (!includeActivitySummary) {
       row.activitySummary = undefined;
     }
-    if (viewerFacts) {
-      Object.assign(row, viewerFacts);
+    if (recipientView) {
+      Object.assign(row, recipientView);
       if (row.activitySummary) {
         row.activitySummary = { ...row.activitySummary, canEnsure: canEnsure === true };
       }
@@ -596,17 +728,11 @@ export function prepareProjectedSessionPresentation(
         row.childSessions = row.childSessions.filter((childKey) => !excluded.has(childKey));
       }
     }
-    if (signature !== undefined) {
-      // Publish the wire snapshot and its bytes together; mutable source aliases stay private.
-      const encoded = JSON.stringify(row);
-      const snapshot = freezeTrustedJsonSnapshot(row);
-      registerSessionRowEncoding(snapshot, encoded);
+    if (views && signature !== undefined) {
+      // Shared-fact replies never send this raw row; encode only at the wire boundary.
+      const snapshot = freezeSessionRow(definedSessionRowFields(row), previous?.row);
       const view = { facts: recipientFacts, row: snapshot };
-      if (variants) {
-        variants.push(view);
-      } else {
-        views?.set(signature, [view]);
-      }
+      retainSessionRowView(views, signature, view);
       recipientFacts = [];
       return projectModels(snapshot, view);
     }
@@ -614,9 +740,14 @@ export function prepareProjectedSessionPresentation(
   };
   return {
     rowContext: preparedRowContext,
+    subagentDescendants,
     active,
+    activeCandidate(record: Parameters<typeof active>[0]) {
+      return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
+    },
     sharing,
     target,
+    canReadLinkedEntry: entryFilter ? canReadLinkedEntry : undefined,
     present(captured: records.MaterializedRow, options = DEFAULT_PRESENTATION_OPTIONS) {
       const record = projection.describe(
         { agentId: captured.agentId, key: captured.key, storePath: captured.storeTarget.storePath },
@@ -626,24 +757,29 @@ export function prepareProjectedSessionPresentation(
     },
     select(
       opts: SessionsListParams,
-      select: (retained?: WeakMap<object, SessionListFilteredEntries>) => SessionEntrySelection,
+      select: (
+        retained?: Map<object, SessionListFilteredEntries>,
+        invited?: boolean,
+      ) => SessionEntrySelection,
+      personalPins?: PersonalPinOrder,
     ) {
-      // These queries consume clock or transient run facts independently of row publications.
+      // Clocks and transient runs are not owned by metadata or membership publications.
       if (opts.search || opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
         return select();
       }
-      const view = listView(opts, true);
+      const view = listView(opts, true, personalPins);
       if (
         view.selectedAt !== undefined &&
-        opts.activeMinutes !== undefined &&
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
       ) {
         view.selection = undefined;
         view.partitions = undefined;
       }
       if (!view.selection) {
+        view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const { entries, ownerSessionProfiles, ...facets } = select(
           publicationState?.lists.partitions(view),
+          view.invited,
         );
         Object.freeze(entries);
         view.selection = Object.freeze({
@@ -657,10 +793,10 @@ export function prepareProjectedSessionPresentation(
       }
       return view.selection;
     },
-    list(rows: GatewaySessionRow[], opts: SessionsListParams) {
+    list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
       // Current authorization and temporal presentation precede reuse. The retained vector
       // owns bytes only; it never retains a connection or grants permission to a later read.
-      const view = listView(opts);
+      const view = listView(opts, false, personalPins);
       const conditional =
         view.conditional === true ||
         opts.rowMode === "sidebar" ||
@@ -684,7 +820,7 @@ export function prepareProjectedSessionPresentation(
           shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
           serializedJsonArrayBytes(shared.sessions);
       } else {
-        registerSerializedJsonArray(current, current.map(serializeSessionRow));
+        registerSerializedSessionRowArray(current);
       }
       publicationState?.lists.setRows(
         view,

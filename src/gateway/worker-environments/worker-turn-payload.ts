@@ -1,12 +1,16 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { WorkerTranscriptMessage } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+  type WorkerTranscriptMessage,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  readRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -20,7 +24,6 @@ import {
   normalizeOptionalAgentRuntimeId,
   OPENCLAW_AGENT_RUNTIME_ID,
 } from "../../agents/agent-runtime-id.js";
-import { isHeartbeatLifecycleRunKind } from "../../agents/bootstrap-mode.js";
 import { bindActiveOperatorTurnAuthority } from "../../agents/cron-creator-authority-context.js";
 import {
   buildUsageAgentMetaFields,
@@ -39,6 +42,7 @@ import {
   runHarnessContextEngineMaintenance,
 } from "../../agents/harness/context-engine-lifecycle.js";
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -51,10 +55,9 @@ import { capturePresenceToolAuthority } from "../../agents/tools/presence-tool-a
 import { hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import {
-  runWithoutOwnedSessionTranscriptWrites,
-  withSessionTranscriptWriteAssertion,
-} from "../../config/sessions/transcript-write-context.js";
+import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
@@ -74,16 +77,15 @@ import {
   mintAgentRuntimeIdentityToken,
   type AgentRuntimeIdentityTokenParams,
 } from "../agent-runtime-identity-token.js";
+import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
-import {
-  bindWorkerTurnOwner,
-  type WorkerTurnPromptCacheContext,
-} from "./placement-turn-claim-events.js";
+import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
 import type { WorkerTurnProcessResult } from "./tunnel-contract.js";
 import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
 import { WorkerTurnExecutionError } from "./worker-turn-failure.js";
 import type { prepareWorkerTurnPrompt } from "./worker-turn-prompt.js";
+import type { WorkerTurnPromptCacheContext } from "./worker-turn-prompt.types.js";
 import {
   captureWorkerTurnTranscriptSource,
   resolveWorkerTurnTranscriptTarget,
@@ -210,6 +212,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
     } satisfies AgentRuntimeIdentityTokenParams;
   });
   return {
+    capability,
     admittedRunContext,
     operationalRunInstance: admittedRunContext.operationalRunInstance,
     runtimeIdentity,
@@ -377,6 +380,7 @@ export async function finalizeWorkerTurnResult(
   params: Parameters<typeof reconcileWorkspaceAfterTurn>[0] & {
     turn: SessionPlacementTurnParams;
     processResult: WorkerTurnProcessResult;
+    assertInputAdmitted: () => void;
     modelRef: ReturnType<typeof assertSupportedTurn>;
     baseLeafId: string | null;
     promptContext: Awaited<ReturnType<typeof prepareWorkerTurnPrompt>>;
@@ -384,7 +388,6 @@ export async function finalizeWorkerTurnResult(
     takeFinishingOutcome: () => ReturnType<
       Awaited<ReturnType<typeof prepareWorkerAgentRuntimeIdentity>>["takeFinishingOutcome"]
     >;
-    settleSteering: () => Promise<void>;
     signal: AbortSignal;
     startedAt: number;
     onReply: (result: EmbeddedAgentRunResult) => void;
@@ -392,10 +395,14 @@ export async function finalizeWorkerTurnResult(
 ) {
   const { turn, placement, transcriptTarget, promptContext } = params;
   const runtimeResult = parseWorkerTurnProcessResult(params.processResult);
+  // Report launch failures before enforcing admission for transcript-backed results.
+  params.assertInputAdmitted();
   const workerTurnFailed = runtimeResult.status === "failed";
 
   // A terminal result settles under its pending-result owner, even after execution ends.
-  const completed = await SessionManager.openAsync(transcriptTarget);
+  const completed = await withSessionTranscriptHydrationCaller("worker-result", () =>
+    SessionManager.openAsync(transcriptTarget),
+  );
   const resultTarget = { ...transcriptTarget, expectedWriterRunId: undefined };
   const assertResultCurrent = () => {
     if (!params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
@@ -420,6 +427,13 @@ export async function finalizeWorkerTurnResult(
     : undefined;
   if (!terminal || terminal.type !== "message" || terminal.message.role !== "assistant") {
     throw new Error("Cloud worker completed without a terminal assistant transcript message");
+  }
+  // The turn's rows, including any prompt delta on its user row, are committed: advance the series.
+  if (promptContext.commitSystemPrompt) {
+    await promptContext.commitSystemPrompt(completed, (run) =>
+      withSessionTranscriptWriteAssertion(resultTarget, assertResultCurrent, run),
+    );
+    assertResultCurrent();
   }
   // Reply accounting needs the admitted writer even when this turn did not compact.
   if (transcriptTarget.expectedWriterRunId !== undefined) {
@@ -473,7 +487,9 @@ export async function finalizeWorkerTurnResult(
   const finalizeContext = async () => {
     const finalizationManager = turn.onContextEngineTurnCandidate
       ? completed
-      : await SessionManager.openAsync(resultTarget);
+      : await withSessionTranscriptHydrationCaller("worker-result", () =>
+          SessionManager.openAsync(resultTarget),
+        );
     assertResultCurrent();
     const userEntry = params.baseLeafId
       ? finalizationManager.getEntry(params.baseLeafId)
@@ -485,7 +501,6 @@ export async function finalizeWorkerTurnResult(
       promptError: workerTurnFailed,
       aborted,
       yieldAborted: false,
-      isHeartbeat: isHeartbeatLifecycleRunKind(turn.bootstrapContextRunKind),
       messagesSnapshot: [
         ...promptContext.history,
         ...(userEntry?.type === "message" && userEntry.message.role === "user"
@@ -539,7 +554,6 @@ export async function finalizeWorkerTurnResult(
     });
     throw workerFailure;
   }
-  await params.settleSteering();
   const durationMs = Date.now() - params.startedAt;
   const usageAccumulator = createUsageAccumulator();
   const assistants = workerMessages.filter(
@@ -591,6 +605,7 @@ export async function finalizeWorkerTurnResult(
 }
 
 export function assertSupportedTurn(params: SessionPlacementTurnParams) {
+  assertParticipationWorkerExecution(readRunOperatorAuthority(params)?.participationCeiling);
   if (params.clientTools?.length) {
     throw new Error("Cloud worker turns do not support client-provided tools");
   }
@@ -621,4 +636,55 @@ export function assertSupportedTurn(params: SessionPlacementTurnParams) {
     throw new Error(`Cloud worker turns require the OpenClaw runtime, not ${runtime}`);
   }
   return modelRef;
+}
+
+/** Carry the prepared execution posture and source facts required by the remote process owner. */
+export function prepareWorkerExecutionAssignment(params: {
+  operator: ReturnType<typeof readAdmittedRunOperatorAuthority>;
+  protocolFeatures: readonly string[];
+  supervisorSupportsRequesterProcessStop: boolean;
+  permissionMode: WorkerLaunchPlan["assignment"]["permissionMode"];
+  workspaceDir: string;
+  session: { agentId: string; sessionKey: string; sessionId: string };
+}) {
+  const { operator, protocolFeatures, permissionMode, workspaceDir } = params;
+  const retainRequester =
+    params.supervisorSupportsRequesterProcessStop &&
+    protocolFeatures.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE);
+  const sessions = operator?.readCurrentRoleFacts?.().policy?.sessions;
+  return {
+    workspaceDir,
+    ...(operator && retainRequester
+      ? {
+          requester: {
+            profileId: operator.profileId,
+            sessionWrite: {
+              scopes: [...operator.scopes],
+              ...(sessions
+                ? {
+                    sessions: {
+                      others: sessions.others,
+                      ...(sessions.maxInvitedAccess
+                        ? { maxInvitedAccess: sessions.maxInvitedAccess }
+                        : {}),
+                    },
+                  }
+                : {}),
+              ...(operator.openclawIdPrincipal
+                ? { principalKind: operator.openclawIdPrincipal.kind }
+                : {}),
+              admittedSend: wasSessionSendAdmitted(operator, {
+                agentId: params.session.agentId,
+                canonicalKey: params.session.sessionKey,
+                entry: { sessionId: params.session.sessionId },
+              }),
+            },
+            ...(operator.gatewayAccessGrant
+              ? { gatewayAccessGrant: operator.gatewayAccessGrant }
+              : {}),
+          },
+        }
+      : {}),
+    ...(permissionMode ? { permissionMode, workerContainmentRoot: workspaceDir } : {}),
+  };
 }

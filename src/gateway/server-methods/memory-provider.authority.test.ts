@@ -10,6 +10,7 @@ import type {
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
+import * as profiles from "../../state/user-profile-list.js";
 import { resolveBundledPluginPublicModulePath } from "../../test-utils/bundled-plugin-public-surface.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
@@ -37,7 +38,7 @@ async function call(
   method: string,
   params: Record<string, unknown>,
   client: Client = cliClient(),
-  extra: Partial<Pick<GatewayRequestHandlerOptions, "signal" | "hasCurrentClientAuthority">> = {},
+  extra: Partial<Pick<GatewayRequestHandlerOptions, "signal">> = {},
 ) {
   const respond = vi.fn();
   await handleGatewayRequest({
@@ -55,8 +56,17 @@ async function call(
 }
 
 const searchParams = { version: 2, query: "x" };
+async function expectDenied(method: string, params: Record<string, unknown>, message: string) {
+  expectRpcError(await call(method, params), { message: expect.stringContaining(message) });
+}
+
+let sharedGateway = false;
 
 beforeEach(() => {
+  sharedGateway = false;
+  vi.spyOn(profiles, "hasMultipleResidentSessionSharingIdentities").mockImplementation(
+    () => sharedGateway,
+  );
   config = providerConfig;
   provider = createMemoryProvider(reference, searchPage, true);
   open = vi.fn<MemoryProviderRuntime["open"]>(async () => ({ provider }));
@@ -100,6 +110,16 @@ describe("memory provider reads through Gateway dispatch", () => {
     });
   });
 
+  it("requires an administrator for content reads on a shared Gateway", async () => {
+    sharedGateway = true;
+    await expectDenied("memory.search", searchParams, "requires an administrator");
+    await expectDenied("memory.get", { reference }, "requires an administrator");
+    expect(open).not.toHaveBeenCalled();
+    expectRpcResult(await call("memory.status", {}), expect.objectContaining({ status: "ready" }));
+    const admin = await call("memory.search", searchParams, cliClient(["operator.admin"]));
+    expectRpcResult(admin, expect.objectContaining({ agentId: "main" }));
+  });
+
   it.each([
     { method: "memory.search", client: () => cliClient([]), message: "operator.read" },
     {
@@ -114,29 +134,23 @@ describe("memory provider reads through Gateway dispatch", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it.each(["request abort", "connection close", "client invalidation", "authority loss"] as const)(
+  it.each(["request abort", "connection close"] as const)(
     "refuses an operator read before provider I/O after %s during open",
     async (change) => {
       const client = cliClient();
       const request = new AbortController();
       const connection = new AbortController();
-      let authorized = true;
       Object.assign(client, { connectionSignal: connection.signal });
       open.mockImplementation(async () => {
         if (change === "request abort") {
           request.abort(new Error("request cancelled"));
-        } else if (change === "connection close") {
-          connection.abort(new Error("connection closed"));
-        } else if (change === "client invalidation") {
-          Object.assign(client, { invalidated: true });
         } else {
-          authorized = false;
+          connection.abort(new Error("connection closed"));
         }
         return { provider };
       });
       const respond = await call("memory.search", searchParams, client, {
         signal: request.signal,
-        hasCurrentClientAuthority: () => authorized,
       });
       expectRpcError(respond, { code: "UNAVAILABLE" });
       expect(provider.search).not.toHaveBeenCalled();
@@ -145,18 +159,78 @@ describe("memory provider reads through Gateway dispatch", () => {
   );
 });
 
-it.each([{}, { version: 1 }])(
-  "directs %j to v2 when the memory owner registers only a provider runtime",
-  async (version) => {
-    const respond = await call("memory.search", { query: "x", ...version });
-    expectRpcError(respond, {
-      code: "INVALID_REQUEST",
-      message:
-        'memory plugin "records" uses the provider runtime; retry memory.search with version: 2',
+describe("a role's agent list on agent-target requests", () => {
+  const member = () =>
+    ({
+      ...cliClient(["operator.read", "operator.write", "operator.admin"]),
+      authenticatedUserProfile: {
+        profileId: "dave",
+        displayName: "Dave",
+        hasAvatar: false,
+        updatedAt: 1,
+      },
+      preparedSessionProfile: { profileId: "dave", aliases: new Set(["dave"]), role: null },
+    }) as Client;
+
+  beforeEach(() => {
+    const role = {
+      agents: ["main"],
+      scopes: ["operator.read", "operator.write", "operator.admin"],
+    };
+    config = {
+      agents: { entries: { main: {}, ops: {} } },
+      gateway: {
+        roles: {
+          default: "member",
+          definitions: { member: { ...role, sessions: { others: "none" } } },
+        },
+      },
+    } as OpenClawConfig;
+  });
+
+  it.each([
+    ["memory.search", searchParams],
+    ["memory.search", { query: "x" }],
+    ["memory.status", {}],
+    ["agents.files.list", {}],
+    ["agents.files.get", { name: "MEMORY.md" }],
+    ["agents.files.set", { name: "USER.md", content: "x" }],
+    ["agents.workspace.list", {}],
+    ["agents.workspace.get", { path: "MEMORY.md" }],
+    ["doctor.memory.status", {}],
+    ["doctor.memory.dreamDiary", {}],
+    ["doctor.memory.resetDreamDiary", {}],
+  ])("refuses %s %j for an agent outside the role", async (method, params) => {
+    expectRpcError(await call(method, { ...params, agentId: "ops" }, member()), {
+      code: "FORBIDDEN",
+      message: expect.stringContaining("Your role on this Gateway does not include this agent."),
     });
     expect(open).not.toHaveBeenCalled();
-  },
-);
+  });
+
+  it("answers an unknown agent as not found and serves an allowed agent in any spelling", async () => {
+    expectRpcError(
+      await call("agents.files.get", { agentId: "nobody", name: "MEMORY.md" }, member()),
+      {
+        message: 'agent "nobody" not found',
+      },
+    );
+    expectRpcResult(
+      await call("memory.search", { ...searchParams, agentId: " MAIN " }, member()),
+      expect.objectContaining({ agentId: "main" }),
+    );
+  });
+});
+
+it("directs a legacy search to v2 when the memory owner registers only a provider runtime", async () => {
+  const respond = await call("memory.search", { query: "x", version: 1 });
+  expectRpcError(respond, {
+    code: "INVALID_REQUEST",
+    message:
+      'memory plugin "records" uses the provider runtime; retry memory.search with version: 2',
+  });
+  expect(open).not.toHaveBeenCalled();
+});
 
 describe("Memory Core legacy owner", () => {
   const sessionHit = (path: string): MemorySearchResult => ({

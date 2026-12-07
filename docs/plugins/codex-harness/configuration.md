@@ -54,7 +54,12 @@ restrictions reuse the same native thread, including after a connection restart.
 Temporary restrictions, such as per-run allowlists, scheduled restrictions, or
 sender-specific restrictions, use an isolated thread where necessary and preserve
 the conversation's existing binding. A temporary first turn does not establish
-a permanent restricted binding.
+a permanent restricted binding. Verified subagent completions carrying inherited
+tool restrictions also use this temporary scope, so the next owner turn can
+resume the original thread with the unseen completion input and answer as quoted
+context. A successful owner turn covers that delta so later turns do not replay it.
+The completion still obeys its inherited restrictions;
+the child's own persistent policy is unchanged.
 
 When a managed restricted thread's creation policy changes, or an older binding
 has no saved policy fingerprint, OpenClaw creates a compatible successor and
@@ -117,9 +122,11 @@ threads; Codex's materialized 32 KiB default does not. Lightweight, ring-zero,
 message-only, and tool-disabled internal turns set the native project-document
 budget to zero instead.
 
-An inherited agent-workspace `AGENTS.md` snapshot stays fixed for its native
-thread, including when the file is edited, emptied, or removed. Start a new
-session to load the current workspace instructions.
+Inherited agent-workspace `AGENTS.md` edits take effect on the next turn, including
+when a native thread resumes. Unchanged local files reuse the workspace reader's
+cached content after checking file identity and timestamps. An empty or missing
+file, or failed workspace preparation, retains the last snapshot delivered to the
+bound native thread; transient threads do not update that fallback.
 
 This byte budget is separate from the character-based workspace bootstrap
 limits configured through `agents.defaults.bootstrapMaxChars` and
@@ -131,14 +138,13 @@ whether any individual file was fully loaded or truncated.
 
 ### Compaction
 
-`agents.defaults.compaction.model` selects the model for OpenClaw host summaries,
-including the history summary before seeding a fresh Codex thread. Doctor preserves
-this setting. Native Codex compaction and `/compact` remain owned by Codex and do
-not use this override. A locked model selection also takes precedence over the
-host summary model.
+OpenClaw host summaries, including the history summary before seeding a fresh
+Codex thread, use the session's model. Native Codex compaction and `/compact`
+remain owned by Codex.
 
-Do not set `compaction.provider` on Codex-backed agents. Doctor removes unsupported
-provider overrides and migrates legacy Lossless configuration as described below.
+After native compaction, context usage reflects Codex's new history estimate.
+When Codex supplies no estimate, context usage stays unknown until the next
+reported measurement. Compaction does not reset cumulative token usage.
 
 An authored `models.providers.*.models[].contextTokens` cap is forwarded to
 Codex thread start and resume as `model_context_window`. Codex clamps the value
@@ -160,11 +166,9 @@ not inherit another model's cap.
 Lossless remains supported as a context engine for assembly, ingestion, and
 maintenance around Codex turns, configured through
 `plugins.slots.contextEngine: "lossless-claw"` and
-`plugins.entries.lossless-claw.config.summaryModel`, not through
-`agents.defaults.compaction.provider`. `openclaw doctor --fix` migrates the
-old `compaction.provider: "lossless-claw"` shape to the Lossless
-context-engine slot when Codex is the active runtime, but native Codex still
-owns compaction. The native app-server harness supports context engines
+`plugins.entries.lossless-claw.config.summaryModel`. `openclaw doctor --fix`
+migrates an older Lossless compaction setting to the Lossless context-engine
+slot when Codex is the active runtime, but native Codex still owns compaction. The native app-server harness supports context engines
 that need pre-prompt assembly; generic CLI backends, including `codex-cli`,
 do not provide that host capability.
 
@@ -244,9 +248,7 @@ automatic compaction threshold = 700000 active tokens
 ```
 
 The native Codex translation is not a Responses parameter set. Codex owns the
-native thread's context and compaction, so do not add
-`responsesServerCompaction` or `responsesCompactThreshold` to a Codex-backed
-model.
+native thread's context and compaction.
 
 Start from a complete Codex model catalog compatible with the installed Codex
 version. For the exact `gpt-5.6-sol` entry, preserve the rest of the descriptor

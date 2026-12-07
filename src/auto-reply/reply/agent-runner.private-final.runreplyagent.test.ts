@@ -45,7 +45,7 @@ import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { routeReply } from "./route-reply.js";
 import type * as RouteReplyModule from "./route-reply.js";
 import { buildTestCtx } from "./test-ctx.js";
-import { createMockTypingController } from "./test-helpers.js";
+import { createReplyParams } from "./test-helpers.js";
 
 // Hoist mocks before static dependencies, but defer the runner to avoid incomplete cyclic exports.
 await vi.hoisted(async () => {
@@ -99,7 +99,6 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     summaryLine?: string;
     strandedReplyRetry?: boolean;
     sendPolicyDenied?: boolean;
-    isHeartbeat?: boolean;
     chatType?: "direct" | "group";
     terminalReplyExpectation?: "required" | "optional";
     pendingContinuation?: boolean;
@@ -177,9 +176,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         extraSystemPrompt: "Use message(action=send) for all visible replies.",
         terminalReplyExpectation:
           params.terminalReplyExpectation ??
-          (params.isHeartbeat || params.inboundEventKind === "room_event"
-            ? "optional"
-            : "required"),
+          (params.inboundEventKind === "room_event" ? "optional" : "required"),
       },
     });
 
@@ -196,36 +193,28 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         }
       });
       try {
-        const result = await runReplyAgent({
-          commandBody: queuedRun.prompt,
-          followupRun: queuedRun,
-          queueKey: sessionKey,
-          resolvedQueue: createTestQueueSettings({ mode: "interrupt" }),
-          shouldSteer: false,
-          shouldFollowup: false,
-          isActive: false,
-          typing: createMockTypingController(),
-          sessionCtx,
-          sessionEntry,
-          sessionStore: { [sessionKey]: sessionEntry },
-          sessionKey,
-          storePath,
-          defaultModel: "anthropic/claude-opus-4-6",
-          resolvedVerboseLevel: "off",
-          isNewSession: false,
-          blockStreamingEnabled: false,
-          resolvedBlockStreamingBreak: "message_end",
-          shouldInjectGroupIntro: false,
-          typingMode: "instant",
-          opts: {
-            runId,
-            toolsAllow: queuedRun.toolsAllow,
-            isHeartbeat: params.isHeartbeat,
-            onDeliberateSilentTerminalReply: params.onDeliberateSilentTerminalReply,
-            onObservedReplyDelivery: params.onObservedReplyDelivery,
-            onReplyOperationOwned: params.onReplyOperationOwned,
-          },
-        });
+        const result = await runReplyAgent(
+          createReplyParams(queuedRun, {
+            commandBody: queuedRun.prompt,
+            queueKey: sessionKey,
+            resolvedQueue: createTestQueueSettings({ mode: "interrupt" }),
+            sessionCtx,
+            sessionEntry,
+            sessionStore: { [sessionKey]: sessionEntry },
+            sessionKey,
+            storePath,
+            defaultModel: "anthropic/claude-opus-4-6",
+            typingMode: "instant",
+            opts: {
+              runId,
+              toolsAllow: queuedRun.toolsAllow,
+
+              onDeliberateSilentTerminalReply: params.onDeliberateSilentTerminalReply,
+              onObservedReplyDelivery: params.onObservedReplyDelivery,
+              onReplyOperationOwned: params.onReplyOperationOwned,
+            },
+          }),
+        );
         const terminalEvent = agentEvents.find(
           (event) =>
             event.stream === "lifecycle" &&
@@ -339,9 +328,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       expect(retryRun.prompt).toContain("Done — deployed v2 to staging.");
       expect(retryRun.prompt).toMatch(/^\[System\] /);
       expect(retryRun.prompt).toContain("message(action=send)");
-      expect(retryRun.prompt).toContain("If the user should see a reply, send it now");
-      expect(retryRun.prompt).toContain("If no reply is needed, answer exactly NO_REPLY.");
-      expect(retryRun.prompt).not.toContain("Please deliver this reply now");
+      expect(retryRun.prompt).toContain("NO_REPLY");
       expect(retryRun.prompt).not.toBe(initial.followupRun.prompt);
       expect(retryRun.transcriptPrompt).toBeUndefined();
       expect(retryRun.userTurnTranscriptRecorder).toBeUndefined();

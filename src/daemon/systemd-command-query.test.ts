@@ -22,7 +22,7 @@ import {
   buildSystemdManagerPropertyOutput,
   buildSystemdUnitPropertyOutput,
 } from "./service.test-helpers.js";
-import { createSystemdCommandQuery } from "./systemd-command-query.js";
+import { createSystemdCommandQuery as createQuery } from "./systemd-command-query.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
 import { buildSystemdUnit } from "./systemd-unit.js";
 import {
@@ -35,9 +35,9 @@ let queryEnv: { HOME: string; XDG_RUNTIME_DIR: string; DBUS_SESSION_BUS_ADDRESS:
 const unitName = "openclaw-gateway.service";
 const callArgs = ["call", "org.test", "/unitName", "org.test.Manager", "LoadUnit", "s", unitName];
 const unavailable = () => new Error("inspection unavailable");
-const reader = (options?: Parameters<typeof createSystemdCommandQuery>[2]) =>
-  createSystemdCommandQuery(queryEnv, unitName, options, unavailable);
-const query = async (options?: Parameters<typeof createSystemdCommandQuery>[2]) =>
+const reader = (options?: Parameters<typeof createQuery>[2]) =>
+  createQuery(queryEnv, unitName, options, unavailable);
+const query = async (options?: Parameters<typeof createQuery>[2]) =>
   (await reader(options)).query(callArgs, ["o"]);
 const success = (stdout: string) => ({ code: 0, termination: "exit" as const, stdout, stderr: "" });
 const failure = (stderr: string) => ({ ...success(""), code: 1, stderr });
@@ -55,36 +55,33 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["before query", "during query"])(
-  "names the expired effective-command probe: %s",
-  async (phase) => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    const commandReader = await createSystemdCommandQuery(
-      queryEnv,
-      unitName,
-      {
-        timeoutMs: 100,
-        systemdReadTarget: {
-          scope: "system",
-          unitName,
-          unitPath: `/etc/systemd/system/${unitName}`,
-        },
+it.each(["before query", "during query"])("names the expired probe: %s", async (phase) => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const commandReader = await createQuery(
+    queryEnv,
+    unitName,
+    {
+      timeoutMs: 100,
+      systemdReadTarget: {
+        scope: "system",
+        unitName,
+        unitPath: `/etc/systemd/system/${unitName}`,
       },
-      unavailable,
-    );
-    busctl.mockImplementation(async () => {
-      now = 101;
-      return success('o "/unit"');
-    });
-    if (phase === "before query") {
-      now = 101;
-    }
-    await expect(commandReader.query(callArgs, ["o"])).rejects.toThrow(
-      /Stalled check: (?:effective command LoadUnit|busctl call .* LoadUnit)\./,
-    );
-  },
-);
+    },
+    unavailable,
+  );
+  busctl.mockImplementation(async () => {
+    now = 101;
+    return success('o "/unit"');
+  });
+  if (phase === "before query") {
+    now = 101;
+  }
+  await expect(commandReader.query(callArgs, ["o"])).rejects.toThrow(
+    /Stalled check: (?:effective command LoadUnit|busctl call .* LoadUnit)\./,
+  );
+});
 
 it("does not infer ownership from expanded specifiers or normalized working directories", async () => {
   const home = queryEnv.HOME;
@@ -114,18 +111,16 @@ it("does not infer ownership from expanded specifiers or normalized working dire
     ),
   );
 
+  const definition = (name: string) => ({
+    programArguments: [`${home}/bin/openclaw`, "gateway", "--unit", name],
+    workingDirectory,
+    environment: { OPENCLAW_HOME: `${home}/openclaw`, UNIT_NAME: name },
+    environmentValueSources: { OPENCLAW_HOME: "inline", UNIT_NAME: "inline" },
+  });
   const command = await readSystemdServiceExecStart(queryEnv);
   expect(command).toEqual({
-    programArguments: [`${home}/bin/openclaw`, "gateway", "--unit", unitName],
-    workingDirectory,
-    environment: { OPENCLAW_HOME: `${home}/openclaw`, UNIT_NAME: unitName },
-    environmentValueSources: { OPENCLAW_HOME: "inline", UNIT_NAME: "inline" },
-    managedDefinition: {
-      programArguments: [`${home}/bin/openclaw`, "gateway", "--unit", "%n"],
-      workingDirectory,
-      environment: { OPENCLAW_HOME: `${home}/openclaw`, UNIT_NAME: "%n" },
-      environmentValueSources: { OPENCLAW_HOME: "inline", UNIT_NAME: "inline" },
-    },
+    ...definition(unitName),
+    managedDefinition: definition("%n"),
     managedOverrides: {},
     sourcePath: unit,
     definitionPaths: [unit],
@@ -135,6 +130,82 @@ it("does not infer ownership from expanded specifiers or normalized working dire
 });
 
 describe("systemd command query legacy compatibility", () => {
+  it.each(
+    [
+      { name: "empty", text: "", wire: '""' },
+      { name: "ASCII", text: "gateway value", wire: '"gateway value"' },
+      { name: "literal escapes", text: "'\"\\n", wire: String.raw`"\'\"\\n"` },
+      { name: "controls", text: "\x07\b\f\n\r\t\v", wire: String.raw`"\a\b\f\n\r\t\v"` },
+      {
+        name: "Unicode",
+        text: "\uFEFFcafé 🐙",
+        wire: String.raw`"\357\273\277caf\303\251 \360\237\220\231"`,
+      },
+      {
+        name: "combined",
+        text: "\uFEFFcafé 🐙 \x07\b\f\n\r\t\v'\"\\n",
+        wire: String.raw`"\357\273\277caf\303\251 \360\237\220\231 \a\b\f\n\r\t\v\'\"\\n"`,
+      },
+    ].flatMap(({ name, text, wire }) =>
+      [
+        { signature: "s", property: "WorkingDirectory", data: wire, value: text },
+        {
+          signature: "as",
+          property: "Environment",
+          data: `2 ${wire} "tail"`,
+          value: [text, "tail"],
+        },
+        {
+          signature: "a(sb)",
+          property: "EnvironmentFiles",
+          data: `2 ${wire} false "tail" true`,
+          value: [
+            [text, false],
+            ["tail", true],
+          ],
+        },
+        {
+          signature: "a(sasbttttuii)",
+          property: "ExecStart",
+          data: `2 ${wire} 2 ${wire} "tail" false 1 2 3 4 5 -6 7 "tail" 0 true 8 9 10 11 12 13 -14`,
+          value: [
+            [text, [text, "tail"], false, 1, 2, 3, 4, 5, -6, 7],
+            ["tail", [], true, 8, 9, 10, 11, 12, 13, -14],
+          ],
+        },
+      ].map((entry) => ({
+        name,
+        signature: entry.signature,
+        property: entry.property,
+        data: entry.data,
+        value: entry.value,
+      })),
+    ),
+  )(
+    "preserves $name values through legacy $signature negotiation",
+    async ({ signature, property, data, value }) => {
+      const args = [
+        "get-property",
+        "org.freedesktop.systemd1",
+        "/unit",
+        "org.freedesktop.systemd1.Service",
+        property,
+      ];
+      busctl
+        .mockResolvedValueOnce(unsupported)
+        .mockResolvedValue(success(`${signature} ${data}\n`));
+      const commandReader = await reader();
+
+      await expect(commandReader.query(args, [signature])).resolves.toEqual([value]);
+      await expect(commandReader.query(args, [signature])).resolves.toEqual([value]);
+      expect(busctl.mock.calls.map((call) => call[1])).toEqual([
+        ["--json=short", ...args],
+        args,
+        args,
+      ]);
+    },
+  );
+
   it("distinguishes the operator's manager exit transcript from an absent unit", async () => {
     const args = [...callArgs];
     args[4] = "GetUnitFileState";

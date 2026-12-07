@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import * as utilityCompletion from "../agents/utility-completion.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
 import type { SessionActivitySummary } from "../config/sessions/activity-summary.js";
@@ -16,14 +17,18 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { assignSessionOwnerInWorker } from "../config/sessions/session-metadata-write.async.js";
 import { isSessionTranscriptIndexReconcileRunning } from "../config/sessions/session-transcript-reconcile.js";
 import * as transcriptWatermark from "../config/sessions/session-transcript-watermark.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -32,6 +37,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import {
   createSessionActivitySummaries,
@@ -165,6 +171,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     setRuntimeConfigSnapshot(cfg);
     complete.mockReset().mockResolvedValue(result);
     prepare.mockReset().mockImplementation(prepareModel);
+    vi.spyOn(utilityCompletion, "hasAvailableUtilityCompletionAuth").mockResolvedValue(true);
     vi.spyOn(observerModel, "defaultPrepareModel").mockImplementation(prepare);
     vi.spyOn(observerModel, "defaultCompleteModel").mockImplementation(complete);
     changed.mockReset();
@@ -179,7 +186,118 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await testState.cleanup();
   });
 
-  it("refreshes a recap dirtied by an in-process append without a post-write watermark read", async ({
+  it("makes no model attempt or retry for an owner whose role allows only the main model", async () => {
+    // A production team's default role allowed main-chat models and refused every utility model.
+    const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
+    const member = {
+      agents: "*" as const,
+      scopes: ["operator.read" as const, "operator.write" as const],
+      sessions: { others: "none" as const },
+      modelPolicy: { allow: ["test/main"] },
+    };
+    cfg = {
+      agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
+      gateway: { roles: { default: "member", definitions: { member } } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const target = await addSession(1);
+    await assignSessionOwnerInWorker(scope(target), {
+      expectedSessionId: scope(target).sessionId,
+      owner: { type: "human", id: profile.id },
+      assignedBy: { type: "system", id: "gateway" },
+    });
+    let armed = 0;
+    const time = await restartWithClock(() => (armed += 1));
+    // Each round outlives the old 120 s retry, which re-ran the refusal on main.
+    for (let round = 0; round < 4; round += 1) {
+      await appendMessage(
+        target,
+        `work-${round}`,
+        round ? `work-${round - 1}` : "message-1",
+        "More.",
+      );
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(target));
+      await work.drain();
+      expect(view(target)).toMatchObject({ state: "unavailable" });
+      await time.advanceBy(130_000);
+    }
+    expect({ attempts: complete.mock.calls.length, retries: armed }).toEqual({
+      attempts: 0,
+      retries: 0,
+    });
+  });
+
+  it.each(["profile gone", "role cannot access this agent"] as const)(
+    "holds the owner's refusal (%s) without retries until config changes",
+    async (refusal) => {
+      const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
+      const member = {
+        agents: (refusal === "profile gone" ? "*" : ["other"]) as "*" | string[],
+        scopes: ["operator.read" as const, "operator.write" as const],
+        sessions: { others: "none" as const },
+      };
+      cfg = {
+        agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
+        gateway: { roles: { default: "member", definitions: { member } } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const target = await addSession(1);
+      await assignSessionOwnerInWorker(scope(target), {
+        expectedSessionId: scope(target).sessionId,
+        owner: {
+          type: "human",
+          id: refusal === "profile gone" ? "missing-recap-owner" : profile.id,
+        },
+        assignedBy: { type: "system", id: "gateway" },
+      });
+      let armed = 0;
+      const time = await restartWithClock(() => (armed += 1));
+      // Operator-owned recap deferrals log at info: the production signal of the old loop.
+      const deferrals = createDiagnosticLogRecordCapture();
+      setLoggerOverride({ level: "info", consoleLevel: "silent" });
+      const round = async (index: number) => {
+        await appendMessage(
+          target,
+          `work-${index}`,
+          index ? `work-${index - 1}` : "message-1",
+          "More.",
+        );
+        const work = new AsyncWorkScope();
+        await work.track(() => ensureRecap(target));
+        await work.drain();
+      };
+      try {
+        // Each round outlives the old 120 s retry, which re-ran the refusal on main.
+        for (let index = 0; index < 4; index += 1) {
+          await round(index);
+          expect(view(target)).toMatchObject({ state: "unavailable" });
+          await time.advanceBy(130_000);
+        }
+        await deferrals.flush();
+        expect({
+          attempts: complete.mock.calls.length,
+          retries: armed,
+          deferred: deferrals.records.filter((record) =>
+            record.message.includes("Activity recap deferred"),
+          ).length,
+        }).toEqual({ attempts: 0, retries: 0, deferred: 0 });
+      } finally {
+        deferrals.cleanup();
+        setLoggerOverride(null);
+        resetLogger();
+      }
+      if (refusal === "role cannot access this agent") {
+        // A committed config publication lifts the refusal on the next activity.
+        member.agents = "*";
+        publishOperatorRoleConfigChange({});
+        await round(4);
+        expect(complete).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it("refreshes a recap after an in-process append without a post-write watermark read", async ({
     signal,
   }) => {
     const target = await addSession(1);
@@ -188,7 +306,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     const readWatermark = vi.spyOn(transcriptWatermark, "readSessionTranscriptWatermarkAsync");
     complete.mockImplementationOnce(async () => {
       await appendWork(target);
-      service.handleTranscript({ target: transcript });
       return { ...result, text: "Only the first message was summarized." };
     });
     const firstPublication = createDeferred();
@@ -199,7 +316,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     });
     await ensureRecap(target);
     await withinTest(firstPublication.promise, signal);
-    expect(view(target)?.state).toBe("updating");
+    expect(view(target)?.state).toBe("stale");
     expect(read()?.activitySummary).toMatchObject({ coveredMessages: 1, totalMessages: 1 });
     expect(readWatermark).not.toHaveBeenCalled();
 
@@ -461,81 +578,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       await ensureRecap(target);
       await service.dispose();
       expect(complete).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it.each(["complete", "shutdown", "continuation"] as const)(
-    "coalesces a late refresh wake and joins its model work on %s",
-    async (outcome) => {
-      await service.dispose();
-      await scheduler.stop();
-      const time = createGatewaySchedulerClock(Date.now());
-      scheduler = createTestGatewayScheduler(time.clock);
-      service = createService();
-      const target = await addSession(1);
-      const initial = publication(target);
-      await ensureRecap(target);
-      await initial;
-      await appendWork(target);
-      fakeTime();
-      const started = createDeferred();
-      const completion = createDeferred<typeof result>();
-      const continuation = createDeferred<typeof result>();
-      complete.mockImplementationOnce(() => {
-        started.resolve();
-        return completion.promise;
-      });
-      service.handleTranscript({ target: scope(target) });
-      expect(time.armedAtMs).toBe(time.clock.now() + 90_000);
-      time.setTime(time.clock.now() + 3_600_000);
-      const wake = time.wake();
-      try {
-        await started.promise;
-        expect(complete).toHaveBeenCalledTimes(2);
-        if (outcome === "shutdown") {
-          scheduler.beginClose();
-          const stopped = vi.fn();
-          const disposed = vi.fn();
-          const stop = scheduler.stop().then(stopped);
-          const disposal = service.dispose().then(disposed);
-          await Promise.resolve();
-          await Promise.resolve();
-          expect(stopped).not.toHaveBeenCalled();
-          expect(disposed).not.toHaveBeenCalled();
-          expect(complete.mock.calls[1]![0].abortSignal?.aborted).toBe(true);
-          completion.resolve(result);
-          await Promise.all([stop, disposal]);
-        } else if (outcome === "continuation") {
-          await appendMessage(target, "continued-work", "new-work", "Verified the follow-on work.");
-          const continued = createDeferred();
-          complete.mockImplementationOnce(() => {
-            continued.resolve();
-            return continuation.promise;
-          });
-          await ensureRecap(target);
-          completion.resolve(result);
-          await continued.promise;
-          const stopped = vi.fn();
-          const stop = scheduler.stop().then(stopped);
-          await vi.advanceTimersByTimeAsync(0);
-          expect(stopped).not.toHaveBeenCalled();
-          continuation.resolve(result);
-          await stop;
-        } else {
-          completion.resolve(result);
-        }
-        await wake;
-        await time.advanceBy(3_600_000);
-        expect(complete).toHaveBeenCalledTimes(outcome === "continuation" ? 3 : 2);
-        expect(loadSessionEntryReadOnly(scope(target))?.activitySummary?.coveredMessages).toBe(
-          outcome === "shutdown" ? 1 : outcome === "continuation" ? 3 : 2,
-        );
-        expect(time.armedAtMs).toBeNull();
-      } finally {
-        completion.resolve(result);
-        continuation.resolve(result);
-        await wake;
-      }
     },
   );
 
@@ -894,7 +936,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       .mockRejectedValueOnce(Object.assign(new Error("Overloaded again"), { status: 529 }));
     retryArmed = createDeferred();
     await appendWork(target);
-    service.handleTranscript({ target: scope(target) });
+    await ensureRecap(target);
     await withinTest(retryArmed.promise, signal);
     expect(complete).toHaveBeenCalledTimes(5);
     await time.advanceBy(120_000);

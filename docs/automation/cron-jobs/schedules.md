@@ -25,6 +25,8 @@ These schedule flags work with both `openclaw automations add` and `openclaw aut
 
 Timestamps without a timezone are treated as UTC. Add `--tz America/New_York` to interpret an offset-less `--at` datetime, or to evaluate a cron expression, in that IANA timezone. Cron expressions without `--tz` use the Gateway host timezone. `--tz` is not valid with `--every` or `--on-exit`.
 
+For one-shot reminders in chat, the `automations` tool accepts a local date and time together with an IANA zone, for example `{kind:"at", at:"2026-12-06T13:00", tz:"Pacific/Kiritimati"}`. It saves the resulting instant in UTC. An explicit offset or `Z` keeps its meaning. If the clocks skip that time, choose another; if it occurs twice, specify which occurrence you want.
+
 The Control UI's **Run at** field uses your browser's local timezone. A time skipped by a daylight-saving transition is invalid; choose a time before or after the gap. A newly entered repeated fall-back time uses its first occurrence. Editing other fields preserves the existing one-shot instant, including its original offset and timestamp precision.
 
 Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are automatically staggered by up to 5 minutes to reduce load spikes. Use `--exact` to force precise timing, or `--stagger 30s` for an explicit window (cron schedules only).
@@ -36,6 +38,8 @@ An `on-exit` job disables itself when its payload is queued to run. Re-enable th
 The Gateway owns the watched command's process tree, including cleanup after failed startup. Cleanup must finish before its payload fires or a replacement command starts. If cleanup cannot be confirmed, the Gateway reports the failure, keeps a suspension blocker, and refuses to rearm that watch in the same process. Inspect and stop any remaining command processes, then restart the Gateway; disabling and re-enabling the job does not clear uncertain cleanup.
 
 Changing an `at` or `on-exit` job to an `every` or `cron` schedule clears its inherited `deleteAfterRun` setting. An explicit `deleteAfterRun` value in the same update takes precedence.
+
+In the Control UI, **Hourly → Between hours** selects scheduled hours, including the last one. For example, 08:00–22:00 schedules a run at 22:00 and still lets you use **Run now** at 23:00. To limit manual runs as well, enable **Only run during set hours** below the schedule. This separate window closes at its end time and can use a different time zone from the schedule.
 
 ### Heartbeat task migration
 
@@ -59,14 +63,18 @@ as schedules or read `HEARTBEAT.md`.
 ### Monitoring policies
 
 Use job-level policies for periodic checks that should respect quiet hours and
-foreground work. They apply through ordinary scheduler and session admission;
+agent-wide activity. They apply through ordinary scheduler and session admission;
 no separate heartbeat runner is involved.
 
 | Field                                    | Behavior                                                                                                               |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `activeHours: { start, end, timezone? }` | Restricts execution to a timezone-aware window. Start is inclusive; end is exclusive. Overnight windows are supported. |
-| `idleOnly: true`                         | Gives foreground work priority without occupying a running slot while waiting.                                         |
+| `idleOnly: true`                         | Waits for agent-wide quiet, including other cron jobs and foreground sessions, without occupying a running slot.       |
 | `payload.skipIfScratchEmpty: true`       | Skips an agent turn with explicitly empty scratch. Missing scratch still runs.                                         |
+
+`idleOnly: true` checks the whole agent, not just the target session. On busy
+shared agents, continuations may defer indefinitely. Set `idleOnly: false` or
+leave it unset to use normal admission.
 
 Omitting these fields keeps ordinary automation defaults. A manual force-run
 bypasses cadence, but still respects active hours, authorization, lifecycle, and
@@ -80,8 +88,12 @@ timezone. The window uses local wall-clock time across daylight saving changes,
 independently of the cron expression's schedule timezone.
 
 A one-shot `at` job due outside its active hours stays pending until the window
-opens. Recurring `every` and `cron` schedules skip that occurrence and advance
-to the next scheduled time.
+opens. If you edit its active hours, or change `agents.defaults.userTimezone`
+while the job is waiting on a `user` window, the scheduler checks the new window
+without waiting for the old retry time. Recurring `every` and `cron`
+schedules skip an out-of-window occurrence and advance to the next scheduled time.
+If nothing started, the job shows **Skipped** as its last result without adding a
+run to history. An explicit **Run now** attempt still appears in history.
 
 ```bash
 openclaw automations add \
@@ -99,8 +111,10 @@ openclaw automations add \
 
 The same flags work with `automations edit`. Supply both window endpoints when
 adding a window; edits can change one field of an existing window. Use
-`--clear-active-hours` to remove the window, `--no-idle-only` to turn off idle
-priority, or `--clear-idle-only` to remove that stored policy.
+`--clear-active-hours` to remove the window, `--no-idle-only` to turn off the
+idle-only policy, or `--clear-idle-only` to remove that stored policy. Turning
+off idle-only on a waiting one-shot makes the scheduler check it again without
+waiting for the busy retry. Its active hours still apply.
 
 Keep instructions explicit: name the sources or checklist, do not infer old
 tasks from past chats, and report changes that need attention. A human check-in
@@ -112,7 +126,7 @@ and [Owner delivery](/automation/cron-jobs/delivery#owner-delivery-and-direct-me
 
 A stream schedule keeps an operator-authored argv command running under the Gateway and fires the job from its stdout and stderr lines. Stream schedules are event-driven, never time-due, and are available by default.
 
-The agent-facing `automations` tool requires the creator turn to expose `exec` for the stream’s execution location. With `ask: "always"`, creating a stream asks the user to approve that specific persistent watcher. The question identifies the command and execution location, describes output behavior and delivery, and explains that the watcher continues after the conversation and automatically restarts after interruptions and Gateway restarts until disabled or deleted. Approval authorizes that saved watcher, not other commands or additional watchers.
+The agent-facing `automations` tool requires the creator turn to expose `exec` for the stream’s execution location. With `ask: "always"`, creating a stream asks the user to approve that specific persistent watcher. The question identifies the command and execution location, describes output behavior and delivery, and explains that the watcher continues after the conversation and automatically restarts after interruptions and Gateway restarts until disabled or deleted. Approval authorizes that saved watcher, not other commands or additional watchers. Time spent awaiting approval does not require another approval for the same proposal.
 
 ```json
 {
@@ -146,6 +160,8 @@ Conversational requests can disable or delete an authorized automation by its ex
 
 Approval covers the saved command and paths for the watcher's lifetime. Gateway streams check executable, script, and working-directory identity across the approval wait. Sandbox streams recheck the configured image and sandbox policy across that wait; guest paths resolve in the image and approved mounts. Approval does not permanently freeze image tags or files at those paths. Each sandbox start resolves the operator-configured image and pins its immutable Docker image ID for that attempt.
 
+New and reauthorized Gateway-hosted streams retain the requester who authorized their native process separately from the automation's payload. Each fresh process start, including a restart after an exit or Gateway restart, admits that requester again under current access and role policy. A requester who now requires a sandbox cannot restart the saved command on the Gateway. The already-admitted process keeps its existing lifetime and stop rules; unrelated payload edits do not replace its requester. Older host streams without a saved requester stop with a recorded error; re-enable them to capture your current authority. Streams authorized through an authless local connection can restart while that access mode remains configured.
+
 #### Sandboxed streams
 
 An agent using a supported local Docker sandbox can create a stream in a dedicated container. Every start and restart creates a fresh container from the configured image, with the same approved workspace, mounts, user, filesystem access, and network restrictions. The configured `setupCommand` runs for each fresh container. Commands and working directories refer to guest paths. There is no host fallback.
@@ -177,11 +193,22 @@ OpenClaw checks current session, operator, exec, and sandbox authority before ea
 
 A stream can continue running after a controller crash or lost connection until OpenClaw recovers and cleans it up. There is no autonomous execution lease inside the container. Recovery removes the exact recorded stream container through its original Docker daemon and confirms its absence before settling the workspace, deleting cleanup records, or starting a replacement. An unreachable or changed Docker daemon blocks replacement; restore access to the original daemon so cleanup can finish.
 
+Doctor lists configured, paused, and quarantined Docker streams by job ID. It
+also identifies stored definitions the Gateway did not load. To see the inventory
+in structured output, run
+`openclaw doctor --lint --only core/doctor/legacy-cron-store --severity-min info --json`.
+Doctor also reports container cleanup that the Gateway recorded as uncertain,
+even after job deletion or a change of cron store. For a stream outside the
+selected store, the warning includes its full cleanup reference. Doctor reads
+these records without contacting Docker or changing any jobs.
+
 After a Linux or macOS host reboot, recovery requires the same recorded machine identity before reclaiming a previous controller's cleanup work. Missing, changed, or unreadable machine identity keeps cleanup blocked; a hostname alone cannot establish that the previous controller is gone. OpenClaw retains only an application-specific hash of the OS machine identifier.
 
 Before downgrading, stop and settle sandbox streams on the current version. Older versions quarantine these jobs instead of running them on the Gateway. After upgrading again, explicitly restore or recreate them under current policy and approval; they do not resume automatically from quarantine.
 
 Set `cron.triggers.enabled: false` to disable streams together with condition-trigger scripts and script payloads. Disabling or removing the job stops the process; Gateway shutdown waits for process-tree teardown. Fast failures restart with the scheduler's built-in error backoff. Five consecutive runs shorter than 60 seconds leave the job in an error state and use the normal failure-alert path; manually re-enable the job to clear the restart cap.
+
+On Linux, a separate native process owner retains the stream's descendants if its command anchor crashes. It stops and reaps those descendants before the stream can restart, including children that detached into another process group. Losing that final cleanup owner still leaves the stream in an error state: re-enabling does not override unconfirmed cleanup. Inspect and stop the original workload through its service or container manager before restarting the Gateway and re-enabling it.
 
 ```bash
 openclaw automations add \
@@ -231,7 +258,7 @@ The Control UI preserves pacing bounds when duplicating a recurring job. Changin
 
 During an agent-turn run, a paced job can call the `automations` tool with `action: "next_check"` and `in: "30m"`. The proposal applies only to that currently running job and is measured from successful run completion. OpenClaw silently clamps it to the configured bounds. A future paced deadline remains the next scheduled check after a Gateway restart.
 
-Pacing without a proposal leaves the normal schedule unchanged. Failed, timed-out, and skipped runs discard the proposal, so existing retry and error-backoff behavior takes precedence. Manually forcing a recurring job is out-of-band and preserves its pending natural or paced slot. For condition-triggered jobs, the built-in minimum interval remains a lower bound even when a proposal requests an earlier check.
+Pacing without a proposal leaves the normal schedule unchanged. Failed, timed-out, and skipped runs discard any new proposal. A failed paced check retains its pending occurrence and retries with the existing error backoff, including after a Gateway restart; it does not fall back to the normal schedule until a check succeeds or the job is disabled. Manually forcing a recurring job is out-of-band and preserves its pending natural or paced slot. For condition-triggered jobs, the built-in minimum interval remains a lower bound even when a proposal requests an earlier check.
 
 ### `/loop` chat shortcut
 
@@ -253,30 +280,115 @@ This fires roughly 5-6 times a month instead of 0-1 times a month. To require bo
 
 An event trigger adds a headless condition script to an `every`, `cron`, or `stream` schedule. Time schedules evaluate it when due; stream schedules evaluate it for each closed batch. The scheduler runs the normal payload only when the script returns `fire: true`:
 
-```json5
-{
-  schedule: { kind: "every", everyMs: 30000 },
-  trigger: {
-    // Fires only when the observed status differs from the last evaluation.
-    script: "const res = await exec({ command: 'gh pr checks 123 --json state -q \\'.[].state\\' | sort -u' }); const status = String(res?.aggregated ?? '').trim(); json({ fire: status !== trigger.state?.status, message: `PR 123 CI: ${trigger.state?.status ?? 'unknown'} -> ${status}`, state: { status } });",
-    once: false,
-  },
-  payload: { kind: "agentTurn", message: "Investigate the CI status change." },
+For example, save this read-only PR CI gate as `watch-pr-ci.js`, then use
+`--trigger-script ./watch-pr-ci.js` with an agent-turn payload that investigates
+the changed checks. It compares the exact PR head and individual check/status
+identities, not an aggregate pass/fail string:
+
+```js
+const repo = "owner/repo";
+const pr = 123;
+async function readJson(command) {
+  const response = await exec({ command });
+  if (response.status !== "completed" || response.exitCode !== 0) {
+    // A failed evaluation records only this message, so say what failed in it.
+    const output = String(response.message || response.aggregated || "").slice(-200);
+    throw new Error("CI observation failed (exit " + response.exitCode + "): " + output);
+  }
+  return JSON.parse(response.aggregated);
 }
+const { headRefOid: head } = await readJson(
+  "gh pr view " + pr + " --repo " + repo + " --json headRefOid",
+);
+const pages = await readJson(
+  "gh api repos/" + repo + "/commits/" + head + "/check-runs --paginate --slurp",
+);
+const checks = pages
+  .flatMap((page) => page.check_runs)
+  .map((check) => ({
+    id: check.id,
+    name: check.name,
+    appId: check.app.id,
+    head: check.head_sha,
+    status: check.status,
+    conclusion: check.conclusion,
+  }))
+  .sort((a, b) => a.id - b.id);
+const commitStatus = await readJson("gh api repos/" + repo + "/commits/" + head + "/status");
+const contexts = commitStatus.statuses
+  .map((status) => ({
+    id: status.id,
+    context: status.context,
+    state: status.state,
+  }))
+  .sort((a, b) => a.context.localeCompare(b.context));
+const observed = { head, checks, contexts };
+const changed = JSON.stringify(observed) !== JSON.stringify(trigger.state);
+return {
+  fire: changed,
+  ...(changed
+    ? { message: "PR " + pr + " CI observation changed: " + JSON.stringify(observed) }
+    : {}),
+  state: observed,
+};
 ```
 
-Forced manual runs bypass this gate: `openclaw automations run <job-id>` (forced by default) and the `automations` tool with `action: "run", runMode: "force"` skip `trigger.script` and execute the payload directly. An `agentTurn` payload wakes the model even if the script would return `fire: false`. To test the gate, wait for a scheduled evaluation or use `openclaw automations run <job-id> --due` when the job is due. The tool's default `runMode: "due"` also honors the gate; neither due mode makes a job due early.
+A new head, a rerun with a new check identity, or a check/status transition fires
+the payload even when the aggregate status is unchanged. An unchanged observation
+returns `fire: false`, so no model turn or visible update is produced. Observation
+errors throw and remain actionable scheduler failures; do not convert them to
+`fire: false`. A failed evaluation records the thrown message as the run's error
+and keeps no command output, so the message must carry what you need to diagnose
+it. A trigger's `exec` waits for its command to finish within the trigger's time
+limit and returns `status: "completed"` or `"failed"`; `yieldMs` has no effect
+there. Only an explicit `background: true`, with the `process` tool allowed,
+returns `status: "running"` with a `sessionId` at once and leaves the command
+running after the trigger or script job ends. Without `process` it waits like
+any other command. A successful
+command's `aggregated` is exactly what the command wrote. When a command leaves a
+process running (`gh`, for example, can start a helper that outlives it),
+OpenClaw reports that in `response.warningText`, not in the output. Keep this example within the 16 KiB state limit by scoping large
+repositories to the checks the watcher owns. Do not use a change-only gate for an
+explicitly requested recurring report or digest: that job should deliver at its
+requested cadence even if the observations are unchanged.
+
+Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). `runMode: "force"` runs the check now; the default `runMode: "due"` runs it only when the job is due.
+
+Saving a condition or script payload checks the script for mistakes that would fail every run and refuses the save with the reason: a call to a tool the job cannot reach (not a built-in tool and not matched by the job's `toolsAllow`, read the same way as at run time: globs, any letter case), a `fire` value that is not `true` or `false`, or code that parses, calls or reads into `.stdout`, `.stderr`, `.output` or `.text` of an `exec()` result, which has no such fields (use `aggregated`). Only code that runs every time is checked: a call or read inside an `if` or `switch` branch, a loop, the right side of `&&`, `||` or `??`, or a `try` or `catch` block saves, and so does a read with a fallback such as `r.stdout ?? r.aggregated` or a call to a name tested with `typeof`. Code in a function body is checked as if the function runs. A job whose `toolsAllow` can grant plugin tools (`*`, a plugin tool group, or a plugin id) skips the tool-name check.
+
+When you add an enabled `every` watcher, or change the condition of one, inside its active hours, its first check runs right after the save instead of one interval later. A failure of that first check goes to the conversation that owns the job, like any other failure, while its creator can still fix it. A `cron` schedule, or an `every` schedule outside its active hours, waits for its own first time. Conditions are read-only by contract; a condition that writes anyway runs that write once at save time, and a first check that fires runs the payload.
 
 `openclaw doctor --fix` converts persisted trigger scripts that call `tools.call('exec', args)` and read the `.result.details` envelope. Doctor leaves custom or ambiguous scripts unchanged and identifies each affected job for manual conversion; standalone script payloads are not converted.
 
-The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the job after its first successful fired payload.
+The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the watcher after its first fired run completes successfully. If required delivery fails, the watcher stays armed and keeps its previous condition state. A later scheduled check can fire the payload again; it does not just resend the previous output.
 
 Changing a running watcher's condition or saved state protects that edit from the
 old evaluation's state updates and `once` completion, including after a Gateway
 restart. The completed payload still retains its run history. An unchanged
 watcher keeps its usual `once` behavior; renaming it does not reset its condition.
+Changing only its polling interval while its payload is running does not rearm
+it: the first successful run still disables the watcher, whether you save the
+change in Control UI or use `--every`. You can change its display name in the same edit.
 
 `fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
+
+Up to three conditions evaluate at once. Further checks stay queued, earliest due
+time first, and start as soon as a running check finishes or its condition fires.
+A queued check is not deferred or retried later, holds no run slot, spends none of
+its time budget, and keeps its occurrence across a Gateway restart.
+
+A scheduled check does not use one of the scheduler's run slots, so checks keep running
+while every run slot holds a long run. Only the payload of a fired condition needs a run
+slot. If a condition fires while every slot is busy, the run waits for a free slot and
+then runs its payload on the result of that one check; the wait does not count against
+the run's time budget. A cron config change keeps the wait; a Gateway stop or restart
+ends it without running the payload. Freed slots go to waiting payloads and queued runs in due-time
+order, so a run due before the condition's check still starts first. A check started by a manual or stream
+run, and the check of a job with a script payload, takes a run slot first.
+
+Cold runtime preparation can continue after an evaluation times out, so a later
+tick can reuse it. Preparation is limited to two minutes, or the script payload's
+budget when longer; cancelling the evaluation that started it still cancels preparation.
 
 Scripts call configured MCP server tools through the same `MCP.<server>.<tool>({ ...input })` namespace that interactive Code Mode uses. MCP is opt-in per server: a script can reach only the servers its job's `toolsAllow` (`--tools`) names with a server prefix, either an exact tool such as `wispr-flow__search_meetings` or a server-scoped glob such as `wispr-flow__*`. A wildcard `*`, a missing `toolsAllow`, or a glob without a server prefix gives the script no `MCP` namespace and starts no server, because evaluations can run every 30 seconds. A script whose source never mentions `MCP` also starts no server, even when `toolsAllow` names one for the payload. Within a named server, the owning agent's tool policy still applies, as in an interactive run. MCP calls go through the same before-tool-call hooks and approvals and return the same untrusted-content results. Each evaluation starts its own runtime for the named servers only and retires it when the evaluation ends; a slow server shutdown finishes in the background after a 1-second grace. Connecting and listing tools count toward the 30-second budget, and each MCP call counts toward the 5-call limit. A named server that fails to start is absent from `MCP`; if the script then fails, the run error ends with `MCP server "<name>" is unavailable: <reason>`.
 

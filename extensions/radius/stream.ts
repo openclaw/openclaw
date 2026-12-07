@@ -6,9 +6,12 @@ import {
   type SimpleStreamOptions,
   type StreamFunction,
   type ToolCall,
+  type Usage,
 } from "openclaw/plugin-sdk/llm";
 import { createProviderHttpError } from "openclaw/plugin-sdk/provider-http";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import {
+  applyProviderPayloadHook,
   buildGuardedModelFetch,
   buildAssistantMessage,
   createEmptyTransportUsage,
@@ -16,6 +19,7 @@ import {
   notifyProviderHttpResponse,
   parseTerminalToolCallArguments,
   iterateSseFrames,
+  mergeTransportHeaders,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -61,10 +65,10 @@ async function* readEvents(body: ReadableStream<Uint8Array>, signal?: AbortSigna
         signal?.throwIfAborted();
         return chunk;
       },
-      (pending) => {
-        if (Buffer.byteLength(pending, "utf8") > MAX_SSE_EVENT_BYTES) {
-          throw new Error("Radius SSE event exceeds 16 MiB");
-        }
+      {
+        max: MAX_SSE_EVENT_BYTES,
+        unit: "bytes",
+        message: "Radius SSE event exceeds 16 MiB",
       },
     )) {
       const data = frame
@@ -100,13 +104,34 @@ export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptio
       if (type === "done" || type === "error") {
         const rawUsage = record(event.usage);
         const cost = record(rawUsage.cost);
+        const input = number(rawUsage.input);
+        const output = number(rawUsage.output);
+        const cacheRead = number(rawUsage.cacheRead);
+        const cacheWrite = number(rawUsage.cacheWrite);
+        // An upstream context snapshot is the provider's own fact; otherwise Pi's usage splits
+        // the measured prompt into uncached input and cache reads and writes.
+        const upstream = asOptionalRecord(rawUsage.contextUsage);
+        const promptTokens = input + cacheRead + cacheWrite;
+        const contextUsage: Usage["contextUsage"] =
+          upstream?.state === "unavailable"
+            ? { state: "unavailable" }
+            : upstream?.state === "available"
+              ? {
+                  state: "available",
+                  promptTokens: number(upstream.promptTokens),
+                  totalTokens: number(upstream.totalTokens),
+                }
+              : type === "done" && promptTokens > 0
+                ? { state: "available", promptTokens, totalTokens: promptTokens + output }
+                : { state: "unavailable" };
         partial.usage = {
           ...rawUsage,
-          input: number(rawUsage.input),
-          output: number(rawUsage.output),
-          cacheRead: number(rawUsage.cacheRead),
-          cacheWrite: number(rawUsage.cacheWrite),
+          input,
+          output,
+          cacheRead,
+          cacheWrite,
           totalTokens: number(rawUsage.totalTokens),
+          contextUsage,
           cost: {
             ...cost,
             input: number(cost.input),
@@ -250,9 +275,7 @@ export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptio
       let response: Response | undefined;
       try {
         if (!options?.apiKey) {
-          throw new Error(
-            "No Radius access token configured. Run openclaw models auth login --provider radius.",
-          );
+          throw new Error("No Radius access token configured.");
         }
         options.signal?.throwIfAborted();
         let payload: unknown = {
@@ -268,23 +291,24 @@ export function createRadiusStreamFn(): StreamFunction<string, RadiusStreamOptio
             toolChoice: options.toolChoice,
           },
         };
-        const replacement = await options.onPayload?.(payload, model);
-        if (replacement !== undefined) {
-          payload = replacement;
-        }
+        payload = await applyProviderPayloadHook(options, payload, model);
         options.signal?.throwIfAborted();
         const guardedFetch = buildGuardedModelFetch(model, options.timeoutMs, {
           sanitizeSse: false,
         });
         response = await guardedFetch(`${model.baseUrl.replace(/\/+$/u, "")}/messages`, {
           method: "POST",
-          headers: {
-            authorization: `Bearer ${options.apiKey}`,
-            accept: "text/event-stream",
-            "content-type": "application/json",
-            ...model.headers,
-            ...options.headers,
-          },
+          headers: omitNullRequestHeaders(
+            mergeTransportHeaders(
+              {
+                authorization: `Bearer ${options.apiKey}`,
+                accept: "text/event-stream",
+                "content-type": "application/json",
+              },
+              model.headers,
+              options.headers,
+            ),
+          ),
           body: JSON.stringify(payload),
           signal: options.signal,
         });

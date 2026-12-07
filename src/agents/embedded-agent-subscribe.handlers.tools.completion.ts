@@ -1,7 +1,9 @@
 import { asOptionalObjectRecord, asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
 import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import type { PluginHookAfterToolCallEvent } from "../plugins/types.js";
 import { projectProgressCardChannelUpdate } from "../session-cards/progress-card-channel-summary.js";
 import { normalizeAcceptedSessionSpawnResult } from "./accepted-session-spawn.js";
@@ -11,9 +13,15 @@ import {
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
-import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  visibleMessageText,
+  progressPostKey,
+  getProgressPost,
+  projectMessagingToolText,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   isDeliveredCoreCurrentChannelWidgetResult,
+  readDeliveredMessageText,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
 import {
@@ -56,11 +64,10 @@ import {
   buildCommandItemId,
   buildCommandItemTitle,
   buildToolCallSummary,
-  buildToolStartKey,
   emitAgentEventCallbackBestEffort,
   emitToolActivityEvent,
+  finalizeToolActivity,
   isExecToolName,
-  toolStartData,
 } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { ToolHandlerContext } from "./embedded-agent-subscribe.handlers.types.js";
 import {
@@ -88,6 +95,8 @@ import {
 import { resolveFileMutationToolName } from "./tool-mutation-names.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
+import { successfulToolUsage } from "./tool-usage.js";
 import { cancelAskUserPromptDelivery } from "./tools/ask-user-tool.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
@@ -96,6 +105,7 @@ export async function prepareToolExecutionEnd(
   ctx: ToolHandlerContext,
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
   readResult: () => unknown,
+  nestedToolUsageId?: string | null,
 ) {
   const toolName = normalizeToolPolicyName(evt.toolName);
   const toolCallId = evt.toolCallId;
@@ -118,10 +128,10 @@ export async function prepareToolExecutionEnd(
       // A later successful app result supersedes the earlier launch target.
       ctx.state.latestMcpAppChannelView = channelView;
     }
-    const connectAction = readMcpConnectAction(result);
-    if (connectAction) {
-      ctx.state.latestMcpConnectAction = connectAction;
-    }
+  }
+  const connectAction = readMcpConnectAction(result);
+  if (connectAction) {
+    ctx.state.latestMcpConnectAction = connectAction;
   }
   try {
     ctx.params.onAgentToolResult?.({
@@ -156,6 +166,16 @@ export async function prepareToolExecutionEnd(
     initialCallSummary?.ownerKey,
     structuredReplaySafe,
   );
+  if (
+    !observerIsError &&
+    ctx.params.codeModeExecToolNames?.has(toolName) &&
+    startData?.codeModeReadResult &&
+    typeof result === "object" &&
+    result !== null &&
+    getInternalToolResultProvenance(result) === startData.codeModeReadResult
+  ) {
+    callSummary.replaySafe = true;
+  }
   // A racing observer can consume the active wrapper boundary. Settled and
   // custom producers use their terminal fact, while policy blocks override it.
   const executionStarted =
@@ -178,7 +198,7 @@ export async function prepareToolExecutionEnd(
     toolCallId,
     ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
     meta,
-    replaySafe: callSummary.replaySafe,
+    replaySafe: !executionStarted || callSummary.replaySafe,
     isError: observerIsError,
     ...(terminate ? { terminate: true } : {}),
     ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
@@ -228,12 +248,31 @@ export async function prepareToolExecutionEnd(
             ...(terminalErrorMessage ? { error: terminalErrorMessage } : {}),
             ...(terminalDiagnostic ? { terminalDiagnostic } : {}),
             ...(validationErrorSummary ? { validationErrorSummary } : {}),
+            ...(evt.executionStarted === false && evt.errorKind === "unknown-tool"
+              ? { unknownTool: true as const }
+              : {}),
             timedOut: isToolResultTimedOut(sanitizedResult) || undefined,
             middlewareError: isMiddlewareToolResultError(sanitizedResult) || undefined,
           },
         }
       : {}),
   });
+  if (terminal.effectReceipt.state === "read_completed") {
+    terminalMeta.replaySafe = true;
+  }
+  const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
+  if (
+    ctx.params.toolUsageRecorder &&
+    toolUsageId &&
+    (trackedExecutionStarted ?? evt.executionStarted) === true &&
+    successfulToolUsage({
+      isError: observerIsError,
+      result,
+      executionStarted: terminal.executionStarted,
+    })
+  ) {
+    ctx.params.toolUsageRecorder.record(toolUsageId);
+  }
   ctx.state.lastToolError = terminal.lastToolError;
   const terminalErrorStatus = terminal.executionStarted ? "failed" : "blocked";
   const toolErrorSummary = ctx.state.lastToolError
@@ -270,7 +309,11 @@ export async function prepareToolExecutionEnd(
           hookResult: toolSendReceiptResult,
           isError: isToolError,
         }));
-  const messageText = isMessagingSend ? readMessagingText(startArgs) : undefined;
+  const deliveredText = readDeliveredMessageText(toolSendReceiptResult);
+  const sentText = projectMessagingToolText(
+    isMessagingSend ? readMessagingText(startArgs) : undefined,
+    deliveredText,
+  );
   const argumentMediaUrls = isMessagingSend ? collectMessagingMediaUrlsFromRecord(startArgs) : [];
   const hasRichContent = isMessagingSend && hasMessagingRichContent(startArgs);
   const messageTarget = hasMessagingTargetEvidence
@@ -291,6 +334,19 @@ export async function prepareToolExecutionEnd(
   const extractionResult = applyToolSendReceiptForExtraction(result, toolSendReceiptResult);
   const confirmedMessageTarget =
     messageTarget && extractMessagingToolSendResult(messageTarget, extractionResult);
+  const deliveredToCurrentRoute =
+    didDeliverMessagingResult &&
+    isDeliveredMessagingToolSendToCurrentSource({
+      send: confirmedMessageTarget,
+      config: ctx.params.config,
+      currentProvider: ctx.params.messageChannel,
+      currentAccountId: ctx.params.currentAccountId,
+      currentChannelId: ctx.params.currentChannelId,
+      currentMessagingTarget: ctx.params.currentMessagingTarget,
+      currentThreadId: ctx.params.currentThreadId,
+      sessionKey: ctx.params.sessionKey,
+      deliveredPayload: extractionResult,
+    });
   const deliveredMessageToolSourceReply =
     didDeliverMessagingResult &&
     isDeliveredMessageToolOnlySourceReplyResult({
@@ -300,17 +356,7 @@ export async function prepareToolExecutionEnd(
       result,
       hookResult: toolSendReceiptResult,
       isError: isToolError,
-      allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
-        send: confirmedMessageTarget,
-        config: ctx.params.config,
-        currentProvider: ctx.params.messageChannel,
-        currentAccountId: ctx.params.currentAccountId,
-        currentChannelId: ctx.params.currentChannelId,
-        currentMessagingTarget: ctx.params.currentMessagingTarget,
-        currentThreadId: ctx.params.currentThreadId,
-        sessionKey: ctx.params.sessionKey,
-        deliveredPayload: extractionResult,
-      }),
+      allowExplicitSourceRoute: deliveredToCurrentRoute,
       deliveryConfirmed: didDeliverMessagingResult,
     });
   const deliveredCurrentSourceReply =
@@ -324,7 +370,10 @@ export async function prepareToolExecutionEnd(
     });
   const sourceReplyFinal =
     deliveredMessageToolSourceReply || messageDelivery?.sourceReplyDelivered
-      ? resolveMessageToolSourceReplyFinal(startArgs, ctx.params.messageToolFinalByDefault)
+      ? resolveMessageToolSourceReplyFinal(startArgs, ctx.params.messageToolFinalByDefault, {
+          assistantMessage: startData?.issuingAssistant,
+          toolCallId,
+        })
       : undefined;
   ctx.state.sourceReplyDelivered ||= messageDelivery?.sourceReplyDelivered;
   if (
@@ -333,33 +382,35 @@ export async function prepareToolExecutionEnd(
   ) {
     ctx.state.sourceReplyDeliveryState = "delivered";
   }
-  if (didDeliverMessagingResult && messageText) {
-    ctx.state.messagingToolSentTexts.push(messageText);
-    ctx.state.messagingToolSentTextsNormalized.push(normalizeTextForComparison(messageText));
+  if (didDeliverMessagingResult && sentText.text) {
+    ctx.state.messagingToolSentTexts.push(sentText.text);
     ctx.trimMessagingToolSent();
   }
+  const post = getProgressPost(messageDelivery);
   if (didDeliverMessagingResult && confirmedMessageTarget) {
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
-      ...(messageText ? { text: messageText } : {}),
+      ...(post ? { [progressPostKey]: post } : {}),
+      ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
       ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
     });
     ctx.trimMessagingToolSent();
   }
+  const sourceReplyText = deliveredMessageToolSourceReply
+    ? (deliveredText ?? readMessageToolSourceReplyText(startArgs))
+    : deliveredToCurrentRoute && isMessagingSend && !messageDelivery?.partialDelivery
+      ? sentText.text
+      : undefined;
+  if (post || sourceReplyText) {
+    ctx.state.currentSourceMessagingToolSentTexts.push(
+      post ?? visibleMessageText(sourceReplyText ?? ""),
+    );
+    ctx.trimMessagingToolSent();
+  }
   if (deliveredCurrentSourceReply) {
     ctx.state.messageToolOnlySourceReplyDelivered = true;
-    if (deliveredMessageToolSourceReply) {
-      const sourceReplyText = readMessageToolSourceReplyText(startArgs);
-      const normalizedSourceReplyText = sourceReplyText
-        ? normalizeTextForComparison(sourceReplyText)
-        : "";
-      if (normalizedSourceReplyText) {
-        ctx.state.currentSourceMessagingToolSentTextsNormalized.push(normalizedSourceReplyText);
-        ctx.trimMessagingToolSent();
-      }
-    }
     ctx.params.onDeliveredMessageToolOnlySourceReply?.();
   }
   if (didDeliverMessagingResult && isMessagingSend) {
@@ -376,13 +427,6 @@ export async function prepareToolExecutionEnd(
       ctx.trimMessagingToolSent();
     }
   }
-  ctx.state.turnToolsOnlySourceProgress =
-    (ctx.state.turnToolsOnlySourceProgress ?? true) &&
-    sourceReplyFinal === false &&
-    isMessagingSend &&
-    !isToolError &&
-    !messageDelivery?.partialDelivery;
-  ctx.state.lastToolTurnOnlySourceProgress = ctx.state.turnToolsOnlySourceProgress;
   // Track committed reminders only when cron.add completed successfully.
   if (
     !isToolError &&
@@ -397,6 +441,13 @@ export async function prepareToolExecutionEnd(
       : undefined;
   const endedAt = Date.now();
   const execDetails = readExecToolDetails(sanitizedResult);
+  // A routine check has no activity bubble, but errors and approval requests still surface.
+  const hideFromChannelProgress =
+    explicitHideFromChannelProgress ||
+    (readAutomationDisplayState(runId) !== "ordinary" &&
+      !isToolError &&
+      execDetails?.status !== "approval-pending" &&
+      execDetails?.status !== "approval-unavailable");
   const itemData = {
     ...projectAgentToolActivity({
       toolCallId,
@@ -406,7 +457,7 @@ export async function prepareToolExecutionEnd(
       meta,
       result: sanitizedResult,
       status: isToolError ? terminalErrorStatus : "completed",
-      hideFromChannelProgress: explicitHideFromChannelProgress,
+      hideFromChannelProgress,
     }),
     startedAt: startData?.startTime,
     endedAt,
@@ -415,7 +466,6 @@ export async function prepareToolExecutionEnd(
   // Activity acceptance can suppress presentation, but the tool has settled.
   ctx.state.itemActiveIds.delete(itemData.itemId);
   ctx.state.itemCompletedCount += 1;
-  const hideFromChannelProgress = explicitHideFromChannelProgress;
   const createResultData = () => ({
     phase: "result",
     name: toolName,
@@ -488,6 +538,9 @@ export async function prepareToolExecutionEnd(
       stream: "tool",
       data: createResultData(),
     });
+
+    ctx.state.toolActivityPresentation.complete(terminalMeta);
+    finalizeToolActivity(ctx);
 
     if (isExecToolName(toolName)) {
       const commandItemId = buildCommandItemId(toolCallId);

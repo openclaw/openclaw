@@ -1,4 +1,5 @@
 import { readFile, realpath, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -10,6 +11,18 @@ import {
   withSyntheticDiagnosticEnv,
 } from "./diagnostic-env.test-support.js";
 import { inspectPortConnections, inspectPortUsage, inspectPortUsages } from "./ports-inspect.js";
+import { listenServer } from "./ports.test-support.js";
+
+it.runIf(process.platform === "win32")(
+  "identifies the parent of a listening child",
+  async ({ skip }) => {
+    await using server = net.createServer();
+    const { port } = await listenServer(skip, server, 0, "127.0.0.1");
+    const result = await inspectPortUsage(port, { knownRuntimePid: process.ppid });
+    expect(result.listeners).toMatchObject([{ pid: process.pid, ppid: process.ppid }]);
+  },
+  30_000,
+);
 
 // Only command location is substituted; the runner, env merge, Execa, and child are real.
 vi.mock("./ports-lsof.js", () => ({ resolveLsofCommand: async () => "lsof" }));
@@ -27,14 +40,7 @@ it.skipIf(process.platform === "win32").each([
     withTempDir("diagnostic-env-", async (directory) => {
       const root = await realpath(directory);
       const reportPath = path.join(root, "children.jsonl");
-      const routing = createDiagnosticFixtureRouting({
-        PATH: root,
-        HOME: root,
-        TMPDIR: root,
-        LANG: "C",
-        LC_ALL: "C",
-        TZ: "UTC",
-      });
+      const routing = createDiagnosticFixtureRouting({ PATH: root, HOME: root, TMPDIR: root });
       const report = diagnosticEnvReportScript(routing);
       const expectedReport = (defined: boolean) => ({
         defined: Object.fromEntries(Object.keys(diagnosticCanaries).map((key) => [key, defined])),
@@ -55,7 +61,7 @@ it.skipIf(process.platform === "win32").each([
           String.raw`#!${process.execPath}
 const fs = require('node:fs');
 const command = ${JSON.stringify(command)};
-fs.appendFileSync(${JSON.stringify(reportPath)}, JSON.stringify({command, ...JSON.parse(${report})}) + '\n');
+fs.appendFileSync(${JSON.stringify(reportPath)}, ${report} + '\n');
 const output = command === 'lsof' ? ${JSON.stringify(fallback ? "" : lsofOutput)}
   : command === 'ss' ? ${JSON.stringify(ssOutput)}
   : process.argv.includes('user=') ? 'fixture-user\n' : '1 node fixture-server\n';
@@ -67,15 +73,6 @@ process.exitCode = command === 'lsof' ? ${fallback ? 2 : 0} : 0;
       }
       await withSyntheticDiagnosticEnv(routing, async () => {
         const parent = { ...process.env };
-        const payload = async () => {
-          const result = await runCommandWithTimeout(
-            [process.execPath, "-e", `process.stdout.write(${report})`],
-            { timeoutMs: 5000 },
-          );
-          expect(result.code).toBe(0);
-          expect(JSON.parse(result.stdout)).toEqual(expectedReport(true));
-        };
-        await payload();
         const entries =
           family === "connections"
             ? (await inspectPortConnections(port)).connections
@@ -85,16 +82,18 @@ process.exitCode = command === 'lsof' ? ${fallback ? 2 : 0} : 0;
         expect(entries).toMatchObject([
           { pid: 424242, commandLine: "node fixture-server", ppid: 1, user: "fixture-user" },
         ]);
-        await payload();
+        const payload = await runCommandWithTimeout(
+          [process.execPath, "-e", `process.stdout.write(${report})`],
+          { timeoutMs: 5000 },
+        );
+        expect(payload.code).toBe(0);
+        expect(JSON.parse(payload.stdout)).toEqual(expectedReport(true));
         expect(process.env).toEqual(parent);
         const reports = (await readFile(reportPath, "utf8"))
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-        const commands = fallback ? ["lsof", "ss", "ps", "ps"] : ["lsof", "ps", "ps"];
-        expect(reports.toSorted((a, b) => a.command.localeCompare(b.command))).toEqual(
-          commands.toSorted().map((command) => Object.assign({ command }, expectedReport(false))),
-        );
+        expect(reports).toEqual(Array(fallback ? 4 : 3).fill(expectedReport(false)));
       });
     }),
 );

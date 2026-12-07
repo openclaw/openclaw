@@ -9,10 +9,13 @@ import type {
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
 import {
   asNonNegativeFiniteNumber,
+  asNonNegativeInteger,
   asPositiveFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonEmptyStringPreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
+import { getAiTransportHost } from "../host.js";
 import type { OpenAICompletionsOptions } from "../provider-options.js";
 import {
   createOpenAICompletionsToolCallDeltaNormalizer,
@@ -24,6 +27,7 @@ import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import {
   appendAssistantMessageDiagnostic,
   recordSuppressedReasoning,
+  REASONING_DISABLED_ERROR_CODE,
 } from "../utils/diagnostics.js";
 import {
   createToolArgumentPreviewSchedule,
@@ -31,11 +35,11 @@ import {
   type ToolArgumentPreviewSchedule,
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
-import { createReasoningTagTextPartitioner } from "../utils/reasoning-tag-text-partitioner.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
 import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
+import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
 import { getCompat } from "./openai-transport-params.js";
 import {
   isOpenAICompletionsThinkingEnabled,
@@ -52,30 +56,26 @@ import {
 import type { RecoveredTextToolCall, TextToolCallRecoveryPart } from "./text-tool-call-recovery.js";
 import { iterateModelStream, throwIfModelStreamAborted } from "./transport-stream-shared.js";
 
-type OpenAICompatibleChoice = ChatCompletionChunk["choices"][number] & {
-  // Some compatible providers attach usage per choice instead of per chunk.
-  usage?: ChatCompletionChunk["usage"];
-  // Some compatible providers stream a complete message in place of delta.
-  message?: ChatCompletionChunk["choices"][number]["delta"];
-};
+let reasoningParserModule:
+  | Promise<typeof import("../utils/reasoning-tag-text-partitioner.js")>
+  | undefined;
 
 type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> & {
-  choices: OpenAICompatibleChoice[];
-  timings?: { prompt_ms?: number; predicted_ms?: number };
+  choices: (ChatCompletionChunk["choices"][number] & {
+    // Some compatible providers attach usage per choice instead of per chunk.
+    usage?: ChatCompletionChunk["usage"];
+    // Some compatible providers stream a complete message in place of delta.
+    message?: ChatCompletionChunk["choices"][number]["delta"];
+  })[];
+  timings?: {
+    prompt_n?: number;
+    predicted_n?: number;
+    cache_n?: number;
+    prompt_ms?: number;
+    predicted_ms?: number;
+    predicted_per_second?: number;
+  } | null;
 };
-
-type CompletionsStreamOptions = {
-  signal?: AbortSignal;
-  emitReasoning?: boolean;
-  strictReasoningTags?: boolean;
-  sawStreamDONE?: () => boolean;
-} & (
-  | {
-      mode: "direct";
-      beforeContentBlock: (nextType: "text" | "thinking" | "toolCall") => void;
-    }
-  | { mode?: "managed"; beforeContentBlock?: never }
-);
 
 function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
   const tc = toolCall as Record<string, unknown> | undefined;
@@ -90,7 +90,11 @@ function extractToolCallThoughtSignature(toolCall: unknown): string | undefined 
     readNonEmptyStringPreservingWhitespace(
       (tc.function as { thought_signature?: unknown } | undefined)?.thought_signature,
     ) ??
-    readNonEmptyStringPreservingWhitespace(tc.thought_signature)
+    readNonEmptyStringPreservingWhitespace(tc.thought_signature) ??
+    // LiteLLM proxies return Gemini signatures here.
+    readNonEmptyStringPreservingWhitespace(
+      asOptionalRecord(tc.provider_specific_fields)?.thought_signature,
+    )
   );
 }
 
@@ -140,8 +144,21 @@ export async function processCompletionsStream(
   output: MutableAssistantOutput,
   model: Model,
   stream: { push(event: AssistantMessageEvent): void },
-  options?: CompletionsStreamOptions,
+  options?: {
+    signal?: AbortSignal;
+    emitReasoning?: boolean;
+    strictReasoningTags?: boolean;
+    sawStreamDONE?: () => boolean;
+  } & (
+    | {
+        mode: "direct";
+        beforeContentBlock: (nextType: "text" | "thinking" | "toolCall") => void;
+      }
+    | { mode?: "managed"; beforeContentBlock?: never }
+  ),
 ) {
+  const { createReasoningTagTextPartitioner } = await (reasoningParserModule ??=
+    import("../utils/reasoning-tag-text-partitioner.js"));
   const MAX_POST_TOOL_CALL_BUFFER_BYTES = 256_000;
   const directMode = options?.mode === "direct";
   const emitReasoning = options?.emitReasoning ?? true;
@@ -340,6 +357,9 @@ export async function processCompletionsStream(
       appendRecoveredParts(
         deepSeekToolCallRecoverer?.push(delta.text) ?? [{ kind: "text", text: delta.text }],
       );
+    } else if (delta.text) {
+      // Inline tags stay hidden even on non-thinking rows, but retain their presence.
+      recordSuppressedReasoning(output);
     }
   };
   const emitReasoningUsageActivity = (hasReasoningUsageActivity: boolean) => {
@@ -405,6 +425,7 @@ export async function processCompletionsStream(
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
   let maxReasoningTokens = 0;
   let providerProcessingMs: number | undefined;
+  let generationTokensPerSecond: number | undefined;
   for await (const rawChunk of events) {
     throwIfModelStreamAborted(options?.signal);
     chunkPushedEvent = false;
@@ -412,15 +433,47 @@ export async function processCompletionsStream(
       continue;
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
-    output.responseId ||= chunk.id;
-    // Retain the provider-returned model when it differs from the requested id so
-    // routed/alias responses are not misattributed, matching the direct provider
-    // stream and the anthropic/responses managed transports.
-    if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
-      output.responseModel ||= chunk.model;
-    }
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-    const usage = chunk.usage || choice?.usage;
+    let usage = chunk.usage || choice?.usage;
+    if (
+      !usage &&
+      chunk.timings &&
+      output.usage.usageReport?.state !== "available" &&
+      (choice?.finish_reason || (finishReason && chunk.choices?.length === 0))
+    ) {
+      const prompt = asNonNegativeInteger(chunk.timings.prompt_n);
+      const completion = asNonNegativeInteger(chunk.timings.predicted_n);
+      const cached = asNonNegativeInteger(chunk.timings.cache_n);
+      if (prompt !== undefined && completion !== undefined) {
+        // llama.cpp's prompt_n excludes reused tokens; OpenAI's prompt_tokens includes them.
+        const promptTokens = prompt + (cached ?? 0);
+        usage = {
+          prompt_tokens: promptTokens,
+          completion_tokens: completion,
+          total_tokens: promptTokens + completion,
+          prompt_tokens_details: cached === undefined ? undefined : { cached_tokens: cached },
+        };
+      }
+    }
+    const rawChoiceDelta = choice?.delta ?? choice?.message;
+    // Transport heartbeats can carry placeholder ids/models. Attribute only
+    // chunks with response evidence, before buffering or hiding reasoning.
+    const hasResponseEvidence = Boolean(
+      choice?.finish_reason ||
+      (rawChoiceDelta &&
+        (rawChoiceDelta.tool_calls?.length || hasOpenAICompletionsDeltaContent(rawChoiceDelta))) ||
+      asNonNegativeFiniteNumber(usage?.prompt_tokens) !== undefined ||
+      asNonNegativeFiniteNumber(usage?.completion_tokens) !== undefined ||
+      asNonNegativeFiniteNumber(usage?.total_tokens) !== undefined ||
+      asNonNegativeFiniteNumber(usage?.completion_tokens_details?.reasoning_tokens) !== undefined,
+    );
+    if (hasResponseEvidence) {
+      output.responseId ||= chunk.id;
+      // Preserve actual routed/alias models without reporting the requested id twice.
+      if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
+        output.responseModel ||= chunk.model;
+      }
+    }
     // llama.cpp attaches final timings to the usage-only chunk when requested.
     if (
       chunk.timings !== undefined &&
@@ -429,6 +482,7 @@ export async function processCompletionsStream(
     ) {
       const promptMs = asNonNegativeFiniteNumber(chunk.timings?.prompt_ms);
       const predictedMs = asNonNegativeFiniteNumber(chunk.timings?.predicted_ms);
+      generationTokensPerSecond = asPositiveFiniteNumber(chunk.timings?.predicted_per_second);
       providerProcessingMs =
         promptMs !== undefined && predictedMs !== undefined
           ? asNonNegativeFiniteNumber(promptMs + predictedMs)
@@ -452,7 +506,6 @@ export async function processCompletionsStream(
         state: terminalUsage && completeCounts ? "available" : "unavailable",
       };
     }
-    const rawChoiceDelta = choice?.delta ?? choice?.message;
     if (!choice) {
       emitReasoningUsageActivity(hasReasoningUsageActivity);
       continue;
@@ -480,7 +533,7 @@ export async function processCompletionsStream(
       );
       const reasoningDeltas = reasoningBatch.deltas;
       const hasReasoningThinking = reasoningBatch.hasThinking;
-      if (hasReasoningThinking && !model.reasoning && !emitReasoning && !suppressedReasoning) {
+      if (hasReasoningThinking && !emitReasoning && !suppressedReasoning) {
         suppressedReasoning = true;
         recordSuppressedReasoning(output);
       }
@@ -507,6 +560,10 @@ export async function processCompletionsStream(
         } else {
           const hasLaterVisibleText = contentDeltaIndex < lastVisibleTextIndex;
           beginReasoning(hasLaterVisibleText);
+          if (!emitReasoning && !suppressedReasoning) {
+            suppressedReasoning = true;
+            recordSuppressedReasoning(output);
+          }
           if (emitReasoning) {
             if (currentBlock?.type === "toolCall" && !directMode) {
               queuePostToolCallDelta(contentDelta);
@@ -663,9 +720,20 @@ export async function processCompletionsStream(
       details: { processingMs: providerProcessingMs },
     });
   }
-  if (suppressedReasoning) {
+  if (
+    generationTokensPerSecond !== undefined &&
+    getAiTransportHost().isLocalGenerationModel?.(model, output.responseModel)
+  ) {
+    output.usage.generationTokensPerSecond = generationTokensPerSecond;
+  }
+  if (suppressedReasoning && !model.reasoning) {
     const error = recordSuppressedReasoning(output);
     if (error) {
+      // A normal reasoning-only stop cannot recover without changing this model row.
+      // Preserve the existing length-stop handling and its output-limit guidance.
+      if (output.stopReason === "stop") {
+        Object.assign(error, { code: REASONING_DISABLED_ERROR_CODE });
+      }
       throw error;
     }
   }
@@ -696,10 +764,19 @@ function warnMissingStreamingUsage(model: OpenAIModeModel) {
 export function shouldEmitOpenAICompletionsReasoning(
   model: OpenAIModeModel,
   options: OpenAICompletionsOptions | undefined,
+  mode: "direct" | "managed" = "managed",
 ) {
+  // Effort controls generation, not the reasoning needed to replay a tool turn.
+  if (
+    model.compat?.requiresReasoningContentOnAssistantMessages ||
+    requiresReasoningContentReplay(model.id)
+  ) {
+    return true;
+  }
   if (!model.reasoning) {
     return false;
   }
-  const effort = options?.reasoningEffort ?? options?.reasoning ?? "high";
-  return Boolean(effort) && isOpenAICompletionsThinkingEnabled(effort);
+  const effort =
+    options?.reasoningEffort ?? (mode === "managed" ? (options?.reasoning ?? "high") : undefined);
+  return Boolean(effort && isOpenAICompletionsThinkingEnabled(effort));
 }

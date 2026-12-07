@@ -120,7 +120,7 @@ function projectedReportCellStatus(cell: Record<string, unknown>) {
 
 function acceptedReportCellStatuses(cell: Record<string, unknown>) {
   const health = projectedReportCellStatus(cell);
-  // Reports written since #129616 preserve an approved scenario-level skip on
+  // Newer reports preserve an approved scenario-level skip on
   // the cell itself; older frozen candidates still project only health.
   return cell.status === "skip" ? new Set([health, "skip"]) : new Set([health]);
 }

@@ -17,10 +17,12 @@ import { listGatewayAgentsBasic } from "./agent-list.js";
 export function startSessionCostUsageProjectionLifetime(params: {
   getConfig: () => OpenClawConfig;
   warn: (message: string) => void;
+  canStartBackfill?: Promise<boolean>;
 }) {
   // Publications can borrow startup admission; projection work keeps its own context.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const work = new AsyncWorkScope();
+  let backfillReady = !params.canStartBackfill;
   const refreshAgent = (
     agentId: string,
     storePath?: string,
@@ -28,7 +30,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
     coalesce = false,
   ) =>
     inOwnerContext(() => {
-      if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
+      if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
       const config = params.getConfig();
@@ -42,16 +44,18 @@ export function startSessionCostUsageProjectionLifetime(params: {
         }),
       );
     });
-  const refreshAll = () =>
+  const refreshAgents = (agentId?: string) =>
     inOwnerContext(() => {
-      if (work.isClosing) {
+      if (!backfillReady || work.isClosing) {
         return;
       }
       void work
         .track(async () => {
-          const { agents } = await listGatewayAgentsBasic(params.getConfig());
+          const { agents } = await listGatewayAgentsBasic(params.getConfig(), work.signal);
           for (const agent of agents) {
-            refreshAgent(agent.id);
+            if (agentId === undefined || agent.id === agentId) {
+              refreshAgent(agent.id);
+            }
           }
         })
         .catch((error: unknown) => {
@@ -93,7 +97,17 @@ export function startSessionCostUsageProjectionLifetime(params: {
         change.scope === "stores" ||
         typeof change.scope === "object"
       ) {
-        refreshAll();
+        const scope = change.scope;
+        // Default stores are agent-local; custom selectors can share physical storage.
+        const agentId =
+          !change.factsInvalidated &&
+          typeof scope === "object" &&
+          scope.topology === true &&
+          scope.storePath === undefined &&
+          !params.getConfig().session?.store
+            ? scope.agentId
+            : undefined;
+        refreshAgents(agentId);
       }
     } else if (
       change.facts?.kind === "removed" &&
@@ -103,7 +117,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
       if (change.agentId) {
         refreshAgent(change.agentId, change.storePath);
       } else {
-        refreshAll();
+        refreshAgents();
       }
     }
   });
@@ -115,12 +129,21 @@ export function startSessionCostUsageProjectionLifetime(params: {
         return;
       }
       pricingRevision = next;
-      refreshAll();
+      refreshAgents();
     }
   });
-  // The same queue bounds startup and incremental batches and publishes partial progress.
-  refreshAll();
+  // On lean hosts the first inventory covers durable changes committed before release.
+  // Foreground usage reports retain their own refresh path throughout startup.
+  if (params.canStartBackfill) {
+    void params.canStartBackfill.then((canStart) => {
+      backfillReady = canStart;
+      refreshAgents();
+    });
+  } else {
+    refreshAgents();
+  }
   return {
+    name: "session-cost-usage",
     async stop() {
       offTranscript();
       offRows();

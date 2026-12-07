@@ -1,5 +1,6 @@
 import { extractModelDirective } from "../model.js";
 import { isSessionDefaultDirectiveValue } from "../thinking.shared.js";
+import type { DirectiveRemoval } from "./directive-parsing.js";
 import {
   extractElevatedDirective,
   extractExecDirective,
@@ -53,7 +54,9 @@ export function parseInlineSessionDirectives(
   body: string,
   options?: {
     modelAliases?: string[];
+    isKnownInlineModel?: (raw: string) => boolean;
     allowStatusDirective?: boolean;
+    onRemove?: DirectiveRemoval;
     command?: { kind: "native" | "text"; name: ReplyDirectiveCommand };
   },
 ) {
@@ -74,11 +77,11 @@ export function parseInlineSessionDirectives(
   let hasAnyDirective = false;
   const parseScopedDirective = <T extends { cleaned: string; hasDirective: boolean }>(
     commandName: ReplyDirectiveCommand,
-    extract: (value: string, options: { strict: boolean }) => T,
+    extract: (value: string, options: { strict: boolean; onRemove?: DirectiveRemoval }) => T,
   ): T => {
     const parsed =
       !command || command === commandName
-        ? extract(cleaned, { strict: command === commandName })
+        ? extract(cleaned, { strict: command === commandName, onRemove: options?.onRemove })
         : ({ cleaned, hasDirective: false } as T);
     cleaned = parsed.cleaned;
     hasAnyDirective ||= parsed.hasDirective;
@@ -93,13 +96,15 @@ export function parseInlineSessionDirectives(
   const exec = parseScopedDirective("exec", extractExecDirective);
   const allowStatusDirective = options?.allowStatusDirective !== false && !command;
   const { cleaned: statusCleaned, hasDirective: hasStatusDirective } = allowStatusDirective
-    ? extractStatusDirective(cleaned)
+    ? extractStatusDirective(cleaned, options?.onRemove)
     : { cleaned, hasDirective: false };
   cleaned = statusCleaned;
   hasAnyDirective ||= hasStatusDirective;
   const model = parseScopedDirective("model", (value) =>
     extractModelDirective(value, {
       aliases: options?.modelAliases,
+      isKnownInlineModel: options?.isKnownInlineModel,
+      onRemove: options?.onRemove,
     }),
   );
   const queue = parseScopedDirective("queue", extractQueueDirective);

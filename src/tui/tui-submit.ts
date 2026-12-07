@@ -3,6 +3,7 @@ import type {
   TuiChatSubmitAdmission,
   TuiChatSubmitBlock,
   TuiChatSubmitSnapshot,
+  TuiEditorSubmit,
 } from "./tui-submit-state.js";
 
 export type TuiSubmitAction = "local shell" | "command" | "message";
@@ -46,7 +47,7 @@ export function createEditorSubmitHandler(params: {
     setText: (value: string) => void;
     addToHistory: (value: string) => void;
   };
-  handleCommand: (value: string, onBlockedChat?: () => void) => Promise<void> | void;
+  handleCommand: (value: string, input: TuiEditorSubmit) => Promise<void> | void;
   sendMessage: (value: string) => Promise<void> | void;
   handleBangLine: (value: string) => Promise<void> | void;
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
@@ -89,7 +90,10 @@ export function createEditorSubmitHandler(params: {
         () =>
           action === "local shell"
             ? params.handleBangLine(command)
-            : params.handleCommand(command, () => restoreBlockedEditor(command)),
+            : params.handleCommand(command, {
+                snapshot,
+                restoreDraft: () => restoreBlockedEditor(command),
+              }),
         params.onSubmitError,
       );
       return;
@@ -113,26 +117,21 @@ export function createEditorSubmitHandler(params: {
   };
 }
 
-export function shouldEnableWindowsGitBashPasteFallback(params?: {
-  platform?: string;
-  env?: NodeJS.ProcessEnv;
-}): boolean {
-  const platform = params?.platform ?? process.platform;
-  const env = params?.env ?? process.env;
-  const termProgram = normalizeLowercaseStringOrEmpty(env.TERM_PROGRAM);
+export function shouldEnableWindowsGitBashPasteFallback(): boolean {
+  const termProgram = normalizeLowercaseStringOrEmpty(process.env.TERM_PROGRAM);
 
   // Some macOS terminals emit multiline paste as rapid single-line submits.
   // Enable burst coalescing so pasted blocks stay as one user message.
-  if (platform === "darwin") {
+  if (process.platform === "darwin") {
     return termProgram.includes("iterm") || termProgram.includes("apple_terminal");
   }
 
-  if (platform !== "win32") {
+  if (process.platform !== "win32") {
     return false;
   }
 
-  const msystem = (env.MSYSTEM ?? "").toUpperCase();
-  const shell = env.SHELL ?? "";
+  const msystem = (process.env.MSYSTEM ?? "").toUpperCase();
+  const shell = process.env.SHELL ?? "";
   if (msystem.startsWith("MINGW") || msystem.startsWith("MSYS")) {
     return true;
   }
@@ -215,5 +214,5 @@ export function createSubmitBurstCoalescer(params: {
     clearFlushTimer();
   };
 
-  return Object.assign(submitBurst, { dispose });
+  return Object.assign(submitBurst, { dispose, flush: flushPending });
 }

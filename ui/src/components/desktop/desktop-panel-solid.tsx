@@ -1,12 +1,15 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { createMemo, merge, onSettled } from "solid-js";
+import { createMemo, Errored, merge, onSettled, Show } from "solid-js";
+import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
-import { createDesktopFullscreen } from "../desktop-fullscreen.ts";
+import { handleCopyButton } from "../copy-button-state.ts";
+import { createDesktopFullscreen, type DesktopFullscreen } from "../desktop-fullscreen.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
-import { FullscreenButton } from "../fullscreen-solid.tsx";
+import { IconButton } from "../solid/icon-button.tsx";
+import "../tooltip.ts";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { createDesktopAppLauncher } from "./desktop-app-launcher.ts";
 import { DesktopAudioControl, DesktopAudioNotice } from "./desktop-audio-view.tsx";
@@ -33,6 +36,7 @@ import {
   type DesktopPictureInPicture,
 } from "./desktop-picture-in-picture.ts";
 import { desktopSourceForEnvironment } from "./desktop-source.ts";
+import sessionPanelRailStyles from "../../styles/session-panel-rail.css?inline";
 import desktopStyles from "./desktop-panel.css?inline";
 
 type Methods = { handleToggleRequest(event: Event): void };
@@ -47,7 +51,7 @@ const ownerFor = (host: DesktopPanelElement) => {
   }
   return owner;
 };
-defineSolidBridge<DesktopPanelInputs, Methods>(
+export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
   "openclaw-desktop-panel",
   (inputs, host) => {
     const retained = owners.has(host);
@@ -71,10 +75,14 @@ defineSolidBridge<DesktopPanelInputs, Methods>(
     const state = projectOwner(panel, (owner) => owner);
     return (
       <>
-        <style>{`${dockStyles}\n${desktopStyles}`}</style>
+        <style>{`${dockStyles}\n${sessionPanelRailStyles}\n${desktopStyles}`}</style>
         {inputs.available &&
           (inputs.documentMode || inputs.embedded || state.read().dockLayout.open) && (
-            <DesktopPresentation view={state.read().view} presentation={inputs.presentation} />
+            <DesktopPresentation
+              view={state.read().view}
+              presentation={inputs.presentation}
+              client={inputs.client}
+            />
           )}
       </>
     );
@@ -120,6 +128,28 @@ declare module "@solidjs/web" {
   }
 }
 
+function FullscreenButton(props: { controller: DesktopFullscreen }) {
+  const label = () =>
+    t(
+      props.controller.active()
+        ? "desktop.exitFullscreen"
+        : props.controller.supported()
+          ? "desktop.enterFullscreen"
+          : "desktop.fullscreenUnavailable",
+    );
+  return (
+    <IconButton
+      size={28}
+      class="rail-header__action bp-icon desktop-fullscreen-button"
+      label={label()}
+      icon={props.controller.active() ? "minimize" : "maximize"}
+      pressed={props.controller.active()}
+      aria-disabled={props.controller.supported() ? "false" : "true"}
+      onClick={(event) => void props.controller.toggle(event.currentTarget)}
+    />
+  );
+}
+
 function PictureInPictureButton(props: {
   controller: DesktopPictureInPicture;
   connected: boolean;
@@ -159,10 +189,36 @@ function PictureInPictureButton(props: {
   );
 }
 
+/** Only the notice is replaced on failure; the live desktop and controls stay mounted. */
+function DesktopActionNotice(props: {
+  outcome?: { result: Promise<void> };
+  pending?: boolean;
+  children: SolidJSX.Element;
+}) {
+  return (
+    <Show when={!props.pending && props.outcome} keyed fallback={props.children}>
+      {(attempt) => {
+        const settled = createMemo(() => attempt.result.then(() => null), { loadingValue: null });
+        return (
+          <Errored
+            fallback={(error) => (
+              <DesktopNotice errorText={formatUiError(error())} noticeText={null} />
+            )}
+          >
+            {settled()}
+            {props.children}
+          </Errored>
+        );
+      }}
+    </Show>
+  );
+}
+
 /** Compose the document and dock views without owning connection state. */
 function DesktopPresentation(props: {
   view: DesktopPanelOwner["view"];
   presentation?: DesktopPanelPresentationContext | null;
+  client: DesktopPanelInputs["client"];
 }) {
   const platform = createMemo(() =>
     props.view.documentMode ? undefined : props.presentation?.platform,
@@ -173,22 +229,39 @@ function DesktopPresentation(props: {
       return props.view.content.state === "picker" &&
         props.view.content.loading &&
         props.view.content.automaticSource &&
-        props.view.content.hasTarget
+        props.view.content.hasTarget &&
+        (!props.view.content.picker.automatic ||
+          props.view.content.picker.knownTarget ||
+          Boolean(props.view.startup))
         ? "connecting"
         : props.view.content.state;
     },
     notice(): SolidJSX.Element {
       return (
         <>
+          <DesktopActionNotice
+            outcome={props.view.pictureInPicture.outcome()}
+            pending={props.view.pictureInPicture.feedback().pending}
+          >
+            <DesktopActionNotice outcome={props.view.fullscreenMode.outcome()}>
+              <DesktopActionNotice
+                outcome={props.view.launcher.outcome()}
+                pending={props.view.launcher.launchingApp() !== null}
+              >
+                <DesktopNotice
+                  errorText={props.view.content.errorText}
+                  noticeText={
+                    desktop() && props.view.content.takeoverText
+                      ? null
+                      : props.view.content.noticeText
+                  }
+                />
+              </DesktopActionNotice>
+            </DesktopActionNotice>
+          </DesktopActionNotice>
           <DesktopNotice
-            errorText={
-              props.view.pictureInPicture.feedback().errorText ??
-              props.view.fullscreenMode.errorText() ??
-              props.view.content.errorText
-            }
-            noticeText={
-              desktop() && props.view.content.takeoverText ? null : props.view.content.noticeText
-            }
+            errorText={null}
+            noticeText={null}
             availability={props.view.content.availability}
           />
           <DesktopAudioNotice state={props.view.audio.state()} />
@@ -209,6 +282,7 @@ function DesktopPresentation(props: {
       return (
         <DesktopPicker
           {...props.view.content.picker}
+          client={props.client}
           loading={props.view.content.loading}
           presentation={platform()}
           openWindowHref={desktop() ? props.presentation?.openWindowHref : undefined}
@@ -249,6 +323,24 @@ function DesktopPresentation(props: {
       connected={props.view.content.state === "connected"}
       documentMode={props.view.documentMode}
     />
+  );
+  const clipboardControl = () => (
+    <Show when={props.view.clipboardText} keyed>
+      {(text) => {
+        let label!: HTMLSpanElement;
+        return (
+          <button
+            type="button"
+            class="desktop-toolbar-action"
+            onClick={(event) =>
+              void handleCopyButton(event, text, t("desktop.copyToMyComputer"), { label })
+            }
+          >
+            <span ref={(element) => (label = element)}>{t("desktop.copyToMyComputer")}</span>
+          </button>
+        );
+      }}
+    </Show>
   );
   const audioControl = () => (
     <DesktopAudioControl
@@ -323,6 +415,7 @@ function DesktopPresentation(props: {
       );
     },
     onFullscreen: (button: HTMLButtonElement) => void props.view.fullscreenMode.toggle(button),
+    clipboardControl,
     audioControl: () =>
       (!props.view.fullscreenMode.active() ||
         (props.view.audio.state() !== "unavailable" &&
@@ -339,6 +432,9 @@ function DesktopPresentation(props: {
       ),
   };
   const connection = merge(() => props.view, {
+    get launchingApp() {
+      return props.view.launcher.launchingApp();
+    },
     get rail() {
       return platform() ? rail : undefined;
     },
@@ -351,6 +447,9 @@ function DesktopPresentation(props: {
     },
     get pictureInPictureControl() {
       return pictureInPictureControl();
+    },
+    get clipboardControl() {
+      return clipboardControl();
     },
     get audioControl() {
       return audioControl();
@@ -365,6 +464,7 @@ function DesktopPresentation(props: {
           controlling={props.view.controlling}
           sizing={props.view.sizing}
           keyboard={props.view.mobileKeyboard}
+          clipboardControl={clipboardControl()}
           pictureInPictureControl={pictureInPictureControl()}
           audioControl={audioControl()}
           onControlToggle={props.view.onControlToggle}

@@ -1,20 +1,27 @@
 import type { SystemChangesListResult } from "@openclaw/gateway-protocol";
+import { Portal } from "@solidjs/web";
 import {
-  action,
   createMemo,
-  createOptimistic,
   createSignal,
   Errored,
   isPending,
   latest,
+  lazy,
   Loading,
   onSettled,
   Show,
 } from "solid-js";
-import "../../components/openclaw-mascot.ts";
+import { type ShellLayoutOwner, shellLayoutOwnerForHost } from "../../app/shell-layout-owner.ts";
+import "../../components/openclaw-mascot.tsx";
 import type { SidebarAttentionElementAttributes } from "../../components/sidebar-attention-element.ts";
-import { channelSnapshotHasActiveChannel } from "../../lib/channels/index.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { Icon } from "../../components/solid/icon.tsx";
+import { LazyViewError } from "../../components/solid/lazy-view-error.tsx";
+import "../../components/tooltip.ts";
+import {
+  channelSnapshotHasActiveChannel,
+  createChannelCapability,
+} from "../../lib/channels/index.ts";
+import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectChannels } from "../../lib/reactive/domain-capabilities.ts";
@@ -23,7 +30,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import "../../styles/custodian.css";
-import type { SetupAutoCandidate } from "./custodian-auto-setup.ts";
+import { createCustodianActions } from "./custodian-actions.ts";
 import { CustodianChangeHistory, type HistorySnapshot } from "./custodian-history.tsx";
 import { CustodianChannelOnboardingNudge } from "./custodian-nudge.tsx";
 import { custodianSessionStore, type CustodianSessionStore } from "./custodian-session-store.ts";
@@ -31,59 +38,23 @@ import { CustodianSurface } from "./custodian-surface.tsx";
 import type { CustodianRouteData } from "./route.tsx";
 
 type Props = { onboarding: boolean; newAgentIntent: boolean; store: CustodianSessionStore };
+const SidebarAttention = lazy(() => import("../../components/sidebar-attention.tsx"), {
+  export: "SidebarAttention",
+});
 const propertyReceipts = new WeakMap<HTMLElement, (key: keyof Props) => void>();
 function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
   const context = useApplication();
+  const channelCapability = context.acquireChannels(createChannelCapability);
   const gateway = projectGateway(context.gateway);
-  const channels = projectChannels(context.channels);
+  const channels = projectChannels(channelCapability);
   const store = projectOwner(host.store, (source) => source);
-  const [activating, setActivating] = createOptimistic(false);
-  let retireActivation = () => {};
-  const presentActivation = action(function* (pending: Promise<void>, retired: Promise<void>) {
-    setActivating(true);
-    yield Promise.race([pending, retired]);
-  });
-  async function activate(candidate: SetupAutoCandidate) {
-    const source = host.store;
-    const setup = source.autoSetup;
-    if (setup.pending || !setup.result) {
-      return;
-    }
-    const pending = setup.activate(candidate);
-    const lifetime = Promise.withResolvers<void>();
-    retireActivation = lifetime.resolve;
-    const stop = source.subscribe(() => {
-      if (host.store !== source || !setup.pending || setup.dismissed) {
-        lifetime.resolve();
-      }
-    });
-    // Admission publishes before the action joins its owner-controlled operation.
-    await Promise.resolve();
-    try {
-      if (host.store === source && setup.pending) {
-        await presentActivation(pending, lifetime.promise);
-      } else {
-        await pending;
-      }
-    } catch (error) {
-      if (host.store === source && setup.pending) {
-        setup.reportError(error);
-      }
-    } finally {
-      stop();
-      if (retireActivation === lifetime.resolve) {
-        retireActivation = () => {};
-      }
-    }
-  }
-  const historyAvailable = createMemo(() => {
-    const snapshot = gateway.read().snapshot;
-    return (
-      snapshot.phase === "connected" &&
-      snapshot.client !== null &&
-      isGatewayMethodAdvertised(snapshot, "openclaw.changes.list") === true
-    );
-  });
+  const presentation = createCustodianActions(() => host.store);
+  const historyAvailable = createMemo(() =>
+    canPresentGatewayMethod(gateway.read().snapshot, "openclaw.changes.list", "operator.admin"),
+  );
+  const historyCanLoad = createMemo(
+    () => historyAvailable() && gateway.read().snapshot.phase === "connected",
+  );
   const historyConnection = createMemo(
     () => [gateway.read().snapshot.client, historyAvailable()] as const,
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
@@ -97,7 +68,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     busy: false,
     snapshot: { entries: [], nextCursor: null, error: null, loaded: false },
   }));
-  // History drafts reset with the connection; local requests share its synchronous admission state.
+  // A transient transport loss retains the same client and its last admitted presentation.
   const [historyOpen, setHistoryOpen] = createSignal(() => {
     historyConnection();
     return false;
@@ -110,9 +81,21 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     historyOwner();
     return null;
   });
+  // Setup mode keeps its row for Exit setup, so History stays beside it.
+  const [shellLayout, setShellLayout] = createSignal<ShellLayoutOwner>();
+  const topbarSlot = createMemo(() =>
+    !props.onboarding ? shellLayout()?.headerActionsSlot() : undefined,
+  );
+  function toggleHistory() {
+    const open = !historyOpen();
+    setHistoryOpen(open);
+    if (open && !historyOwner().busy) {
+      loadHistory(true);
+    }
+  }
   let disposed = false;
   function refreshChannelInventory() {
-    const state = context.channels.state;
+    const state = channelCapability.state;
     if (
       host.onboarding &&
       !host.store.channelOnboardingNudgeClosed &&
@@ -121,12 +104,13 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       !state.channelsLoading &&
       !state.channelsError
     ) {
-      void context.channels.refresh(false);
+      void channelCapability.refresh(false);
     }
   }
   onSettled(() => {
+    setShellLayout(() => shellLayoutOwnerForHost(host));
     propertyReceipts.set(host, (key) => {
-      retireActivation();
+      presentation.retire();
       if (key === "store") {
         store.replaceSource(host.store);
         void host.store.refreshTranscriptIfIdle();
@@ -141,7 +125,6 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     void host.store.refreshTranscriptIfIdle();
     refreshChannelInventory();
     return () => {
-      retireActivation();
       disposed = true;
       propertyReceipts.delete(host);
       subscriptions.forEach((stop) => stop());
@@ -156,7 +139,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
         props.onboarding &&
         !props.store.channelOnboardingNudgeClosed
       ) {
-        void context.channels.refresh(false);
+        void channelCapability.refresh(false);
       }
     },
   });
@@ -165,16 +148,17 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     const owner = historyOwner();
     const client = owner.connection[0];
     const cursor = reset ? undefined : (owner.snapshot.nextCursor ?? undefined);
-    if (!client || !owner.connection[1] || owner.busy || (!reset && !cursor)) {
+    const snapshot = context.gateway.snapshot;
+    if (
+      !client ||
+      snapshot.client !== client ||
+      !canCallGatewayMethod(snapshot, "openclaw.changes.list", "operator.admin") ||
+      owner.busy ||
+      (!reset && !cursor)
+    ) {
       return;
     }
     owner.busy = true;
-    const isCurrent = () =>
-      !disposed &&
-      historyOwner() === owner &&
-      context.gateway.snapshot.phase === "connected" &&
-      context.gateway.snapshot.client === client &&
-      isGatewayMethodAdvertised(context.gateway.snapshot, "openclaw.changes.list") === true;
     const completion = client
       .request<SystemChangesListResult>("openclaw.changes.list", {
         limit: 50,
@@ -182,7 +166,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       })
       .catch(() => null)
       .then((result) => {
-        if (!isCurrent()) {
+        if (disposed || historyOwner() !== owner || context.gateway.snapshot.client !== client) {
           return owner.snapshot;
         }
         owner.busy = false;
@@ -241,7 +225,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
           <Errored
             fallback={(_error, reset) =>
               channelError(false, () => {
-                void context.channels.refresh(false);
+                void channelCapability.refresh(false);
                 reset();
               })
             }
@@ -269,7 +253,10 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     <section
       class={[
         "custodian custodian--page",
-        { "custodian--setup-required": store.read().setupRequired },
+        {
+          "custodian--setup-required": store.read().setupRequired,
+          "custodian--actions-in-topbar": topbarSlot() !== undefined,
+        },
       ]}
     >
       <header
@@ -291,20 +278,29 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
         </Show>
         <div class="custodian__header-actions">
           <Show when={props.onboarding}>
-            <openclaw-sidebar-attention />
+            <Errored
+              fallback={(error, reset) => <LazyViewError error={error()} onRetry={reset} inline />}
+            >
+              <Loading
+                fallback={
+                  <span
+                    class="sidebar-issues-button"
+                    aria-hidden="true"
+                    style={{ visibility: "hidden" }}
+                  />
+                }
+              >
+                <SidebarAttention />
+              </Loading>
+            </Errored>
           </Show>
-          <Show when={historyAvailable()}>
+          <Show when={historyAvailable() && !topbarSlot()}>
             <button
               class="btn btn--ghost custodian__history-toggle"
               type="button"
               aria-expanded={historyOpen() ? "true" : "false"}
-              onClick={() => {
-                const open = !historyOpen();
-                setHistoryOpen(open);
-                if (open && !historyOwner().busy) {
-                  loadHistory(true);
-                }
-              }}
+              disabled={!historyOpen() && !historyCanLoad()}
+              onClick={toggleHistory}
             >
               {t("custodian.history.button")}
             </button>
@@ -316,19 +312,37 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
           </Show>
         </div>
       </header>
+      <Show when={historyAvailable() ? topbarSlot() : undefined}>
+        {(slot) => (
+          <Portal mount={slot()}>
+            <openclaw-tooltip prop:content={t("custodian.history.button")}>
+              <button
+                class="custodian__history-toggle custodian__history-toggle--topbar"
+                type="button"
+                aria-label={t("custodian.history.button")}
+                aria-expanded={historyOpen() ? "true" : "false"}
+                disabled={!historyOpen() && !historyCanLoad()}
+                onClick={toggleHistory}
+              >
+                <Icon name="history" />
+              </button>
+            </openclaw-tooltip>
+          </Portal>
+        )}
+      </Show>
       <CustodianSurface
         class="custodian__column"
         store={props.store}
+        actions={presentation.actions}
         onboarding={props.onboarding}
         newAgentIntent={props.newAgentIntent}
         channelOnboardingContent={<ChannelOnboarding />}
-        activating={activating()}
-        onActivate={(candidate) => void activate(candidate)}
         historyContent={
           <Show when={historyOpen() && historyAvailable()}>
             <CustodianChangeHistory
               request={historyReceipt()}
               previous={historyOwner().snapshot}
+              canLoad={historyCanLoad()}
               onLoad={loadHistory}
             />
           </Show>

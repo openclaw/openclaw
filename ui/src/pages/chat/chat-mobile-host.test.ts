@@ -1,14 +1,38 @@
 /* @vitest-environment jsdom */
 
-import { expect, it } from "vitest";
+import { createRoot } from "solid-js";
+import { expect, it, onTestFinished } from "vitest";
+import { requestMcpAppOpen } from "../../components/mcp-app-launch.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { isSidebarSlotVisible, openSlot, promoteSidebarPanel } from "./sidebar-layout.ts";
 
+it("reveals the app's workspace tab when opened from a mobile conversation", () => {
+  const { pane, state } = createMountedPanes([]);
+  const runtime = getPaneTestRuntime(pane);
+  runtime.viewport = { mergedChrome: true };
+  createRoot((dispose) => {
+    onTestFinished(dispose);
+    runtime.mountPanelActions();
+  });
+  requestMcpAppOpen(pane.element, {
+    sessionKey: state.sessionKey,
+    owner: state.client,
+    serverName: "parts",
+    entrypoint: {
+      toolName: "tray",
+      title: "Parts tray",
+      resourceUri: "ui://parts/tray",
+      entrypoint: { type: "thread" },
+    },
+  });
+  expect(isSidebarSlotVisible(pane.render().layout!.region.layout, "workspace")).toBe(true);
+});
+
 it("hides a mobile host without closing resources, losing its origin, or changing the desktop layout", () => {
   const { pane, state } = createMountedPanes([]);
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   state.sidebarLayout = openSlot(openSlot({ columns: [] }, "terminal"), "workspace");
   const saved = structuredClone(state.sidebarLayout);
   const read = () => pane.render().layout!;
@@ -18,7 +42,7 @@ it("hides a mobile host without closing resources, losing its origin, or changin
   read().primary.chat.onOpenWorkspace?.();
   expect(host().destination.area).toBe("panels");
   expect(host().destination.backTo?.area).toBe("details");
-  host().resize(280);
+  host().resize(280, "dock", 0);
   expect(host().height).toBe(280);
   host().toggleExpanded(280);
   expect(host().height).toBeUndefined();
@@ -38,7 +62,7 @@ it("hides a mobile host without closing resources, losing its origin, or changin
   host().back();
   expect(host().destination).toEqual({ area: "details" });
   expect(state.sidebarLayout).toEqual(saved);
-  runtime.mergedChrome = false;
+  runtime.viewport = { mergedChrome: false };
   expect(read().region.mobileHost).toBeUndefined();
   expect(state.sidebarLayout).toEqual(saved);
 });
@@ -46,14 +70,14 @@ it("hides a mobile host without closing resources, losing its origin, or changin
 it("consumes suspension facts without discarding navigation, and scopes retained routes to the session", () => {
   const { pane, state } = createMountedPanes([]);
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   const host = () => pane.render().layout!.region.mobileHost!;
   host().navigate({
     area: "details",
     page: { key: "controlled-child", title: "Child", content: document.createElement("article") },
     backTo: { area: "details" },
   });
-  host().resize(260);
+  host().resize(260, "dock", 0);
   host().onComposerEditingChange(true);
   expect(host()).toMatchObject({ open: true, suspended: true, height: 260 });
   host().reveal();
@@ -65,6 +89,43 @@ it("consumes suspension facts without discarding navigation, and scopes retained
     height: undefined,
     destination: { area: "panels" },
   });
+});
+
+it("enters each session closed on mobile while desktop keeps the saved open panels", () => {
+  const { pane, state } = createMountedPanes([]);
+  const runtime = getPaneTestRuntime(pane);
+  state.sidebarLayout = {
+    ...promoteSidebarPanel(openSlot({ columns: [] }, "workspace"), "workspace"),
+    open: true,
+  };
+  const saved = structuredClone(state.sidebarLayout);
+  const read = () => pane.render().layout!;
+  expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
+
+  runtime.viewport = { mergedChrome: true };
+  expect(read().region.mobileHost!.open).toBe(false);
+  expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(false);
+  read().region.mobileHost!.navigate({ area: "panels", slot: "workspace" });
+  expect(read().region.mobileHost!.open).toBe(true);
+
+  state.sessionKey = "agent:main:another-session";
+  expect(read().region.mobileHost!.open).toBe(false);
+  expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(false);
+  // An explicit open delivered before the new session renders still applies.
+  const openWorkspace = read().primary.chat.onOpenWorkspace;
+  state.sessionKey = "agent:main:third-session";
+  openWorkspace?.();
+  expect(read().region.mobileHost!.open).toBe(true);
+  expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
+
+  // Returning to a parked pane's session starts closed as well.
+  pane.presented = false;
+  pane.presented = true;
+  expect(read().region.mobileHost!.open).toBe(false);
+
+  runtime.viewport = { mergedChrome: false };
+  expect(state.sidebarLayout).toEqual(saved);
+  expect(isSidebarSlotVisible(read().region.layout, "workspace")).toBe(true);
 });
 
 it("selects a desktop-main Files panel on mobile without persisting the presentation", () => {
@@ -79,7 +140,7 @@ it("selects a desktop-main Files panel on mobile without persisting the presenta
   };
   state.sidebarLayout.columns[0]!.activePanelId = "terminal";
   const saved = structuredClone(state.sidebarLayout);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   const read = () => pane.render().layout!;
   read().region.mobileHost!.close();
   read().primary.chat.onOpenWorkspace?.();

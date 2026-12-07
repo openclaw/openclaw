@@ -1,11 +1,14 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
-import { enqueueSystemEventEntry } from "../../infra/system-events.js";
+import { enqueueSystemEventEntry, SystemEventQueueFullError } from "../../infra/system-events.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   buildAgentMainSessionKey,
@@ -36,7 +39,6 @@ import { resolveNestedAgentLaneForSession } from "../lanes.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
-  captureGatewayToolCallerAssertion,
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
 } from "./gateway-caller-context.js";
@@ -46,14 +48,13 @@ import {
   hasInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
-import type { SessionSendReplyAdmission } from "./sessions-send-communication.js";
+import { recordSessionToolActionFact } from "./sessions-access.js";
 import { queueSessionsSendSteeringWithCustody } from "./sessions-send-tool.steering.js";
-import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 // Bind at dispatch: child followup custody installs its context after tool construction.
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
-): Promise<T> => await bindAgentToolGatewayRequest({ revalidateOnCompletion: false })<T>(request);
+): Promise<T> => await bindAgentToolGatewayRequest({ forwardAbortSignal: false })<T>(request);
 
 export function buildSessionsSendAgentParams(params: {
   message: string;
@@ -89,19 +90,30 @@ export async function notifySessionsSendSession(params: {
   assertCurrent?: () => void;
 }): Promise<ReturnType<typeof jsonResult>> {
   const selection = resolveGatewayToolOperatorSelection();
+  let error = "Notification was not queued.";
   const enqueue = () => {
     selection.assertCurrent();
     params.assertCurrent?.();
-    return enqueueSystemEventEntry(
-      annotateInterSessionPromptText(params.message, params.inputProvenance),
-      withSystemEventOwner(
-        {
-          sessionKey: params.sessionKey,
-          contextKey: `session-notify:${params.runId}`,
-        },
-        params.targetAgentId,
-      ),
-    );
+    try {
+      return enqueueSystemEventEntry(
+        annotateInterSessionPromptText(params.message, params.inputProvenance),
+        withSystemEventOwner(
+          {
+            sessionKey: params.sessionKey,
+            contextKey: `session-notify:${params.runId}`,
+            inputProvenance: params.inputProvenance,
+          },
+          params.targetAgentId,
+        ),
+        { throwOnFull: true },
+      );
+    } catch (cause) {
+      if (!(cause instanceof SystemEventQueueFullError)) {
+        throw cause;
+      }
+      error = cause.message;
+      return null;
+    }
   };
   const event = selection.operatorAuthority
     ? await runWithInProcessGatewaySessionMutation(
@@ -117,7 +129,7 @@ export async function notifySessionsSendSession(params: {
       runId: params.runId,
       status: "error",
       sessionKey: params.displayKey,
-      error: "Notification was not queued.",
+      error,
     });
   }
   return jsonResult({
@@ -147,7 +159,6 @@ type SessionsSendDeliveryParams = {
   cfg: OpenClawConfig;
   admissionConfig: OpenClawConfig;
   callGateway: AgentToolGatewayRequestCaller;
-  callDurableGateway?: AgentToolGatewayRequestCaller;
   runId: string;
   sendParams: Record<string, unknown> & {
     message: string;
@@ -162,20 +173,12 @@ type SessionsSendDeliveryParams = {
   /** Communication binds an incarnation without claiming result ownership or forbidding Cron fallback. */
   preparedTargetSessionId?: string;
   retainAcceptance?: boolean;
-  /** Returned input retains the exact recipient generation through consumption. */
-  recipientGeneration?: { assertCurrent: () => void; release: () => void };
-  /** Visible source input when model-facing steering includes runtime instructions. */
-  transcriptText?: string;
-  onQueueAccepted?: (accepted: boolean) => void;
-  captureReplyAdmission?: (runId: string) => SessionSendReplyAdmission;
   assertDispatchCurrent?: () => void;
   // Destination policy fences input commit, not an already accepted acknowledgment.
   assertSendCurrent?: () => void;
   sourceOrigin?: DeliveryContext;
   /** A Cron fallback is another exact recipient and needs its own admission. */
   prepareFallback?: (sessionKey: string) => Promise<{
-    targetSession?: AgentStepSession;
-    captureReplyAdmission?: (runId: string) => SessionSendReplyAdmission;
     callGateway: AgentToolGatewayRequestCaller;
     assertCurrent: () => void;
     close: () => void;
@@ -190,10 +193,12 @@ export type SessionsSendStart =
       targetDisposition: "queued" | "steered";
       steeredRunId?: string;
       a2aSessionKey?: string;
-      a2aSession?: AgentStepSession;
-      replyAdmission?: SessionSendReplyAdmission;
     }
-  | { ok: false; result: ReturnType<typeof jsonResult<Record<string, unknown>>> };
+  | {
+      ok: false;
+      result: ReturnType<typeof jsonResult<Record<string, unknown>>>;
+      selfHeld?: ReturnType<typeof readAgentSelfHeldRefusal>;
+    };
 
 /** Rejections that leave a Cron run-scoped target to its durable parent session. */
 const FALLBACK_STEER_REJECTIONS = new Set<
@@ -204,10 +209,8 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
-): Promise<
-  SessionsSendStart | { fallbackSessionKey?: string; callGateway?: AgentToolGatewayRequestCaller }
-> {
-  const assertCaller = captureGatewayToolCallerAssertion();
+): Promise<SessionsSendStart | { fallbackSessionKey?: string }> {
+  const admittedCaller = Boolean(getGatewayToolCallerIdentity()?.operationalRunInstance);
   try {
     const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selection.assertCurrent();
@@ -227,11 +230,6 @@ export async function trySessionsSendActiveRunDelivery(
           )
         : undefined;
     const activeRunSessionId = activeOperation?.sessionId;
-    if (params.mode === "steer" && !activeRunSessionId) {
-      throw new Error(
-        "Target has no active run that accepts steering. Use mode=followup to start a new turn.",
-      );
-    }
     const expectedActiveSessionId = params.expectedSessionId ?? params.preparedTargetSessionId;
     if (
       activeRunSessionId &&
@@ -244,9 +242,6 @@ export async function trySessionsSendActiveRunDelivery(
     if (activeOperation && activeRunSessionId && messageText) {
       const requesterOrigin = selection.requesterOrigin;
       if (!requesterOrigin) {
-        if (params.mode === "steer") {
-          throw new Error('Cannot verify requester identity for steering; use mode: "followup".');
-        }
         return {};
       }
       const queue = async (
@@ -256,13 +251,12 @@ export async function trySessionsSendActiveRunDelivery(
         let accepted = false;
         const assertInputCurrent = () => {
           assertCurrent();
-          params.recipientGeneration?.assertCurrent();
           if (!accepted) {
             params.assertSendCurrent?.();
           }
         };
         const guarded = Boolean(
-          selection.operatorAuthority || assertCaller || params.assertSendCurrent,
+          selection.operatorAuthority || admittedCaller || params.assertSendCurrent,
         );
         assertInputCurrent();
         const queueOptions: ReplyMessageInjectionOptions = {
@@ -272,40 +266,21 @@ export async function trySessionsSendActiveRunDelivery(
           },
           steeringMode: "all",
           debounceMs: 0,
-          // Reply waiting and durable admission have separate deadlines.
-          deliveryTimeoutMs: undefined,
           ...lifecycle,
           onQueueAccepted: (value) => {
             // Accepted guidance belongs to the receiver, not the sender's later policy.
             accepted ||= value;
-            params.onQueueAccepted?.(value);
             lifecycle.onQueueAccepted?.(value);
           },
-          ...(params.recipientGeneration
-            ? {
-                onQueueSettled: () => {
-                  params.recipientGeneration?.release();
-                  lifecycle.onQueueSettled?.();
-                },
-              }
-            : {}),
           // Source-bound authority admits only guarded (V2) injection.
-          ...(guarded
-            ? {
-                assertCurrent: () => {
-                  assertInputCurrent();
-                  if (!selection.operatorAuthority) {
-                    assertCaller?.("sessions.send");
-                  }
-                },
-              }
-            : {}),
-          waitForTranscriptCommit: true,
+          ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
+          // Admission is the receipt; the receiving run owns commit or withdrawal.
+          waitForTranscriptCommit: false,
           // The receiving runtime owns transcript writes to this exact incarnation.
           userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
             assertOriginalInputCommit: assertInputCurrent,
             input: {
-              text: params.transcriptText ?? messageText,
+              text: messageText,
               provenance: inputProvenance,
               requesterOrigin,
               ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
@@ -358,26 +333,12 @@ export async function trySessionsSendActiveRunDelivery(
         steer.reason === "requester_origin_mismatch" ||
         steer.reason === "tool_authority_mismatch"
       ) {
-        if (params.mode === "steer") {
-          throw new Error(
-            steer.reason === "requester_origin_mismatch"
-              ? 'Active run has a different requester; use mode: "followup".'
-              : 'Requester policy does not match the active run; use mode: "followup".',
-          );
-        }
+        // The sender's own followup admission keeps another requester's authority out of reach.
         return {};
-      }
-      if (steer.reason === "transcript_commit_wait_unsupported") {
-        if (!params.callDurableGateway) {
-          throw new Error("The target cannot accept restart-durable steering from this caller.");
-        }
-        // Capability rejection precedes injection, so the same input can safely queue once.
-        return { callGateway: params.callDurableGateway };
       }
       // A definite capability refusal leaves ordinary input on its captured
       // conversation. Revocation and uncertain native commitment never retry.
       if (
-        params.mode !== "steer" &&
         params.allowActiveRunQueueDelivery &&
         !isCronRunSessionKey(params.sessionKey) &&
         FALLBACK_STEER_REJECTIONS.has(steer.reason)
@@ -388,7 +349,6 @@ export async function trySessionsSendActiveRunDelivery(
         ? undefined
         : resolveCronRunScopedFallbackSessionKey(params.sessionKey);
       if (
-        params.mode === "steer" ||
         (!ownChild && (params.expectedSessionId || !fallbackSessionKey)) ||
         (!ownChild && !FALLBACK_STEER_REJECTIONS.has(steer.reason))
       ) {
@@ -402,6 +362,59 @@ export async function trySessionsSendActiveRunDelivery(
   } catch (error) {
     return deliveryFailure(params, error);
   }
+}
+
+const REQUESTER_MESSAGE_CUSTOM_TYPE = "sessions-send-child-message";
+
+/**
+ * A child's message to its own requester is data for the parent, never a parent turn: it joins an
+ * active parent run, otherwise it is appended to the parent's history for its next turn. Only the
+ * child's end state wakes the parent.
+ */
+export async function recordSessionsSendForRequester(
+  params: SessionsSendDeliveryParams & { displayKey: string },
+) {
+  const accepted = (targetDisposition: "queued" | "steered") =>
+    jsonResult({
+      runId: params.runId,
+      status: "accepted",
+      sessionKey: params.displayKey,
+      targetDisposition,
+      delivery: { status: "skipped" },
+    });
+  const active = await trySessionsSendActiveRunDelivery(
+    { ...params, mode: undefined, allowActiveRunQueueDelivery: true },
+    true,
+  );
+  if ("ok" in active) {
+    return active.ok ? accepted("steered") : active.result;
+  }
+  params.assertSendCurrent?.();
+  const { agentId, canonicalKey, storePath } = params.sessionStoreTarget;
+  const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
+    appendSessionTranscriptReport(
+      { agentId, sessionKey: canonicalKey, storePath, sessionId: params.preparedTargetSessionId },
+      {
+        kind: "custom",
+        customTypes: [REQUESTER_MESSAGE_CUSTOM_TYPE],
+        selectReport: () => ({
+          customType: REQUESTER_MESSAGE_CUSTOM_TYPE,
+          content: params.sendParams.message,
+          display: false,
+        }),
+      },
+    ),
+  );
+  if (!appended.ok) {
+    return deliveryFailure(params, `Message was not recorded: ${appended.error.code}`).result;
+  }
+  recordSessionToolActionFact({
+    operation: "send",
+    fact: "committed",
+    targetAgentId: agentId,
+    targetSessionKey: canonicalKey,
+  });
+  return accepted("queued");
 }
 
 function resolveSendMutationGuards(
@@ -461,6 +474,7 @@ export async function startSessionsSendAgentRun(
             agentToolCaller: {
               agentId: caller.agentId,
               sessionKey: caller.sessionKey,
+              runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
             },
           }
@@ -512,15 +526,12 @@ export async function startSessionsSendAgentRun(
       ok: true,
       runId: responseRunId,
       targetDisposition: "queued",
-      replyAdmission: params.retainAcceptance
-        ? undefined
-        : (fallback?.captureReplyAdmission ?? params.captureReplyAdmission)?.(responseRunId),
-      ...(fallbackSessionKey
-        ? { a2aSessionKey: fallbackSessionKey, a2aSession: fallback?.targetSession }
-        : {}),
+      ...(fallbackSessionKey ? { a2aSessionKey: fallbackSessionKey } : {}),
     };
   } catch (err) {
-    return deliveryFailure(params, err);
+    const failure = deliveryFailure(params, err);
+    // A separately selected fallback has another operation identity; never retain it as this send.
+    return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
   } finally {
     fallback?.close();
   }
@@ -528,6 +539,7 @@ export async function startSessionsSendAgentRun(
 
 function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
   return {
+    selfHeld: readAgentSelfHeldRefusal(error),
     ok: false as const,
     result: jsonResult({
       runId: params.runId,
@@ -581,18 +593,15 @@ export async function createConfiguredAgentMainSession(params: {
   requesterSessionKey?: string;
   useTrustedInProcessCreation: boolean;
   assertCurrent?: () => void;
-}): Promise<{ ok: true } | { ok: false; status: "error" | "forbidden"; error: string }> {
+}): Promise<void> {
   const requesterPolicyError = resolveSenderRestrictedSpawnError({ ...params, visible: true });
   if (requesterPolicyError) {
-    return { ok: false, status: "forbidden", error: requesterPolicyError };
+    throw new Error(requesterPolicyError);
   }
-  if (params.mode === "steer" || params.mode === "notify" || params.mode === "resume") {
-    return {
-      ok: false,
-      status: "error",
-      error:
-        "Cannot notify, steer, or resume a missing session. Use mode=followup to start a new turn.",
-    };
+  if (params.mode === "notify" || params.mode === "resume") {
+    throw new Error(
+      "Cannot notify or resume a missing session. Use mode=followup to start a new turn.",
+    );
   }
   try {
     params.assertCurrent?.();
@@ -624,8 +633,7 @@ export async function createConfiguredAgentMainSession(params: {
         timeoutMs: 10_000,
       });
     }
-    return { ok: true };
   } catch (err) {
-    return { ok: false, status: "error", error: formatErrorMessage(err) };
+    throw new Error(formatErrorMessage(err), { cause: err });
   }
 }

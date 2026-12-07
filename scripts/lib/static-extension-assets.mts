@@ -2,7 +2,10 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { parseDockerSelectedPluginBuildIdFilter } from "./bundled-plugin-build-entries.mjs";
+import {
+  collectSourceCheckoutPluginBuildEntries,
+  parseDockerSelectedPluginBuildIdFilter,
+} from "./bundled-plugin-build-entries.mjs";
 import { collectTrackedBundledPluginSourceCandidates } from "./bundled-plugin-source-utils.mts";
 import { isRecord } from "./record-shared.mjs";
 
@@ -308,6 +311,25 @@ function copyStaticExtensionAssetFiles(params: StaticExtensionAssetParams, runti
       ? (params.assets ?? discoverStaticExtensionAssets({ rootDir, fs: fsImpl, env: params.env }))
       : discoverStaticExtensionRuntimeOverlayAssets({ ...params, rootDir, fs: fsImpl });
   const warn = params.warn ?? console.warn;
+  const buildEntries = fsImpl.existsSync(path.join(rootDir, "extensions"))
+    ? collectSourceCheckoutPluginBuildEntries({ cwd: rootDir, env: params.env })
+    : [];
+  const compiledSources = new Map<string, string>(
+    buildEntries.flatMap(({ id, sourceEntries, runtimeExtension }) =>
+      sourceEntries.map(
+        (entry: string) =>
+          [
+            path.resolve(rootDir, "extensions", id, entry),
+            path.resolve(
+              rootDir,
+              "dist/extensions",
+              id,
+              entry.replace(/\.[^.]+$/u, runtimeExtension),
+            ),
+          ] as const,
+      ),
+    ),
+  );
   for (const asset of assets) {
     const { src, dest } = asset;
     const normalizedDest = toPosixPath(dest);
@@ -315,12 +337,20 @@ function copyStaticExtensionAssetFiles(params: StaticExtensionAssetParams, runti
       continue;
     }
     const srcPath = resolveStaticExtensionAssetSource(rootDir, asset, fsImpl);
+    // Compilation owns executable entries, even when also declared as static assets.
+    // Copy their emitted bytes into overlays; never replace them with source imports.
     const copySourcePath =
-      runtimeRoot !== undefined && !fsImpl.existsSync(srcPath) ? path.join(rootDir, dest) : srcPath;
+      compiledSources.get(path.resolve(srcPath)) ??
+      (runtimeRoot !== undefined && !fsImpl.existsSync(srcPath)
+        ? path.join(rootDir, dest)
+        : srcPath);
     const destPath =
       runtimeRoot === undefined
         ? path.join(rootDir, dest)
         : path.join(runtimeRoot, normalizedDest.slice("dist/".length));
+    if (path.resolve(copySourcePath) === path.resolve(destPath)) {
+      continue;
+    }
     if (fsImpl.existsSync(copySourcePath)) {
       fsImpl.mkdirSync(path.dirname(destPath), { recursive: true });
       // Staging links target the final location, so replace the link instead of

@@ -2,23 +2,15 @@ import { requireFirstPostJsonRecordRequest } from "openclaw/plugin-sdk/test-fixt
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildOpenRouterSpeechProvider } from "./speech-provider.js";
 
-const { assertOkOrThrowHttpErrorMock, postJsonRequestMock, resolveProviderHttpRequestConfigMock } =
-  vi.hoisted(() => ({
-    assertOkOrThrowHttpErrorMock: vi.fn(async () => {}),
-    postJsonRequestMock: vi.fn(),
-    resolveProviderHttpRequestConfigMock: vi.fn((params: Record<string, unknown>) => ({
-      baseUrl: params.baseUrl ?? params.defaultBaseUrl ?? "https://openrouter.ai/api/v1",
-      allowPrivateNetwork: false,
-      headers: new Headers(params.defaultHeaders as HeadersInit | undefined),
-      dispatcherPolicy: undefined,
-    })),
-  }));
+const { assertOkOrThrowHttpErrorMock, postJsonRequestMock } = vi.hoisted(() => ({
+  assertOkOrThrowHttpErrorMock: vi.fn(async () => {}),
+  postJsonRequestMock: vi.fn(),
+}));
 
 vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-http")>()),
   assertOkOrThrowHttpError: assertOkOrThrowHttpErrorMock,
   postJsonRequest: postJsonRequestMock,
-  resolveProviderHttpRequestConfig: resolveProviderHttpRequestConfigMock,
 }));
 
 function requireHeaders(value: unknown): Headers {
@@ -63,8 +55,25 @@ describe("openrouter speech provider", () => {
   afterEach(() => {
     assertOkOrThrowHttpErrorMock.mockClear();
     postJsonRequestMock.mockReset();
-    resolveProviderHttpRequestConfigMock.mockClear();
     vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["elevenlabs/eleven-multilingual-v2", 1.5, 1.2],
+    ["elevenlabs/eleven-multilingual-v2", 0.5, 0.7],
+    ["hexgrad/kokoro-82m", 1.5, 1.5],
+  ] as const)("sends %s speed %s as %s", async (model, speed, expected) => {
+    mockAudioResponse();
+    await buildOpenRouterSpeechProvider().synthesize({
+      text: "hello",
+      cfg: {},
+      providerConfig: { apiKey: "sk-test", speed },
+      providerOverrides: { model },
+      target: "audio-file",
+      timeoutMs: 1_000,
+    });
+    const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
+    expect(body).toHaveProperty("speed", expected);
   });
 
   it("advertises the documented ElevenLabs route", () => {

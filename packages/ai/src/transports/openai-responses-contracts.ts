@@ -1,14 +1,9 @@
-import {
-  PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
-  type Api,
-  type ProviderReplayState,
-} from "@openclaw/llm-core/types";
+import { PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE, type Api } from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   FunctionTool,
   Response as OpenAIResponse,
   ResponseCreateParamsStreaming,
-  ResponseCompactionItem,
   ResponseInput,
   ResponseOutputMessage,
   ResponseReasoningItem,
@@ -19,7 +14,6 @@ import type {
   OpenAIReasoningEffort,
 } from "../providers/openai-reasoning-effort.js";
 import type { OpenAIRequestReasoningEffort } from "../providers/openai-request-reasoning.js";
-import type { OpenAIResponsesCompactedWindow } from "./openai-responses-compaction-window.js";
 import { isResponsesServiceTierRejection } from "./openai-responses-service-tier.js";
 
 export const DEFAULT_AZURE_OPENAI_API_VERSION = "preview";
@@ -30,11 +24,17 @@ export const RESPONSE_FAILED_NO_DETAILS_MESSAGE = "Unknown error (no error detai
 export const OPENAI_RESPONSES_REASONING_REPLAY_META_KEY = "__openclaw_replay";
 export const OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY = "openclawReasoningReplay";
 export const OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH = 64;
-// Projection-only provenance: symbols survive option/object spreads but never enter provider JSON.
-export const RESPONSES_RETAINED_USER = Symbol("responsesRetainedUser");
-export const OPENAI_RESPONSES_COMPACTION_REPLAY_TYPE = "openai-responses-compaction";
-export const OPENAI_RESPONSES_RETAINED_COMPACTION_REPLAY_TYPE =
-  "openai-responses-retained-compaction";
+
+export function isSafeResponsesReplayItemId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH
+  );
+}
+
+/** Marks the input item that carries the system prompt when `instructions` is not used. */
+export const RESPONSES_SYSTEM_PROMPT = Symbol("responsesSystemPrompt");
 export const OPENAI_RESPONSES_APIS: ReadonlySet<Api> = new Set([
   "openai-responses",
   "azure-openai-responses",
@@ -141,6 +141,7 @@ export function parseOpenAIResponsesWebSocketServerError(cause: unknown) {
     isResponsesServiceTierRejection(details) ||
     details.code === "websocket_connection_limit_reached" ||
     details.code === "invalid_encrypted_content" ||
+    details.code === "item_conflict" ||
     details.code === "thinking_signature_invalid"
       ? OpenAIResponsesWebSocketSafeRetryError
       : OpenAIResponsesWebSocketServerError;
@@ -148,7 +149,6 @@ export function parseOpenAIResponsesWebSocketServerError(cause: unknown) {
 }
 
 export type ReplayableResponseOutputMessage = Omit<ResponseOutputMessage, "id"> & { id?: string };
-export type ReplayableResponseCompactionItem = Omit<ResponseCompactionItem, "id"> & { id?: string };
 export type OpenAIResponsesReasoningReplayMetadata = {
   v: 1;
   source: "openai-responses";
@@ -163,16 +163,6 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
   id?: string;
   [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]?: OpenAIResponsesReasoningReplayMetadata;
 };
-export type OpenAIResponsesCompactionReplayState = ProviderReplayState & {
-  compactedWindow?: OpenAIResponsesCompactedWindow;
-} & (
-    | { type: typeof OPENAI_RESPONSES_COMPACTION_REPLAY_TYPE; baseUrlHash: string }
-    | {
-        type: typeof OPENAI_RESPONSES_RETAINED_COMPACTION_REPLAY_TYPE;
-        baseUrlHash: string;
-        replayIndex?: never;
-      }
-  );
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
   reasoning?: OpenAIRequestReasoningEffort;
@@ -186,11 +176,7 @@ export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
 const PROMPT_OBSERVER = Symbol("openaiResponsesPromptObserver");
 export type ResponsesPromptObservation = {
   egress: "responses-sdk" | "responses-websocket" | "native-codex-websocket" | "native-codex-sse";
-  payloadVariant:
-    | "initial"
-    | "reasoning-stripped"
-    | "compaction-stripped"
-    | "continuation-rejected";
+  payloadVariant: "initial" | "reasoning-stripped" | "items-reanchored" | "continuation-rejected";
   promptSource: "instructions" | "input.developer" | "input.system" | "missing";
   expectedChars: number;
   observedChars: number;
@@ -280,7 +266,7 @@ export type OpenAIResponsesRequestParams = {
   instructions?: string;
   prompt_cache_key?: string;
   prompt_cache_retention?: "24h";
-  prompt_cache_options?: { ttl?: "30m" | "12h" };
+  prompt_cache_options?: { ttl?: "30m" | "12h"; prewarm?: boolean };
   metadata?: Record<string, string>;
   previous_response_id?: string;
   store?: boolean;

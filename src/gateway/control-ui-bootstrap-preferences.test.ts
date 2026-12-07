@@ -3,10 +3,22 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { OpenClawSchema } from "../config/zod-schema.js";
 import { getCanonicalUserPreferences } from "../state/user-preferences.js";
 import { prepareControlUiBootstrapPreferences } from "./control-ui-bootstrap-preferences.js";
+import { dispatchProfile } from "./server/client-fixtures.test-support.js";
 
 // mock-isolation: the projection uses synthetic preferences without a Gateway/SQLite owner.
 vi.mock("../state/user-preferences.js", () => ({
-  getCanonicalUserPreferences: vi.fn(async () => ({ entries: { "ui.themeMode": "light" } })),
+  getCanonicalUserPreferences: vi.fn(async (_profileId: string, keys: string[]) => ({
+    entries: {
+      "ui.themeMode": "light",
+      ...(keys.includes("ui.personalSessionGroups")
+        ? {
+            "ui.personalSessionGroups": [
+              { id: "focus", label: "Focus", sessionKeys: ["agent:main:work"] },
+            ],
+          }
+        : {}),
+    },
+  })),
 }));
 
 it("includes only the viewer's presentation data and redacts MCP credentials", async () => {
@@ -30,7 +42,7 @@ it("includes only the viewer's presentation data and redacts MCP credentials", a
     mcp: {
       servers: {
         fixture: {
-          url: "https://example.test/mcp?api_key=synthetic-mcp-secret",
+          url: "https://example.test/synthetic-path-secret/mcp",
           headers: { Authorization: "synthetic-header-secret" },
           env: { TOKEN: "synthetic-env-secret" },
         },
@@ -39,25 +51,30 @@ it("includes only the viewer's presentation data and redacts MCP credentials", a
   };
   const bootstrap = await prepareControlUiBootstrapPreferences(config, {
     operatorScopes: ["operator.admin"],
-    authenticatedUserProfile: {
-      profileId: "synthetic-viewer",
-      displayName: null,
+    authenticatedUserProfile: dispatchProfile("synthetic-viewer", {
       avatarRevision: "",
-      hasAvatar: false,
       updatedAt: 0,
-    },
+    }),
   });
   expect(bootstrap).toMatchObject({
     profileId: "synthetic-viewer",
-    config: { ui: { prefs: { locale: "de" } }, tts: { maxTextLength: 1234 } },
-    entries: { "ui.themeMode": "light" },
+    config: {
+      ui: { prefs: { locale: "de" } },
+      gateway: { controlUi: { experimental: { templates: true } } },
+      tts: { maxTextLength: 1234 },
+      mcp: { servers: { fixture: { url: "https://example.test" } } },
+    },
+    entries: {
+      "ui.themeMode": "light",
+    },
   });
+  expect(bootstrap?.entries).not.toHaveProperty(["ui.personalSessionGroups"]);
   expect(getCanonicalUserPreferences).toHaveBeenCalledWith(
     "synthetic-viewer",
     expect.arrayContaining(["ui.themeMode", "ui.railShortcuts"]),
   );
   expect(JSON.stringify(bootstrap)).not.toMatch(
-    /synthetic-(provider|mcp|header|env|speech)-secret/,
+    /synthetic-(provider|path|header|env|speech)-secret/,
   );
   expect(jsonSchema).not.toHaveBeenCalled();
   const reader = await prepareControlUiBootstrapPreferences(config, {

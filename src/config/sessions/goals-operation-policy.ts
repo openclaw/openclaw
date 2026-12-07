@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   SessionGoalOperationError,
   type SessionGoalOperation,
@@ -7,12 +9,13 @@ import {
   type SessionTranscriptTurnMutation,
 } from "./goals-operations.types.js";
 import {
+  accountSessionGoalUsage,
   SessionGoalTransitionError,
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
 } from "./goals-transitions.js";
-import type { SessionEntry, SessionGoal } from "./types.js";
+import type { InternalSessionEntry as SessionEntry, SessionGoal } from "./types.js";
 
 export const OPERATION_VALIDITY_MS = 24 * 60 * 60 * 1000;
 const OPERATION_FUTURE_SKEW_MS = 5 * 60 * 1000;
@@ -48,6 +51,8 @@ export function operationFingerprint(operation: SessionGoalOperation): string {
       "objective" in operation ? operation.objective : null,
       "tokenBudget" in operation ? operation.tokenBudget : null,
       "note" in operation ? operation.note : null,
+      ...(operation.action === "resume" && operation.preserveBudget ? ["preserve-budget"] : []),
+      ...(operation.action === "replace" ? [operation.expectedRunId] : []),
     ]),
   );
 }
@@ -68,11 +73,43 @@ export function applySessionGoalOperation(
         "Goal changed or was cleared; refresh before trying again.",
       );
     }
+    if (operation.action === "replace") {
+      if (
+        (entry.lifecycleRunId ?? entry.lastRunId) !== operation.expectedRunId ||
+        entry.goal.status === "complete"
+      ) {
+        throw new SessionGoalOperationError(
+          "goal-rebound",
+          "Goal or turn changed before interruption was recorded.",
+        );
+      }
+      return entry.goal;
+    }
     if (operation.action === "clear") {
       return undefined;
     }
     if (operation.action === "edit") {
       return buildUpdatedSessionGoalObjective(entry, operation.objective, now);
+    }
+    if (
+      operation.action === "resume" &&
+      operation.replacementSource &&
+      ((entry.lifecycleRunId ?? entry.lastRunId) !== operation.replacementSource.runId ||
+        !isDeepStrictEqual(entry.goal, operation.replacementSource.goal))
+    ) {
+      throw new SessionGoalOperationError(
+        "goal-rebound",
+        "The goal or turn changed before replacement resumed; review its current state.",
+      );
+    }
+    if (operation.action === "resume" && operation.preserveBudget) {
+      const accounted = accountSessionGoalUsage(entry, now);
+      if (accounted?.tokenBudget !== undefined && accounted.tokensUsed >= accounted.tokenBudget) {
+        throw new SessionGoalOperationError(
+          "invalid",
+          "The goal budget was reached. Replacement remains paused; explicitly review its budget before resuming.",
+        );
+      }
     }
     return buildUpdatedSessionGoalStatus(
       entry,
@@ -97,6 +134,28 @@ export function applySessionGoalOperation(
   }
 }
 
+export function createSessionTurnGoalIntent(
+  operation: Pick<SessionTranscriptTurnMutation["operation"], "action" | "operationId">,
+  goalId: string,
+) {
+  return {
+    kind: operation.action === "start" ? "session-goal-start" : "session-goal-resume",
+    version: 1,
+    goalId,
+    operationId: operation.operationId,
+  } as const;
+}
+
+export type SessionTurnGoalIntent = ReturnType<typeof createSessionTurnGoalIntent>;
+
+/** Preserve the hook-approved user input. Only the committing transaction supplies the intent. */
+export function withPendingGoalIntent(
+  message: PersistedUserTurnMessage,
+  intent: SessionTurnGoalIntent,
+): PersistedUserTurnMessage {
+  return { ...message, __openclaw: { ...message["__openclaw"], intent } };
+}
+
 export function prepareSessionTurnGoalMessage(
   message: unknown,
   mutation: SessionTranscriptTurnMutation | undefined,
@@ -109,12 +168,7 @@ export function prepareSessionTurnGoalMessage(
     ...message,
     __openclaw: {
       ...(isRecord(message["__openclaw"]) ? message["__openclaw"] : {}),
-      intent: {
-        kind: mutation.operation.action === "start" ? "session-goal-start" : "session-goal-resume",
-        version: 1,
-        goalId,
-        operationId: mutation.operation.operationId,
-      },
+      intent: createSessionTurnGoalIntent(mutation.operation, goalId),
     },
   };
 }

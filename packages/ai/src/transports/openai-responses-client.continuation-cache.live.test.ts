@@ -1,33 +1,22 @@
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { writerState } from "../provider-state.test-support.js";
+import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { captureOpenAIResponses } from "./openai-responses-live-capture.test-support.js";
 
-// Live coverage for the idle-TTL default bump and the ready-entry
-// count/byte-budget cache (this PR's own changes) against the *real* native
-// api.openai.com endpoint -- the existing continuation unit/mocked tests can
-// only prove this module's own selection and eviction logic; they cannot
-// prove the real API still honors previous_response_id, or that the new
-// capacity/byte-bookkeeping wired around a commit doesn't silently break the
-// wire request, for a genuine native connection with no compat opt-in
-// (ClawSweeper P1 on #134550: "no redacted after-fix real transport trace
-// shows the 90-minute reuse behavior").
-//
+// Unit tests cover cache selection and count/byte eviction. Only the native
+// api.openai.com endpoint can confirm that a cached entry still continues the
+// prior response via previous_response_id, with no compat opt-in.
 const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
 const describeLive = LIVE && OPENAI_KEY ? describe : describe.skip;
 const LIVE_MODEL_ID = process.env.OPENCLAW_LIVE_RESPONSES_MODEL || "gpt-5.6-luna";
 const LIVE_TIMEOUT_MS = 120_000;
-// Real wall-clock gap the second test waits between turns, comfortably past
-// the *former* 5-minute idle TTL this PR replaces -- a live run that only
-// sends turn 2 immediately (like the first test above) can't tell "the cache
-// survived because the new 90-minute TTL actually matters" apart from "the
-// cache would have survived under the old 5-minute TTL too" (ClawSweeper P2
-// on #134550: "does not show the proposed post-five-minute... improvement").
-// Real setTimeout, not fake timers: this exercises the real in-memory idle
-// eviction timer against real elapsed time, which fake timers can't stand in
-// for over a genuine network round trip.
+// An immediate follow-up would pass under both the former 5-minute TTL and the
+// 90-minute default. Wait long enough between real requests for a five-minute
+// eviction timer to have fired.
 const PAST_FORMER_TTL_DELAY_MS = 6 * 60 * 1000;
 const DELAYED_TIMEOUT_MS = PAST_FORMER_TTL_DELAY_MS + LIVE_TIMEOUT_MS;
 
@@ -36,37 +25,24 @@ function userMessage(text: string, timestamp: number) {
 }
 
 function model(): Model<"openai-responses"> {
-  return {
-    id: LIVE_MODEL_ID,
-    name: LIVE_MODEL_ID,
-    api: "openai-responses",
-    provider: "openai",
+  return makeProviderModel("openai-responses", "openai", LIVE_MODEL_ID, {
     // No compat opt-in and no forward proxy: this is the plain native
     // api.openai.com connection every real OpenClaw user gets by default --
     // the exact path the idle-TTL default and cache-bound code changed.
     baseUrl: "https://api.openai.com/v1",
-    reasoning: true,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200_000,
-    maxTokens: 8192,
-  } satisfies Model<"openai-responses">;
+  }) satisfies Model<"openai-responses">;
 }
 
 async function run(context: Context, sessionId: string): Promise<AssistantMessage> {
   const stream = await createOpenAIResponsesTransportStreamFn()(model(), context, {
     apiKey: OPENAI_KEY,
     sessionId,
+    ...writerState(sessionId),
     transport: "sse",
     reasoningEffort: "low",
     maxTokens: 256,
-    // buildOpenAIResponsesParams resolves the shared payload policy with
-    // storeMode:"disable" -- store:true (and therefore HTTP continuation
-    // eligibility) only ever comes from a caller-supplied onPayload, the
-    // same hook the real per-session/model continuation decision threads
-    // through above this package. Forcing it here isn't a test-only
-    // shortcut; it's the one real way any caller (test or production) gets
-    // store:true on this branch.
+    // Native transport defaults are stateless; this fixture opts into stored replies.
     onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
   } as never);
   return stream.result();

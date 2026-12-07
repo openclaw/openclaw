@@ -1,21 +1,71 @@
-import { preserveCompactionReplayWindow } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { isExplicitChatFork } from "../../../config/sessions/session-entry-lineage.js";
 import { readSessionEntrySummariesInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import {
+  selectBoundedModelRequests,
+  type ModelContextRequest,
+} from "../../../config/sessions/session-model-context-window.js";
 import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
+import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
-import { resolveHeartbeatSummaryForAgent } from "../../../infra/heartbeat-summary.js";
+import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
+import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
+import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
+import { describePastProjectMoves } from "../project-move-replay.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
+import { projectCopiedForkMessages } from "./fork-working-context.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
+  // Selection never reads entry timestamps, and these entries are neither persisted nor
+  // sent to the model. Context-engine messages may omit timestamps, so use a fixed value.
+  const timestamp = new Date(0).toISOString();
+  const requests: ModelContextRequest[] = attempt.settledTurnFinalizationMessages!.map(
+    (message, index) => ({
+      entry: {
+        type: "message",
+        id: String(index),
+        parentId: index ? String(index - 1) : null,
+        timestamp,
+        message,
+        seq: index,
+      },
+      omitCheckpoint: false,
+    }),
+  );
+  const project = (request: ModelContextRequest) => {
+    const message = request.entry.type === "message" ? request.entry.message : undefined;
+    return message?.role === "toolResult" && request.toolResultOmission
+      ? { ...message, content: [{ type: "text" as const, text: request.toolResultOmission }] }
+      : message!;
+  };
+  // Reuse hydration's byte/event and tool-body omission policy on the selected view.
+  // Only model input changes; the receipt-bearing writer remains the original manager.
+  return selectBoundedModelRequests(
+    requests,
+    (selected) =>
+      new Map(
+        selected.map((request) => [
+          request.entry,
+          Buffer.byteLength(JSON.stringify(project(request)), "utf8") + 1,
+        ]),
+      ),
+    resolveEmbeddedSessionContextLimits(attempt),
+  ).map(project);
+}
 
 export async function prepareEmbeddedAttemptHistory(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -29,13 +79,13 @@ export async function prepareEmbeddedAttemptHistory(
     isOpenAIResponsesApi,
     sessionManager,
     transcriptPolicy,
-    transport: { compactionReplayEnabled },
   } = input.prepared.sessionRuntime;
   const { capabilityToolNames, replayAllowedToolNames } =
     input.prepared.toolCatalog.toolSearchRunPlan;
   const { effectiveWorkspace, sessionAgentId } = input.setup;
   const sandboxed = input.setup.sandbox?.enabled === true;
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
+  let explicitChatFork = false;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -61,10 +111,32 @@ export async function prepareEmbeddedAttemptHistory(
       sessionId: attempt.sessionId,
       policy: transcriptPolicy,
     });
+    const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
+      agentId: sessionAgentId,
+    });
+    const sessionEntry =
+      attempt.sessionKey && attempt.sessionPersistence !== "detached" && !isSettledTurnFinalization
+        ? await loadAttemptSessionEntryAfterQuotaMaintenance(
+            { agentId: sessionAgentId, storePath, sessionKey: attempt.sessionKey },
+            assertActive,
+          )
+        : undefined;
+    const inherited =
+      attempt.sessionKey &&
+      sessionEntry?.forkSource &&
+      sessionEntry.forkSource.entryId === undefined &&
+      isExplicitChatFork(attempt.sessionKey, sessionEntry.createdVia, sessionEntry.spawnDepth)
+        ? sessionManager[sessionManagerInheritedMessages]?.()
+        : undefined;
+    explicitChatFork = inherited !== undefined;
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: bindToolResultPromptProjectionKeys(
-        activeSession.messages,
+        isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
+          ? boundSettledFinalizationMessages(attempt)
+          : inherited
+            ? projectCopiedForkMessages(activeSession.messages, inherited)
+            : activeSession.messages,
         input.prepared.sessionRuntime.toolResultPromptProjectionState,
       ),
       allowedToolNames: replayAllowedToolNames,
@@ -72,7 +144,13 @@ export async function prepareEmbeddedAttemptHistory(
     });
     input.setup.prepStages.mark("history-sanitize");
     cacheTrace?.recordStage("session:sanitized", { messages: prior });
-    const validated = await validateReplayTurns({ ...replayContext(), messages: prior });
+    // Keep each keyed user row intact until prompt() has resolved the current turn.
+    // The stream boundary merges projected rows for providers requiring alternation.
+    let validated = await validateReplayTurns({
+      ...replayContext(),
+      messages: prior,
+      preserveUserTurns: true,
+    });
     input.setup.prepStages.mark("history-validation");
 
     if (
@@ -80,14 +158,14 @@ export async function prepareEmbeddedAttemptHistory(
       attempt.sessionPersistence !== "detached" &&
       !isSettledTurnFinalization
     ) {
-      const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
-        agentId: sessionAgentId,
-      });
-      const sessionEntry = await loadAttemptSessionEntryAfterQuotaMaintenance(
-        { agentId: sessionAgentId, storePath, sessionKey: attempt.sessionKey },
-        assertActive,
-      );
       assertActive();
+      if (
+        sessionEntry?.priorWorkspace &&
+        attempt.model.api === "openai-completions" &&
+        !isLocalBaseUrl(attempt.model.baseUrl)
+      ) {
+        validated = describePastProjectMoves(validated);
+      }
       const suspension = sessionEntry?.quotaSuspension;
       if (sessionEntry && suspension?.state === "resuming") {
         const entries = await readSessionEntrySummariesInWorker({
@@ -161,36 +239,29 @@ export async function prepareEmbeddedAttemptHistory(
 
     let limited = validated;
     if (!isSettledTurnFinalization) {
-      const heartbeatSummary =
-        attempt.config && sessionAgentId
-          ? resolveHeartbeatSummaryForAgent(attempt.config, sessionAgentId)
-          : undefined;
-      const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(
-        validated,
-        heartbeatSummary?.ackMaxChars,
-        heartbeatSummary?.prompt,
-      );
-      limited = preserveCompactionReplayWindow(
+      const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
+      limited = limitHistoryTurns(
         heartbeatFiltered,
-        limitHistoryTurns(
-          heartbeatFiltered,
-          getHistoryLimitFromSessionKey(attempt.sessionKey, attempt.config, {
+        // A fork runs under its own key but keeps its source conversation's history window.
+        getHistoryLimitFromSessionKey(
+          attempt.sandboxSessionKey ?? attempt.sessionKey,
+          attempt.config,
+          {
             accountId: attempt.agentAccountId,
             peerId: attempt.conversationRoutePeerId,
             chatType: attempt.chatType,
-          }),
+          },
         ),
-        attempt.model,
         {
-          sessionId: attempt.sessionId,
-          authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
-          enabled: compactionReplayEnabled,
+          groupConsecutiveUserTurns:
+            transcriptPolicy.validateAnthropicTurns &&
+            shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
     }
     input.setup.prepStages.mark("history-window");
     cacheTrace?.recordStage("session:limited", { messages: limited });
-    if (limited.length > 0 || prior.length > 0) {
+    if (limited.length > 0 || prior.length > 0 || isSettledTurnFinalization) {
       activeSession.agent.state.messages = limited;
     }
   }
@@ -200,7 +271,6 @@ export async function prepareEmbeddedAttemptHistory(
     ...attempt,
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
-    appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
     messages: activeSession.messages,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
@@ -222,9 +292,18 @@ export async function prepareEmbeddedAttemptHistory(
     warn: (message) => log.warn(message),
   });
   input.setup.prepStages.mark("context-engine");
+  // Seal restored model history once; transcript admission already seals retained messages.
+  for (const message of messages) {
+    if (
+      (message.role === "assistant" || message.role === "user" || message.role === "toolResult") &&
+      !isOwnedTranscriptPayload(message)
+    ) {
+      freezeJsonSnapshot(message);
+    }
+  }
   activeSession.agent.state.messages = messages;
   if (systemPrompt !== systemPromptText) {
     setSystemPrompt(systemPrompt);
   }
-  return prepared;
+  return { ...prepared, ...(explicitChatFork ? { explicitChatFork: true as const } : {}) };
 }

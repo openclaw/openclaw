@@ -8,6 +8,7 @@ import {
 } from "../../test/helpers/fixture-receipts.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND,
@@ -73,7 +74,7 @@ async function withHeldLookup(
     await pending.catch(() => undefined);
   }
 }
-function fixture(ephemeral = false) {
+function fixture(ephemeral = false, env: NodeJS.ProcessEnv = {}) {
   const root = tempDirs.make("node-workspace-preview-");
   const workspace = new NodeWorkerWorkspaceRuntime({
     root,
@@ -83,6 +84,7 @@ function fixture(ephemeral = false) {
       HOME: root,
       DISPLAY: ":99",
       NODE_DISABLE_COMPILE_CACHE: "1",
+      ...env,
     },
   });
   workspaces.push(workspace);
@@ -161,6 +163,38 @@ it("rejects outside path operands after positional arguments, eval terminators, 
     ).rejects.toThrow("workspace command argv resolves outside its workspace");
   }
 });
+
+it.skipIf(process.platform === "win32")(
+  "runs inline shell source without exempting script paths",
+  async () => {
+    const { workspace } = fixture(true, { PATH: process.env.PATH });
+    const source = `: ${"x".repeat(260)}/y`;
+    const initial = await workspace.exec({ ...identity, argv: ["bash", "-lc", source] });
+    expect(initial).toMatchObject({ code: 0, stdout: "", stderr: "" });
+    const outside = path.join(tempDirs.make("node-workspace-outside-"), "outside.sh");
+    fs.writeFileSync(outside, "exit 0\n");
+    for (const name of ["inside.sh", "-c", " -c"]) {
+      fs.writeFileSync(path.join(initial.workspaceDir, name), "exit 0\n");
+    }
+    for (const args of [
+      ["-c", source, "label", outside],
+      ["./inside.sh", "-c", outside],
+      ["--", "-c", outside],
+      ["--rcfile", outside, "-c", source],
+      ["-", "-c", outside],
+      [" -c", outside],
+    ]) {
+      await expect(workspace.exec({ ...identity, argv: ["bash", ...args] })).rejects.toThrow(
+        "workspace command argv resolves outside its workspace",
+      );
+    }
+    for (const end of ["+", "+-", "-b", "+b", "-xb"]) {
+      await expect(
+        workspace.exec({ ...identity, argv: ["zsh", end, "-c", outside] }),
+      ).rejects.toThrow("workspace command argv resolves outside its workspace");
+    }
+  },
+);
 
 it("keeps identical logical process ids isolated across node workspace runtimes", async ({
   signal,
@@ -267,25 +301,17 @@ it("revokes a queued reset command but reopens fresh execution at the retained e
 it("keeps overlapping stops sealed and excludes higher epochs from stale stop", async () => {
   const { workspace, stop, rejectRetired } = fixture(true);
   const first = createDeferredCore();
-  const second = createDeferredCore();
-  const secondStarted = createDeferredCore();
+  const secondGate = createEnteredGate();
   const command = nodeCommand("process.stdout.write('fresh')", { nativeProcessOwner: true });
   const stopping = stop(1, () => first.promise);
-  const overlapping = stop(1, async () => {
-    secondStarted.resolve();
-    await second.promise;
-  });
+  const overlapping = stop(1, secondGate.wait);
   try {
     await rejectRetired(command);
     first.resolve();
     await stopping;
-    await awaitGateBeforeSettlement(
-      secondStarted.promise,
-      overlapping,
-      "second stop did not begin",
-    );
+    await awaitGateBeforeSettlement(secondGate.entered, overlapping, "second stop did not begin");
     await rejectRetired(command);
-    second.resolve();
+    secondGate.release();
     await overlapping;
     expect((await workspace.exec(command)).stdout).toBe("fresh");
     await stop(2);
@@ -295,20 +321,12 @@ it("keeps overlapping stops sealed and excludes higher epochs from stale stop", 
       release();
       expect((await higher).stdout).toBe("fresh");
     });
-    const lowerStarted = createDeferredCore();
-    const finishLower = createDeferredCore();
-    const lower = stop(1, async () => {
-      lowerStarted.resolve();
-      await finishLower.promise;
-    });
+    const lowerGate = createEnteredGate();
+    const lower = stop(1, lowerGate.wait);
     let closed = false;
     let closing: Promise<void> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        lowerStarted.promise,
-        lower,
-        "lower-epoch stop did not begin",
-      );
+      await awaitGateBeforeSettlement(lowerGate.entered, lower, "lower-epoch stop did not begin");
       expect(workspace.processes.hasActiveWork()).toBe(true);
       closing = workspace.processes.close().then(() => {
         closed = true;
@@ -316,16 +334,16 @@ it("keeps overlapping stops sealed and excludes higher epochs from stale stop", 
       const drained = await workspace.exec({ ...identity, argv: [NODE_WORKSPACE_DRAIN_COMMAND] });
       expect(drained.stdout.trim()).toBe("drained");
       expect(closed).toBe(false);
-      finishLower.resolve();
+      lowerGate.release();
       await closing;
       await rejectRetired({ ...command, generation: 3 });
     } finally {
-      finishLower.resolve();
+      lowerGate.release();
       await Promise.allSettled([lower, closing]);
     }
   } finally {
     first.resolve();
-    second.resolve();
+    secondGate.release();
     await Promise.allSettled([stopping, overlapping]);
   }
 });

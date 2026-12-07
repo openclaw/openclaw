@@ -19,6 +19,7 @@ export type DevicesProps = Omit<
   "client" | "requestGeneration" | "nodesLoading" | "nodesQueuedRefresh" | "devicesQueuedRefresh"
 > & {
   loading: boolean;
+  initialInventoryReady: boolean;
   configRead: DevicePolicyRead;
   execApprovalsRead: DevicePolicyRead;
   inventoryRead: () => void;
@@ -33,10 +34,11 @@ export type DevicesProps = Omit<
   canPairDevice: boolean;
   canManagePairing: boolean;
   canAdmin: boolean;
+  roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;
-  configDirty: boolean;
   configFormMode: "form" | "raw";
   execApprovalsTarget: "gateway" | "node";
   execApprovalsTargetNodeId: string | null;
@@ -46,7 +48,7 @@ export type DevicesProps = Omit<
   /** Carries the row's resolved display name so the rotation outcome names the same
    *  device the operator just clicked, without rederiving the label precedence. */
   onDeviceRotate: (device: { id: string; name: string }, role: string, scopes?: string[]) => void;
-  onDeviceRevoke: (deviceId: string, role: string) => void;
+  onDeviceRevoke: (device: { id: string; name: string }, role: string) => void;
   /**
    * Opens the alias editor for one paired device. `operatorLabel` is the alias
    * currently stored for it, undefined while the device still shows its
@@ -61,9 +63,7 @@ export type DevicesProps = Omit<
   onLoadExecApprovals: () => void;
   onBindDefault: (nodeId: string | null) => void;
   onBindAgent: (agentId: string, nodeId: string | null) => void;
-  onSaveBindings: () => void;
   onExecApprovalsTargetChange: (kind: "gateway" | "node", nodeId: string | null) => void;
-  onExecApprovalsSelectAgent: (agentId: string) => void;
   onExecApprovalsPatch: (path: Array<string | number>, value: unknown) => void;
   onExecApprovalsRemove: (path: Array<string | number>) => void;
   onSaveExecApprovals: () => void;

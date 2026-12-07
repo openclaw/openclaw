@@ -23,7 +23,7 @@ export type TranscriptsViewProps = {
   search: string;
   drafts: Readonly<Record<string, string>>;
   onDraft: (key: string, value: string) => void;
-  connected: boolean;
+  connection: "connecting" | "connected" | "unavailable";
   allowed: boolean;
   list: TranscriptsListResult | null;
   listRead: () => void;
@@ -31,9 +31,13 @@ export type TranscriptsViewProps = {
   listError: unknown;
   reader: TranscriptReadState;
   readerTab: "text" | "summary";
-  summaryGeneration?: { kind: "idle" | "loading" | "done" | "error"; message?: string };
+  summaryGenerating?: boolean;
+  summaryCompletion?: Promise<void> | null;
+  summaryRead?: () => boolean;
   onSummaryRetry?: () => void;
-  exportState: { kind: "idle" | "loading" | "done" | "error"; message?: string };
+  exporting: boolean;
+  exportCompletion: Promise<void> | null;
+  exportRead: () => boolean;
   onNavigate: (patch: Record<string, string | null>) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;

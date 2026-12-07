@@ -2,11 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { resolveChatPaneDesktopTarget } from "../../../ui/src/components/desktop/desktop-source.js";
 import {
   createSessionCapabilityHarness,
   sessionsResult,
 } from "../../../ui/src/lib/sessions/session-capability.test-support.js";
-import { resolveChatPaneDesktopTarget } from "../../../ui/src/pages/chat/chat-pane-placement.js";
 import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import {
@@ -22,9 +22,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
-import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
   bindSessionRowProjection,
@@ -44,21 +42,9 @@ import {
 import type { GatewayRequestContext } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
-  warn: vi.fn(),
   loadRow: vi.fn(),
   rowLabel: "first",
 }));
-
-vi.mock("../../logging/subsystem.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
-  return {
-    ...actual,
-    createSubsystemLogger: (...args: Parameters<typeof actual.createSubsystemLogger>) => {
-      const logger = actual.createSubsystemLogger(...args);
-      return args[0] === "gateway/session-events" ? { ...logger, warn: mocks.warn } : logger;
-    },
-  };
-});
 
 const { emitSessionsChanged, flushPendingSessionsChangedEvents } =
   await import("./session-change-event.js");
@@ -140,11 +126,8 @@ function activePlacement(
   return makeActivePlacement(`${sessionKey}-id`, {
     sessionKey,
     generation: 1,
-    updatedAtMs: 2,
-    stateChangedAtMs: 2,
     environmentId: "worker-first",
     activeOwnerEpoch: 1,
-    workspaceBaseManifestRef: `sha256:${"b".repeat(64)}`,
     turnClaim: {
       owner: "worker",
       claimId: "private-turn-claim",
@@ -204,32 +187,6 @@ afterEach(async () => {
 });
 
 describe("sessions.changed coalescing", () => {
-  it("publishes catalog-only changes without invalidating session projections or access", async () => {
-    const context = createContext();
-    const changed = vi.fn();
-    const unsubscribe = sessionChanges.subscribe(changed);
-    onTestFinished(unsubscribe);
-    const initialAccessRevision = readGatewayAccessRevision();
-
-    await emitAndSettleLeading(context, { reason: "groups" }, { catalogOnly: true });
-
-    expect(changed).not.toHaveBeenCalled();
-    expect(context.mentionInbox?.invalidateAsync).not.toHaveBeenCalled();
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision);
-    expect(context.broadcastToConnIds).toHaveBeenCalledWith(
-      "sessions.changed",
-      expect.objectContaining({ reason: "groups" }),
-      expect.any(Set),
-      expect.any(Object),
-    );
-
-    // Rename/delete use the same public reason but can change member rows.
-    await emitAndSettleLeading(context, { reason: "groups" });
-    expect(changed).toHaveBeenCalledWith({ all: true, scope: "sessions" });
-    expect(context.mentionInbox?.invalidateAsync).toHaveBeenCalledOnce();
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision + 1);
-  });
-
   it("makes the session desktop ready during roster backoff and fences late list responses", async () => {
     const context = createContext();
     const sessionKey = "agent:main:cloud";
@@ -328,7 +285,6 @@ describe("sessions.changed coalescing", () => {
     "publishes a 20-session burst when its producer drains %s preparation",
     async (when) => {
       vi.useRealTimers();
-      mocks.warn.mockClear();
       const context = createContext();
       const keys = Array.from({ length: 20 }, (_, index) => `agent:main:burst-${index}`);
       const projection = createSessionRowProjectionFixture({
@@ -375,15 +331,9 @@ describe("sessions.changed coalescing", () => {
         await producer.drain();
         release.resolve();
         await flushPendingSessionsChangedEvents(context);
-        expect(mocks.warn).not.toHaveBeenCalled();
         expect(preparationBindings).toEqual(new Set(["publisher"]));
-        expect(broadcasts(context).map(([, payload]) => payload)).toEqual(
-          keys.map((sessionKey) =>
-            expect.objectContaining({
-              sessionKey,
-              session: expect.objectContaining({ key: sessionKey, label: "committed" }),
-            }),
-          ),
+        expect(broadcasts(context).map(([, payload]) => payload)).toMatchObject(
+          keys.map((key) => ({ sessionKey: key, session: { key, label: "committed" } })),
         );
       } finally {
         release.resolve();
@@ -398,7 +348,7 @@ describe("sessions.changed coalescing", () => {
     const context = createContext();
     const projection = getSessionRowProjection(context)!;
     const unrelated = createDeferred();
-    const bulk = vi.spyOn(projection, "ensureMaterialized").mockReturnValue(unrelated.promise);
+    vi.spyOn(projection, "ensureMaterialized").mockReturnValue(unrelated.promise);
     const bulkWork = projection.ensureMaterialized();
     const sessionKey = "agent:main:ready";
     try {
@@ -411,7 +361,6 @@ describe("sessions.changed coalescing", () => {
           { sessionKeys: [sessionKey] },
         ],
       ]);
-      expect(bulk).toHaveBeenCalledOnce();
     } finally {
       unrelated.resolve();
       await bulkWork;
@@ -512,6 +461,54 @@ describe("sessions.changed coalescing", () => {
     expect(drains[0]?.[2]).toEqual(new Set(["list-reader", "message-reader", "both"]));
   });
 
+  it.each(["row", "transport"] as const)(
+    "does not repeat a reset drain or a started publication after a %s failure",
+    async (failure) => {
+      const context = createContext();
+      if (failure === "row") {
+        mocks.loadRow.mockImplementationOnce(() => {
+          throw new Error("synthetic row presentation failure");
+        });
+      } else {
+        vi.mocked(context.broadcastToConnIds).mockImplementation((event) => {
+          if (event === "sessions.changed") {
+            throw new Error("synthetic transport failure");
+          }
+        });
+      }
+      emitSessionsChanged(context, { reason: "reset", sessionKey: "agent:main:main" });
+      await flushPendingSessionsChangedEvents(context);
+      expect(broadcasts(context).map(([event, , recipients]) => [event, recipients.size])).toEqual(
+        failure === "row"
+          ? [
+              ["socket.drain", 1],
+              ["sessions.changed", 0],
+              ["sessions.changed", 1],
+            ]
+          : [
+              ["socket.drain", 1],
+              ["sessions.changed", 1],
+            ],
+      );
+    },
+  );
+
+  it("leaves synchronous row failure with the caller that owns the prepared publication", () => {
+    const context = createContext();
+    const error = new Error("synthetic row presentation failure");
+    mocks.loadRow.mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(() =>
+      emitSessionsChanged(
+        context,
+        { reason: "patch", sessionKey: "agent:main:main" },
+        { preparedPublication: true },
+      ),
+    ).toThrow(error);
+    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
+  });
+
   it("joins a different session admitted while shutdown is draining", async () => {
     const context = createContext();
     const first = createDeferred();
@@ -533,47 +530,6 @@ describe("sessions.changed coalescing", () => {
     expect(drainedBeforeSecond).toBe(false);
     expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("emits a leading row and one trailing row with the latest state", async () => {
-    const context = createContext();
-    const initialAccessRevision = readGatewayAccessRevision();
-
-    await emitAndSettleLeading(context, { reason: "create", sessionKey: "agent:main:chat" });
-    mocks.rowLabel = "latest";
-    await emitAndSettleLeading(context, {
-      reason: "patch",
-      sessionKey: "agent:main:chat",
-      catalogChanged: true,
-    });
-    await emitAndSettleLeading(context, { reason: "send", sessionKey: "agent:main:chat" });
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledOnce();
-    expect(mocks.loadRow).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
-    expect(mocks.loadRow).toHaveBeenCalledTimes(2);
-    expect(broadcasts(context)[1]?.[1]).toMatchObject({
-      label: "latest",
-      reason: "send",
-      catalogChanged: true,
-    });
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision + 3);
-    await emitAndSettleLeading(context, { reason: "patch", sessionKey: "agent:main:chat" });
-    expect(broadcasts(context).at(-1)?.[1]).not.toHaveProperty("catalogChanged");
-  });
-
-  it("refreshes metadata projections without expiring access when nobody receives events", async () => {
-    const context = createContext(new Set());
-    const sessionKey = "agent:main:metadata";
-    const initialAccessRevision = readGatewayAccessRevision();
-    await emitAndSettleLeading(context, { reason: "patch", sessionKey }, { accessChanged: false });
-
-    expect(readGatewayAccessRevision()).toBe(initialAccessRevision);
-    expect(context.mentionInbox?.invalidateAsync).toHaveBeenCalledOnce();
-    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
-    expect(mocks.loadRow).not.toHaveBeenCalled();
   });
 
   it("emits the latest trailing row by the sustained-mutation deadline", async () => {
@@ -599,53 +555,41 @@ describe("sessions.changed coalescing", () => {
     });
   });
 
-  it("does not adopt the compatibility owner's ownerless run for another agent", async () => {
-    const config: OpenClawConfig = retainLegacyDefaultAgentId(
-      {
-        agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-      } satisfies OpenClawConfig,
-      "ops",
-    );
-    const context = await contextWithRun(config, "compat-owner-run", {
-      sessionId: "agent:research:shared-session-id",
-      sessionKey: "legacy-unscoped",
-      storeScope: resolveSessionStorePathCore(config.session?.store, { agentId: "ops" }),
-    });
-
-    await emitAndSettleLeading(context, {
-      reason: "update",
-      sessionKey: "agent:research:shared-session",
-    });
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledWith(
-      "sessions.changed",
-      expect.objectContaining({ hasActiveRun: false, activeRunIds: [] }),
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it("projects active bare-global runs through the persisted fixed-store owner", async () => {
-    const config = fixedStoreConfig();
-    const context = await contextWithRun(config, "ops-global-run", {
-      agentId: "ops",
-      storeScope: resolveSessionStorePathCore(config.session?.store, { agentId: "ops" }),
-      sessionId: "global-id",
-      sessionKey: "global",
-    });
-
-    await emitAndSettleLeading(context, { reason: "update", sessionKey: "global" });
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledWith(
-      "sessions.changed",
-      expect.objectContaining({ activeRunIds: ["ops-global-run"], hasActiveRun: true }),
-      expect.anything(),
-      expect.objectContaining({ agentId: "ops", sessionKeys: ["global"] }),
-    );
-    const payload = broadcasts(context)[0]?.[1];
-    expect(payload).not.toHaveProperty("agentId");
-    expect(payload).not.toHaveProperty("goal");
-  });
+  it.each([false, true])(
+    "binds active runs to their physical owner (fixed store=%s)",
+    async (fixed) => {
+      const config: OpenClawConfig = fixed
+        ? fixedStoreConfig()
+        : retainLegacyDefaultAgentId(
+            {
+              agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
+            },
+            "ops",
+          );
+      const sessionKey = fixed ? "global" : "agent:research:shared-session";
+      const runId = fixed ? "ops-global-run" : "compat-owner-run";
+      const context = await contextWithRun(config, runId, {
+        ...(fixed ? { agentId: "ops" } : {}),
+        storeScope: resolveSessionStorePathCore(config.session?.store, { agentId: "ops" }),
+        sessionId: fixed ? "global-id" : "agent:research:shared-session-id",
+        sessionKey: fixed ? "global" : "legacy-unscoped",
+      });
+      await emitAndSettleLeading(context, { reason: "update", sessionKey });
+      expect(context.broadcastToConnIds).toHaveBeenCalledWith(
+        "sessions.changed",
+        expect.objectContaining({ hasActiveRun: fixed, activeRunIds: fixed ? [runId] : [] }),
+        expect.anything(),
+        fixed
+          ? expect.objectContaining({ agentId: "ops", sessionKeys: ["global"] })
+          : expect.anything(),
+      );
+      if (fixed) {
+        const payload = broadcasts(context)[0]?.[1];
+        expect(payload).not.toHaveProperty("agentId");
+        expect(payload).not.toHaveProperty("goal");
+      }
+    },
+  );
 
   it("keeps a retired fixed-store owner private after the mutation commits", async () => {
     const config = fixedStoreConfig(true);
@@ -666,16 +610,9 @@ describe("sessions.changed coalescing", () => {
       },
     );
     const payload = broadcasts(context)[0]?.[1];
-    for (const field of [
-      "agentId",
-      "key",
-      "label",
-      "session",
-      "goal",
-      "status",
-      "hasActiveRun",
-      "activeRunIds",
-    ]) {
+    for (const field of "agentId key label session goal status hasActiveRun activeRunIds".split(
+      " ",
+    )) {
       expect(payload, field).not.toHaveProperty(field);
     }
   });

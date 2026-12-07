@@ -17,6 +17,7 @@ import {
 } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
+import * as cronStore from "./store.js";
 import { publishCronJobsStoreMutation } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { loadCronStoreFromDatabase } from "./store/load.kernel.js";
@@ -57,13 +58,10 @@ async function createFixture(runSchedulerOwned?: CronServiceDeps["runSchedulerOw
     delivery: { mode: "none" },
     state: { nextRunAtMs: now + 30_000 },
   };
-  function commitJob(publish: boolean, rollback = false) {
-    // A foreign writer commits without this process's revision publication.
+  function commitJob(rollback = false) {
     runOpenClawStateWriteTransaction((database) => {
       saveCronStoreInDatabase(database, cronStoreKey(storePath), { version: 1, jobs: [job] });
-      if (publish) {
-        publishCronJobsStoreMutation(storePath, database.db);
-      }
+      publishCronJobsStoreMutation(storePath, database.db);
       if (rollback) {
         throw new Error("injected provisioning rollback");
       }
@@ -72,27 +70,47 @@ async function createFixture(runSchedulerOwned?: CronServiceDeps["runSchedulerOw
   return { cron, state, clock, scheduler, job, events, runCommandJob, commitJob, storePath };
 }
 
-it.each(["local publication", "foreign commit readback"] as const)(
-  "arms an empty scheduler after %s without restarting",
+it.each(["restart", "local publication"] as const)(
+  "adopts committed provisioning after %s",
   async (mode) => {
     const fixture = await createFixture();
     const { cron, state, clock, scheduler, job, events, runCommandJob, commitJob } = fixture;
+    using loads = vi.spyOn(cronStore, "loadCronJobsStoreWithConfigJobsByKey");
     try {
       await cron.start();
       expect((await cron.status()).nextWakeAtMs).toBeNull();
-      commitJob(mode === "local publication");
       if (mode === "local publication") {
-        // A status read joins the queued publication; the worker owns the timer.
-        await cron.status();
+        await expect(cron.readJob(job.id)).resolves.toBeUndefined();
+        expect(loads).toHaveBeenCalledTimes(1);
+      }
+      if (mode === "restart") {
+        expect(loads).toHaveBeenCalledTimes(1);
+        await cron.start();
+        expect(loads).toHaveBeenCalledTimes(1);
+        cron.stop();
+        await cron.waitForIdle();
+        await cron.start();
+        expect(loads).toHaveBeenCalledTimes(1);
+        cron.stop();
+        await cron.waitForIdle();
+      }
+      commitJob();
+      if (mode === "restart") {
+        await cron.start();
+        expect(loads).toHaveBeenCalledTimes(2);
+        expect(cron.getJob(job.id)).toMatchObject(job);
       } else {
+        // Readback joins the queued publication before the worker arms the job.
         await expect(cron.readJob(job.id)).resolves.toMatchObject({ id: job.id });
       }
       expect((await cron.status()).nextWakeAtMs).toBe(job.state.nextRunAtMs);
-      expect(events.filter((event) => event.action === "added")).toEqual([
-        expect.objectContaining({ jobId: job.id, nextRunAtMs: job.state.nextRunAtMs }),
-      ]);
-      await cron.readJob(job.id);
-      expect(events.filter((event) => event.action === "added")).toHaveLength(1);
+      if (mode !== "restart") {
+        expect(events.filter((event) => event.action === "added")).toEqual([
+          expect.objectContaining({ jobId: job.id, nextRunAtMs: job.state.nextRunAtMs }),
+        ]);
+        await cron.readJob(job.id);
+        expect(events.filter((event) => event.action === "added")).toHaveLength(1);
+      }
       clock.setTime(clock.clock.now() + 30_000);
       await onTimer(state);
       expect(runCommandJob).toHaveBeenCalledTimes(1);
@@ -101,6 +119,7 @@ it.each(["local publication", "foreign commit readback"] as const)(
       );
     } finally {
       cron.stop();
+      await cron.waitForIdle();
       await scheduler.stop();
     }
   },
@@ -111,12 +130,12 @@ it("withholds rolled-back provisioning and fences queued publication across stop
     await createFixture();
   try {
     await cron.start();
-    expect(() => commitJob(true, true)).toThrow("injected provisioning rollback");
+    expect(() => commitJob(true)).toThrow("injected provisioning rollback");
     expect((await cron.status()).jobs).toBe(0);
     expect((await cron.status()).nextWakeAtMs).toBeNull();
     expect(events).toEqual([]);
 
-    commitJob(true);
+    commitJob();
     cron.stop();
     await cron.status();
     await cron.waitForIdle();
@@ -158,7 +177,7 @@ it("drains accepted provisioning work outside the publisher's temporary scope", 
   try {
     await cron.start();
     holdRefresh = true;
-    publisher.run(() => commitJob(true));
+    publisher.run(() => commitJob());
     await entered.promise;
     await publisher.drain();
     expect(publisherSignal).toBeUndefined();

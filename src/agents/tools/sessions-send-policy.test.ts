@@ -14,7 +14,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -22,12 +21,17 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { truncateToolResultMessage } from "../embedded-agent-runner/tool-result-truncation.js";
+import {
+  COLLECTOR_CONTINUATION_REFUSAL,
+  CollectorContinuationError,
+} from "../subagents/collector-input-contract.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import { createSessionStatusTool } from "./session-status-tool.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import { createSessionsListTool } from "./sessions-list-tool.js";
 import { createSessionsSearchTool } from "./sessions-search-tool.js";
+import * as communication from "./sessions-send-communication.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import { SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
 
@@ -95,6 +99,27 @@ function configFor(
 }
 
 const callGateway = vi.fn();
+const terminalReply = (text: string) => ({
+  runId,
+  status: "ok",
+  terminalReply: { disposition: "visible", text },
+});
+const assistantReply = (text: string, id = runId) => ({
+  role: "assistant",
+  __openclaw: { runId: id },
+  content: [{ type: "text", text }],
+});
+
+function gatewayResponses(responses: Record<string, unknown>) {
+  const transport = callGateway.getMockImplementation()!;
+  callGateway.mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) =>
+    Object.hasOwn(responses, request.method) ? responses[request.method] : transport(request),
+  );
+}
+
+function gatewayParams(method = "agent") {
+  return callGateway.mock.calls.find(([request]) => request.method === method)?.[0].params;
+}
 
 function gatewayMethods() {
   return callGateway.mock.calls.map(([request]) => request.method);
@@ -102,8 +127,13 @@ function gatewayMethods() {
 
 function send(
   config: OpenClawConfig,
-  target: { agentId?: string; sessionKey?: string; label?: string; watch?: boolean },
-  options: { agentSessionKey?: string; sandboxed?: boolean } = {},
+  target: {
+    agentId?: string;
+    sessionKey?: string;
+    label?: string;
+    message?: string;
+  },
+  options: { agentSessionKey?: string; sandboxed?: boolean; expectedTargetSessionId?: string } = {},
 ) {
   setRuntimeConfigSnapshot(config);
   return createSessionsSendTool({
@@ -113,9 +143,9 @@ function send(
     idempotencyKey: runId,
     ...options,
   }).execute("send-policy", {
-    ...target,
     message: "Please handle this task",
     timeoutSeconds: 1,
+    ...target,
   });
 }
 
@@ -142,11 +172,9 @@ describe("sessions_send directed policy at the tool boundary", () => {
         { agentId, sessionKey: key, sessionId },
         {
           message: {
-            role: "assistant",
-            __openclaw: { runId },
+            ...assistantReply(replyText),
             phase: "final_answer",
             stopReason: "stop",
-            content: [{ type: "text", text: replyText }],
           },
         },
       );
@@ -208,11 +236,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
         }
         if (request.method === "agent.wait") {
           expect(params.runId).toBe(runId);
-          return {
-            runId,
-            status: "ok",
-            terminalReply: { disposition: "visible", text: replyText },
-          };
+          return terminalReply(replyText);
         }
         throw new Error("Unexpected Gateway method: " + request.method);
       },
@@ -272,37 +296,39 @@ describe("sessions_send directed policy at the tool boundary", () => {
     await state.cleanup();
   });
 
+  it.each([false, true])(
+    "classifies only the collector preparation refusal as an operation error (collector: %s)",
+    async (collector) => {
+      vi.spyOn(communication, "prepareSessionsSendCommunication").mockRejectedValueOnce(
+        collector ? new CollectorContinuationError() : new Error("communication refused"),
+      );
+      const result = await send(configFor({ send: ["worker"] }), { sessionKey: workerKey });
+      expect(result.details).toMatchObject({
+        status: collector ? "error" : "forbidden",
+        error: collector ? COLLECTOR_CONTINUATION_REFUSAL : "communication refused",
+      });
+      expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+      expectNoDispatch();
+    },
+  );
+
   it("prefers sessionKey over a redundant label without trimming the message", async () => {
-    const config = configFor({ send: ["worker"] });
-    setRuntimeConfigSnapshot(config);
-    const result = await createSessionsSendTool({
-      config,
-      agentSessionKey: requesterKey,
-      callGateway,
-      idempotencyKey: runId,
-    }).execute("send-policy-key-label", {
+    const result = await send(configFor({ send: ["worker"] }), {
       sessionKey: workerKey,
       label: "stale-label",
       message: "    indented body",
-      timeoutSeconds: 1,
     });
 
     expect(result.details).toMatchObject({ status: "ok", sessionKey: workerKey });
-    expect(callGateway).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "agent",
-        params: expect.objectContaining({
-          sessionKey: workerKey,
-          message: expect.stringMatching(/\n {4}indented body$/u),
-        }),
-      }),
-    );
-    expect(callGateway).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "sessions.resolve",
-        params: expect.objectContaining({ label: "stale-label" }),
-      }),
-    );
+    expect(gatewayParams()).toMatchObject({
+      sessionKey: workerKey,
+      message: expect.stringMatching(/\n {4}indented body$/u),
+    });
+    expect(
+      callGateway.mock.calls
+        .filter(([request]) => request.method === "sessions.resolve")
+        .map(([request]) => request.params?.label),
+    ).not.toContain("stale-label");
   });
 
   it("sends by session ID under self visibility and returns only that run's reply", async () => {
@@ -327,55 +353,40 @@ describe("sessions_send directed policy at the tool boundary", () => {
   });
 
   it.each([
-    { name: "long reply", full: `${"a".repeat(5_000)}TAIL`, preview: `${"a".repeat(4_095)}…` },
-    {
-      name: "whitespace-shortened preview",
-      full: `${"a".repeat(4_000)}${" ".repeat(100)}TAIL`,
-      preview: `${"a".repeat(4_000)}…`,
-    },
-    { name: "literal ellipsis", full: "Still thinking…", preview: "Still thinking…" },
-    {
-      name: "tool-budget overflow",
-      full: `${"a".repeat(20_000)}TAIL`,
-      preview: `${"a".repeat(4_095)}…`,
-    },
-  ])(
-    "returns the accepted run's full $name with explicit tool-budget truncation",
-    async ({ full, preview }) => {
-      const transport = callGateway.getMockImplementation()!;
-      callGateway.mockImplementation(
-        async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
-          if (request.method === "agent.wait") {
-            return {
-              runId,
-              status: "ok",
-              terminalReply: { disposition: "visible", text: preview },
-            };
-          }
-          if (request.method === "chat.history") {
-            return {
-              messages: [
-                {
-                  role: "assistant",
-                  __openclaw: { runId },
-                  content: [{ type: "text", text: full }],
-                },
-                {
-                  role: "assistant",
-                  __openclaw: { runId: "later-run" },
-                  content: [{ type: "text", text: "Unrelated answer" }],
-                },
-              ],
-            };
-          }
-          return await transport(request);
+    [
+      "whitespace-shortened preview",
+      `${"a".repeat(4_000)}${" ".repeat(100)}TAIL`,
+      `${"a".repeat(4_000)}…`,
+    ],
+    ["literal ellipsis", "Still thinking…", "Still thinking…"],
+    ["tool-budget overflow", `${"a".repeat(20_000)}TAIL`, `${"a".repeat(4_095)}…`],
+    ["unavailable full reply", undefined, `${"a".repeat(4_095)}…`],
+  ] as const)(
+    "returns the accepted run's %s with explicit truncation",
+    async (_name, full, preview) => {
+      gatewayResponses({
+        "agent.wait": terminalReply(preview),
+        "chat.history": {
+          messages: [
+            ...(full === undefined ? [] : [assistantReply(full)]),
+            assistantReply("Unrelated answer", "other-run"),
+          ],
         },
-      );
+      });
 
       const result = await send(configFor({ send: ["worker"] }), { agentId: "worker" });
+      expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+      if (full === undefined) {
+        expect(result.details).toMatchObject({
+          status: "ok",
+          reply: preview,
+          replyTruncated: true,
+          note: expect.stringContaining("missing section or a file"),
+        });
+        return;
+      }
       expect(result.details).toMatchObject({ status: "ok", reply: full });
       expect(result.details).not.toHaveProperty("replyTruncated");
-      expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
 
       const projected = truncateToolResultMessage(
         {
@@ -390,121 +401,45 @@ describe("sessions_send directed policy at the tool boundary", () => {
       );
       const text = projected.content.find((block) => block.type === "text")?.text;
       if (full.length > 16_000) {
-        expect(text).toMatch(/\d+ more characters truncated/);
-        expect(text).toContain("ask the target session for the missing section or a file");
-        expect(text).toContain("do not repeat the original task");
+        expect(text).toMatch(/\d+ chars omitted/);
       } else {
         expect(projected.content).toEqual(result.content);
       }
     },
   );
 
-  it("reports a truncated preview when the accepted run's full reply is unavailable", async () => {
-    const preview = `${"a".repeat(4_095)}…`;
-    const transport = callGateway.getMockImplementation()!;
-    callGateway.mockImplementation(
-      async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
-        if (request.method === "agent.wait") {
-          return { runId, status: "ok", terminalReply: { disposition: "visible", text: preview } };
-        }
-        if (request.method === "chat.history") {
-          return {
-            messages: [
-              {
-                role: "assistant",
-                __openclaw: { runId: "other-run" },
-                content: [{ type: "text", text: "Unrelated answer" }],
-              },
-            ],
-          };
-        }
-        return await transport(request);
-      },
-    );
-    const result = await send(configFor({ send: ["worker"] }), { agentId: "worker" });
-    expect(result.details).toMatchObject({
-      status: "ok",
-      reply: preview,
-      replyTruncated: true,
-      note: expect.stringContaining("missing section or a file"),
-    });
-    expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
-  });
-
-  it("denies an unlisted key even with all visibility before dispatch", async () => {
-    const result = await send(configFor({ send: ["worker"], visibility: "all" }), {
-      sessionKey: "agent:stranger:main",
-    });
-    expect(result.details).toMatchObject({
-      status: "forbidden",
-      error: expect.stringContaining("tools.agentToAgent.send"),
-    });
-    expectNoDispatch();
-  });
-
-  it("denies invisible sends when outbound policy is omitted", async () => {
-    const result = await send(configFor({ visibility: "self" }), { agentId: "worker" });
-    expect(result.details).toMatchObject({ status: "forbidden" });
-    expectNoDispatch();
-  });
-
   it.each([
-    {
-      name: "requester excluded",
-      global: { enabled: true, allow: ["worker"] },
-      error: "tools.agentToAgent.allow",
-    },
-    {
-      name: "target excluded",
-      global: { enabled: true, allow: ["main"] },
-      error: "tools.agentToAgent.allow",
-    },
-  ])("keeps the global $name ceiling", async ({ global, error }) => {
-    const result = await send(configFor({ send: ["worker"], global }), { agentId: "worker" });
+    [
+      "unlisted key despite all visibility",
+      configFor({ send: ["worker"], visibility: "all" }),
+      { sessionKey: "agent:stranger:main" },
+      "tools.agentToAgent.send",
+    ],
+    [
+      "invisible target without outbound policy",
+      configFor({ visibility: "self" }),
+      { agentId: "worker" },
+      undefined,
+    ],
+    [
+      "global ceiling excluding requester",
+      configFor({ send: ["worker"], global: { enabled: true, allow: ["worker"] } }),
+      { agentId: "worker" },
+      "tools.agentToAgent.allow",
+    ],
+    [
+      "global ceiling excluding target",
+      configFor({ send: ["worker"], global: { enabled: true, allow: ["main"] } }),
+      { agentId: "worker" },
+      "tools.agentToAgent.allow",
+    ],
+  ] as const)("denies %s before dispatch", async (_name, config, target, error) => {
+    const result = await send(config, target);
     expect(result.details).toMatchObject({
       status: "forbidden",
-      error: expect.stringContaining(error),
+      ...(error ? { error: expect.stringContaining(error) } : {}),
     });
     expectNoDispatch();
-  });
-
-  it("denies send-only watch before delivery but permits the plain run-scoped reply", async () => {
-    const watch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch").mockResolvedValue(true);
-    const config = configFor({ send: ["worker"] });
-    const watched = await send(config, { agentId: "worker", watch: true });
-    expect(watched.details).toMatchObject({ status: "forbidden" });
-    expectNoDispatch();
-    expect(watch).not.toHaveBeenCalled();
-
-    const plain = await send(config, { agentId: "worker" });
-    expect(plain.details).toMatchObject({ status: "ok", reply: replyText });
-    expect(watch).not.toHaveBeenCalled();
-  });
-
-  it("still registers a requested watch when the target has read visibility", async () => {
-    const watch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch").mockResolvedValue(true);
-    const result = await send(configFor({ send: ["worker"], visibility: "all" }), {
-      agentId: "worker",
-      watch: true,
-    });
-    expect(result.details).toMatchObject({ status: "ok", reply: replyText, watched: true });
-    expect(watch).toHaveBeenCalledOnce();
-  });
-
-  it("reports a raw-target watch refusal without misreporting an accepted send", async () => {
-    const result = await send(configFor({ send: ["worker"], visibility: "all" }), {
-      label: "raw-worker",
-      agentId: "worker",
-      watch: true,
-    });
-    expect(result.details).toMatchObject({
-      status: "ok",
-      reply: replyText,
-      watched: false,
-      watchError: expect.stringContaining("agent-qualified"),
-    });
-    expect(gatewayMethods()).toContain("agent");
-    expect(gatewayMethods()).toContain("agent.wait");
   });
 
   it.each([requesterKey, subagentRequesterKey])(
@@ -540,13 +475,12 @@ describe("sessions_send directed policy at the tool boundary", () => {
         return;
       }
       expect(result.details).toMatchObject({ status: "ok", reply: replyText });
-      const request = callGateway.mock.calls.find(([call]) => call.method === "agent")?.[0];
-      expect(request?.params).toMatchObject({
+      expect(gatewayParams()).toMatchObject({
         sessionKey,
         deliver: false,
         sourceReplyDeliveryMode: mode,
       });
-      expect(request?.params).not.toHaveProperty("disableMessageTool", false);
+      expect(gatewayParams()).not.toHaveProperty("disableMessageTool", false);
     },
   );
 
@@ -563,8 +497,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
         sessionKey: nativeChildKey,
       });
       expect(result.details).toMatchObject({ status: "ok", reply: replyText });
-      const prompt = callGateway.mock.calls.find(([request]) => request.method === "agent")?.[0]
-        .params.message;
+      const prompt = gatewayParams()?.message;
       expect(prompt).toContain("Please handle this task");
       expect(prompt).toContain("interrupted by a gateway restart");
       expect(prompt).toContain("marked interrupted, missing, or aborted");
@@ -585,9 +518,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
       sessionKey: nativeChildKey,
       reply: replyText,
     });
-    const prompt = callGateway.mock.calls.find(([request]) => request.method === "agent")?.[0]
-      .params.message;
-    expect(prompt).not.toContain("gateway restart");
+    expect(gatewayParams()?.message).not.toContain("gateway restart");
   });
 
   it("does not turn a send grant into list, history, search, or status access", async () => {

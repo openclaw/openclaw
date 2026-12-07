@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  readLatestSessionTranscriptReport,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.js";
@@ -38,12 +41,16 @@ export function createSessionsSendTestCaller(sessionKey = "agent:re-portal:main"
   };
 }
 
+async function persistGuidance(options?: EmbeddedAgentQueueMessageOptions) {
+  const recorder = options?.userTurnTranscriptRecorder;
+  if (!recorder || !(await recorder.persistApproved())) {
+    throw new Error("Steering fixture did not commit the admitted guidance");
+  }
+}
+
 export function createDurableSessionsSendTestRun(runId: string, afterCommit?: () => Promise<void>) {
   const queueMessage = vi.fn<EmbeddedAgentQueueHandle["queueMessage"]>(async (_text, options) => {
-    const recorder = options?.userTurnTranscriptRecorder;
-    if (!recorder || !(await recorder.persistApproved())) {
-      throw new Error("Steering fixture did not commit the admitted guidance");
-    }
+    await persistGuidance(options);
     await afterCommit?.();
   });
   const handle = createEmbeddedRunHandle({
@@ -171,10 +178,7 @@ export async function activeRun(
     if (options.rejects) {
       throw new Error("active session ended before queued steering message was committed");
     }
-    const recorder = _options?.userTurnTranscriptRecorder;
-    if (!recorder || !(await recorder.persistApproved())) {
-      throw new Error("Steering fixture did not commit the admitted guidance");
-    }
+    await persistGuidance(_options);
   });
   await setSessionsSendTestActiveRun(
     options.sessionId ?? "caller-active-session",
@@ -238,22 +242,13 @@ export function registerSessionsSendActiveSteeringTests({
   mockGatewayResponses,
   settleContinuations,
   cloneTestConfig,
-  createSessionsSendTool,
 }: SessionsSendActiveSteeringFixtures) {
   const getSessionTool: SessionsSendSteeringFixtures["getSessionTool"] = (name, options) =>
     withTestRequester(createSessionTool(name, options), options.agentSessionKey);
+  const gatewayCalls = (method: string) =>
+    callGatewayMock.mock.calls.filter(([request]) => request.method === method);
 
-  it.each([
-    {
-      name: "steers a child after durable admission",
-      steered: true,
-    },
-    {
-      name: "starts the same child during compaction",
-      rejection: "injection_unavailable" as const,
-    },
-  ])("sessions_send $name", async (testCase) => {
-    const { steered, rejection } = testCase;
+  it("sessions_send starts the same child during compaction", async () => {
     const requesterKey = "agent:main:main";
     const targetKey = "agent:main:subagent:steering-child";
     const sessionId = "own-child-active-session";
@@ -261,7 +256,7 @@ export function registerSessionsSendActiveSteeringTests({
       { agentId: "main", sessionKey: targetKey },
       { sessionId, updatedAt: 1, spawnedBy: requesterKey, spawnDepth: 1 },
     );
-    const queueMessage = await activeRun(targetKey, {
+    await activeRun(targetKey, {
       config: cloneTestConfig(),
       sessionId,
       requesterSessionKey: requesterKey,
@@ -269,9 +264,7 @@ export function registerSessionsSendActiveSteeringTests({
     const queue = vi.spyOn(controllerSteer, "steerSessionControllerOperation");
     const prepare = vi.spyOn(sessionsSendFollowup, "prepareSessionsSendFollowup");
     try {
-      if (rejection) {
-        queue.mockResolvedValueOnce({ status: "rejected", reason: rejection });
-      }
+      queue.mockResolvedValueOnce({ status: "rejected", reason: "injection_unavailable" });
       mockAcceptedChildFollowup();
       const result = await runChildFollowup(() =>
         getSessionTool("sessions_send", {
@@ -285,48 +278,27 @@ export function registerSessionsSendActiveSteeringTests({
       expect(result.details).toMatchObject({
         status: "accepted",
         sessionKey: targetKey,
-        targetDisposition: steered ? "steered" : "queued",
-        delivery: { status: steered ? "skipped" : "pending" },
+        targetDisposition: "queued",
+        delivery: { status: "pending" },
       });
-      expect(queue).toHaveBeenCalledOnce();
-      expect(queue).toHaveBeenCalledWith({
-        operation: expect.objectContaining({ sessionId }),
+      expect(queue.mock.calls[0]?.[0]).toMatchObject({
+        operation: { sessionId },
         text: expect.stringContaining("deps are ready"),
         abortOnUnconfirmedTranscript: false,
         options: {
-          assertCurrent: expect.any(Function),
-          requesterToolAuthority: expect.objectContaining({
-            requesterOrigin: expect.objectContaining({ senderId: "sessions-requester" }),
-          }),
-          steeringMode: "all",
-          debounceMs: 0,
-          deliveryTimeoutMs: undefined,
-          waitForTranscriptCommit: true,
-          onQueueAccepted: expect.any(Function),
-          userTurnTranscriptRecorder: expect.any(Object),
+          requesterToolAuthority: { requesterOrigin: { senderId: "sessions-requester" } },
+          waitForTranscriptCommit: false,
         },
       });
-      if (steered) {
-        expect(queueMessage).toHaveBeenCalledOnce();
-      }
-      const agentCalls = callGatewayMock.mock.calls.filter(
-        ([request]) => request.method === "agent",
+      const agentCalls = gatewayCalls("agent");
+      expect(agentCalls).toHaveLength(1);
+      expect(agentCalls[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+      expect(queue.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0]!);
+      expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(
+        callGatewayMock.mock.invocationCallOrder[
+          callGatewayMock.mock.calls.findIndex(([request]) => request.method === "agent")
+        ]!,
       );
-      expect(agentCalls).toHaveLength(steered ? 0 : 1);
-      expect(prepare).toHaveBeenCalledTimes(steered ? 0 : 1);
-      if (agentCalls.length) {
-        expect(agentCalls[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
-        if (rejection) {
-          expect(queue.mock.invocationCallOrder[0]).toBeLessThan(
-            prepare.mock.invocationCallOrder[0]!,
-          );
-        }
-        expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(
-          callGatewayMock.mock.invocationCallOrder[
-            callGatewayMock.mock.calls.findIndex(([request]) => request.method === "agent")
-          ]!,
-        );
-      }
     } finally {
       await settleContinuations();
       queue.mockRestore();
@@ -334,63 +306,125 @@ export function registerSessionsSendActiveSteeringTests({
     }
   });
 
-  it.each(
-    ([undefined, "steer"] as const).flatMap((mode) =>
-      ["agent:main:dashboard:self-send", "agent:main:dashboard:self-send:run:captured"].map(
-        (key) => ({ mode, key }),
-      ),
-    ),
-  )("sessions_send preserves self-send mode=$mode key=$key", async ({ mode, key }) => {
-    await seedSession(key, "self-send-session");
-    const queueMessage = await activeRun(key, {
-      config: cloneTestConfig(),
-      sessionId: "self-send-session",
-    });
-    mockGatewayResponses({
-      agent: { runId: "self-followup", status: "accepted" },
-      "agent.wait": { status: "ok", terminalReply: { disposition: "empty" } },
-    });
-    const tool = withTestRequester(
-      createSessionsSendTool({
-        agentSessionKey: key,
-        requesterOrigin: {
-          channel: "telegram",
-          accountId: "synthetic-account",
-          to: "synthetic-chat",
-          threadId: "synthetic-thread",
+  // Supervised children (hidden, ACP or visible) name their parent as completion owner.
+  it.each([false, true])(
+    "a supervised child's send to its parent starts no parent turn (busy=%s)",
+    async (busy) => {
+      const parentKey = `agent:main:dashboard:progress-parent-${busy}`;
+      const childKey = `agent:main:dashboard:progress-child-${busy}`;
+      const parentSessionId = `progress-parent-${busy}`;
+      await seedSession(parentKey, parentSessionId);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: childKey },
+        {
+          sessionId: `progress-child-${busy}`,
+          updatedAt: 1,
+          spawnedBy: parentKey,
+          parentSessionKey: parentKey,
+          completionOwnerSessionKey: parentKey,
+          spawnDepth: 1,
         },
-        config: cloneTestConfig(),
-      }),
-      key,
-    );
-    const result = await tool.execute("self-send", {
-      sessionKey: key,
-      message: "synthetic self followup",
-      timeoutSeconds: 0,
-      mode,
-    });
-    expect(result.details).toMatchObject({
-      status: "accepted",
-      targetDisposition: mode ? "steered" : "queued",
-    });
-    if (mode) {
-      expect(queueMessage).toHaveBeenCalledOnce();
-    } else {
-      expect(queueMessage).not.toHaveBeenCalled();
-    }
-    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
-    expect(admissions).toHaveLength(mode ? 0 : 1);
-    if (!mode) {
-      expect(admissions[0]?.[0].params).toMatchObject({
-        sessionKey: key,
-        channel: "telegram",
-        accountId: "synthetic-account",
-        to: "synthetic-chat",
-        threadId: "synthetic-thread",
+      );
+      const queueMessage = busy
+        ? await activeRun(parentKey, {
+            config: cloneTestConfig(),
+            sessionId: parentSessionId,
+            requesterSessionKey: parentKey,
+          })
+        : undefined;
+      mockGatewayResponses({
+        agent: { runId: "parent-turn", status: "accepted" },
+        "agent.wait": {
+          status: "ok",
+          terminalReply: { disposition: "visible", text: "parent reply to child" },
+        },
       });
-    }
+      const result = await getSessionTool("sessions_send", { agentSessionKey: childKey }).execute(
+        "child-progress",
+        { sessionKey: parentKey, message: "synthetic progress: step 2 of 3" },
+      );
+      expect(result.details).toMatchObject({
+        status: "accepted",
+        sessionKey: parentKey,
+        targetDisposition: busy ? "steered" : "queued",
+        delivery: { status: "skipped" },
+      });
+      expect(gatewayCalls("agent")).toEqual([]);
+      const recorded = await readLatestSessionTranscriptReport(
+        { agentId: "main", sessionKey: parentKey, sessionId: parentSessionId },
+        ["sessions-send-child-message"],
+      );
+      if (busy) {
+        expect(queueMessage).toHaveBeenCalledOnce();
+        expect(queueMessage?.mock.calls[0]?.[0]).toContain("synthetic progress: step 2 of 3");
+        expect(recorded).toEqual({ ok: true, value: undefined });
+      } else {
+        expect(recorded).toMatchObject({
+          ok: true,
+          value: { content: expect.stringContaining("synthetic progress: step 2 of 3") },
+        });
+      }
+      await settleContinuations();
+      expect(gatewayCalls("agent")).toEqual([]);
+    },
+  );
+
+  it("an unsupervised session's send to its creator still starts a turn", async () => {
+    const creatorKey = "agent:main:dashboard:independent-creator";
+    const sessionKey = "agent:main:dashboard:independent-session";
+    await seedSession(creatorKey);
+    // sessions_create records lineage without a completion owner.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId: sessionKey,
+        updatedAt: 1,
+        spawnedBy: creatorKey,
+        parentSessionKey: creatorKey,
+        spawnDepth: 1,
+      },
+    );
+    mockGatewayResponses({
+      agent: { runId: "creator-turn", status: "accepted" },
+      "agent.wait": {
+        status: "ok",
+        terminalReply: { disposition: "visible", text: "creator reply" },
+      },
+    });
+    const result = await getSessionTool("sessions_send", { agentSessionKey: sessionKey }).execute(
+      "independent-result",
+      { sessionKey: creatorKey, message: "synthetic result for the creator" },
+    );
+    expect(result.details).toMatchObject({ status: "ok", reply: "creator reply" });
+    expect(gatewayCalls("agent")).toEqual([
+      [expect.objectContaining({ params: expect.objectContaining({ sessionKey: creatorKey }) })],
+    ]);
     await settleContinuations();
   });
+
+  it.each(["agent:main:dashboard:self-send", "agent:main:dashboard:self-send:run:captured"])(
+    "sessions_send explicitly steers itself (%s)",
+    async (key) => {
+      await seedSession(key, "self-send-session");
+      const queueMessage = await activeRun(key, {
+        config: cloneTestConfig(),
+        sessionId: "self-send-session",
+      });
+      const result = await getSessionTool("sessions_send", { agentSessionKey: key }).execute(
+        "self-send",
+        {
+          sessionKey: key,
+          message: "synthetic self followup",
+          timeoutSeconds: 0,
+          mode: "steer",
+        },
+      );
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      expect(queueMessage).toHaveBeenCalledOnce();
+      expect(gatewayCalls("agent")).toEqual([]);
+      await settleContinuations();
+    },
+  );
 
   it.each(
     ([undefined, "followup"] as const).flatMap((mode) =>
@@ -427,110 +461,71 @@ export function registerSessionsSendActiveSteeringTests({
           : { status: "ok", reply: "synthetic idle reply" },
       );
       expect(
-        callGatewayMock.mock.calls.filter(
-          ([request]) => request.method === "agent" && request.params?.sessionKey === key,
-        ),
+        gatewayCalls("agent").filter(([request]) => request.params?.sessionKey === key),
       ).toHaveLength(1);
-      expect(
-        callGatewayMock.mock.calls.find(([request]) => request.method === "agent")?.[0].params
-          ?.inputProvenance,
-      ).toMatchObject({
+      expect(gatewayCalls("agent")[0]?.[0].params?.inputProvenance).toMatchObject({
         kind: "inter_session",
         sourceSessionKey: "agent:main:dashboard:mailbox-sender",
         sourceTool: "sessions_send",
       });
       if (busy) {
         expect(queueMessage).not.toHaveBeenCalled();
-        // A zero-wait admission still has the existing detached reply waiter.
-        expect(
-          callGatewayMock.mock.calls.filter(([request]) => request.method === "agent.wait"),
-        ).toHaveLength(1);
+        // Only an inline wait observes the reply; a zero-wait send leaves no detached waiter.
+        expect(gatewayCalls("agent.wait")).toHaveLength(timeoutSeconds === 0 ? 0 : 1);
       }
       await settleContinuations();
       if (busy) {
-        expect(
-          callGatewayMock.mock.calls.filter(([request]) => request.method === "agent"),
-        ).toHaveLength(1);
+        expect(gatewayCalls("agent")).toHaveLength(1);
       }
     },
   );
 
-  it.each([
-    { target: "agent:main:main", unconfirmed: false },
-    { target: "main", unconfirmed: false },
-    { target: "agent:main:main", unconfirmed: true },
-  ])(
-    "sessions_send explicitly steers a busy sibling ($target, unconfirmed=$unconfirmed)",
-    async ({ target, unconfirmed }) => {
-      const calls: Array<{ method?: string; params?: unknown }> = [];
-      const ordinaryActiveKey = "agent:main:main";
-      const abort = vi.fn();
-      await seedSession("agent:main:dashboard:sibling-sender");
-      await seedSession(ordinaryActiveKey, "ordinary-active-session");
-      const queueMessage = await activeRun(ordinaryActiveKey, {
-        config: cloneTestConfig(),
-        sessionId: "ordinary-active-session",
-        sourceReplyDeliveryMode: "automatic",
-        abort,
-      });
-      queueMessage.mockImplementationOnce(async (_text, options) => {
-        expect(options?.waitForTranscriptCommit).toBe(true);
-        if (unconfirmed) {
-          options?.onQueueAccepted?.(true);
-          throw new Error("synthetic consumption confirmation unavailable after acceptance");
-        }
-        const recorder = options?.userTurnTranscriptRecorder;
-        if (!recorder || !(await recorder.persistApproved())) {
-          throw new Error("Steering fixture did not commit the admitted guidance");
-        }
-      });
-      callGatewayMock.mockImplementation(async (request) => {
-        calls.push(request);
-        if (request.method === "sessions.resolve") {
-          return { key: ordinaryActiveKey };
-        }
-        if (request.method === "agent") {
-          return { runId: "ordinary-agent-run", status: "accepted", acceptedAt: 2000 };
-        }
-        return {};
-      });
+  it("sessions_send never replays uncertain sibling steering", async () => {
+    const ordinaryActiveKey = "agent:main:main";
+    const abort = vi.fn();
+    await seedSession("agent:main:dashboard:sibling-sender");
+    await seedSession(ordinaryActiveKey, "ordinary-active-session");
+    const queueMessage = await activeRun(ordinaryActiveKey, {
+      config: cloneTestConfig(),
+      sessionId: "ordinary-active-session",
+      sourceReplyDeliveryMode: "automatic",
+      abort,
+    });
+    queueMessage.mockImplementationOnce(async (_text, options) => {
+      expect(options?.waitForTranscriptCommit).toBe(false);
+      options?.onQueueAccepted?.(true);
+      throw new Error("synthetic consumption confirmation unavailable after acceptance");
+    });
+    mockGatewayResponses({
+      "sessions.resolve": { key: ordinaryActiveKey },
+      agent: { runId: "ordinary-agent-run", status: "accepted", acceptedAt: 2000 },
+    });
 
-      const tool = getSessionTool("sessions_send", {
-        agentSessionKey: "agent:main:dashboard:sibling-sender",
-        agentChannel: "telegram",
-        config: cloneTestConfig(),
-      });
+    const tool = getSessionTool("sessions_send", {
+      agentSessionKey: "agent:main:dashboard:sibling-sender",
+      agentChannel: "telegram",
+      config: cloneTestConfig(),
+    });
 
-      const result = await tool.execute("call-ordinary-active", {
-        sessionKey: target,
-        message: "synthetic sibling update",
-        mode: "steer",
-        timeoutSeconds: 0,
-      });
+    const result = await tool.execute("call-ordinary-active", {
+      sessionKey: ordinaryActiveKey,
+      message: "synthetic sibling update",
+      mode: "steer",
+      timeoutSeconds: 0,
+    });
 
-      if (unconfirmed) {
-        // Uncertain commitment stays with the receiver and cannot be replayed.
-        expect(result.details).toMatchObject({
-          status: "error",
-          sessionKey: target,
-          error: "synthetic consumption confirmation unavailable after acceptance",
-        });
-      } else {
-        expect(result.details).toMatchObject({
-          status: "accepted",
-          sessionKey: target,
-          targetDisposition: "steered",
-          delivery: { status: "skipped" },
-        });
-      }
-      expect(queueMessage).toHaveBeenCalledOnce();
-      expect(queueMessage).toHaveBeenCalledWith(
-        expect.stringContaining("synthetic sibling update"),
-        expect.objectContaining({ waitForTranscriptCommit: true }),
-      );
-      expect(calls.filter((call) => call.method === "agent")).toHaveLength(0);
-      expect(calls.filter((call) => call.method === "agent.wait")).toHaveLength(0);
-      expect(abort).not.toHaveBeenCalled();
-    },
-  );
+    // Uncertain commitment stays with the receiver and cannot be replayed.
+    expect(result.details).toMatchObject({
+      status: "error",
+      sessionKey: ordinaryActiveKey,
+      error: "synthetic consumption confirmation unavailable after acceptance",
+    });
+    expect(queueMessage).toHaveBeenCalledOnce();
+    expect(queueMessage.mock.calls[0]).toMatchObject([
+      expect.stringContaining("synthetic sibling update"),
+      { waitForTranscriptCommit: false },
+    ]);
+    expect([gatewayCalls("agent"), gatewayCalls("agent.wait")]).toEqual([[], []]);
+    expect(abort).not.toHaveBeenCalled();
+  });
 }

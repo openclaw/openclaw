@@ -1,6 +1,10 @@
 import { Type, type Static, type TSchema } from "typebox";
 import { closedObject } from "./closed-object.js";
 import {
+  AutomationLastMeaningfulResultSchema,
+  AutomationResultSchema,
+} from "./cron-automation-result.js";
+import {
   CronDateTimestampMsSchema,
   MAX_DATE_TIMESTAMP_MS,
   cronAgentTurnPayloadSchema,
@@ -10,6 +14,7 @@ import {
 import { FailoverReasonSchema } from "./failover-reason.js";
 import { ChatHistoryActivitySchema } from "./logs-chat.js";
 import { NonEmptyString } from "./primitives.js";
+import { CyberAccessProgramSchema } from "./sessions-row.js";
 // Gateway Protocol schema module defines protocol validation shapes.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
@@ -266,6 +271,7 @@ const CronPayloadPatchSchema = Type.Union([
 
 /** Failure alert policy for repeated cron run failures. */
 const CronFailureAlertSchema = closedObject({
+  threadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
   after: Type.Optional(Type.Integer({ minimum: 1 })),
   channel: Type.Optional(CronAnnounceChannelSchema),
   to: Type.Optional(NonBlankString),
@@ -276,6 +282,7 @@ const CronFailureAlertSchema = closedObject({
 });
 
 const CronFailureAlertPatchSchema = closedObject({
+  threadId: Type.Optional(Type.Union([Type.String(), Type.Number(), Type.Null()])),
   after: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
   channel: Type.Optional(Type.Union([CronAnnounceChannelSchema, Type.Null()])),
   to: Type.Optional(Type.Union([NonBlankString, Type.Null()])),
@@ -286,7 +293,7 @@ const CronFailureAlertPatchSchema = closedObject({
 });
 
 /** Delivery destination used when failure alerts need a separate target. */
-const CronFailureDestinationFields = ["channel", "to", "accountId", "mode"] as const;
+const CronFailureDestinationFields = ["channel", "to", "threadId", "accountId", "mode"] as const;
 const CronFailureDestinationSchema = closedObject(
   Type.Pick(CronFailureAlertSchema, CronFailureDestinationFields).properties,
 );
@@ -393,12 +400,23 @@ const CronDeliveryTraceSchema = closedObject({
       }),
     ),
   ),
+  receipts: Type.Optional(
+    Type.Array(
+      closedObject({
+        channel: Type.String(),
+        to: Type.String(),
+        accountId: Type.Optional(Type.String()),
+        threadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
+        messageId: Type.String(),
+      }),
+    ),
+  ),
   fallbackUsed: Type.Optional(Type.Boolean()),
   delivered: Type.Optional(Type.Boolean()),
 });
 
 const CronAutoDisabledSchema = closedObject({
-  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors"]),
+  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors", "account-unavailable"]),
   atMs: CronDateTimestampMsSchema,
   consecutiveErrors: Type.Integer({ minimum: 1 }),
 });
@@ -423,9 +441,24 @@ const CronJobRuntimeFeedbackProperties = {
 /** Scheduler-maintained state for the latest run/delivery outcome. */
 export const CronJobStateSchema = closedObject({
   nextRunAtMs: Type.Optional(CronDateTimestampMsSchema),
+  admissionDeferred: Type.Optional(
+    closedObject({
+      reason: Type.String(),
+      sinceMs: CronDateTimestampMsSchema,
+      attempts: Type.Integer({ minimum: 1 }),
+      retryAtMs: CronDateTimestampMsSchema,
+    }),
+  ),
   scheduleActivatedAtMs: Type.Optional(CronDateTimestampMsSchema),
+  /** The scheduler consumed the retained timed occurrence or watched command exit. */
+  oneShotEnded: Type.Optional(Type.Literal(true)),
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
+  lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
+  /** Report-only: the newest runs agree with a script; any edit to the job clears it. */
+  scriptOffer: Type.Optional(
+    closedObject({ tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })) }),
+  ),
   lastRunStatus: Type.Optional(CronRunStatusSchema),
   lastStatus: Type.Optional(DeprecatedCronRunStatusSchema),
   lastError: Type.Optional(Type.String()),
@@ -459,7 +492,11 @@ export const CronJobStateSchema = closedObject({
 
 const CronJobStatePatchSchema = closedObject(
   Type.Omit(CronJobStateSchema, [
+    "admissionDeferred",
     "scheduleActivatedAtMs",
+    "oneShotEnded",
+    "lastMeaningfulResult",
+    "scriptOffer",
     "lastDiagnostics",
     "lastDiagnosticSummary",
     "scheduleErrorCount",
@@ -475,10 +512,27 @@ export const CronJobSchema = closedObject({
   id: NonEmptyString,
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
+  ownerProfileId: Type.Optional(NonEmptyString),
+  // Read only: only the Gateway can offer an ownership handoff.
+  pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
   streamExecutionHost: Type.Optional(
     Type.Union([Type.Literal("gateway"), Type.Literal("sandbox")]),
+  ),
+  /** Report-only details for payloads with a private storage envelope. */
+  payloadSource: Type.Optional(
+    Type.Union([
+      closedObject({
+        kind: Type.Literal("pluginCommand"),
+        pluginId: NonEmptyString,
+        command: NonEmptyString,
+      }),
+      closedObject({
+        kind: Type.Literal("scriptCopy"),
+        runAsProfileId: Type.Optional(NonEmptyString),
+      }),
+    ]),
   ),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -490,10 +544,13 @@ export const CronJobSchema = closedObject({
   updatedAtMs: CronDateTimestampMsSchema,
   /** Opaque Gateway-computed token for the job definition, excluding scheduler state. */
   configRevision: Type.Optional(CronConfigRevisionSchema),
+  /** Gateway-computed: the account-scoped tool cap cannot resolve its creator channel. */
+  reauthorizationRequired: Type.Optional(Type.Boolean()),
   schedule: CronScheduleSchema,
   pacing: Type.Optional(CronPacingSchema),
   activeHours: Type.Optional(CronActiveHoursSchema),
   idleOnly: Type.Optional(Type.Boolean()),
+  cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
   trigger: Type.Optional(CronTriggerSchema),
   sessionTarget: CronSessionTargetSchema,
   wakeMode: CronWakeModeSchema,
@@ -539,6 +596,12 @@ export const CronStatusParamsSchema = closedObject({});
 /** Looks up a job by stable id or legacy jobId alias. */
 export const CronGetParamsSchema = cronIdOrJobIdParams({});
 
+/** Acknowledge only the observed failure, including a paused job during local migration. */
+export const CronAcknowledgeFailureParamsSchema = Type.Union([
+  closedObject({ id: NonEmptyString, failedAtMs: Type.Integer({ minimum: 0 }) }),
+  closedObject({ id: NonEmptyString, adopt: Type.Literal(true) }),
+]);
+
 export const CronScratchSchema = closedObject({
   content: Type.String({ maxLength: 262144 }),
   revision: Type.Integer({ minimum: 1 }),
@@ -574,6 +637,8 @@ export const CronScratchSetResultSchema = Type.Union([
 /** Creates a scheduled job with schedule, target, payload, and delivery policy. */
 export const CronAddParamsSchema = closedObject({
   name: NonEmptyString,
+  /** Save a disabled script copy bound to the authenticated cloner's source. */
+  activationPending: Type.Optional(Type.Literal(true)),
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   owner: Type.Optional(CronOwnerSchema),
@@ -582,6 +647,7 @@ export const CronAddParamsSchema = closedObject({
   pacing: Type.Optional(CronPacingSchema),
   activeHours: Type.Optional(CronActiveHoursSchema),
   idleOnly: Type.Optional(Type.Boolean()),
+  cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
   trigger: Type.Optional(CronTriggerSchema),
   sessionTarget: CronSessionTargetSchema,
   wakeMode: CronWakeModeSchema,
@@ -602,12 +668,14 @@ export const CronDeclarativeAddResultSchema = closedObject({
   updated: Type.Optional(Type.Boolean()),
   job: CronJobSchema,
   deliveryPreview: Type.Optional(CronDeliveryPreviewSchema),
+  warning: Type.Optional(NonEmptyString),
 });
 
 /** Imperative create result: the public job plus an optional create-time preview. */
 export const CronAddJobResultSchema = closedObject({
   ...CronJobSchema.properties,
   deliveryPreview: Type.Optional(CronDeliveryPreviewSchema),
+  warning: Type.Optional(NonEmptyString),
 });
 
 /** Successful result from imperative create or declaration-key convergence. */
@@ -618,6 +686,7 @@ export const CronAddResultSchema = Type.Union([
 
 /** Mutable cron job fields accepted by update APIs. */
 const CronJobPatchSchema = closedObject({
+  ownerProfileId: Type.Optional(NonEmptyString),
   name: Type.Optional(NonEmptyString),
   displayName: Type.Optional(Type.Union([CronDisplayNameSchema, Type.Null()])),
   ...CronCommonOptionalFields,
@@ -625,6 +694,7 @@ const CronJobPatchSchema = closedObject({
   pacing: Type.Optional(Type.Union([CronPacingSchema, Type.Null()])),
   activeHours: Type.Optional(Type.Union([CronActiveHoursSchema, Type.Null()])),
   idleOnly: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  cyberAccessProgram: Type.Optional(Type.Union([CyberAccessProgramSchema, Type.Null()])),
   trigger: Type.Optional(Type.Union([CronTriggerSchema, Type.Null()])),
   sessionTarget: Type.Optional(CronSessionTargetSchema),
   wakeMode: Type.Optional(CronWakeModeSchema),
@@ -648,6 +718,12 @@ export const CronRemoveParamsSchema = cronIdOrJobIdParams({
   /** Rejects removal when the current definition differs from the caller's token. */
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
 });
+
+/**
+ * Records the current incarnation of a key-only automation's parent conversation.
+ * The conversation is the caller's signed agent-runtime session, never a parameter.
+ */
+export const CronBindParamsSchema = cronIdOrJobIdParams({});
 
 /** Runs a cron job immediately, immediately if enabled, or only if due. */
 export const CronRunParamsSchema = cronIdOrJobIdParams({
@@ -681,6 +757,7 @@ export const CronRunsParamsSchema = closedObject({
 
 /** One persisted cron run history entry. */
 export const CronRunLogEntrySchema = closedObject({
+  result: Type.Optional(AutomationResultSchema),
   ts: Type.Integer({ minimum: 0 }),
   jobId: NonEmptyString,
   action: Type.Literal("finished"),

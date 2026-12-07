@@ -9,6 +9,16 @@ import { describe, expect, it } from "vitest";
 import { zaloPlugin } from "./channel.js";
 
 describe("zalo directory", () => {
+  it("does not claim ambiguous bare chat ids as canonical sessions", async () => {
+    const route = await zaloPlugin.messaging?.resolveOutboundSessionRoute?.({
+      cfg: {},
+      agentId: "main",
+      target: "123456789",
+    });
+
+    expect(route?.recipientSessionExact).toBe(false);
+  });
+
   it("distinguishes user ids from group ids", () => {
     expect(zaloPlugin.messaging?.inferTargetChatType?.({ to: "user:123" })).toBe("direct");
     expect(zaloPlugin.messaging?.inferTargetChatType?.({ to: "group:456" })).toBe("group");
@@ -54,7 +64,7 @@ describe("zalo directory", () => {
     await expectPeersFromAllowFrom(["  zalo:123  ", "  zl:234  ", " 345 "]);
 
     expect(zaloPlugin.pairing?.normalizeAllowEntry?.("  zalo:123  ")).toBe("123");
-    expect(zaloPlugin.messaging?.normalizeTarget?.("  zl:234  ")).toBe("234");
+    expect(zaloPlugin.messaging?.normalizeTarget?.("  zl:234  ")).toBe("zalo:234");
   });
 
   it("recognizes opaque Bot API chat ids as direct targets", () => {

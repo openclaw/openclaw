@@ -1,11 +1,8 @@
 import { createHash } from "node:crypto";
 import fsp from "node:fs/promises";
-import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
-import { withTempWorkspace } from "@openclaw/fs-safe/temp";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { boundedWorkerError } from "../gateway/worker-environments/worker-error.js";
 import {
@@ -13,17 +10,18 @@ import {
   withWorkerWorkspaceHashMemo,
   type WorkspaceHashMemo,
 } from "../gateway/worker-environments/workspace-hash-memo.js";
-import {
-  MAX_WORKSPACE_MANIFEST_BYTES,
-  MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
-} from "../gateway/worker-environments/workspace-inventory-limits.js";
+import { MAX_WORKSPACE_MANIFEST_BYTES } from "../gateway/worker-environments/workspace-inventory-limits.js";
 import { decodeWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
 import { absoluteEntryMatches } from "../gateway/worker-environments/workspace-reconcile-fs.js";
+import {
+  restoreWorkerWorkspaceHistory,
+  workerHistoryNotAdopted,
+} from "../gateway/worker-environments/workspace-result-history.js";
 import { workerWorkspaceTransferPaths } from "../gateway/worker-environments/workspace-result-staging.js";
-import { REMOTE_WORKSPACE_MANIFEST_JS } from "../gateway/worker-environments/workspace-sync-scripts.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
-import { root as fsRoot, FsSafeError, type Root } from "../infra/fs-safe.js";
-import { isPathInside } from "../infra/path-guards.js";
+import { root as fsRoot, FsSafeError } from "../infra/fs-safe.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import {
   ensureStagedInputDirectory,
@@ -36,36 +34,49 @@ import {
   readWorkspaceTransferBody as readResponseBody,
 } from "../worker/node-workspace-transfer-body.js";
 import {
-  isNodeWorkspaceTransferInvalidReason,
   nodeWorkspaceTransferBlobPath,
   NodeWorkerWorkspaceTransferError,
+  NodeWorkerPublicationConflictError,
   nodeWorkspaceTransferManifestPath,
   nodeWorkspaceTransferPackPath,
   nodeWorkspaceTransferReconcilePath,
-  type NodeWorkerWorkspaceTransferInput,
+  MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
   type NodeWorkerWorkspaceTransferStage,
 } from "../worker/node-workspace-transfer-protocol.js";
-import {
-  prepareNodeWorkerWorkspaceOverlay,
-  type NodeWorkerPreparedWorkspaceTransfer,
-} from "./node-worker-prepared-workspace-transfer.js";
+import { withNodeWorkerFilesystemCommands } from "./node-worker-command-filesystem.js";
+import { prepareNodeWorkerWorkspaceOverlay } from "./node-worker-prepared-workspace-transfer.js";
+import { transferNodeRepositoryPublication } from "./node-worker-publication-merge.js";
 import {
   applyNodeRepositoryCheckpoint,
   readNodeRepositoryCheckpointBase,
   withNodeRepositoryPublication,
 } from "./node-worker-repository-transfers.js";
+import type {
+  WorkspaceTransferContext,
+  WorkspaceTransferOperation,
+} from "./node-worker-transfer-contract.js";
 import {
+  requireNodeWorkerTransferOk as requireOk,
+  downloadNodeWorkerTransferFile as downloadFile,
+  nodeWorkerTransferWorkspacePath as workspacePath,
   NodeWorkerTransferHttpError,
   withNodeWorkerTransferHttpRequest,
   type NodeWorkerTransferHttpRequest,
 } from "./node-worker-transfer-http.js";
-import { createNodeWorkerTempWorkspace } from "./node-worker-workspace-admission.js";
+import {
+  createNodeWorkerTempWorkspace,
+  withNodeWorkerTempWorkspace,
+} from "./node-worker-workspace-admission.js";
 import {
   captureManifest,
   readWorkspaceManifest,
   runWorkspaceCommand,
+  workspaceCommandEnv,
 } from "./node-worker-workspace-commands.js";
-import { initializeNodeWorkerGitWorkspace } from "./node-worker-workspace-git.js";
+import {
+  initializeNodeWorkerGitWorkspace,
+  prepareNodeWorkerGitResult,
+} from "./node-worker-workspace-git.js";
 import {
   recoverWorkspaceReplacement,
   replaceNodeWorkerDirectory,
@@ -79,66 +90,6 @@ export type NodeWorkerTransferGateway = {
   tlsFingerprint?: string;
   cloudflareAccess?: CloudflareAccessCredentials;
 };
-
-type WorkspaceTransferContext = {
-  seedsRoot?: string;
-  gatewayNamespace?: string;
-  gatewayUrl: string;
-  gatewayTlsFingerprint?: string;
-  gatewayCloudflareAccess?: CloudflareAccessCredentials;
-  environmentId: string;
-  workspaceDir: string;
-  manifestHome: string;
-  transfer: NodeWorkerWorkspaceTransferInput;
-  prepared?: NodeWorkerPreparedWorkspaceTransfer;
-  hashMemo?: WorkspaceHashMemo;
-  signal?: AbortSignal;
-};
-
-type WorkspaceTransferOperation<Direction extends NodeWorkerWorkspaceTransferInput["direction"]> =
-  Omit<WorkspaceTransferContext, "transfer"> & {
-    transfer: Extract<NodeWorkerWorkspaceTransferInput, { direction: Direction }>;
-    request: Pick<
-      NodeWorkerTransferHttpRequest,
-      "gatewayUrl" | "tlsFingerprint" | "cloudflareAccess" | "token" | "signal"
-    >;
-    setStage: (stage: NodeWorkerWorkspaceTransferStage) => void;
-  };
-
-async function requireOk(response: IncomingMessage): Promise<void> {
-  if (response.statusCode === 200) {
-    return;
-  }
-  const body = (await readResponseBody(response, TRANSFER_RESULT_MAX_BYTES)).toString("utf8");
-  let payload: unknown;
-  try {
-    payload = JSON.parse(body);
-  } catch {
-    payload = undefined;
-  }
-  if (
-    response.statusCode === 413 &&
-    isRecord(payload) &&
-    payload.error === "workspace_transfer_limit"
-  ) {
-    throw new NodeWorkerWorkspaceTransferError(
-      "workspace-transfer-limit: gateway rejected workspace transfer caps",
-    );
-  }
-  if (
-    response.statusCode === 400 &&
-    isRecord(payload) &&
-    payload.error === "workspace_transfer_invalid" &&
-    isNodeWorkspaceTransferInvalidReason(payload.reason)
-  ) {
-    throw new NodeWorkerWorkspaceTransferError(
-      `workspace-transfer-invalid: gateway rejected workspace transfer payload (${payload.reason})`,
-    );
-  }
-  throw new NodeWorkerWorkspaceTransferError(
-    `workspace-transfer-failed: gateway returned ${response.statusCode ?? 0}`,
-  );
-}
 
 async function downloadBuffer(params: NodeWorkerTransferHttpRequest, maxBytes: number) {
   return await withNodeWorkerTransferHttpRequest(
@@ -166,52 +117,6 @@ async function downloadBuffer(params: NodeWorkerTransferHttpRequest, maxBytes: n
       );
     },
   );
-}
-
-async function downloadFile(params: {
-  request: NodeWorkerTransferHttpRequest;
-  root: Root;
-  relativePath: string;
-  expectedBytes?: number;
-  expectedSha256?: string;
-  mode?: number;
-}): Promise<void> {
-  await withNodeWorkerTransferHttpRequest(params.request, async (response) => {
-    await requireOk(response);
-    await params.root.create(
-      workspacePath(params.root.rootReal, params.relativePath),
-      (async function* () {
-        const hash = params.expectedSha256 === undefined ? undefined : createHash("sha256");
-        let bytes = 0;
-        for await (const value of response) {
-          const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
-          bytes += chunk.byteLength;
-          hash?.update(chunk);
-          yield chunk;
-        }
-        // Reject invalid content before the completed file is published.
-        if (
-          (params.expectedBytes !== undefined && bytes !== params.expectedBytes) ||
-          (hash && hash.digest("hex") !== params.expectedSha256)
-        ) {
-          throw new Error("workspace transfer blob failed integrity validation");
-        }
-      })(),
-      {
-        mode: params.mode ?? 0o600,
-        maxBytes: Math.min(params.expectedBytes ?? Infinity, MAX_WORKSPACE_INVENTORY_TOTAL_BYTES),
-        signal: params.request.signal,
-      },
-    );
-  });
-}
-
-function workspacePath(root: string, relative: string): string {
-  const candidate = path.join(root, ...relative.split("/"));
-  if (candidate !== root && !isPathInside(root, candidate)) {
-    throw new Error("workspace transfer manifest escaped its workspace");
-  }
-  return candidate;
 }
 
 const workspaceTransferQueue = new KeyedAsyncQueue();
@@ -268,6 +173,7 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
           sourceOverlay: Boolean(params.transfer.seedKey) && !checkpointBase,
           hashMemo: params.hashMemo,
           signal: params.signal,
+          isolation: params.isolation,
         })
       : undefined;
   const stagedInputs = stagedInputDirectoriesFromEntries(manifest.entries);
@@ -295,9 +201,8 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
       workspaceDir: staging,
       homeDir: params.manifestHome,
       argv: [
-        "node",
-        "-e",
-        REMOTE_WORKSPACE_MANIFEST_JS,
+        process.execPath,
+        ...resolveRuntimeWorkerArgv(resolveRuntimeProcessEntrypointUrl("nodeWorkspaceManifest")),
         staging,
         manifest.baseCommit ?? "",
         "publish",
@@ -452,12 +357,14 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
       const observed = overlay
         ? await overlay.apply(staging)
         : await captureManifest({
+            mode: manifest.baseCommit ? "eligible" : "all",
             workspaceDir: staging,
             manifestHome: params.manifestHome,
             baseCommit: manifest.baseCommit,
             referenceManifestRef: params.transfer.manifestRef,
             hashMemo: stagingHashMemo,
             signal: params.signal,
+            isolation: params.isolation,
           });
       if (observed !== params.transfer.manifestRef) {
         throw new Error(
@@ -514,6 +421,45 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
     if (params.hashMemo && !overlay && !checkpointBase) {
       replaceWorkerWorkspaceHashMemoEntries(params.hashMemo, [...stagingHashMemo]);
     }
+    if (params.transfer.checkpointGitHistory) {
+      let gitHistoryNote: string | undefined;
+      const gitPackPath = path.join(staging, "history.pack");
+      try {
+        await downloadFile({
+          request: {
+            ...params.request,
+            routePath: nodeWorkspaceTransferPackPath(
+              params.environmentId,
+              params.transfer.manifestRef,
+            ),
+            method: "GET",
+          },
+          root: stagingRoot,
+          relativePath: "history.pack",
+          maxBytes: MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
+        });
+        gitHistoryNote = await withNodeWorkerFilesystemCommands(
+          {
+            isolation: params.isolation,
+            workspaceDir: params.workspaceDir,
+            homeDir: params.manifestHome,
+            env: workspaceCommandEnv(params.manifestHome),
+            signal: params.signal,
+          },
+          () =>
+            restoreWorkerWorkspaceHistory({
+              root: params.workspaceDir,
+              gitHistory: params.transfer.checkpointGitHistory,
+              gitPackPath,
+              assertCurrent: () => params.signal?.throwIfAborted(),
+            }),
+        );
+      } catch (error) {
+        params.signal?.throwIfAborted();
+        gitHistoryNote = workerHistoryNotAdopted(boundedWorkerError(error));
+      }
+      return JSON.stringify({ manifestRef: params.transfer.manifestRef, gitHistoryNote });
+    }
     return params.transfer.manifestRef;
   } finally {
     await stagingWorkspace.cleanup();
@@ -531,6 +477,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
         baseCommit: publicationBaseCommit,
         baseManifestRef: transfer.baseManifestRef,
         signal: params.signal,
+        isolation: params.isolation,
       },
       (workspaceDir) =>
         uploadWorkspace({
@@ -548,6 +495,8 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
   );
   params.setStage("capture");
   const currentRef = await captureManifest({
+    // Unbound captures must match preparation's receipt; session results also retain authored artifacts.
+    mode: params.prepared?.row.state === "available" && base.baseCommit ? "eligible" : "all",
     workspaceDir: params.workspaceDir,
     manifestHome: params.manifestHome,
     baseCommit: base.baseCommit,
@@ -555,6 +504,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
     baseManifestRef: params.transfer.baseManifestRef,
     ...(params.hashMemo === undefined ? {} : { hashMemo: params.hashMemo }),
     signal: params.signal,
+    isolation: params.isolation,
   });
   const { raw: currentRaw, manifest: current } = await readWorkspaceManifest(
     params.manifestHome,
@@ -565,7 +515,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
   const manifestBytes = Buffer.from(currentRaw);
   const baseBytes = Buffer.from(baseRaw);
   params.setStage("snapshot");
-  return await withTempWorkspace(
+  return await withNodeWorkerTempWorkspace(
     {
       rootDir: resolvePreferredOpenClawTmpDir(),
       prefix: "worker-workspace-upload-",
@@ -602,11 +552,18 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
         }
         files.push({ name, size: entry.size });
       }
+      const gitResult = await prepareNodeWorkerGitResult({
+        ...params,
+        resultVersion: params.transfer.resultVersion,
+        baseCommit: base.baseCommit,
+        packPath: workspace.path("worker-history.pack"),
+      });
       const contentLength =
         8 +
         baseBytes.byteLength +
         manifestBytes.byteLength +
-        files.reduce((total, file) => total + 8 + file.size, 0);
+        files.reduce((total, file) => total + 8 + file.size, 0) +
+        (gitResult?.byteLength ?? 0);
       params.setStage("reconcile");
       return await withNodeWorkerTransferHttpRequest(
         {
@@ -617,7 +574,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
           ),
           method: "POST",
           headers: {
-            "content-type": "application/vnd.openclaw.worker-workspace-reconcile-v1",
+            "content-type": `application/vnd.openclaw.worker-workspace-reconcile-v${params.transfer.resultVersion ?? 1}`,
             "content-length": String(contentLength),
           },
           writeBody: async (write, signal) => {
@@ -638,11 +595,12 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
                 await write(Buffer.isBuffer(value) ? value : Buffer.from(value));
               }
             }
+            await gitResult?.write(write, signal);
           },
         },
         async (response) => {
           params.setStage("acknowledgement");
-          await requireOk(response);
+          await requireOk(response, contentLength);
           const payload = JSON.parse(
             (await readResponseBody(response, TRANSFER_RESULT_MAX_BYTES)).toString("utf8"),
           ) as { manifestRef?: unknown };
@@ -664,7 +622,7 @@ export async function runNodeWorkerWorkspaceTransfer(
     stage = next;
   };
   try {
-    if (!params.prepared) {
+    if (!params.prepared && params.transfer.direction !== "publication") {
       await recoverWorkspaceReplacement(params.workspaceDir);
     }
     const request = {
@@ -674,6 +632,12 @@ export async function runNodeWorkerWorkspaceTransfer(
       token: params.transfer.token,
       signal: params.signal,
     };
+    if (params.transfer.direction === "publication") {
+      return await transferNodeRepositoryPublication(
+        { ...params, transfer: params.transfer, request, setStage },
+        { download: downloadWorkspace, upload: uploadWorkspace },
+      );
+    }
     return params.transfer.direction === "download"
       ? await downloadWorkspace({
           ...params,
@@ -688,7 +652,10 @@ export async function runNodeWorkerWorkspaceTransfer(
           setStage,
         });
   } catch (error) {
-    if (error instanceof NodeWorkerWorkspaceTransferError) {
+    if (
+      error instanceof NodeWorkerWorkspaceTransferError ||
+      error instanceof NodeWorkerPublicationConflictError
+    ) {
       throw error;
     }
     if (error instanceof NodeWorkerTransferHttpError) {

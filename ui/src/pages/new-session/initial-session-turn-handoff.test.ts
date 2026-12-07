@@ -1,12 +1,8 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  getChatAttachmentDataUrl,
-  registerChatAttachmentPayload,
-  releaseChatAttachmentPayloads,
-} from "../chat/attachment-payload-store.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
 import { completeInitialSessionTurn } from "./initial-session-turn-handoff.ts";
 import { InstantThreadHandoff } from "./instant-thread-handoff.ts";
+import { createNewSessionRouteData } from "./location.test-support.ts";
 import * as rejected from "./rejected-initial-turn.ts";
 import { StartedSessionNavigation } from "./started-session-navigation.ts";
 
@@ -17,6 +13,79 @@ afterEach(() => {
 });
 
 describe("first-turn publication", () => {
+  it("preserves widget-prompt provenance on a rejected initial turn retained for retry", async () => {
+    const { context } = createDraftFixture();
+    Object.defineProperty(context, "router", {
+      value: {
+        getState: () => ({ location: undefined }),
+        subscribe: () => () => {},
+        navigate: () => Promise.resolve(),
+      },
+    });
+    Object.defineProperty(context.gateway, "subscribe", { value: () => () => {} });
+    const key = "agent:main:widget-rejected-turn";
+    const instant = new InstantThreadHandoff(
+      context,
+      key,
+      "main",
+      {
+        data: createNewSessionRouteData(),
+        page: document.createElement("div"),
+        release: vi.fn(),
+        synchronizeGateway: vi.fn(),
+      },
+      null,
+    );
+    try {
+      const client = context.gateway.snapshot.client;
+      if (!client) {
+        throw new Error("fixture requires authenticated client");
+      }
+      const retainedItems: Array<Record<string, unknown>> = [];
+      const retainRejected = vi
+        .spyOn(rejected, "retainRejectedInitialTurn")
+        .mockImplementation((options) => {
+          retainedItems.push({ ...options });
+          return false;
+        });
+      const navigation = new StartedSessionNavigation();
+      vi.spyOn(navigation, "navigate").mockResolvedValue();
+      const completion = completeInitialSessionTurn({
+        context,
+        client,
+        agentId: "main",
+        result: {
+          key,
+          initialRun: { status: "rejected", error: "model unavailable" },
+        },
+        // An agent-authored MCP App message sent as a new conversation: the
+        // sessions.create request already claimed widgetPrompt provenance.
+        turn: {
+          text: "Summarize the weekly report",
+          attachments: [],
+          createdAt: 1,
+          widgetPrompt: true,
+        },
+        instant,
+        navigation,
+        isCurrent: () => true,
+        clearDraft: vi.fn(async () => {}),
+        completeInBackground: () => false,
+        finishNavigation: vi.fn(),
+      });
+      await completion;
+      expect(retainRejected).toHaveBeenCalledOnce();
+      // The retained turn keeps the marker, so a retry sends a marked chat.send
+      // and the Gateway never interprets the text as a command or stop.
+      expect(retainedItems[0]).toMatchObject({ widgetPrompt: true });
+      // And the constructed outbox item itself carries the marker into the queue.
+      const rejectedItemCall = vi.mocked(rejected.retainRejectedInitialTurn).mock.calls[0]?.[0];
+      expect(rejectedItemCall?.widgetPrompt).toBe(true);
+      expect(rejectedItemCall?.message).toBe("Summarize the weekly report");
+    } finally {
+      instant.dispose();
+    }
+  });
   it("retires an accepted draft before a slow preview route is ready", async () => {
     const { context } = createDraftFixture();
     let ready!: () => void;
@@ -36,13 +105,7 @@ describe("first-turn publication", () => {
       key,
       "main",
       {
-        data: {
-          agentId: "main",
-          requestedAgentId: "main",
-          catalogId: "",
-          catalogLabel: "",
-          startTerminal: false,
-        },
+        data: createNewSessionRouteData(),
         page: document.createElement("div"),
         release: vi.fn(),
         synchronizeGateway: vi.fn(),
@@ -102,13 +165,7 @@ describe("first-turn publication", () => {
         key,
         "main",
         {
-          data: {
-            agentId: "main",
-            requestedAgentId: "main",
-            catalogId: "",
-            catalogLabel: "",
-            startTerminal: false,
-          },
+          data: createNewSessionRouteData(),
           page: document.createElement("div"),
           release: vi.fn(),
           synchronizeGateway: vi.fn(),
@@ -183,65 +240,6 @@ describe("first-turn publication", () => {
         }
       } finally {
         instant.dispose();
-      }
-    },
-  );
-});
-
-describe("retained launcher rejection", () => {
-  it.each([true, false])(
-    "publishes launcher rejection only for its current owner (%s)",
-    async (current) => {
-      const { context } = createDraftFixture();
-      const client = context.gateway.snapshot.client!;
-      const attachment = current
-        ? registerChatAttachmentPayload({
-            attachment: { id: "launcher-image", mimeType: "image/png", fileName: "image.png" },
-            dataUrl: "data:image/png;base64,aW1hZ2U=",
-            file: new File(["image"], "image.png", { type: "image/png" }),
-          })
-        : undefined;
-      const retain = vi.spyOn(rejected, "retainRejectedInitialTurn").mockReturnValue(false);
-      const navigation = new StartedSessionNavigation();
-      const navigate = current ? undefined : vi.spyOn(navigation, "navigate").mockResolvedValue();
-      const clearDraft = vi.fn(async () => {});
-      const onRejectedPrompt = vi.fn();
-      const onAccepted = vi.fn();
-      onTestFinished(() => releaseChatAttachmentPayloads(attachment ? [attachment] : []));
-      const error = current ? "Rejected image" : "First turn denied";
-      await completeInitialSessionTurn({
-        context,
-        client,
-        agentId: "main",
-        result: { key: "agent:main:dashboard:rejected", initialRun: { status: "rejected", error } },
-        turn: {
-          text: current ? "" : "Keep this prompt visible",
-          attachments: attachment ? [attachment] : [],
-          createdAt: 1,
-        },
-        instant: undefined,
-        navigation,
-        isCurrent: () => current,
-        clearDraft,
-        completeInBackground: () => true,
-        finishNavigation: vi.fn(),
-        onRejectedPrompt,
-        onAccepted: current ? undefined : onAccepted,
-      });
-      expect(clearDraft).not.toHaveBeenCalled();
-      if (attachment) {
-        const destination = retain.mock.calls[0]![0].attachments;
-        expect(destination).toHaveLength(1);
-        expect(destination[0]!.id).not.toBe(attachment.id);
-        expect(getChatAttachmentDataUrl(attachment)).toBe("data:image/png;base64,aW1hZ2U=");
-        releaseChatAttachmentPayloads([attachment]);
-        expect(getChatAttachmentDataUrl(destination[0]!)).toBe("data:image/png;base64,aW1hZ2U=");
-        expect(onRejectedPrompt).toHaveBeenCalledExactlyOnceWith(error);
-      } else {
-        expect(navigate).not.toHaveBeenCalled();
-        expect(retain).not.toHaveBeenCalled();
-        expect(onAccepted).not.toHaveBeenCalled();
-        expect(onRejectedPrompt).not.toHaveBeenCalled();
       }
     },
   );

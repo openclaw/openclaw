@@ -1,9 +1,14 @@
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
+import { resolveAssistantReplyPhase } from "../chat-assistant-reply.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { isSessionActivityGroup } from "../chat-turn-boundary.ts";
-import { prepareChatMessageRender } from "./chat-message-markdown-view.tsx";
+import {
+  isSessionActivityGroup,
+  isInterSessionMessage,
+  readInterSessionSummary,
+} from "../chat-turn-boundary.ts";
+import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 
 type ChatPositionMarker = {
   id: string;
@@ -15,11 +20,19 @@ type ChatPositionMarker = {
 export type ChatPositionIndex = Readonly<{
   markers: readonly Readonly<ChatPositionMarker>[];
   markerIdsByMessageId: ReadonlyMap<string, string>;
-  /** Current tail previews over the immutable marker membership. */
-  liveMarkers?: readonly Readonly<ChatPositionMarker>[];
+  /** A mounted preview reads current text without invalidating marker membership. */
+  resolveLiveMessage?: (message: unknown) => unknown;
 }>;
 
 type RenderItem = SystemEventRenderItem;
+
+export function isVisibleChatStream(part: Parameters<typeof prepareChatStreamRender>[0]): boolean {
+  const prepared = prepareChatStreamRender(part);
+  return (
+    resolveMessageVisibleContent(prepared.message, prepared.normalizedMessage) === "non-text" ||
+    Boolean(prepared.displayMarkdown.trim())
+  );
+}
 
 export function projectChatPositions(
   items: Iterable<RenderItem>,
@@ -38,16 +51,26 @@ export function projectChatPositions(
   ) => {
     const marker = markers.get(id);
     if (marker) {
-      marker.message = message;
+      // Inline commentary must not replace a delivered answer in the position rail.
+      if (
+        role !== "assistant" ||
+        resolveAssistantReplyPhase(message) !== "commentary" ||
+        resolveAssistantReplyPhase(marker.message) !== "final_answer"
+      ) {
+        marker.message = message;
+      }
     } else {
       markers.set(id, { id, role, anchorId: messageId, message });
     }
     markerIdsByMessageId.set(messageId, id);
-    messageRowKeysById.set(messageId, rowKey);
+    if (!messageRowKeysById.has(messageId)) {
+      messageRowKeysById.set(messageId, rowKey);
+    }
   };
   const group = (item: MessageGroup, rowKey: string) => {
     if (
       isSessionActivityGroup(item) &&
+      !isInterSessionMessage(item.messages[0]?.message) &&
       !searchActive &&
       !expandedWork.get("session-activity:" + item.key)
     ) {
@@ -57,7 +80,12 @@ export function projectChatPositions(
       return;
     }
     for (const source of item.messages) {
-      if (!source.hasVisibleContent) {
+      if (
+        !source.hasVisibleContent ||
+        (!searchActive &&
+          readInterSessionSummary(source.message) &&
+          !expandedWork.get("session-activity:" + source.key))
+      ) {
         continue;
       }
       const messageId = persistedMessageEntryId(source.message) ?? source.key;
@@ -93,19 +121,16 @@ export function projectChatPositions(
         if (part.kind !== "stream") {
           continue;
         }
-        const message = {
-          role: "assistant",
-          content: [{ type: "text", text: part.text }],
-          timestamp: part.startedAt,
-        };
-        const { normalizedMessage, displayMarkdown } = prepareChatMessageRender(message);
-        if (
-          resolveMessageVisibleContent(message, normalizedMessage) !== "non-text" &&
-          !displayMarkdown.trim()
-        ) {
+        if (!isVisibleChatStream(part)) {
           continue;
         }
-        add(item.runId ? `run:${item.runId}` : item.key, "assistant", part.key, message, rowKey);
+        add(
+          item.runId ? `run:${item.runId}` : item.key,
+          "assistant",
+          part.key,
+          prepareChatStreamRender(part).message,
+          rowKey,
+        );
       }
     }
   };

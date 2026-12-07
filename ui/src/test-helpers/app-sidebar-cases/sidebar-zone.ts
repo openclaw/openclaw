@@ -4,6 +4,7 @@ import type { ControlUiNavigationItem } from "../../../../src/plugin-sdk/control
 import { readStyleSheet } from "../../../../test/helpers/ui-style-fixtures.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { isRailSectionPin } from "../../app-navigation.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { selectSidebarView } from "../app-sidebar-setup.ts";
@@ -15,6 +16,7 @@ import {
 } from "../app-sidebar.ts";
 import { domProbe } from "../dom-probe.ts";
 import { createDataTransferStub } from "../drag-data.ts";
+import { gatewayHelloForMethods } from "../gateway-methods.ts";
 import { mountSolid } from "../mount-solid.ts";
 import { waitForFast } from "../wait-for.ts";
 import "../../components/app-sidebar.tsx";
@@ -32,6 +34,7 @@ function dispatchDragEvent(
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.assign(event, { dataTransfer, clientY: 0 });
   target.dispatchEvent(event);
+  return event;
 }
 
 function zoneEntry(sidebar: SidebarLifecycleState, entry: string): HTMLElement {
@@ -102,12 +105,66 @@ function pluginNavigation(
   return openPage;
 }
 
+it.each(["agent:main:main", "agent:main:alpha"])(
+  "returns only an ordinary pin to Other for a reader (%s)",
+  async (key) => {
+    const { gateway, sidebar, dom, sessions } = await mountZone([
+      "agent:main:main",
+      "agent:main:alpha",
+    ]);
+    gateway.publish({ hello: gatewayHelloForMethods(["sessions.list"], ["operator.read"]) });
+    const pin = `session:${key}`;
+    const shortcut = `session-rail:${key}`;
+    sidebar.sidebarEntries = [pin, shortcut];
+    sidebar.onUpdateSidebarEntries = (entries) => {
+      sidebar.sidebarEntries = entries;
+    };
+    sidebar.setSessionsEmptyGroupsMode("filtering");
+    await sidebar.updateComplete;
+    const ordinary = key === "agent:main:alpha";
+    const other = '[data-session-section="ungrouped"]';
+    expect(dom.query(other) !== null).toBe(!ordinary);
+    const row = `[data-session-key="${key}"]`;
+    const transfer = createDataTransferStub();
+    dispatchDragEvent(dom.query(`[data-session-section="pinned"] ${row}`)!, "dragstart", transfer);
+    await sidebar.updateComplete;
+    const header = dom.query(`${other} .sidebar-recent-sessions__head`)!;
+    expect(header).not.toBeNull();
+    expect(dispatchDragEvent(header, "dragover", transfer).defaultPrevented).toBe(ordinary);
+    dispatchDragEvent(header, "drop", transfer);
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual(ordinary ? [shortcut] : [pin, shortcut]);
+    expect(dom.query(`${other} ${row}`) !== null).toBe(ordinary);
+    expect(sessions.patch).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects an archived chat dropped on a pinned neighbor", async () => {
+  const { sidebar, dom } = await mountZone(sessionKeys, (row) => {
+    row.archived = row.key === "agent:main:beta";
+  });
+  sidebar.sessionsStatusFilter = "all";
+  sidebar.sidebarEntries = ["session:agent:main:alpha"];
+  const save = vi.fn();
+  sidebar.onUpdateSidebarEntries = save;
+  await sidebar.updateComplete;
+  const source = dom.query('[data-session-key="agent:main:beta"]')!;
+  const target = dom.query(
+    '[data-session-section="pinned"] [data-session-key="agent:main:alpha"]',
+  )!;
+  const transfer = createDataTransferStub();
+  dispatchDragEvent(source, "dragstart", transfer);
+  const over = dispatchDragEvent(target, "dragover", transfer);
+  dispatchDragEvent(target, "drop", transfer);
+  expect(save).not.toHaveBeenCalled();
+  expect(over.defaultPrevented).toBe(false);
+});
+
 it("badges pinned attention just like ordinary rows", async () => {
   const keys = ["agent:main:main", "agent:main:page", "agent:main:plain"];
   const { sidebar } = await mountZone(keys, (row) => {
     if (row.key !== "agent:main:main") {
       Object.assign(row, {
-        pinned: row.key === "agent:main:page",
         unread: true,
         status: "failed",
         lastRunError: "boom",
@@ -115,9 +172,12 @@ it("badges pinned attention just like ordinary rows", async () => {
       });
     }
   });
+  sidebar.sidebarEntries = ["session:agent:main:page"];
+  await sidebar.updateComplete;
 
   for (const key of ["agent:main:page", "agent:main:plain"]) {
     const row = sidebar.querySelector(`[data-session-key="${key}"]`)!;
+    expect(Boolean(row.closest('[data-session-section="pinned"]'))).toBe(key === "agent:main:page");
     const glyph = domProbe(row.querySelector(".sidebar-session-indicator .session-glyph")!);
     expect(glyph.present(".sidebar-session-attention__icon")).toEqual([true]);
     expect(
@@ -163,8 +223,10 @@ it.each([
   drag(source, target);
   await sidebar.updateComplete;
   expect(onUpdate).toHaveBeenCalled();
+  // The saved order follows the drop; plugin pins still render below section pins.
+  expect(sidebar.sidebarEntries).toEqual(["plugin:logbook/logbook", "route:cron"]);
   const ordered = entryOrder(sidebar, ".sidebar-rail [data-sidebar-entry]");
-  expect(ordered.indexOf("plugin:logbook/logbook")).toBeLessThan(ordered.indexOf("route:cron"));
+  expect(ordered.indexOf("route:cron")).toBeLessThan(ordered.indexOf("plugin:logbook/logbook"));
   zoneEntry(sidebar, "plugin:logbook/logbook").querySelector<HTMLAnchorElement>("a")?.click();
   const location = new URL(href, window.location.origin);
   expect(navigate).toHaveBeenCalledWith("plugin", {
@@ -181,7 +243,7 @@ it.each([
 
 it("keeps Pages flat and rail pins independently ordered", async () => {
   const stylesheet = document.createElement("style");
-  stylesheet.textContent = ["sidebar-reorder", "sidebar-rail"]
+  stylesheet.textContent = ["sidebar-reorder", "sidebar-rail", "sidebar-pages"]
     .map((name) => readStyleSheet(`ui/src/styles/${name}.css`))
     .join("\n");
   document.head.append(stylesheet);
@@ -199,27 +261,22 @@ it("keeps Pages flat and rail pins independently ordered", async () => {
   const pins = ["plugin:example/boards", "plugin:example/notes", "route:usage"];
   sidebar.sidebarEntries = [...pins];
   await selectSidebarView(sidebar, "pages");
+  await waitForFast(() => expect(dom.query(".sidebar-pages")).not.toBeNull());
   const pages = domProbe(dom.query(".sidebar-pages")!);
-  const entries = [...pages.all<HTMLElement>('[data-sidebar-entry^="plugin:example/"]')];
   const settled = (entry: Element) =>
     entry.querySelector<SolidBridgeElement<object>>("openclaw-plugin-contributions")!
       .updateComplete;
+  // More keeps the section and its open pinned child, not the rest of the board catalog.
+  const entries = [...pages.all<HTMLElement>('[data-sidebar-entry^="plugin:example/"]')];
   await Promise.all(entries.map(settled));
-  expect(entries.map((entry) => entry.dataset.sidebarEntry)).toEqual(
-    ids.map((id) => `plugin:example/${id}`),
-  );
+  expect(entries.map((entry) => entry.dataset.sidebarEntry)).toEqual([
+    "plugin:example/boards",
+    "plugin:example/notes",
+  ]);
   expect(
-    entries.flatMap((entry) =>
-      [...entry.querySelectorAll("a")].map((link) => link.getAttribute("href")),
-    ),
-  ).toEqual(ids.map((id) => `/plugin?plugin=example&id=${id}`));
+    [...pages.all('a[aria-current="page"]')].map((link) => link.getAttribute("aria-label")),
+  ).toEqual(["notes"]);
   expect(pages.all(".nav-item-group, .nav-item__children, .nav-item--child")).toHaveLength(0);
-  expect(pages.all('[aria-current="page"]')).toHaveLength(1);
-  const selected = entries[2]!.querySelector<HTMLAnchorElement>('a[aria-current="page"]')!;
-  expect(selected.getAttribute("aria-label")).toBe("notes");
-  expect(selected.classList.contains("nav-item--active")).toBe(true);
-  selected.click();
-  expect(openPage).toHaveBeenCalledExactlyOnceWith({ id: "notes" });
   for (const entry of entries) {
     const row = entry.closest<HTMLElement>(".sidebar-pages__entry")!;
     const pin = row.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!;
@@ -227,8 +284,28 @@ it("keeps Pages flat and rail pins independently ordered", async () => {
     expect(entry.nextElementSibling).toBe(pin);
     expect(getComputedStyle(row)).toMatchObject({ display: "flex", alignItems: "center" });
     expect(getComputedStyle(entry)).toMatchObject({ display: "flex", flexGrow: "1" });
-    expect(getComputedStyle(pin)).toMatchObject({ flexShrink: "0", flexBasis: "28px" });
   }
+  // A child's page shows the parent's sidebar: the parent, then each child, the open one current.
+  sidebar.activeRouteId = "plugin";
+  sidebar.activePluginTabId = "example/notes";
+  await context.router.navigate("plugin", context, undefined, {
+    pathname: "/plugin",
+    search: "?plugin=example&id=notes",
+    hash: "",
+  });
+  await waitForFast(() => expect(dom.query(".sidebar-plugin-section")).not.toBeNull());
+  const section = domProbe(dom.query(".sidebar-plugin-section")!);
+  const listed = [...section.all<HTMLElement>('[data-sidebar-entry^="plugin:example/"]')];
+  await Promise.all(listed.map(settled));
+  // Children follow the plugin's order, then their labels.
+  expect(listed.map((entry) => entry.dataset.sidebarEntry)).toEqual(
+    ["boards", "notes", "review"].map((id) => `plugin:example/${id}`),
+  );
+  expect(section.all('[aria-current="page"]')).toHaveLength(1);
+  const selected = section.query<HTMLAnchorElement>('a[aria-current="page"]')!;
+  expect(selected.getAttribute("aria-label")).toBe("notes");
+  selected.click();
+  expect(openPage).toHaveBeenCalledExactlyOnceWith({ id: "notes" });
   for (const id of ["boards", "notes"]) {
     const railEntry = pluginEntry(sidebar, `example/${id}`, "rail")!;
     await settled(railEntry);
@@ -237,8 +314,37 @@ it("keeps Pages flat and rail pins independently ordered", async () => {
     expect(rail.attr("a", "aria-label")).toBe(id);
     expect(rail.present(".nav-item__children")).toEqual([false]);
   }
-  expect(entryOrder(sidebar, ".sidebar-rail__pin")).toEqual(sidebar.sidebarEntries);
+  expect(entryOrder(sidebar, ".sidebar-rail__pin")).toEqual([
+    ...pins.filter(isRailSectionPin),
+    ...pins.filter((entry) => !isRailSectionPin(entry)),
+  ]);
   expect(sidebar.sidebarEntries).toEqual(pins);
+});
+
+it("shows emoji destination icons in Pages and in pinned rail entries", async () => {
+  const { sidebar, context } = await mountZone();
+  pluginNavigation(context, sidebar, ["planning", "notes"], false, (id) => ({
+    parent: "boards",
+    icon: id === "planning" ? "⏰" : "toString",
+  }));
+  sidebar.sidebarEntries = ["plugin:example/planning"];
+  await selectSidebarView(sidebar, "pages");
+  const pages = sidebar.querySelector(
+    '.sidebar-pages [data-sidebar-entry="plugin:example/planning"] .nav-item__icon',
+  );
+  const rail = sidebar.querySelector(
+    '.sidebar-rail [data-sidebar-entry="plugin:example/planning"] .nav-item__icon',
+  );
+  for (const icon of [pages, rail]) {
+    expect(icon?.querySelector(".session-glyph__emoji")?.textContent).toBe("⏰");
+    expect(icon?.querySelector("svg")).toBeNull();
+  }
+  // Arbitrary text that is not an appearance keeps the fallback icon.
+  const notes = sidebar.querySelector(
+    '.sidebar-pages [data-sidebar-entry="plugin:example/notes"] .nav-item__icon',
+  );
+  expect(notes?.querySelector(".session-glyph__emoji")).toBeNull();
+  expect(notes?.querySelector("svg")).not.toBeNull();
 });
 
 it("keeps child icons and explicit unpins across registration", async () => {

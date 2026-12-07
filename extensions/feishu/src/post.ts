@@ -1,4 +1,10 @@
 import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
+import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -17,6 +23,7 @@ type PostFileAttachment = {
 
 type PostParseResult = {
   textContent: string;
+  commandSource?: ChannelCommandSource;
   attachments: Array<{ kind: "image"; key: string } | PostFileAttachment>;
   mentionedOpenIds: string[];
 };
@@ -75,7 +82,9 @@ function renderLinkElement(element: Record<string, unknown>): string {
   if (!href) {
     return escapeMarkdownText(text);
   }
-  return `[${escapeMarkdownText(text)}](${href})`;
+  return `[${escapeMarkdownText(text)}](${href.replace(/[\\()<>\s]/gu, (character) =>
+    character === "(" || character === ")" ? `\\${character}` : encodeURIComponent(character),
+  )})`;
 }
 
 function renderMentionElement(element: Record<string, unknown>): string {
@@ -87,32 +96,6 @@ function renderMentionElement(element: Record<string, unknown>): string {
     return "";
   }
   return `@${escapeMarkdownText(mention)}`;
-}
-
-function renderEmotionElement(element: Record<string, unknown>): string {
-  const text =
-    toStringOrEmpty(element.emoji) ||
-    toStringOrEmpty(element.text) ||
-    toStringOrEmpty(element.emoji_type);
-  return escapeMarkdownText(text);
-}
-
-function renderCodeBlockElement(element: Record<string, unknown>): string {
-  const language = (toStringOrEmpty(element.language) || toStringOrEmpty(element.lang))
-    .trim()
-    .replace(/[^A-Za-z0-9_+#.-]/g, "");
-  const code = (toStringOrEmpty(element.text) || toStringOrEmpty(element.content)).replace(
-    /\r\n/g,
-    "\n",
-  );
-  const trailingNewline = code.endsWith("\n") ? "" : "\n";
-  // The enclosing fence must outlast any literal backtick run in the code.
-  let fenceLength = 3;
-  for (const run of code.matchAll(/`+/g)) {
-    fenceLength = Math.max(fenceLength, run[0].length + 1);
-  }
-  const fence = "`".repeat(fenceLength);
-  return `${fence}${language}\n${code}${trailingNewline}${fence}`;
 }
 
 function renderElement(
@@ -155,8 +138,13 @@ function renderElement(
       }
       return renderMediaPlaceholders ? "[media]" : "";
     }
-    case "emotion":
-      return renderEmotionElement(element);
+    case "emotion": {
+      const text =
+        toStringOrEmpty(element.emoji) ||
+        toStringOrEmpty(element.text) ||
+        toStringOrEmpty(element.emoji_type);
+      return escapeMarkdownText(text);
+    }
     case "md":
     case "lark_md":
       return toStringOrEmpty(element.text) || toStringOrEmpty(element.content);
@@ -169,8 +157,23 @@ function renderElement(
       return code ? wrapInlineCode(code) : "";
     }
     case "code_block":
-    case "pre":
-      return renderCodeBlockElement(element);
+    case "pre": {
+      const language = (toStringOrEmpty(element.language) || toStringOrEmpty(element.lang))
+        .trim()
+        .replace(/[^A-Za-z0-9_+#.-]/g, "");
+      const code = (toStringOrEmpty(element.text) || toStringOrEmpty(element.content)).replace(
+        /\r\n/g,
+        "\n",
+      );
+      const trailingNewline = code.endsWith("\n") ? "" : "\n";
+      // The enclosing fence must outlast any literal backtick run in the code.
+      let fenceLength = 3;
+      for (const run of code.matchAll(/`+/g)) {
+        fenceLength = Math.max(fenceLength, run[0].length + 1);
+      }
+      const fence = "`".repeat(fenceLength);
+      return `${fence}${language}\n${code}${trailingNewline}${fence}`;
+    }
     default:
       return escapeMarkdownText(toStringOrEmpty(element.text));
   }
@@ -236,6 +239,7 @@ function resolveLocalePayload(candidate: unknown): PostPayload | null {
 }
 
 type PostParseOptions = {
+  includeCommandSource?: boolean;
   renderMediaPlaceholders?: boolean;
   emptyTextFallback?: string;
   // Download collects top-level files[]; replay identity stays on inline media.
@@ -270,22 +274,27 @@ export function renderPostContent(
 
     const attachments: PostParseResult["attachments"] = [];
     const mentionedOpenIds: string[] = [];
-    const paragraphs: string[] = [];
+    const paragraphs: ChannelCommandSource[] = [];
 
     for (const paragraph of payload.content) {
       if (!Array.isArray(paragraph)) {
         continue;
       }
-      let renderedParagraph = "";
+      const renderedParagraph: Array<ChannelCommandSource | string> = [];
       for (const element of paragraph) {
-        renderedParagraph += renderElement(
+        const rendered = renderElement(
           element,
           attachments,
           mentionedOpenIds,
           options.renderMediaPlaceholders !== false,
         );
+        renderedParagraph.push(
+          isRecord(element) && normalizeLowercaseStringOrEmpty(element.tag) === "at"
+            ? createChannelCommandSource(rendered, [{ start: 0, end: rendered.length }])
+            : rendered,
+        );
       }
-      paragraphs.push(renderedParagraph);
+      paragraphs.push(joinChannelCommandSources(renderedParagraph));
     }
 
     if (options.includeTopLevelFiles !== false) {
@@ -296,11 +305,16 @@ export function renderPostContent(
     }
 
     const title = escapeMarkdownText(payload.title.trim());
-    const body = paragraphs.join("\n").trim();
-    const textContent = [title, body].filter(Boolean).join("\n\n").trim();
+    const body = trimChannelCommandSource(joinChannelCommandSources(paragraphs, "\n"));
+    const commandSource = joinChannelCommandSources(
+      [...(title ? [title] : []), ...(body.text ? [body] : [])],
+      "\n\n",
+    );
+    const textContent = commandSource.text;
 
     return {
       textContent: textContent || (options.emptyTextFallback ?? FALLBACK_POST_TEXT),
+      ...(options.includeCommandSource && textContent ? { commandSource } : {}),
       attachments,
       mentionedOpenIds,
     };

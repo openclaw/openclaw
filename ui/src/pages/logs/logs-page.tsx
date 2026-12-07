@@ -1,6 +1,7 @@
 import "../../styles/logs.css";
 import type { LogsTailResult } from "@openclaw/gateway-protocol";
-import { createSignal, createStore, onSettled } from "solid-js";
+import { createMemo, createSignal, createStore, onSettled } from "solid-js";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import {
   beginPanelRefresh,
@@ -8,24 +9,14 @@ import {
   createPanelRefreshStatus,
   failPanelRefresh,
 } from "../../components/panel-refresh-status-state.ts";
-import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { downloadTextFile } from "../../lib/download.ts";
-import {
-  formatMissingOperatorReadScopeMessage,
-  isMissingOperatorReadScopeError,
-} from "../../lib/gateway-errors.ts";
+import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { useStreamAutoFollow } from "../../lib/reactive/stream-auto-follow.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
-import {
-  DEFAULT_LOG_LEVEL_FILTERS,
-  parseLogLine,
-  type LogEntry,
-  type LogLevel,
-} from "./log-lines.ts";
-import { LogsView, type LogsReadCompletion } from "./view.tsx";
+import { DEFAULT_LOG_LEVEL_FILTERS, parseLogLine, type LogLevel } from "./log-lines.ts";
+import { LogsView, type LogRow, type LogsReadCompletion } from "./view.tsx";
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -50,7 +41,31 @@ function LogsPage() {
   const context = useApplication();
   const [status, setStatus] = createSignal(createPanelRefreshStatus(), { ownedWrite: true });
   const [file, setFile] = createSignal<string | null>(null, { ownedWrite: true });
-  const [entries, setEntries] = createStore<LogEntry[]>([], { shallow: true });
+  // Keep chronological indexes while overwriting only the slots evicted by this receipt.
+  const [slots, setSlots] = createStore<LogRow[]>([], { shallow: true });
+  const [firstSlot, setFirstSlot] = createSignal(0, { ownedWrite: true });
+  const entries = createMemo(() => {
+    const staticStart = firstSlot();
+    return {
+      length: slots.length,
+      at: (index: number) => slots[(staticStart + index) % LOG_BUFFER_LIMIT],
+    };
+  });
+  function retainEntries(added: LogRow[], reset: boolean) {
+    const start = reset ? 0 : firstSlot();
+    const count = reset ? 0 : slots.length;
+    const overflow = Math.max(0, count + added.length - LOG_BUFFER_LIMIT);
+    setSlots((draft) => {
+      if (reset) {
+        draft.length = 0;
+      }
+      for (let i = 0; i < added.length; i++) {
+        draft[(start + count + i) % LOG_BUFFER_LIMIT] = added[i]!;
+      }
+    });
+    setFirstSlot((start + overflow) % LOG_BUFFER_LIMIT);
+    return overflow > 0;
+  }
   const [filterText, setFilterText] = createSignal("");
   const [levelFilters, setLevelFilters] = createStore<Record<LogLevel, boolean>>({
     ...DEFAULT_LOG_LEVEL_FILTERS,
@@ -70,6 +85,8 @@ function LogsPage() {
     | null = null;
   let disposed = false;
   let stream: HTMLElement | undefined;
+  let scrollToEnd: (() => void) | undefined;
+  let nextRowId = 0;
 
   const cancelRequest = () => {
     request?.controller.abort();
@@ -85,9 +102,8 @@ function LogsPage() {
       cursorBootId = undefined;
       setStatus(createPanelRefreshStatus());
       setFile(null);
-      setEntries(() => []);
+      retainEntries([], true);
       setTruncated(false);
-      follow.reset();
     },
     invalidateRequests: cancelRequest,
     onSnapshot: () => {
@@ -103,7 +119,7 @@ function LogsPage() {
       // file read and redaction pass per reconnect.
       void loadLogs({ reset: !quiet || cursor === null, quiet }).then((current) => {
         if (current && !quiet) {
-          follow.schedule(true);
+          scrollToEnd?.();
         }
       });
     },
@@ -116,6 +132,16 @@ function LogsPage() {
       return false;
     }
     cancelRequest();
+    if (!hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null)) {
+      // The Gateway refuses logs.tail without operator.read; show that denial without the call.
+      retainEntries([], true);
+      setTruncated(false);
+      setStatus({
+        ...createPanelRefreshStatus(),
+        error: formatMissingOperatorReadScopeMessage("logs"),
+      });
+      return false;
+    }
     const result = Promise.withResolvers<ReturnType<typeof createPanelRefreshStatus> | null>();
     const current = { controller: new AbortController(), quiet: Boolean(options.quiet), ...result };
     request = current;
@@ -147,34 +173,27 @@ function LogsPage() {
           return false;
         }
       }
-      const nextEntries = payload.lines.map(parseLogLine);
+      const nextEntries = payload.lines.map((line, i) => ({
+        ...parseLogLine(line),
+        id: nextRowId + i,
+      }));
       const reset = resetCursor || sourceChanged || payload.reset || previousCursor === null;
+      const evicted = retainEntries(nextEntries, reset);
+      nextRowId += nextEntries.length;
       // Truncation belongs to the displayed history until a complete tail replaces it.
-      setTruncated(
-        Boolean(payload.truncated) ||
-          (!reset && truncated()) ||
-          (reset ? nextEntries.length : entries.length + nextEntries.length) > LOG_BUFFER_LIMIT,
-      );
-      setEntries((draft) => {
-        if (reset) {
-          draft.length = 0;
-        }
-        draft.push(...nextEntries);
-        draft.splice(0, Math.max(0, draft.length - LOG_BUFFER_LIMIT));
-      });
+      setTruncated(Boolean(payload.truncated) || (!reset && truncated()) || evicted);
       cursor = payload.cursor;
       cursorBootId = bootId;
       setFile(payload.file);
       accepted = completePanelRefresh();
       setStatus(accepted);
-      follow.schedule();
       return true;
     } catch (error) {
       if (!isCurrent()) {
         return false;
       }
       if (isMissingOperatorReadScopeError(error)) {
-        setEntries(() => []);
+        retainEntries([], true);
         setTruncated(false);
         const failed = failPanelRefresh(createPanelRefreshStatus(), error, gateway.snapshot);
         accepted = failed.error
@@ -193,11 +212,6 @@ function LogsPage() {
     }
   }
 
-  const follow = useStreamAutoFollow({
-    container: () => stream,
-    enabled: autoFollow,
-    identity: () => gateway.epoch,
-  });
   onSettled(() => {
     const resetContentScroll = () => {
       const content = stream?.closest<HTMLElement>(".content");
@@ -219,51 +233,44 @@ function LogsPage() {
 
   return (
     <openclaw-logs-page>
-      <ShellLayoutBoundary traits={{ logsPage: true, toolbarHeader: true }}>
-        <section class="content-header">
-          <div>
-            <h1 class="page-title">{t("tabs.logs")}</h1>
-          </div>
-        </section>
-        <SettingsWorkspace fillHeight>
-          <LogsView
-            completion={completion()}
-            refreshDisabled={!gateway.connected}
-            status={status()}
-            file={file()}
-            entries={entries}
-            filterText={filterText()}
-            levelFilters={levelFilters}
-            autoFollow={autoFollow()}
-            truncated={truncated()}
-            onStreamRef={(element) => (stream = element)}
-            onFilterTextChange={setFilterText}
-            onLevelToggle={(level, enabled) =>
-              setLevelFilters((draft) => {
-                draft[level] = enabled;
-              })
+      <LogsView
+        completion={completion()}
+        refreshDisabled={!gateway.connected}
+        status={status()}
+        file={file()}
+        entries={entries()}
+        filterText={filterText()}
+        levelFilters={levelFilters}
+        autoFollow={autoFollow()}
+        truncated={truncated()}
+        onStreamRef={(element, scroll) => {
+          stream = element;
+          scrollToEnd = scroll;
+        }}
+        onFilterTextChange={setFilterText}
+        onLevelToggle={(level, enabled) =>
+          setLevelFilters((draft) => {
+            draft[level] = enabled;
+          })
+        }
+        onToggleAutoFollow={(enabled) => {
+          setAutoFollow(enabled);
+          if (enabled) {
+            scrollToEnd?.();
+          }
+        }}
+        onRefresh={() =>
+          void loadLogs({ reset: true }).then((current) => {
+            if (current) {
+              scrollToEnd?.();
             }
-            onToggleAutoFollow={(enabled) => {
-              setAutoFollow(enabled);
-              if (enabled) {
-                follow.schedule(true);
-              }
-            }}
-            onRefresh={() =>
-              void loadLogs({ reset: true }).then((current) => {
-                if (current) {
-                  follow.schedule(true);
-                }
-              })
-            }
-            onExport={(lines, label) => {
-              const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-              downloadTextFile(`openclaw-logs-${label}-${stamp}.log`, `${lines.join("\n")}\n`);
-            }}
-            onScroll={follow.handleScroll}
-          />
-        </SettingsWorkspace>
-      </ShellLayoutBoundary>
+          })
+        }
+        onExport={(lines, label) => {
+          const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+          downloadTextFile(`openclaw-logs-${label}-${stamp}.log`, `${lines.join("\n")}\n`);
+        }}
+      />
     </openclaw-logs-page>
   );
 }

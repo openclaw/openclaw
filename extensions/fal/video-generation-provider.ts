@@ -1,3 +1,4 @@
+import { toImageDataUrl } from "openclaw/plugin-sdk/image-generation";
 import {
   readGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
@@ -8,6 +9,7 @@ import {
   assertOkOrThrowHttpError,
   createProviderOperationDeadline,
   readProviderJsonResponse,
+  resolveProviderOperationTimeoutMs,
   type ProviderOperationDeadline,
 } from "openclaw/plugin-sdk/provider-http";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
@@ -21,6 +23,7 @@ import {
   normalizeVideoGenerationDuration,
   type GeneratedVideoAsset,
   type VideoGenerationProvider,
+  type VideoGenerationProviderCapabilities,
   type VideoGenerationRequest,
 } from "openclaw/plugin-sdk/video-generation";
 import { resolveFalHttpRequestConfig } from "./http-config.js";
@@ -28,6 +31,13 @@ import { resolveFalHttpRequestConfig } from "./http-config.js";
 const DEFAULT_FAL_QUEUE_BASE_URL = "https://queue.fal.run";
 const DEFAULT_FAL_VIDEO_MODEL = "fal-ai/minimax/video-01-live";
 const HEYGEN_VIDEO_AGENT_MODEL = "fal-ai/heygen/v2/video-agent";
+const PROMPT_ONLY_VIDEO_MODELS = [DEFAULT_FAL_VIDEO_MODEL, HEYGEN_VIDEO_AGENT_MODEL];
+const PROMPT_ONLY_CONTROLS = {
+  supportsAspectRatio: false,
+  supportsResolution: false,
+  supportsSize: false,
+  supportsAudio: false,
+};
 const SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS = [
   "bytedance/seedance-2.0/fast/text-to-video",
   "bytedance/seedance-2.0/fast/image-to-video",
@@ -92,7 +102,6 @@ function readFalVideoPayload(payload: unknown) {
     video: video
       ? {
           url: normalizeFalVideoUrl(video.url),
-          content_type: normalizeOptionalString(video.content_type),
         }
       : undefined,
     videos: videos?.map((entry) => {
@@ -101,7 +110,6 @@ function readFalVideoPayload(payload: unknown) {
       }
       return {
         url: normalizeFalVideoUrl(entry.url),
-        content_type: normalizeOptionalString(entry.content_type),
       };
     }),
     prompt: normalizeOptionalString(payload.prompt),
@@ -124,7 +132,6 @@ function readFalQueueResponse(payload: unknown) {
     status_url: normalizeOptionalString(payload.status_url),
     detail: normalizeOptionalString(payload.detail),
     response: payload.response === undefined ? undefined : readFalVideoPayload(payload.response),
-    prompt: normalizeOptionalString(payload.prompt),
     error: error ? { message: normalizeOptionalString(error.message) } : undefined,
   };
 }
@@ -133,23 +140,36 @@ function readFalCompletedQueueResult(payload: unknown) {
   if (!isRecord(payload)) {
     throw new Error(FAL_VIDEO_MALFORMED_RESPONSE);
   }
-  if (
-    payload.response !== undefined ||
-    (payload.video === undefined && payload.videos === undefined)
-  ) {
-    return readFalQueueResponse(payload);
+  const output =
+    payload.response !== undefined || (payload.video === undefined && payload.videos === undefined)
+      ? readFalQueueResponse(payload).response
+      : readFalVideoPayload(payload);
+  const url = output?.video?.url || output?.videos?.find((video) => video.url)?.url;
+  if (!output || !url) {
+    throw new Error("fal video generation response missing output URL");
   }
-  return {
-    response: readFalVideoPayload(payload),
-  };
-}
-
-function toDataUrl(buffer: Buffer, mimeType: string): string {
-  return `data:${mimeType};base64,${buffer.toString("base64")}`;
+  return { url, prompt: output.prompt, seed: output.seed };
 }
 
 function isFalSeedance2Model(model: string): boolean {
   return SEEDANCE_2_VIDEO_MODELS.includes(model as (typeof SEEDANCE_2_VIDEO_MODELS)[number]);
+}
+
+function isFalPromptOnlyVideoModel(model: string): boolean {
+  return PROMPT_ONLY_VIDEO_MODELS.includes(normalizeLowercaseStringOrEmpty(model));
+}
+
+function resolveFalVideoModelCapabilities(
+  model: string,
+): VideoGenerationProviderCapabilities | undefined {
+  const unsupported = isFalPromptOnlyVideoModel(model)
+    ? PROMPT_ONLY_CONTROLS
+    : isFalSeedance2Model(model)
+      ? undefined
+      : { supportsAudio: false };
+  return unsupported
+    ? { generate: unsupported, imageToVideo: { enabled: true, ...unsupported } }
+    : undefined;
 }
 
 function isFalSeedance2ReferenceModel(model: string): boolean {
@@ -170,7 +190,7 @@ function resolveFalReferenceUrl(
   if (!asset?.buffer) {
     throw new Error(`fal ${label} is missing media data.`);
   }
-  return toDataUrl(asset.buffer, normalizeOptionalString(asset.mimeType) ?? defaultMimeType);
+  return toImageDataUrl({ buffer: asset.buffer, mimeType: asset.mimeType, defaultMimeType });
 }
 
 function applyFalSeedanceControls(
@@ -233,14 +253,13 @@ function buildFalVideoRequestBody(
     requestBody.image_url =
       normalizeOptionalString(input.url) ??
       (input.buffer
-        ? toDataUrl(input.buffer, normalizeOptionalString(input.mimeType) ?? "image/png")
+        ? toImageDataUrl({ buffer: input.buffer, mimeType: input.mimeType })
         : undefined);
   }
   // MiniMax Live on fal currently documents prompt + optional image_url only.
   // Keep the default model conservative so queue requests do not hang behind
   // unsupported knobs such as duration/resolution/aspect-ratio overrides.
-  const normalizedModel = normalizeLowercaseStringOrEmpty(model);
-  if (normalizedModel === DEFAULT_FAL_VIDEO_MODEL || normalizedModel === HEYGEN_VIDEO_AGENT_MODEL) {
+  if (isFalPromptOnlyVideoModel(model)) {
     return requestBody;
   }
   applyFalSeedanceControls(req, model, requestBody);
@@ -286,15 +305,14 @@ function resolveFalQueueRemainingMs(
   lastStatus: string,
   defaultTimeoutMs: number,
 ): number {
-  const defaultMs = resolvePositiveTimerTimeoutMs(defaultTimeoutMs, 1);
-  if (typeof deadline.deadlineAtMs !== "number") {
-    return defaultMs;
-  }
-  const remainingMs = deadline.deadlineAtMs - Date.now();
-  if (remainingMs <= 0) {
+  try {
+    return resolveProviderOperationTimeoutMs({
+      deadline,
+      defaultTimeoutMs: resolvePositiveTimerTimeoutMs(defaultTimeoutMs, 1),
+    });
+  } catch {
     throw new Error(`fal video generation did not finish in time (last status: ${lastStatus})`);
   }
-  return Math.max(1, Math.min(defaultMs, remainingMs));
 }
 
 function buildFalVideoModeCapabilities(models: readonly string[]) {
@@ -311,19 +329,25 @@ function buildFalVideoModeCapabilities(models: readonly string[]) {
 }
 
 export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
+  const promptOnlyCatalogEntry = {
+    capabilities: { generate: { maxVideos: 1, ...PROMPT_ONLY_CONTROLS } },
+  };
   return {
     id: "fal",
     label: "fal",
     defaultModel: DEFAULT_FAL_VIDEO_MODEL,
     models: [
-      DEFAULT_FAL_VIDEO_MODEL,
-      HEYGEN_VIDEO_AGENT_MODEL,
+      ...PROMPT_ONLY_VIDEO_MODELS,
       ...SEEDANCE_2_VIDEO_MODELS,
       "fal-ai/kling-video/v2.1/master/text-to-video",
       "fal-ai/wan/v2.2-a14b/text-to-video",
       "fal-ai/wan/v2.2-a14b/image-to-video",
     ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
+    resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
+    catalogByModel: Object.fromEntries(
+      PROMPT_ONLY_VIDEO_MODELS.map((model) => [model, promptOnlyCatalogEntry]),
+    ),
     capabilities: {
       generate: buildFalVideoModeCapabilities(SEEDANCE_2_VIDEO_MODELS),
       imageToVideo: {
@@ -403,7 +427,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         timeoutMs: operationTimeoutMs,
         label: "fal video generation",
       });
-      let payload: ReturnType<typeof readFalCompletedQueueResult>;
+      let completedResult: ReturnType<typeof readFalCompletedQueueResult>;
       let lastStatus = "unknown";
       for (;;) {
         const requestTimeoutMs = resolveFalQueueRemainingMs(
@@ -426,7 +450,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         }
         lastStatus = status;
         if (status === "COMPLETED") {
-          payload = readFalCompletedQueueResult(
+          completedResult = readFalCompletedQueueResult(
             await fetchFalJson({
               url: responseUrl,
               init: { method: "GET", headers },
@@ -458,14 +482,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         );
         await sleep(pollDelayMs);
       }
-      const videoPayload = payload.response || readFalVideoPayload(payload);
-      const entry = videoPayload.video?.url
-        ? videoPayload.video
-        : videoPayload.videos?.find((video) => video.url);
-      const url = entry?.url;
-      if (!url) {
-        throw new Error("fal video generation response missing output URL");
-      }
+      const { url } = completedResult;
       const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
       const { response, release } = await fetchWithSsrFGuard({
         url,
@@ -493,8 +510,8 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         model,
         metadata: {
           ...(submitted.request_id ? { requestId: submitted.request_id } : {}),
-          ...(videoPayload.prompt ? { prompt: videoPayload.prompt } : {}),
-          ...(videoPayload.seed !== undefined ? { seed: videoPayload.seed } : {}),
+          ...(completedResult.prompt ? { prompt: completedResult.prompt } : {}),
+          ...(completedResult.seed !== undefined ? { seed: completedResult.seed } : {}),
         },
       };
     },

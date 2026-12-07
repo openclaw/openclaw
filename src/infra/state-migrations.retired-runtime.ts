@@ -1,4 +1,4 @@
-// Temporary #174343 upgrade dead-end repair; remove after 2026-11-29 with
+// Temporary upgrade dead-end repair; remove after 2026-11-29 with
 // Doctor compat record doctor-pre-july-retired-state.
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +25,7 @@ import {
 import { listExistingRetiredStateFiles } from "./state-migrations.retired-files.js";
 import { backupLegacyStateSource } from "./state-migrations.source-backup.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
+import { decodeUtf8Input } from "./utf8-input.js";
 
 type RetiredRuntimeMigrationParams = {
   stateDir: string;
@@ -93,7 +94,7 @@ export async function migrateRetiredRuntimeState(
     await importRetiredStateSource({
       source: await backupLegacyStateSource({ filePath, assertCurrent: params.assertCurrent }),
       label: relative,
-      parse: (bytes) => parse(JSON.parse(bytes.toString("utf8"))),
+      parse: (bytes) => parse(JSON.parse(decodeUtf8Input(bytes, `Legacy ${relative}`))),
       commit,
       recoveryInstructions,
       result,
@@ -134,7 +135,7 @@ export async function migrateRetiredRuntimeState(
         { env },
       );
     },
-    "Restore the archived defaultTarget and routes through Voice Wake routing settings.",
+    "Voice Wake routing is read-only. Valid legacy routing is imported only when no routing is already stored; there is no supported routing editor. Consult the archive for defaultTarget and routes.",
   );
   await migrate(
     "bindings/current-conversations.json",

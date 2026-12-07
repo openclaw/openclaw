@@ -8,14 +8,20 @@ import {
   createOptimistic,
   createSignal,
   isPending,
+  onSettled,
 } from "solid-js";
 import { SettingsRow, SettingsSection } from "../components/solid/settings-ui.tsx";
+import { registerPluginManagementEnglish } from "../i18n/locales/en-plugin-management.ts";
+import { formatUiError } from "../lib/format-error.ts";
+import type { PluginCatalogItem } from "../lib/plugins/index.ts";
 import { useApplication } from "../lib/reactive/context.ts";
-import { t } from "../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { CustomPluginUiDisabled } from "./control-ui-disabled.solid.tsx";
 
-export function PluginManager() {
+registerEnglishCatalog(registerPluginManagementEnglish);
+
+export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] }) {
   const context = useApplication();
   const [reloading, setReloading] = createOptimistic(false);
   const [operationRead, setOperationRead] = createSignal<{
@@ -29,6 +35,18 @@ export function PluginManager() {
     (gateway) => gateway.connectionRevision,
     Object.is,
   );
+  let reloadLifetime = Promise.withResolvers<void>();
+  onSettled(() => {
+    const stop = connection.subscribe(() => {
+      // Retire at the synchronous owner; reactive cleanup waits for the action.
+      reloadLifetime.resolve();
+      reloadLifetime = Promise.withResolvers<void>();
+    });
+    return () => {
+      stop();
+      reloadLifetime.resolve();
+    };
+  });
   const completion = createMemo(() => {
     const read = operationRead();
     return read?.revision === connection.read() ? read.result.then(() => null) : null;
@@ -39,9 +57,9 @@ export function PluginManager() {
     void result.catch(() => undefined);
     setOperationRead({ result, kind, revision: context.gateway.connectionRevision });
   };
-  const reload = action(function* () {
+  const reload = action(function* (result: Promise<void>, retired: Promise<void>) {
     setReloading(true);
-    yield source.read().reload();
+    yield Promise.race([result, retired]);
   });
   const replacements = createMemo(() => source.read().registrations("replacements"));
   const surfaces = createMemo(() => [
@@ -68,7 +86,10 @@ export function PluginManager() {
                     class="btn btn--sm oc-action oc-action-secondary"
                     type="button"
                     disabled={reloading()}
-                    onClick={() => observe(reload(), "reload")}
+                    onClick={() => {
+                      const retired = reloadLifetime.promise;
+                      observe(reload(source.read().reload(), retired), "reload");
+                    }}
                   >
                     {t("pluginUi.reload")}
                   </button>
@@ -119,22 +140,37 @@ export function PluginManager() {
             )}
           </For>
           <For each={source.read().errors} keyed={(entry) => entry.pluginId}>
-            {(entry) => (
-              <SettingsRow
-                title={entry().pluginId}
-                carapace
-                stacked
-                role={entry().code === "custom-plugin-ui-disabled" ? "status" : "alert"}
-                control={
-                  <Show
-                    when={entry().code === "custom-plugin-ui-disabled"}
-                    fallback={<span>{entry().message}</span>}
-                  >
-                    <CustomPluginUiDisabled context={context} pluginId={entry().pluginId} />
-                  </Show>
+            {(entry) => {
+              const title = createMemo(() => {
+                const id = entry().pluginId;
+                // Catalog-wide failures also use "host"; never attribute them to a plugin.
+                if (id === "host") {
+                  return id;
                 }
-              />
-            )}
+                return (
+                  props.inventory
+                    ?.find((plugin) => plugin.installed && plugin.id === id)
+                    ?.name.trim() || id
+                );
+              });
+              return (
+                <SettingsRow
+                  title={title()}
+                  description={title() !== entry().pluginId ? entry().pluginId : undefined}
+                  carapace
+                  stacked
+                  role={entry().code === "custom-plugin-ui-disabled" ? "status" : "alert"}
+                  control={
+                    <Show
+                      when={entry().code === "custom-plugin-ui-disabled"}
+                      fallback={<span>{entry().message}</span>}
+                    >
+                      <CustomPluginUiDisabled context={context} pluginId={entry().pluginId} />
+                    </Show>
+                  }
+                />
+              );
+            }}
           </For>
           <For each={!reloading() && operationRead() ? [operationRead()!] : []}>
             {() => (
@@ -142,7 +178,7 @@ export function PluginManager() {
                 fallback={(error) => {
                   const message = () => {
                     const value = error();
-                    return value instanceof Error ? value.message : String(value);
+                    return formatUiError(value);
                   };
                   return <SettingsRow title={message()} role="alert" carapace />;
                 }}

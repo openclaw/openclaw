@@ -1,10 +1,11 @@
-import { EventEmitter, getEventListeners } from "node:events";
+import { getEventListeners } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { listSystemPresence } from "../infra/system-presence.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
+import { createBroadcastPeer } from "./server-broadcast.test-support.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "./server-constants.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
@@ -23,36 +24,8 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-function clientFor(connId: string, socket: GatewayWsClient["socket"]): GatewayWsClient {
-  return {
-    connId,
-    socket,
-    connect: { role: "operator", scopes: ["operator.read"] } as GatewayWsClient["connect"],
-    usesSharedGatewayAuth: false,
-  };
-}
-
-function controlledPeer(connId: string) {
-  const callbacks: Array<(error?: Error) => void> = [];
-  const frames: Array<{ seq: number; payload: unknown }> = [];
-  const socket = Object.assign(new EventEmitter(), {
-    readyState: WebSocket.OPEN as WebSocket["readyState"],
-    bufferedAmount: 0,
-    close: vi.fn(),
-    terminate: vi.fn(),
-    send: vi.fn(
-      (
-        wire: string | Buffer | SerializedGatewayFrame,
-        options?: { binary: false } | ((error?: Error) => void),
-        callback?: (error?: Error) => void,
-      ) => {
-        frames.push(JSON.parse(String(wire)));
-        callbacks.push(typeof options === "function" ? options : callback!);
-      },
-    ),
-  });
-  return { client: clientFor(connId, socket), socket, callbacks, frames };
-}
+// Array.map's index must not become the fixture's completeImmediately argument.
+const controlledPeer = (connId: string) => createBroadcastPeer(connId);
 
 const liveText = (group: AbortSignal) => ({
   group,
@@ -319,7 +292,7 @@ describe("broadcast transport retirement", () => {
     peers[0]!.socket.send.mockImplementationOnce(() => {
       revoked = true;
     });
-    broadcast("presence", { presence: visible });
+    broadcast("presence", Object.freeze({ presence: visible }));
 
     const frames = peers.map((peer) => peer.socket.send.mock.lastCall![0]);
     expect(frames[0]).toBeInstanceOf(SerializedGatewayFrame);
@@ -364,7 +337,8 @@ describe("broadcast transport retirement", () => {
                 const payload = variantFor(client.connId);
                 return {
                   payload,
-                  serializeSession: () => JSON.stringify(payload.session),
+                  serializeSession: () =>
+                    Buffer.from(`"session":${JSON.stringify(payload.session)}}`),
                   serializeMessage:
                     sharedMessage && client.connId !== "roster" ? () => messageBytes : undefined,
                 };
@@ -392,8 +366,7 @@ describe("broadcast transport retirement", () => {
         if (sharedMessage && peer.client.connId !== "roster") {
           const segments = frame instanceof SerializedGatewayFrame ? frame.segments : undefined;
           expect(segments).toContain(messageBytes);
-          // Splitting the row from the sequence creates another deflate boundary on the wire.
-          expect(String(segments?.at(-1))).toContain('"session":');
+          expect(String(segments?.at(-2))).toContain('"session":');
           expect(String(segments?.at(-1))).toContain('"seq":');
         }
       }
@@ -490,14 +463,20 @@ describe("broadcast transport retirement", () => {
     expect(getEventListeners(owner.signal, "abort")).toHaveLength(0);
   });
 
-  it.each(["closing", "invalidated"] as const)(
-    "does not hold healthy terminal viewers paused for a %s peer's stale bytes",
-    (retirement) => {
+  it.each(
+    [WebSocket.OPEN, WebSocket.CLOSING, WebSocket.CLOSED].flatMap((readyState) =>
+      [false, true].map((invalidated) => ({ readyState, invalidated })),
+    ),
+  )(
+    "preserves delivery and terminal pressure for readyState=$readyState invalidated=$invalidated",
+    ({ readyState, invalidated }) => {
       const stale = controlledPeer("stale-pressure");
       const healthy = controlledPeer("healthy-pressure");
       const clients = new GatewayClientRegistry([stale.client, healthy.client]);
-      const { broadcast, getBufferedAmount } = createGatewayBroadcaster({ clients });
-      broadcast("tick", {});
+      const { broadcast, broadcastToConnIds, getBufferedAmount } = createGatewayBroadcaster({
+        clients,
+      });
+      broadcast("tick", { phase: "seed" });
       stale.socket.bufferedAmount = 4 * 1024 * 1024;
       const backend = { pause: vi.fn(), resume: vi.fn() };
       const output = new TerminalOutputController({
@@ -510,15 +489,28 @@ describe("broadcast transport retirement", () => {
       try {
         output.reconcileRecipients();
         expect(backend.pause).toHaveBeenCalledOnce();
-        if (retirement === "closing") {
-          stale.socket.readyState = WebSocket.CLOSING;
-        } else {
-          stale.client.invalidated = true;
-        }
+        stale.socket.readyState = readyState;
+        stale.client.invalidated = invalidated;
+        broadcast("tick", { phase: "global" });
+        broadcastToConnIds(
+          "tick",
+          { phase: "targeted" },
+          new Set([stale.client.connId, healthy.client.connId]),
+        );
+        const expected = ["seed", "global", "targeted"].map((phase, index) => ({
+          type: "event",
+          event: "tick",
+          payload: { phase },
+          seq: index + 1,
+        }));
+        const eligible = readyState === WebSocket.OPEN && !invalidated;
+        expect(healthy.frames).toEqual(expected);
+        expect(stale.frames).toEqual(eligible ? expected : expected.slice(0, 1));
         expect(clients.has(stale.client)).toBe(true);
         output.reconcileRecipients();
-        expect(backend.resume).toHaveBeenCalledOnce();
-        expect(getBufferedAmount(stale.client.connId)).toBeUndefined();
+        expect(backend.pause).toHaveBeenCalledOnce();
+        expect(backend.resume).toHaveBeenCalledTimes(eligible ? 0 : 1);
+        expect(getBufferedAmount(stale.client.connId)).toBe(eligible ? 4 * 1024 * 1024 : undefined);
       } finally {
         output.dispose();
       }

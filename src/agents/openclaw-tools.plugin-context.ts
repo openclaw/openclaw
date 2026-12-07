@@ -4,10 +4,12 @@ import {
   assertMemoryAudienceCurrent,
   assertMemoryAudienceSession,
 } from "../plugins/memory-audience.js";
+import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
+import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
-import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
+import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -42,9 +44,12 @@ export type OpenClawPluginToolOptions = Pick<
   | "requesterAgentIdOverride"
   | "sessionId"
   | "conversationRecall"
+  | "skillLibraryAuthoring"
   | "oneShotCliRun"
   | "sandboxBrowserBridgeUrl"
   | "allowHostBrowserControl"
+  | "allowLocalBrowserLoopback"
+  | "assertLocalBrowserLoopbackCurrent"
   | "sandboxed"
   | "allowGatewaySubagentBinding"
   | "toolBindings"
@@ -52,7 +57,23 @@ export type OpenClawPluginToolOptions = Pick<
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"
-> & { activeProjectKeys?: readonly string[]; approvalReviewerDeviceId?: string };
+> & {
+  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
+  recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
+  activeProjectKeys?: readonly string[];
+  approvalReviewerDeviceId?: string;
+  /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
+  runtimePluginToolOwnerId?: string;
+};
+
+/** Construction can carry plugin-only facts without lending them to core tool policy. */
+export type ToolFactoryOptions = OpenClawToolsOptions &
+  Pick<OpenClawPluginToolOptions, "recordedInputProvenance"> & {
+    /** Names owned by tools assembled before this factory. */
+    existingToolNames?: ReadonlySet<string>;
+  };
+
+export type ListedFactoryOptions = ToolFactoryOptions & OpenClawToolsWithListing;
 
 export function resolveOpenClawPluginToolInputs(params: {
   options?: OpenClawPluginToolOptions;
@@ -94,6 +115,7 @@ export function resolveOpenClawPluginToolInputs(params: {
     threadId: options?.agentThreadId,
   });
 
+  const forkSource = readSessionForkSource(options?.inputProvenance);
   return {
     context: {
       config: options?.config,
@@ -107,7 +129,18 @@ export function resolveOpenClawPluginToolInputs(params: {
       sessionKey,
       sessionId: options?.sessionId,
       runId: options?.runId,
-      inputProvenance: options?.inputProvenance,
+      inputProvenance: options?.inputProvenance ?? options?.recordedInputProvenance,
+      ...(forkSource
+        ? {
+            backgroundRun: {
+              sourceSessionKey: forkSource,
+              // Only a plugin's own fork carries its tool grant; core forks have no plugin owner.
+              ...(options?.runtimePluginToolOwnerId
+                ? { ownerPluginId: options.runtimePluginToolOwnerId }
+                : {}),
+            },
+          }
+        : {}),
       approvalReviewerDeviceIds: options?.approvalReviewerDeviceIds
         ? [...options.approvalReviewerDeviceIds]
         : options?.approvalReviewerDeviceId
@@ -120,12 +153,19 @@ export function resolveOpenClawPluginToolInputs(params: {
       browser: {
         sandboxBridgeUrl: options?.sandboxBrowserBridgeUrl,
         allowHostControl: options?.allowHostBrowserControl,
+        ...(options?.assertLocalBrowserLoopbackCurrent
+          ? { assertLocalLoopbackCurrent: options.assertLocalBrowserLoopbackCurrent }
+          : {}),
+        ...(options?.allowLocalBrowserLoopback !== undefined
+          ? { allowLocalLoopback: options.allowLocalBrowserLoopback }
+          : {}),
       },
       messageChannel: options?.agentChannel,
       agentAccountId: options?.agentAccountId,
       deliveryContext,
       nativeChannelId: options?.nativeChannelId,
       requesterSenderId: options?.requesterSenderId ?? undefined,
+      requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
       memoryFlush: options?.memoryFlush,

@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveStateDir } from "../../../config/paths.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
+import type { SessionRowProjection } from "../../session-row-projection.js";
+import { dispatchProfile } from "../client-fixtures.test-support.js";
 import { createRequestGate } from "./authenticated-request-dispatch.fixtures.test-support.js";
 
 beforeEach(() => vi.resetModules());
@@ -66,7 +68,10 @@ describe("authenticated request completion", { concurrent: false }, () => {
     const harness = createDispatchTestHarness();
     const client = createOperatorWsClient();
     const calls = Array.from({ length: 8 }, (_, index) =>
-      harness.dispatcher.dispatch(requestFrame(String(index), "sessions.subscribe"), client),
+      harness.dispatcher.dispatch(
+        requestFrame(String(index), "sessions.subscribe", { limit: 100 }),
+        client,
+      ),
     );
     try {
       await full.promise;
@@ -76,6 +81,117 @@ describe("authenticated request completion", { concurrent: false }, () => {
       await Promise.all(calls);
     }
     expect(starts).toEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
+  });
+
+  it("answers a never-published projection with a startup refusal the client retries", async () => {
+    const { sessionProjectionNotReady } = await import("../../session-projection-work.js");
+    // mock-isolation: The handler fails as a cold session projection read does.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async () => {
+        throw sessionProjectionNotReady();
+      },
+    }));
+    const { isRetryableGatewayStartupUnavailableError } =
+      await import("../../../../packages/gateway-protocol/src/startup-unavailable.js");
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    await harness.dispatcher.dispatch(
+      requestFrame("cold", "sessions.list"),
+      createOperatorWsClient(),
+    );
+    const { error } = await harness.awaitResponseFrame("cold");
+    expect(isRetryableGatewayStartupUnavailableError(error)).toBe(true);
+    expect(error?.details).toMatchObject({ method: "sessions.list" });
+  });
+
+  it("answers a full worker queue retryably without worker internals", async () => {
+    const { WorkerTaskError } = await import("../../../infra/worker-task-pool.js");
+    // mock-isolation: The handler fails as a request refused by a full worker queue does.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async () => {
+        throw new WorkerTaskError("worker task capacity reached [task=t pool]", "overloaded");
+      },
+    }));
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    await harness.dispatcher.dispatch(
+      requestFrame("busy", "sessions.create"),
+      createOperatorWsClient(),
+    );
+    const { error } = await harness.awaitResponseFrame("busy");
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { method: "sessions.create" },
+    });
+    expect(error?.message).not.toContain("worker task");
+  });
+
+  it("frees preparation starts held on a never-published projection at the cold deadline", async () => {
+    let now = performance.now();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { listProjectedSessions } = await import("../../session-utils-list.js");
+    // A store whose first read never completes, as before the projection first publishes.
+    const entered = createDeferredCore();
+    let reads = 0;
+    const projection = {
+      withSelectionPreparation: (run: () => Promise<unknown>) => run(),
+      prepareSelection: () => {
+        if (++reads === 4) {
+          entered.resolve();
+        }
+        return new Promise<never>(() => {});
+      },
+      needsSelectionPreparation: () => true,
+      membershipPublished: false,
+      dirtyRowCount: 0,
+      materializedCount: 0,
+    } as unknown as SessionRowProjection;
+    // mock-isolation: Snapshot subscriptions read the never-publishing projection.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async ({ req, respond }: GatewayRequestOptions) => {
+        if (req.method === "sessions.subscribe") {
+          await listProjectedSessions({ projection, opts: {} });
+        }
+        respond(true);
+      },
+    }));
+    const { isRetryableGatewayStartupUnavailableError } =
+      await import("../../../../packages/gateway-protocol/src/startup-unavailable.js");
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    const client = createOperatorWsClient();
+    const heldIds = ["held-0", "held-1", "held-2", "held-3"];
+    try {
+      // Four snapshot subscriptions fill the preparation slots; the catalog read waits for one.
+      for (const id of heldIds) {
+        void harness.dispatcher.dispatch(
+          requestFrame(id, "sessions.subscribe", { limit: 100 }),
+          client,
+        );
+      }
+      void harness.dispatcher.dispatch(requestFrame("catalog", "models.list"), client);
+      const held = Promise.all(heldIds.map((id) => harness.awaitResponseFrame(id)));
+      const catalog = harness.awaitResponseFrame("catalog");
+      await entered.promise;
+      now += 10_000;
+      await vi.advanceTimersByTimeAsync(10_000);
+      // Past the start deadline, a catalog read still parked behind pinned slots times out.
+      now += 30_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const next = await catalog;
+      expect(next.error).toBeUndefined();
+      expect(next.ok).toBe(true);
+      for (const { error } of await held) {
+        expect(isRetryableGatewayStartupUnavailableError(error)).toBe(true);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.for(["lazy import", "start scheduler"] as const)(
@@ -158,7 +274,7 @@ describe("authenticated request completion", { concurrent: false }, () => {
           isSyntheticGatewayCaller: () => false,
         }));
       }
-      const { createDispatchTestHarness, createOperatorWsClient, dispatchProfile, requestFrame } =
+      const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
         await import("./authenticated-request-dispatch.test-support.js");
       const harness = createDispatchTestHarness({
         extraHandlers: { "test.lifetime": handleGatewayRequest },

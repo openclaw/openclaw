@@ -12,6 +12,7 @@ import {
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { captureDiagnosticSessionOperation } from "./diagnostic-controller-projection.js";
 import { reconcileDiagnosticGcObserver, stopDiagnosticGcObserver } from "./diagnostic-gc.js";
 import {
   DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS,
@@ -23,7 +24,6 @@ import {
   type DiagnosticLivenessSample,
 } from "./diagnostic-liveness.js";
 import {
-  emitDiagnosticMemorySample,
   createDiagnosticMemorySampler,
   type EmitDiagnosticMemorySample,
 } from "./diagnostic-memory.js";
@@ -31,10 +31,8 @@ import { emitMessageProcessedDiagnosticEvent } from "./diagnostic-message-conten
 import { getCurrentDiagnosticPhase, getRecentDiagnosticPhases } from "./diagnostic-phase.js";
 import {
   getDiagnosticSessionActivitySnapshot,
-  resolveRunStaleThresholdMs,
   startDiagnosticRunActivityTracking,
   stopDiagnosticRunActivityTracking,
-  type DiagnosticSessionActivitySnapshot,
 } from "./diagnostic-run-activity.js";
 import {
   diagnosticLogger as diag,
@@ -44,7 +42,7 @@ import {
 } from "./diagnostic-runtime.js";
 import {
   classifySessionAttention,
-  isRepeatedModelRequestStalled,
+  formatSessionActivityLogFields,
   isTerminalDiagnosticProgressReason,
   type SessionAttentionClassification,
 } from "./diagnostic-session-attention.js";
@@ -91,6 +89,7 @@ const MIN_STALLED_EMBEDDED_RUN_ABORT_MS = 5 * 60_000;
 const STALLED_EMBEDDED_RUN_ABORT_WARN_MULTIPLIER = 3;
 const RECENT_DIAGNOSTIC_ACTIVITY_MS = 120_000;
 const DIAGNOSTIC_HEARTBEAT_INTERVAL_MS = 30_000;
+const MEMORY_PRESSURE_INTERVAL_MS = 1_000;
 const loadStuckSessionRecoveryRuntime = createLazyRuntimeModule(
   () => import("./diagnostic-stuck-session-recovery.runtime.js"),
 );
@@ -104,18 +103,13 @@ type DiagnosticWorkSnapshot = {
   queuedLabels: string[];
 };
 
-type SampleDiagnosticLiveness = (
-  now: number,
-  work: DiagnosticWorkSnapshot,
-) => DiagnosticLivenessSample | null;
-
 type StartDiagnosticHeartbeatOptions = {
   getConfig?: () => OpenClawConfig;
   emitMemorySample?: EmitDiagnosticMemorySample;
-  sampleLiveness?: SampleDiagnosticLiveness;
+  sampleLiveness?: (now: number, work: DiagnosticWorkSnapshot) => DiagnosticLivenessSample | null;
   recoverStuckSession?: RecoverStuckSession;
   startupGraceMs?: number;
-  /** Keeps fake-timer recovery tests fast without reopening runtime config tuning. */
+  /** Bounds diagnostic reporting in tests, never the controller-owned watchdog policy. */
   testTimings?: {
     stuckSessionWarnMs: number;
     stuckSessionAbortMs: number;
@@ -299,51 +293,6 @@ function resolveStuckSessionAbortMs(stuckSessionWarnMs: number): number {
   );
 }
 
-function isActiveAbortRecoveryEligible(params: {
-  classification: SessionAttentionClassification | undefined;
-  activity?: DiagnosticSessionActivitySnapshot;
-  stuckSessionAbortMs: number;
-}): boolean {
-  const { activity, classification, stuckSessionAbortMs } = params;
-  const lastProgressAgeMs = activity?.lastProgressAgeMs;
-  if (
-    !activity ||
-    classification?.eventType !== "session.stalled" ||
-    lastProgressAgeMs === undefined
-  ) {
-    return false;
-  }
-  if (
-    classification.classification === "blocked_tool_call" &&
-    classification.activeWorkKind === "tool_call"
-  ) {
-    const abortMs = resolveRunStaleThresholdMs(activity, lastProgressAgeMs, stuckSessionAbortMs);
-    return (
-      activity.activeToolAgeMs !== undefined &&
-      lastProgressAgeMs >= abortMs &&
-      (activity.activeToolDeadlineAtMs !== undefined || activity.activeToolAgeMs >= abortMs)
-    );
-  }
-  if (classification.classification !== "stalled_agent_run") {
-    return false;
-  }
-  // Repeated requests can be stalled while a tool owns the current phase.
-  // Transport liveness must not replace that independent semantic evidence.
-  if (isRepeatedModelRequestStalled(activity, stuckSessionAbortMs)) {
-    return true;
-  }
-  const modelAllowanceExpired =
-    activity.activeModelCallRequestTimeoutMs === undefined ||
-    lastProgressAgeMs >= activity.activeModelCallRequestTimeoutMs;
-  return (
-    (classification.activeWorkKind === "model_call" ||
-      classification.activeWorkKind === "embedded_run") &&
-    lastProgressAgeMs >=
-      resolveRunStaleThresholdMs(activity, lastProgressAgeMs, stuckSessionAbortMs) &&
-    modelAllowanceExpired
-  );
-}
-
 type DiagnosticLogParams<T extends DiagnosticEventPayload["type"]> = Omit<
   Extract<DiagnosticEventPayload, { type: T }>,
   "type" | "seq" | "ts" | "trace"
@@ -518,35 +467,8 @@ export function markDiagnosticSessionProgress(params: SessionRef) {
   markActivity();
 }
 
-function formatSessionActivityLogFields(activity: DiagnosticSessionActivitySnapshot): string {
-  const fields: string[] = [];
-  if (activity.lastProgressReason) {
-    fields.push(`lastProgress=${activity.lastProgressReason}`);
-  }
-  if (activity.lastProgressAgeMs !== undefined) {
-    fields.push(`lastProgressAge=${Math.round(activity.lastProgressAgeMs / 1000)}s`);
-  }
-  if (activity.activeToolName) {
-    fields.push(`activeTool=${activity.activeToolName}`);
-  }
-  if (activity.activeToolCallId) {
-    fields.push(`activeToolCallId=${activity.activeToolCallId}`);
-  }
-  if (activity.activeToolAgeMs !== undefined) {
-    fields.push(`activeToolAge=${Math.round(activity.activeToolAgeMs / 1000)}s`);
-  }
-  if (activity.repeatedRequestNoProgressAgeMs !== undefined) {
-    fields.push(
-      `repeatedRequestNoProgressAge=${Math.round(activity.repeatedRequestNoProgressAgeMs / 1000)}s`,
-    );
-  }
-  if (isTerminalDiagnosticProgressReason(activity.lastProgressReason)) {
-    fields.push("terminalProgressStale=true");
-  }
-  return fields.join(" ");
-}
-
 let heartbeatJob: GatewayScheduledJob | undefined;
+let memoryPressureJob: GatewayScheduledJob | undefined;
 let detachHeartbeatOwner: (() => void) | undefined;
 let lastDiagnosticHeartbeatTickAt: number | undefined;
 let updateHeartbeatOptions:
@@ -620,7 +542,7 @@ export function startGatewayDiagnosticHeartbeat(
     reconcileObservations();
   };
   reconcileObservations();
-  const sampleMemory = createDiagnosticMemorySampler(
+  const { sampleMemory, checkPressure } = createDiagnosticMemorySampler(
     () => !scheduler.signal.aborted && heartbeatJob === job && observing,
   );
   const tick = () => {
@@ -628,8 +550,6 @@ export function startGatewayDiagnosticHeartbeat(
       return;
     }
     if (!reconcileObservations()) {
-      // Critical pressure still retires idle Workers without diagnostic collection or callbacks.
-      emitDiagnosticMemorySample(undefined, false);
       return;
     }
     emitChildProcessSpawnSample();
@@ -732,6 +652,7 @@ export function startGatewayDiagnosticHeartbeat(
       ) {
         continue;
       }
+      const operation = captureDiagnosticSessionOperation(observation);
       const activity = getDiagnosticSessionActivitySnapshot(observation, recoveryObservationNow);
       // Also detect orphaned activity (model_call or tool_call left behind
       // without an active embedded owner) so recovery can pump the stale queue.
@@ -749,9 +670,7 @@ export function startGatewayDiagnosticHeartbeat(
         (observation.expectedState === "processing" && attentionAgeMs > stuckSessionWarnMs) ||
         idleQueuedRecoverableStall
       ) {
-        function logSessionAttention():
-          | { classification: SessionAttentionClassification; allowActiveAbort: boolean }
-          | undefined {
+        function logSessionAttention(): SessionAttentionClassification | undefined {
           if (!areDiagnosticsEnabledForProcess()) {
             return undefined;
           }
@@ -764,16 +683,7 @@ export function startGatewayDiagnosticHeartbeat(
             stuckSessionAbortMs,
             runtimeOwnsLiveness: recoveryBlocker === "runtime_owned_wait",
           });
-          const allowActiveAbort = isActiveAbortRecoveryEligible({
-            classification,
-            activity,
-            stuckSessionAbortMs,
-          });
-          const eligibleRecovery =
-            classification.recoveryEligible || allowActiveAbort
-              ? { classification, allowActiveAbort }
-              : undefined;
-          // Warning backoff throttles reports, never recovery justified by this observation.
+          // Warning backoff throttles reports, never the captured controller's own decision.
           const warningAgeField =
             classification.eventType === "session.stuck"
               ? "lastStuckWarnAgeMs"
@@ -787,17 +697,17 @@ export function startGatewayDiagnosticHeartbeat(
                 ? stuckSessionWarnMs
                 : Math.max(lastWarnAgeMs + stuckSessionWarnMs, lastWarnAgeMs * 2);
             if (attentionAgeMs < nextWarnAgeMs) {
-              return eligibleRecovery;
+              return classification;
             }
             state[warningAgeField] = attentionAgeMs;
           }
+          // Stalls are reported only by the `session.stalled` event; the controller owns recovery.
           const label =
-            classification.eventType === "session.stuck"
-              ? "stuck session"
-              : classification.eventType === "session.stalled"
-                ? "stalled session"
-                : "long-running session";
-          if (!isIncognitoDiagnosticSession(state)) {
+            classification.eventType === "session.stuck" ? "stuck session" : "long-running session";
+          if (
+            classification.eventType !== "session.stalled" &&
+            !isIncognitoDiagnosticSession(state)
+          ) {
             void logWithSessionDiagnosticContext({
               level:
                 classification.eventType === "session.long_running" && queueDepth <= 0
@@ -816,7 +726,7 @@ export function startGatewayDiagnosticHeartbeat(
                   classification.activeWorkKind
                     ? ` activeWorkKind=${classification.activeWorkKind}`
                     : ""
-                }${detailFields ? ` ${detailFields}` : ""} recovery=${eligibleRecovery ? "checking" : "none"}`;
+                }${detailFields ? ` ${detailFields}` : ""} recovery=${operation ? "controller_owned" : "state_reconciliation"}`;
               },
             });
           }
@@ -869,22 +779,22 @@ export function startGatewayDiagnosticHeartbeat(
             });
           }
           markActivity();
-          return eligibleRecovery;
+          return classification;
         }
-        const recovery = logSessionAttention();
-        if (!recovery || shouldDeferRecovery) {
+        const classification = logSessionAttention();
+        if (!classification || shouldDeferRecovery) {
           continue;
         }
         requestStuckSessionRecovery({
           recover: opts?.recoverStuckSession ?? recoverStuckSession,
-          classification: recovery.classification,
+          classification,
           request: {
             ...observation,
             ageMs: attentionAgeMs,
-            ...(recovery.allowActiveAbort
-              ? { allowActiveAbort: true }
-              : { staleActiveProgressAbortMs: stuckSessionAbortMs }),
-            ...(recovery.classification.reason === "repeated_model_requests_without_progress"
+            operation,
+            // SDK callback fields describe this observation, not recovery authority.
+            staleActiveProgressAbortMs: stuckSessionAbortMs,
+            ...(classification.reason === "repeated_model_requests_without_progress"
               ? { repeatedRequestNoProgressAbortMs: stuckSessionAbortMs }
               : {}),
             compactionSafetyTimeoutMs,
@@ -901,6 +811,17 @@ export function startGatewayDiagnosticHeartbeat(
     run: tick,
   });
   heartbeatJob = job;
+  // Startup can exhaust memory before the first diagnostic heartbeat.
+  memoryPressureJob = scheduler.schedule({
+    id: "diagnostic-memory-pressure",
+    atMs: scheduler.now() + MEMORY_PRESSURE_INTERVAL_MS,
+    everyMs: MEMORY_PRESSURE_INTERVAL_MS,
+    run: () => {
+      if (!scheduler.signal.aborted && heartbeatJob === job) {
+        checkPressure();
+      }
+    },
+  });
   const stopOwnedHeartbeat = () => {
     if (heartbeatJob === job) {
       stopGatewayDiagnosticHeartbeat();
@@ -918,8 +839,8 @@ export function stopGatewayDiagnosticHeartbeat() {
   detachHeartbeatOwner = undefined;
   heartbeatJob?.cancel();
   heartbeatJob = undefined;
+  memoryPressureJob?.cancel();
+  memoryPressureJob = undefined;
   updateHeartbeatOptions = undefined;
   stopDiagnosticObservations();
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

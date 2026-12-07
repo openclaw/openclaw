@@ -1,23 +1,12 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  recordInboundSession,
-  upsertChannelPairingRequest,
-} from "openclaw/plugin-sdk/conversation-runtime";
+import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
-import {
-  readSessionUpdatedAtAsync,
-  readAmbientTranscriptWatermarkAsync,
-  resolveAmbientTranscriptWatermarkKey,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { createTelegramDirectAvatarResolver } from "./bot-message-avatar.js";
@@ -25,6 +14,7 @@ import {
   buildTelegramMessageContext,
   type BuildTelegramMessageContextParams,
 } from "./bot-message-context.js";
+import { telegramSessionStoreRuntime as sessionStore } from "./bot-message-context.session.runtime.js";
 import { dispatchTelegramMessage } from "./bot-message-dispatch.js";
 import {
   createTelegramSpooledReplayParticipant,
@@ -38,6 +28,7 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/helpers.js";
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
+import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
@@ -54,6 +45,7 @@ function abortedProcessingResult(
 
 type TelegramMessageProcessorDeps = Omit<
   BuildTelegramMessageContextParams,
+  | "sessionRuntime"
   | "primaryCtx"
   | "allMedia"
   | "storeAllowFrom"
@@ -67,7 +59,7 @@ type TelegramMessageProcessorDeps = Omit<
   | "ackReactionScope"
 > & {
   runtime: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   telegramTransport?: TelegramTransport;
   opts: Pick<
     TelegramBotOptions,
@@ -122,22 +114,12 @@ export function resolveTelegramMessageTurnSettings(params: {
     ),
   };
 }
-
 export const createTelegramMessageProcessor = (
   deps: TelegramMessageProcessorDeps,
 ): RegisterTelegramHandlerParams["processMessage"] => {
   const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
-  const sessionRuntime = {
-    buildChannelInboundEventContext: buildContext ?? buildChannelInboundEventContext,
-    readSessionUpdatedAtAsync,
-    readAmbientTranscriptWatermarkAsync,
-    recordInboundSession,
-    resolveAmbientTranscriptWatermarkKey,
-    resolveInboundLastRouteSessionKey,
-    resolvePinnedMainDmOwnerFromAllowlist,
-    resolveStorePath,
-  };
+  const sessionRuntime = { ...sessionStore, buildChannelInboundEventContext: buildContext };
   const resolveDirectAvatar = createTelegramDirectAvatarResolver({
     api: bot.api,
     abortSignal: opts.fetchAbortSignal,
@@ -156,6 +138,7 @@ export const createTelegramMessageProcessor = (
     replyMedia,
     replyChain,
     promptContext,
+    resolveSenderMedia,
   }) => {
     const turnCfg = turnContext.cfg;
     const turnTelegramCfg = turnContext.telegramCfg;
@@ -175,6 +158,7 @@ export const createTelegramMessageProcessor = (
       replyMedia,
       replyChain,
       promptContext,
+      resolveSenderMedia,
       storeAllowFrom,
       options,
       cfg: turnCfg,
@@ -186,6 +170,39 @@ export const createTelegramMessageProcessor = (
     });
     if (!context) {
       return { kind: "skipped" };
+    }
+    if (
+      isTelegramForumTopicTitleUpdate(context.primaryCtx.message) &&
+      !context.isGroup &&
+      context.threadSpec.scope === "dm"
+    ) {
+      if (context.threadSpec.id == null) {
+        // A malformed or incomplete title event has no safe session target.
+        return { kind: "completed" };
+      }
+      let metadataTask: Promise<unknown> | undefined;
+      let metadataError: unknown;
+      await context.turn.recordInboundSession({
+        storePath: context.turn.storePath,
+        sessionKey: context.ctxPayload.SessionKey,
+        ctx: context.ctxPayload,
+        createIfMissing: false,
+        onRecordError: (err) => {
+          metadataError = err;
+        },
+        trackSessionMetaTask: (task) => {
+          metadataTask = task;
+        },
+      });
+      await metadataTask;
+      if (metadataError !== undefined) {
+        throw metadataError instanceof Error
+          ? metadataError
+          : new Error("Telegram topic metadata update failed", { cause: metadataError });
+      }
+      // Topic create/edit service messages update an existing title; they are
+      // metadata events, not user turns that should invoke an agent response.
+      return { kind: "completed" };
     }
     const spooledReplay =
       options?.spooledReplay === true || isTelegramSpooledReplayUpdate(primaryCtx.update);
@@ -345,6 +362,18 @@ export const createTelegramMessageProcessor = (
             // Generic reply abandonment is synchronous; Telegram has no
             // owner-local resource teardown gated on core claim release.
             void drainLifecycle?.onAbandoned();
+          },
+          onDropped: async (reason) => {
+            if (adopted) {
+              return;
+            }
+            const dropped = await settle({ kind: "dropped", reason }, "terminal");
+            if (dropped.kind !== "dropped") {
+              throw dropped.kind === "failed-retryable"
+                ? dropped.error
+                : new Error("telegram spooled queue drop was not completed");
+            }
+            await drainLifecycle?.onDropped?.(reason);
           },
         });
         if (adopted) {

@@ -1,4 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { defineToolOutputSchema } from "./schema/tool-output-schema.js";
 
@@ -68,22 +67,19 @@ const ProcessListOutputSchema = Type.Union([
     closed,
   ),
 ]);
+const pollProperties = { ...sessionProperties, output: Type.String(), aggregated: Type.String() };
 const ProcessPollOutputSchema = Type.Union([
   ProcessFailureSchema,
   Type.Object(
     {
       status: Type.Literal("running"),
-      ...sessionProperties,
+      ...pollProperties,
       ...inputProperties,
-      aggregated: Type.String(),
       retryInMs: Type.Optional(Type.Number()),
     },
     closed,
   ),
-  Type.Object(
-    { status: terminalStatus, ...sessionProperties, ...exitProperties, aggregated: Type.String() },
-    closed,
-  ),
+  Type.Object({ status: terminalStatus, ...pollProperties, ...exitProperties }, closed),
 ]);
 const logProperties = {
   ...sessionProperties,
@@ -140,20 +136,6 @@ const ProcessControlOutputSchema = Type.Union([
   ProcessFailureSchema,
   ProcessControlCompletedSchema,
 ]);
-
-/** Poll is the only process action that returns an aggregate for one session. */
-export function isProcessPollResultDetails(value: unknown): boolean {
-  const details = asOptionalRecord(value);
-  return Boolean(
-    details &&
-    typeof details.sessionId === "string" &&
-    (details.status === "running" || details.status === "completed") &&
-    (typeof details.aggregated === "string" ||
-      (details.persistedDetailsTruncated === true &&
-        Array.isArray(details.originalDetailKeys) &&
-        details.originalDetailKeys.includes("aggregated"))),
-  );
-}
 
 /** Structured process details, shared by eager and lazy tool construction. */
 export const ProcessToolOutputSchema = defineToolOutputSchema({

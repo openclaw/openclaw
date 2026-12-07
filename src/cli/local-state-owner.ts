@@ -9,24 +9,57 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayRequestFunction } from "../gateway/call.js";
+import { MODEL_RUN_OUTPUT } from "../gateway/events.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
+import type { GatewayLockOwnerIdentity } from "../infra/gateway-lock.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-const localOwnerAssertion = new AsyncLocalStorage<() => void>();
+const localOwnerScope = new AsyncLocalStorage<{
+  method: string;
+  assertCurrent: () => void;
+  holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
+}>();
+
+/** Only the command holding offline custody can resolve accounts for this target. */
+export function holdsOfflineLocalState(methods: readonly string[]): boolean {
+  const scope = localOwnerScope.getStore();
+  if (!scope?.holdsOfflineTarget || !methods.includes(scope.method)) {
+    return false;
+  }
+  const selected = resolveStateDir(process.env);
+  const root = resolveIdentityPathViaExistingAncestorSync(selected);
+  return scope.holdsOfflineTarget(
+    path.join(root, "state", "openclaw.sqlite"),
+    resolveConfigPath(process.env, selected),
+  );
+}
 
 type LocalMutationScope = {
   env: NodeJS.ProcessEnv;
   config: OpenClawConfig;
   signal: AbortSignal;
   assertCurrent: () => void;
+  /** This invocation or its enclosing command still holds offline custody for this target. */
+  localGatewayAbsent?: true;
 };
+
+/**
+ * One request to the selected Gateway owner, on its own guarded connection. For methods
+ * without an expected-owner parameter: the method's own guard (for example a config
+ * baseHash) binds the effect, and owner identity is revalidated right before dispatch.
+ */
+export type OwnerRequest = <R>(
+  method: string,
+  params: Record<string, unknown>,
+  options?: { expectFinal?: boolean; signal?: AbortSignal },
+) => Promise<R>;
 
 class LocalStateOwnerError extends Error {
   constructor(
@@ -37,6 +70,21 @@ class LocalStateOwnerError extends Error {
     super(message, { cause });
     this.name = "LocalStateOwnerError";
   }
+}
+
+/**
+ * Detached work a one-shot command admitted (subagent completion, announcements) writes through
+ * the command's databases; every owner that closes them lets that work finish unless the user
+ * interrupts.
+ */
+export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined): Promise<void> {
+  await waitForGatewayRootWorkIdle({
+    signal,
+    onWaiting: (count) =>
+      process.stderr.write(
+        `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
+      ),
+  });
 }
 
 /** Select one owner before domain admission and retain offline custody through resource settlement. */
@@ -58,17 +106,23 @@ export async function runWithLocalStateOwner<T>(params: {
   databaseAccess?: "none";
   requiredCapabilities?: readonly string[];
   scopes?: readonly OperatorScope[];
-  timeoutMs?: number;
+  /** Null keeps the connection deadline without limiting the entire admitted operation. */
+  timeoutMs?: number | null;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
   onGatewayResponse?: (request: GatewayRequestFunction, signal: AbortSignal) => Promise<void>;
   onGatewaySignalAbort?: (request: GatewayRequestFunction) => Promise<void>;
   /** Local inspection must stay read-only and must not load mutation-capable runtime config. */
-  onForeignOwner?: "refuse" | ((scope: Omit<LocalMutationScope, "config">) => Promise<T>);
+  onForeignOwner?:
+    | "refuse"
+    | ((scope: Omit<LocalMutationScope, "config"> & { requestOwner: OwnerRequest }) => Promise<T>);
   assertTargetCurrent?: () => void;
   runLocal: (scope: LocalMutationScope) => Promise<T>;
+  /** Interrupts the wait for detached work before databases close (Ctrl-C). */
+  signal?: AbortSignal;
 }): Promise<T> {
-  localOwnerAssertion.getStore()?.();
+  const parent = localOwnerScope.getStore();
+  parent?.assertCurrent();
   const databasePortRecovery = params.databasePortRecovery
     ? { ...params.databasePortRecovery }
     : undefined;
@@ -80,7 +134,7 @@ export async function runWithLocalStateOwner<T>(params: {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH: resolveConfigPath(selectedEnv, selectedStateDir),
   };
-  const input = params.params;
+  const { params: input, timeoutMs = 600_000 } = params;
   const scopes: OperatorScope[] = [...(params.scopes ?? ["operator.admin"])];
   const [
     {
@@ -138,7 +192,7 @@ export async function runWithLocalStateOwner<T>(params: {
       return refuse(error);
     }
   };
-  const runLocal = async (assertOwnerCurrent: () => void): Promise<T> => {
+  const runLocal = async (assertOwnerCurrent: () => void, acquiredOffline?: true): Promise<T> => {
     const assertCurrent = () => {
       assertTargetCurrent();
       assertOwnerCurrent();
@@ -147,112 +201,169 @@ export async function runWithLocalStateOwner<T>(params: {
     const { loadConfig } = await import("../config/config.js");
     assertCurrent();
     let config: OpenClawConfig | undefined;
-    return await localOwnerAssertion.run(assertCurrent, () =>
-      params.runLocal({
-        env,
-        // Loading config can write state. Config-free owners must reach their own admission first.
-        get config() {
+    // A process may host other owners. Only the command holding this lock can vouch for
+    // its implicit Gateway target, and detached work must lose that proof when it returns.
+    let active = true;
+    const holdsOfflineTarget = acquiredOffline
+      ? (selectedDatabasePath: string, selectedConfigPath: string) => {
+          if (
+            !active ||
+            selectedDatabasePath !== databasePath ||
+            selectedConfigPath !== paths.configPath
+          ) {
+            return false;
+          }
           assertCurrent();
-          config ??= loadConfig();
-          assertCurrent();
-          return config;
-        },
-        signal: controller.signal,
-        assertCurrent,
-      }),
-    );
+          return true;
+        }
+      : parent?.holdsOfflineTarget?.(databasePath, paths.configPath)
+        ? parent.holdsOfflineTarget
+        : undefined;
+    try {
+      const scope = { method: params.method, assertCurrent, holdsOfflineTarget };
+      return await localOwnerScope.run(scope, () =>
+        params.runLocal({
+          env,
+          // Loading config can write state. Config-free owners must reach their own admission first.
+          get config() {
+            assertCurrent();
+            config ??= loadConfig();
+            assertCurrent();
+            return config;
+          },
+          signal: controller.signal,
+          assertCurrent,
+          ...(holdsOfflineTarget ? { localGatewayAbsent: true } : {}),
+        }),
+      );
+    } finally {
+      active = false;
+    }
   };
-  const route = async (
-    owner: Omit<GatewayLockIdentity, "port"> & { port?: number },
-  ): Promise<T> => {
+  const route = async (owner: GatewayLockOwnerIdentity): Promise<T> => {
+    const listenerPort = (): number => {
+      if (!owner.ownerId) {
+        return refuse(new Error("Gateway lacks the expected-owner contract; update the Gateway."));
+      }
+      if (owner.port === undefined) {
+        return refuse(new Error("The state owner has no Gateway listener"));
+      }
+      return owner.port;
+    };
+    const requestGateway = async <R>(
+      gatewayMethod: string,
+      gatewayInput: Record<string, unknown>,
+      primary: boolean,
+      requestOptions?: Parameters<OwnerRequest>[2],
+    ): Promise<R> => {
+      const port = listenerPort();
+      const { callGateway, isGatewayClientRequestError } = await import("../gateway/call.js");
+      let dispatched = false;
+      try {
+        assertTargetCurrent();
+        // The transport owns reduced connection config; full runtime loading can write state.
+        return await callGateway<R>({
+          method: gatewayMethod,
+          configPath: paths.configPath,
+          params: primary ? { ...gatewayInput, expectedOwnerId: owner.ownerId } : gatewayInput,
+          localPortOverride: port,
+          ignoreEnvUrlOverride: true,
+          requireLocalBackendSharedAuth: params.requireLocalBackendSharedAuth,
+          allowLocalBackendAuthNone: params.requireLocalBackendSharedAuth,
+          requiredMethods: [gatewayMethod],
+          requiredCapabilities: [
+            GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
+            ...(params.requiredCapabilities ?? []),
+          ],
+          timeoutMs,
+          expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
+          caps:
+            params.method === "infer model run" && gatewayMethod === "agent"
+              ? [MODEL_RUN_OUTPUT]
+              : undefined,
+          signal: requestOptions?.signal
+            ? AbortSignal.any([controller.signal, requestOptions.signal])
+            : controller.signal,
+          scopes,
+          onSignalAbort: primary ? params.onGatewaySignalAbort : undefined,
+          onResponse:
+            primary && params.onGatewayResponse
+              ? async (request, connectionSignal) => {
+                  const guardedRequest: GatewayRequestFunction = (
+                    method,
+                    requestParams,
+                    options,
+                  ) => {
+                    assertTargetCurrent();
+                    const current = readLockPayloadSync(paths.ownerLockPath, true);
+                    if (
+                      !current ||
+                      current.ownerId !== owner.ownerId ||
+                      current.pid !== owner.pid
+                    ) {
+                      refuse(new Error("Gateway owner changed during the operation"));
+                    }
+                    return request(method, requestParams, options);
+                  };
+                  await params.onGatewayResponse!(
+                    guardedRequest,
+                    AbortSignal.any([controller.signal, connectionSignal]),
+                  );
+                }
+              : undefined,
+          clientName: GATEWAY_CLIENT_NAMES.CLI,
+          mode: GATEWAY_CLIENT_MODES.CLI,
+          assertDispatchCurrent: () => {
+            assertTargetCurrent();
+            const current = readLockPayloadSync(paths.ownerLockPath, true);
+            if (!current || current.ownerId !== owner.ownerId || current.pid !== owner.pid) {
+              refuse(new Error("Gateway owner changed before dispatch"));
+            }
+            // From this point a failure may follow an accepted effect. Never replay it.
+            dispatched = true;
+          },
+        });
+      } catch (error) {
+        const refused =
+          isGatewayClientRequestError(error) &&
+          typeof error.details === "object" &&
+          error.details !== null &&
+          "mutationAccepted" in error.details &&
+          error.details.mutationAccepted === false;
+        throw new LocalStateOwnerError(
+          dispatched && !refused ? "OUTCOME_UNKNOWN" : "OWNER_REFUSED",
+          `Gateway owning ${paths.stateDir} on local port ${port} could not complete ${gatewayMethod} for ${params.target}: ${redactSensitiveUrlLikeString(formatErrorMessage(error))}. ` +
+            (dispatched && !refused
+              ? `The outcome may be partial; inspect ${params.recoveryCommand ?? "the operation's status"} and the target before retrying. No local fallback was attempted.`
+              : `No local mutation was attempted. ${guidance}`),
+          error,
+        );
+      }
+    };
     if (typeof params.onForeignOwner === "function") {
       assertTargetCurrent();
       const result = await params.onForeignOwner({
         env,
         signal: controller.signal,
         assertCurrent: assertTargetCurrent,
+        requestOwner: (ownerMethod, ownerInput, options) =>
+          requestGateway(ownerMethod, ownerInput, false, options),
       });
       assertTargetCurrent();
       return result;
     }
     if (params.onForeignOwner === "refuse") {
+      if (owner.role === "agent-embedded") {
+        throw new LocalStateOwnerError(
+          "OWNER_UNAVAILABLE",
+          `Another local OpenClaw command (PID ${owner.pid}) is using your data. Wait for it to finish, then try again.`,
+        );
+      }
       return refuse(new Error("This operation requires exclusive offline state ownership"));
     }
-    if (!owner.ownerId) {
-      return refuse(new Error("Gateway lacks the expected-owner contract; update the Gateway."));
-    }
-    const port = owner.port;
-    if (port === undefined) {
-      return refuse(new Error("The state owner has no Gateway listener"));
-    }
-    const { callGateway, isGatewayClientRequestError } = await import("../gateway/call.js");
-    let dispatched = false;
+    listenerPort();
     const gatewayInput = typeof input === "function" ? await input(controller.signal) : input;
-    try {
-      assertTargetCurrent();
-      // The transport owns reduced connection config; full runtime loading can write state.
-      return await callGateway<T>({
-        method: params.method,
-        configPath: paths.configPath,
-        params: { ...gatewayInput, expectedOwnerId: owner.ownerId },
-        localPortOverride: port,
-        ignoreEnvUrlOverride: true,
-        requireLocalBackendSharedAuth: params.requireLocalBackendSharedAuth,
-        allowLocalBackendAuthNone: params.requireLocalBackendSharedAuth,
-        requiredMethods: [params.method],
-        requiredCapabilities: [
-          GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
-          ...(params.requiredCapabilities ?? []),
-        ],
-        timeoutMs: params.timeoutMs ?? 600_000,
-        expectFinal: params.expectFinal,
-        signal: controller.signal,
-        scopes,
-        onSignalAbort: params.onGatewaySignalAbort,
-        onResponse: params.onGatewayResponse
-          ? async (request, connectionSignal) => {
-              const guardedRequest: GatewayRequestFunction = (method, requestParams, options) => {
-                assertTargetCurrent();
-                const current = readLockPayloadSync(paths.ownerLockPath, true);
-                if (!current || current.ownerId !== owner.ownerId || current.pid !== owner.pid) {
-                  refuse(new Error("Gateway owner changed during the operation"));
-                }
-                return request(method, requestParams, options);
-              };
-              await params.onGatewayResponse!(
-                guardedRequest,
-                AbortSignal.any([controller.signal, connectionSignal]),
-              );
-            }
-          : undefined,
-        clientName: GATEWAY_CLIENT_NAMES.CLI,
-        mode: GATEWAY_CLIENT_MODES.CLI,
-        assertDispatchCurrent: () => {
-          assertTargetCurrent();
-          const current = readLockPayloadSync(paths.ownerLockPath, true);
-          if (!current || current.ownerId !== owner.ownerId || current.pid !== owner.pid) {
-            refuse(new Error("Gateway owner changed before dispatch"));
-          }
-          // From this point a failure may follow an accepted effect. Never replay it.
-          dispatched = true;
-        },
-      });
-    } catch (error) {
-      const refused =
-        isGatewayClientRequestError(error) &&
-        typeof error.details === "object" &&
-        error.details !== null &&
-        "mutationAccepted" in error.details &&
-        error.details.mutationAccepted === false;
-      throw new LocalStateOwnerError(
-        dispatched && !refused ? "OUTCOME_UNKNOWN" : "OWNER_REFUSED",
-        `Gateway owning ${paths.stateDir} on local port ${owner.port} could not complete ${params.method} for ${params.target}: ${redactSensitiveUrlLikeString(formatErrorMessage(error))}. ` +
-          (dispatched && !refused
-            ? `The outcome may be partial; inspect ${params.recoveryCommand ?? "the operation's status"} and the target before retrying. No local fallback was attempted.`
-            : `No local mutation was attempted. ${guidance}`),
-        error,
-      );
-    }
+    return await requestGateway<T>(params.method, gatewayInput, true);
   };
   try {
     assertTargetCurrent();
@@ -341,6 +452,15 @@ export async function runWithLocalStateOwner<T>(params: {
       throw error;
     }
     const runOwned = async () => {
+      if (params.databaseAccess !== "none") {
+        try {
+          // The configured engine may only now be in scope; take its PostgreSQL custody first.
+          await lock.acquireConfiguredPostgresOwner?.();
+        } catch (error) {
+          await lock.release();
+          refuse(error);
+        }
+      }
       const resources =
         params.databasePortMaintenance || params.databaseAccess === "none"
           ? undefined
@@ -348,13 +468,24 @@ export async function runWithLocalStateOwner<T>(params: {
               assertOwnerCurrent: () => lock.assertCurrent(),
               assertDatabaseAccess: lock.assertDatabaseAccess,
             });
+      const { createAgentCleanupScope } = await import("../agents/run-cleanup-timeout.js");
+      const cleanup = createAgentCleanupScope();
       let uncertainCleanup = false;
       try {
-        return await (resources ?? lock).run(() => runLocal(lock.assertCurrent));
+        return await (resources ?? lock).run(() =>
+          cleanup.run(() => runLocal(lock.assertCurrent, true)),
+        );
       } catch (error) {
         uncertainCleanup = hasCommandProcessCleanupError(error);
         throw error;
       } finally {
+        uncertainCleanup ||= cleanup.outcome === "uncertain";
+        if (resources) {
+          // The CLI signal gate aborts `controller`; `agent --local` owns SIGINT through its bridge.
+          await waitForLocalBackgroundWork(
+            params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
+          );
+        }
         // Failed cleanup keeps physical custody; release cannot race accepted worker/native work.
         await resources?.close();
         // Stop lending this owner, but keep physical custody until uncertain children exit.

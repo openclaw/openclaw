@@ -1,9 +1,11 @@
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import type { Client } from "../internal/discord.js";
-import { formatMention } from "../mentions.js";
-import { getDiscordRuntime } from "../runtime.js";
+import { ChannelType, type Client } from "../internal/discord.js";
+import { normalizeDiscordSlug } from "../monitor/allow-list.js";
+import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
+import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
 import { resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
@@ -19,13 +21,13 @@ import {
   VOICE_RECONNECT_GRACE_MS,
   type DiscordVoiceMode,
   type VoiceJoinOptions,
+  type VoiceAgentSessionContext,
   type VoiceOperationResult,
   type VoiceSessionGeneration,
   type VoiceSessionEntry,
 } from "./session.js";
 import { DiscordVoiceConversationQueue } from "./voice-conversation-input.js";
 import type { DiscordVoiceReceive } from "./voice-receive.js";
-import { resolveDiscordVoiceAgentRoute } from "./voice-route.js";
 
 const logger = createSubsystemLogger("discord/voice");
 
@@ -53,7 +55,7 @@ export class DiscordVoiceSessions {
     private readonly params: {
       accountId: string;
       botUserId?: string;
-      cfg: OpenClawConfig;
+      readConfig: () => OpenClawConfig;
       client: Client;
       destroyed: () => boolean;
       signal: AbortSignal;
@@ -188,12 +190,12 @@ export class DiscordVoiceSessions {
       return { ok: false, message: "Discord voice plugin is not available." };
     }
 
-    const audioInputBudget = await getDiscordRuntime().mediaUnderstanding.resolveAudioInputBudget({
-      cfg: this.params.cfg,
-    });
+    const { createAudioInputBudgetReader } =
+      await import("openclaw/plugin-sdk/media-understanding-runtime");
     if (authority && !authority.isCurrent()) {
       return failedJoinResult("Discord voice join was cancelled.");
     }
+    const readAudioInputBudget = createAudioInputBudgetReader(this.params.readConfig);
     const adapterCreator = voicePlugin.getGatewayAdapterCreator(guildId);
     const daveEncryption = voiceConfig?.daveEncryption;
     const decryptionFailureTolerance = voiceConfig?.decryptionFailureTolerance;
@@ -246,21 +248,93 @@ export class DiscordVoiceSessions {
         `join: using session channel ${sessionChannelId} for voice channel ${channelId}`,
       );
     }
-    let routeInfo: ReturnType<typeof resolveDiscordVoiceAgentRoute>;
+    let route: ReturnType<typeof resolveAgentRoute>;
+    let voiceRoute: ReturnType<typeof resolveAgentRoute>;
+    const voiceChannelSlug = normalizeDiscordSlug(channelInfo.name ?? "");
+    let agentSessionContext: VoiceAgentSessionContext = {
+      groupId: sessionChannelId,
+      groupSpace: guildId,
+      groupChannel: voiceChannelSlug ? `#${voiceChannelSlug}` : undefined,
+    };
+    let agentSessionMode: "voice" | "target" = "voice";
+    let agentSessionTarget: string | undefined;
     try {
-      routeInfo = resolveDiscordVoiceAgentRoute({
+      const routeParams = {
         ...this.params,
+        cfg: this.params.readConfig(),
         guildId,
         sessionChannelId,
         voiceConfig,
+      };
+      voiceRoute = resolveAgentRoute({
+        ...routeParams,
+        channel: "discord",
+        peer: { kind: "channel", id: sessionChannelId },
       });
+      route = voiceRoute;
+      const agentSession = routeParams.voiceConfig?.agentSession;
+      if (agentSession?.mode === "target") {
+        const target = agentSession.target?.trim();
+        if (!target) {
+          throw new Error(
+            'channels.discord.voice.agentSession.target is required when mode is "target"',
+          );
+        }
+        const parsed = parseDiscordTarget(target, { defaultKind: "channel" });
+        if (!parsed) {
+          throw new Error(`Invalid Discord voice agent session target "${target}"`);
+        }
+        let peer = buildDiscordRoutePeer({
+          isDirectMessage: parsed.kind === "user",
+          isGroupDm: false,
+          directUserId: parsed.id,
+          conversationId: parsed.id,
+        });
+        if (parsed.kind === "user") {
+          agentSessionContext = {};
+        } else {
+          const targetChannel =
+            parsed.id === channelInfo.id
+              ? channelInfo
+              : await this.params.client.fetchChannel(parsed.id);
+          const isDirectMessage = targetChannel.type === ChannelType.DM;
+          const isGroupDm = targetChannel.type === ChannelType.GroupDM;
+          const directUserId = isDirectMessage ? targetChannel.recipients?.[0]?.id : undefined;
+          if (isDirectMessage && !directUserId) {
+            throw new Error(
+              `Cannot resolve DM recipient for channel ${parsed.id}; use a user: target`,
+            );
+          }
+          peer = buildDiscordRoutePeer({
+            isDirectMessage,
+            isGroupDm,
+            directUserId,
+            conversationId: targetChannel.id,
+          });
+          const targetSlug = normalizeDiscordSlug(targetChannel.name ?? "");
+          agentSessionContext = isDirectMessage
+            ? {}
+            : {
+                groupId: targetChannel.id,
+                groupSpace: targetChannel.guildId,
+                groupChannel: targetSlug ? `#${targetSlug}` : undefined,
+              };
+        }
+        route = resolveAgentRoute({
+          ...routeParams,
+          guildId: agentSessionContext.groupSpace,
+          channel: "discord",
+          peer,
+        });
+        agentSessionMode = "target";
+        agentSessionTarget = parsed.normalized;
+      }
     } catch (err) {
       await this.stopTransport(guildId);
       return failedJoinResult(
         `Failed to resolve Discord voice agent session: ${formatErrorMessage(err)}`,
       );
     }
-    const { route, voiceRoute, agentSessionMode, agentSessionTarget } = routeInfo;
     logger.info(
       `discord voice: joining guild=${guildId} channel=${channelId} mode=${voiceMode} agent=${route.agentId} voiceSession=${voiceRoute.sessionKey} supervisorSession=${route.sessionKey} agentSessionMode=${agentSessionMode}${agentSessionTarget ? ` agentSessionTarget=${agentSessionTarget}` : ""} voiceModel=${voiceConfig?.model ?? "route-default"} realtimeProvider=${voiceConfig?.realtime?.provider ?? "auto"} realtimeModel=${voiceConfig?.realtime?.model ?? "provider-default"} realtimeVoice=${voiceConfig?.realtime?.speakerVoice ?? voiceConfig?.realtime?.speakerVoiceId ?? "provider-default"}`,
     );
@@ -321,14 +395,14 @@ export class DiscordVoiceSessions {
       guildId,
       guildName: channelInfo.guild?.name,
       channelId,
-      channelName: channelInfo.name,
+      channelName: channelInfo.name ?? undefined,
       voiceSessionKey: voiceRoute.sessionKey,
+      agentSessionContext,
       route,
       audio,
-      playbackQueue: Promise.resolve(),
       processingQueue: Promise.resolve(),
       conversations: new DiscordVoiceConversationQueue(),
-      audioInputBudget,
+      readAudioInputBudget,
       ttsStreamFallbackWarned: false,
       capture: new Map(),
       get transcripts(): VoiceSessionEntry["transcripts"] {
@@ -438,6 +512,7 @@ export class DiscordVoiceSessions {
   ): Promise<string | undefined> {
     const bootstrapContextInstructions = await resolveDiscordVoiceRealtimeAgentContext({
       ...this.params,
+      cfg: this.params.readConfig(),
       entry,
     });
     const isCurrent = () =>
@@ -450,6 +525,7 @@ export class DiscordVoiceSessions {
     const { DiscordRealtimeVoiceSession } = await import("./realtime-session.runtime.js");
     const realtime = new DiscordRealtimeVoiceSession({
       ...this.params,
+      cfg: this.params.readConfig(),
       bootstrapContextInstructions,
       entry,
       getHumanParticipantCount: () =>
@@ -497,7 +573,7 @@ export class DiscordVoiceSessions {
           assertCurrent();
           const { sendMessageDiscord } = await import("../send.outbound.js");
           await sendMessageDiscord(`channel:${entry.channelId}`, text, {
-            cfg: this.params.cfg,
+            cfg: this.params.readConfig(),
             accountId: this.params.accountId,
             assertPlatformSendAuthorized: assertCurrent,
           });

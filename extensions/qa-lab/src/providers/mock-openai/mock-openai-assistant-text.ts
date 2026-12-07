@@ -9,7 +9,7 @@ import {
   buildStrandedFinalRetryFailureText,
   isStrandedFinalRetryFailureRequest,
   QA_SUBAGENT_DIRECT_FALLBACK_MARKER,
-  QA_IMAGE_GENERATION_PROMPT_RE,
+  QA_IMAGE_GENERATION_SUCCESS,
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
@@ -29,12 +29,14 @@ import {
   extractToolOutput,
   extractLatestToolOutput,
   buildSlackMpimHistoryReply,
-  extractAllUserTexts,
+  extractCurrentRuntimeContextTexts,
+  hasCurrentGeneratedMediaDelivery,
   extractUserTurnTexts,
   extractAllRequestTexts,
   extractCurrentImageRequest,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
+import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
 import {
   extractRememberedFact,
@@ -46,7 +48,10 @@ import {
 } from "./mock-openai-tooling.js";
 
 function readCompletedImageGenerationMediaPath(prompt: string): string | undefined {
-  const eventStart = prompt.lastIndexOf("[Internal task completion event]");
+  const eventStart = Math.max(
+    prompt.lastIndexOf("[Internal task completion event]"),
+    prompt.lastIndexOf("A background task completed."),
+  );
   if (eventStart < 0) {
     return undefined;
   }
@@ -125,6 +130,9 @@ export function buildImageInspectionReply(
     if (/roundtrip image inspection check/i.test(request.text)) {
       return "Protocol note: the generated attachment shows the same QA lighthouse scene from the previous step.";
     }
+    if (/image orientation check/i.test(request.text)) {
+      return "red, blue";
+    }
     if (/image understanding check/i.test(request.text)) {
       return "Protocol note: the attached image is split horizontally, with red on top and blue on the bottom.";
     }
@@ -132,12 +140,25 @@ export function buildImageInspectionReply(
   return undefined;
 }
 
+export function buildImageGenerationCompletionReply(input: ResponsesInputItem[]) {
+  const { current } = splitMockConversationContext(extractLastUserText(input));
+  const completionContexts = [current, ...extractCurrentRuntimeContextTexts(input).toReversed()];
+  const completedImageMediaPath = completionContexts
+    .map(readCompletedImageGenerationMediaPath)
+    .find(Boolean);
+  if (!completedImageMediaPath) {
+    return undefined;
+  }
+  return hasCurrentGeneratedMediaDelivery(input)
+    ? QA_IMAGE_GENERATION_SUCCESS
+    : `${QA_IMAGE_GENERATION_SUCCESS}\nMEDIA:${completedImageMediaPath}`;
+}
+
 export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
   const prompt = extractLastUserText(input);
-  const latestRawUserText = extractAllUserTexts(input).at(-1) ?? "";
-  const completedImageMediaPath = readCompletedImageGenerationMediaPath(latestRawUserText);
-  if (completedImageMediaPath) {
-    return `Protocol note: generated the QA lighthouse image successfully.\nMEDIA:${completedImageMediaPath}`;
+  const imageCompletionReply = buildImageGenerationCompletionReply(input);
+  if (imageCompletionReply) {
+    return imageCompletionReply;
   }
   const toolOutput = extractToolOutput(input);
   const scenarioToolOutput =
@@ -262,8 +283,15 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
-  if (/tool continuity check/i.test(prompt) && toolOutput) {
-    return `Protocol note: model switch handoff confirmed on ${model || "the requested model"}. QA mission from QA_KICKOFF_TASK.md still applies: understand this OpenClaw repo from source + docs before acting.`;
+  if (
+    toolOutput &&
+    (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
+  ) {
+    const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
+    const handoff = /tool continuity check/i.test(prompt)
+      ? "Protocol note: model switch handoff confirmed. "
+      : "";
+    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${code ?? ""}`.trim();
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");
@@ -294,8 +322,8 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (/switch(?:ing)? models?/i.test(prompt)) {
     return `Protocol note: model switch acknowledged. Continuing on ${model || "the requested model"}.`;
   }
-  if (QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) && mediaPath) {
-    return `Protocol note: generated the QA lighthouse image successfully. Attachment: ${mediaPath}`;
+  if (mediaPath && resolveActiveScenarioTask(input).requestsImage) {
+    return `${QA_IMAGE_GENERATION_SUCCESS} Attachment: ${mediaPath}`;
   }
   if (QA_SKILL_WORKSHOP_GIF_PROMPT_RE.test(prompt) && toolOutput) {
     return [
@@ -353,16 +381,6 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       return "";
     }
     return `Protocol note: Lobster Invaders built at lobster-invaders.html.`;
-  }
-  if (
-    toolOutput &&
-    (/compaction retry mutating tool check/i.test(allInputText) ||
-      /compaction-retry-summary\.txt/i.test(toolOutput))
-  ) {
-    if (isCanonicalCompactionRetryWriteResult(toolOutput)) {
-      return QA_COMPACTION_RETRY_FINAL_MARKER;
-    }
-    return "";
   }
   const askUserResult = structuredToolText || toolOutput;
   const askUserDeploy = /^Deploy:\s*(.+)$/m.exec(askUserResult)?.[1]?.trim();

@@ -1,25 +1,308 @@
+import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readPackageVersion } from "../../infra/package-json.js";
-import { resolveManagedServiceUpdateFailureExitCode } from "../../infra/update-control-plane-sentinel.js";
-import { verifyPackageUpdateRecovery } from "../../infra/update-global.js";
+import {
+  resolveManagedServiceUpdateFailureExitCode,
+  UPDATE_RUN_ID_ENV,
+} from "../../infra/update-control-plane-sentinel.js";
+import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
+import {
+  isMainPackageTarget,
+  resolveGlobalInstallSpec,
+  verifyPackageUpdateRecovery,
+} from "../../infra/update-global.js";
+import { isCurrentManagedServiceUpdateHandoffProcess } from "../../infra/update-managed-service-handoff-current.js";
+import { UpdateRunAdmissionBusyError } from "../../infra/update-run-admission.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
+import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { readCurrentGitUpdateRecovery } from "../../infra/update-runner-git-recovery.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
+import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
+import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
+import { hasReleaseUpdateOwner } from "../../update/store.js";
+import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
-import { prepareResult } from "./progress.js";
-import { parseUpdateTimeoutMs, type UpdateCommandOptions } from "./shared.js";
+import { prepareResult, printResult } from "./progress.js";
+import {
+  assertGlobalUpdateOwner,
+  assertMacosGitForUnownedCheckout,
+  parseUpdateTimeoutMs,
+  normalizeTag,
+  UpdatePreMutationError,
+  type UpdateCommandOptions,
+} from "./shared.js";
+import { resolveUpdateOwnershipFailure } from "./update-command-config-failure.js";
+import { readUpdateChannelConfig } from "./update-command-config.js";
 import {
   createPreMutationUpdateResult,
+  createUpdateCommandFailureResult,
+  reportUpdateCommandPendingRecovery,
   UnreportedUpdateAdmissionOutcome,
   type UpdateAdmissionReportParams,
   UpdateCommandFailure,
+  UpdateCommandPendingRecoveryFailure,
   writeControlPlaneUpdateRestartSentinelBestEffort,
 } from "./update-command-result.js";
-import { completeUpdateCommandRun } from "./update-command-run.js";
+import { completeUpdateCommandRun, type prepareUpdateCommand } from "./update-command-run.js";
+import {
+  resolveServiceRefreshEnv,
+  withOwnedManagedUpdateEnv,
+} from "./update-command-service-env.js";
+import { GatewayServiceUpdateOwnershipError } from "./update-command-service-plan.js";
 
 type Run = NonNullable<UpdateCommandOptions["run"]>;
+
+/** Keep release-client refusals read-only before delegation to the Gateway. */
+async function assertReleaseUpdateAdmission(
+  params: Parameters<typeof assertGlobalUpdateOwner>[0] &
+    Pick<UpdateAdmissionReportParams, "opts" | "controlPlaneUpdateSentinelMeta">,
+): Promise<void> {
+  try {
+    await assertGlobalUpdateOwner(params);
+    if (params.installKind === "package") {
+      await assertMacosGitForUnownedCheckout(params);
+    }
+  } catch (error) {
+    if (!(error instanceof UpdatePreMutationError)) {
+      throw error;
+    }
+    return await reportUnreportedUpdateAdmissionOutcome(
+      new UnreportedUpdateAdmissionOutcome(
+        {
+          root: params.root,
+          installKind: params.installKind,
+          reason: error.reason,
+          message: error.message,
+          opts: params.opts,
+          controlPlaneUpdateSentinelMeta: params.controlPlaneUpdateSentinelMeta,
+        },
+        error.reason === "git-version-unsupported" ? undefined : { exitCode: 0 },
+      ),
+    );
+  }
+}
+
+function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false) {
+  if (opts.reapplyLocalOverrides && !firstDevSwitch) {
+    throw new Error(
+      "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
+    );
+  }
+  if (opts.fullIntegrityCheck) {
+    if (firstDevSwitch) {
+      const keep = opts.reapplyLocalOverrides ? "; keep --reapply-local-overrides" : "";
+      throw new Error(
+        `The first switch to dev cannot run full migration checks. Retry without --full-integrity-check${keep}. After the dev Gateway starts, run \`openclaw doctor --fix --full-integrity-check\` for any remaining migrations. Doctor does not recheck completed migrations or scan an already-current database.`,
+      );
+    }
+    throw new Error(
+      "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
+    );
+  }
+}
+
+/** Keep installer selection ahead of the retained in-place executor. */
+export async function tryRunReleaseUpdateCommand(
+  opts: UpdateCommandOptions,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  // Release readers use process.env; retain admission's service selectors
+  // through routing and execution so they cannot touch the caller's profile.
+  const operatorEnv = resolveServiceRefreshEnv(process.env);
+  return await withOwnedManagedUpdateEnv(env, async () => {
+    if (opts.dryRun) {
+      return false;
+    }
+    const channelConfig = await readUpdateChannelConfig(false);
+    const tagOverride = normalizeTag(opts.tag);
+    const switching =
+      prepared.installKind === "package" &&
+      (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
+    const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
+    const releaseRoute =
+      (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
+      (prepared.installKind === "git" && staysGit);
+    const owned = await hasReleaseUpdateOwner(env);
+    const legacyRoute = (resident: boolean) => {
+      if (resident) {
+        const channel = switching ? "dev" : opts.channel;
+        const route = channel ? `--channel ${channel}` : "--tag main";
+        throw new Error(
+          `The resident launcher owns this installation. ${route} requires the in-place installer, which cannot replace it. To update the current installation instead, run: ${formatCliCommand("openclaw update", env)}`,
+        );
+      }
+      return false;
+    };
+    if (!releaseRoute) {
+      return legacyRoute(owned);
+    }
+    const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
+    if (
+      !resume &&
+      prepared.installKind === "package" &&
+      !owned &&
+      (await isNodeOnlyUpdateInstallation(env))
+    ) {
+      return false;
+    }
+    const helper =
+      switching &&
+      (await isCurrentManagedServiceUpdateHandoffProcess({
+        root: prepared.discoveredRoot,
+        runId: opts.run?.runId ?? env[UPDATE_RUN_ID_ENV],
+        env,
+      }));
+    if (resume) {
+      const pin = prepared.devTarget ?? readDevUpdateTarget();
+      if (!helper || pin?.mode !== "detached" || pin.ref !== resume.sha) {
+        throw new UpdatePreMutationError(
+          "invalid-dev-target",
+          "The native helper does not own this historical Git selection. Retry the original update.",
+        );
+      }
+      prepared.devTarget = { ...pin, cursor: resume.cursor };
+    }
+    if (helper) {
+      // This executor already owns the native run and its parked service.
+      return legacyRoute(owned);
+    }
+    await assertReleaseUpdateAdmission({
+      root: prepared.discoveredRoot,
+      installKind: prepared.installKind,
+      timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+      pkgOwnership: prepared.pkgOwnership,
+      opts,
+      controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
+    });
+    if (!switching) {
+      assertReleaseOptions(opts);
+    }
+    await assertUpdateRecoveryAdmission();
+    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
+    const { runReleaseUpdateCli } = await import("../../update/cli.js");
+    let tag: string | undefined;
+    if (prepared.installKind === "package" && !switching) {
+      const requested = tagOverride ?? "";
+      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+    }
+    const legacy = await runReleaseUpdateCli({
+      json: Boolean(opts.json),
+      restart: prepared.shouldRestart,
+      runningRoot: prepared.discoveredRoot,
+      operatorEnv,
+      firstDevSwitch: switching
+        ? {
+            devTarget,
+            reapplyLocalOverrides: opts.reapplyLocalOverrides,
+            assertOptions: () => assertReleaseOptions(opts, true),
+          }
+        : undefined,
+      channel: prepared.requestedChannel ?? undefined,
+      storedChannel: channelConfig.storedChannel ?? undefined,
+      sha: opts.sha,
+      tag,
+      yes: Boolean(opts.yes),
+      timeoutMs: prepared.timeoutMs,
+      acceptCapabilities: Boolean(opts.acceptCapabilities),
+    });
+    if (legacy) {
+      prepared.devTarget =
+        devTarget?.mode === "tracked"
+          ? { ...devTarget, upstreamSha: legacy.sha }
+          : {
+              mode: "detached",
+              ref: legacy.sha,
+              ...(legacy.cursor ? { cursor: legacy.cursor } : {}),
+            };
+      prepared.timeoutMs = legacy.timeoutMs;
+      return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
+    }
+    return true;
+  });
+}
+
+/** Report rejected read-only admission without creating a run or recovery diagnostics. */
+export async function withUpdateAdmissionReporting<T>(
+  opts: UpdateCommandOptions,
+  admit: () => Promise<T>,
+  mode: "unknown" | "finalize" = "unknown",
+): Promise<T> {
+  const startedAt = Date.now();
+  try {
+    return await admit();
+  } catch (error) {
+    if (
+      error instanceof UpdateRunAdmissionBusyError ||
+      (error instanceof SystemPackageOwnershipError && error.owned)
+    ) {
+      const result = {
+        status: "skipped",
+        mode,
+        reason: error.reason,
+        steps: [],
+        durationMs: Date.now() - startedAt,
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        notes: [error.message],
+      };
+      if (opts.json) {
+        defaultRuntime.writeJson(result);
+      } else {
+        defaultRuntime.log(theme.warn(error.message));
+      }
+      // Existing parents treat zero as completed convergence, even without reading JSON.
+      return exitCliAfterOutput(defaultRuntime, result.mode === "finalize" ? 1 : 0);
+    }
+    if (error instanceof UpdateCommandPendingRecoveryFailure) {
+      return reportUpdateCommandPendingRecovery(error, opts);
+    }
+    const ownershipFailure = !hasCommandProcessCleanupError(error)
+      ? resolveUpdateOwnershipFailure(error)
+      : undefined;
+    if (
+      !(error instanceof GatewayServiceUpdateOwnershipError) &&
+      !(error instanceof SystemPackageOwnershipError) &&
+      !(
+        error instanceof UpdatePreMutationError &&
+        (error.reason === "config-read-failed" || error.reason === "invalid-config")
+      ) &&
+      !ownershipFailure
+    ) {
+      throw error;
+    }
+    const message =
+      ownershipFailure?.message ??
+      (error instanceof SystemPackageOwnershipError || error instanceof UpdatePreMutationError
+        ? error.message
+        : error instanceof GatewayServiceUpdateOwnershipError
+          ? `${error.message} Run \`openclaw gateway status --deep\` from the service's owning account before retrying.`
+          : undefined);
+    if (opts.json) {
+      defaultRuntime.error(message);
+    }
+    await printResult(
+      createUpdateCommandFailureResult({
+        mode: "unknown",
+        admission: true,
+        failure: { cause: error },
+        durationMs: 0,
+      }),
+      opts,
+      {
+        readHistory: false,
+        nextAction:
+          ownershipFailure?.nextAction ??
+          (error instanceof UpdatePreMutationError ? (error.nextAction ?? message) : message),
+      },
+    );
+    return exitCliAfterOutput(defaultRuntime, 1);
+  }
+}
 
 export function resolveUnreportedUpdateAdmissionReport(
   error: unknown,
@@ -151,7 +434,8 @@ async function preparePreMutationUpdateOutcome(
   assertCurrent?.();
   // A settled, unregistered admission owns only its captured refusal. Even a
   // nested report's Run is not authority to reopen history or publish a sentinel.
-  const run = detached ? undefined : params.opts.run;
+  const malformedPreview = params.opts.dryRun === true && params.malformedPreview === true;
+  const run = detached || malformedPreview ? undefined : params.opts.run;
   const active = run ? getUpdateRun(run.runId, { env: run.env }) : undefined;
   const nextAction = params.nextAction ?? params.message;
   if (run && active && nextAction) {
@@ -194,7 +478,10 @@ async function preparePreMutationUpdateOutcome(
     : await prepareResult(
         result,
         params.opts,
-        { nextAction, ...(detached ? { readHistory: false } : {}) },
+        {
+          nextAction,
+          ...(detached || malformedPreview ? { readHistory: false } : {}),
+        },
         assertCurrent,
       );
   assertCurrent?.();

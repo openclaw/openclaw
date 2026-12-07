@@ -4,10 +4,26 @@ import UIKit
 import UniformTypeIdentifiers
 @testable import OpenClawChatUI
 
-@Suite
 @MainActor
 struct ChatComposerTextViewIOSTests {
-    @Test func configuredComposerUsesNativeMultilineInput() {
+    private func installInputRouter(
+        on textView: ChatComposerUITextView) -> ChatComposerTextViewIOS.Coordinator
+    {
+        let coordinator = ChatComposerTextViewIOS.Coordinator(.init(
+            text: .constant(""),
+            focusRequested: false,
+            isEnabled: true,
+            minHeight: 0,
+            maxHeight: 120,
+            onFocusChange: { _ in },
+            onHistoryUp: { _ in false },
+            onHistoryDown: { false },
+            onPasteImageAttachment: nil))
+        textView.inputRouter = coordinator
+        return coordinator
+    }
+
+    @Test func `configured composer uses native multiline input`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
 
         #expect(textView.isEditable)
@@ -19,7 +35,35 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.accessibilityIdentifier == "chat-message-input")
     }
 
-    @Test func returnInsertionRespectsCaretAndSelection() {
+    @Test func `draft changes tell the keyboard and skip an unchanged draft`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let keyboard = RecordingInputDelegate()
+        textView.text = "Check the ten"
+        textView.inputDelegate = keyboard
+
+        textView.applyDraftText("Check the ten")
+        #expect(keyboard.events.isEmpty)
+
+        textView.applyDraftText("")
+        #expect(textView.text.isEmpty)
+        #expect(textView.markedTextRange == nil)
+        #expect(keyboard.events == ["textWillChange", "textDidChange"])
+    }
+
+    @Test func `a draft change ends composition first`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        textView.text = "ol"
+        textView.selectedRange = NSRange(location: 2, length: 0)
+        textView.setMarkedText("á", selectedRange: NSRange(location: 1, length: 0))
+        #expect(textView.markedTextRange != nil)
+
+        textView.applyDraftText("")
+
+        #expect(textView.markedTextRange == nil)
+        #expect(textView.text.isEmpty)
+    }
+
+    @Test func `return insertion respects caret and selection`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.text = "firstsecond"
         textView.selectedRange = NSRange(location: 5, length: 0)
@@ -36,15 +80,17 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.selectedRange == NSRange(location: 1, length: 0))
     }
 
-    @Test func physicalArrowKeysRouteThroughTheFocusedEditor() {
+    @Test func `physical arrow keys route through the focused editor`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
         var upContexts: [Bool] = []
         var downCalls = 0
-        textView.onHistoryUp = { caretOnFirstLine in
+        coordinator.parent.onHistoryUp = { caretOnFirstLine in
             upContexts.append(caretOnFirstLine)
             return true
         }
-        textView.onHistoryDown = {
+        coordinator.parent.onHistoryDown = {
             downCalls += 1
             return true
         }
@@ -59,9 +105,132 @@ struct ChatComposerTextViewIOSTests {
 
         #expect(upContexts == [true, false])
         #expect(downCalls == 1)
-        #expect(!textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: .shift))
+        for modifiers in [UIKeyModifierFlags.shift, .control, .alternate, .command] {
+            #expect(!textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: modifiers))
+            #expect(!textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: modifiers))
+        }
+        #expect(upContexts == [true, false])
+        #expect(downCalls == 1)
         #expect(textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: .alphaShift))
         #expect(!textView.handleHardwareKey(.keyboardReturnOrEnter, modifierFlags: []))
+
+        coordinator.parent.onHistoryUp = { _ in false }
+        coordinator.parent.onHistoryDown = { false }
+        #expect(!textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: []))
+        #expect(!textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: []))
+    }
+
+    @Test(arguments: [UIKeyboardHIDUsage.keyboardUpArrow, .keyboardDownArrow], [false, true])
+    func `arrow keys preserve editor state and active recall`(
+        keyCode: UIKeyboardHIDUsage,
+        hasMarkedText: Bool) throws
+    {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
+        let draft = "  working draft\nstill editing  "
+        var history = ChatInputHistory()
+        history.record("older")
+        history.record("ka newer")
+        let recalled = history.previous(draft: draft)
+        textView.text = try #require(recalled)
+        try #require(history.cursor == 0)
+
+        var upCalls = 0
+        var downCalls = 0
+        coordinator.parent.onHistoryUp = { _ in
+            upCalls += 1
+            guard let recalled = history.previous(draft: textView.text) else { return false }
+            textView.text = recalled
+            return true
+        }
+        coordinator.parent.onHistoryDown = {
+            downCalls += 1
+            guard let recalled = history.next() else { return false }
+            textView.text = recalled
+            return true
+        }
+
+        textView.selectedRange = NSRange(location: 0, length: 2)
+        if hasMarkedText {
+            textView.setMarkedText("ka", selectedRange: NSRange(location: 2, length: 0))
+            let markedRange = try #require(textView.markedTextRange)
+            try #require(textView.selectedRange.length == 0)
+            try #require(textView.offset(from: textView.beginningOfDocument, to: markedRange.start) == 0)
+            try #require(textView.offset(from: markedRange.start, to: markedRange.end) == 2)
+            try #require(textView.text(in: markedRange) == "ka")
+        } else {
+            try #require(textView.markedTextRange == nil)
+            try #require(textView.selectedRange == NSRange(location: 0, length: 2))
+        }
+
+        let textBefore = textView.text
+        let selectionBefore = textView.selectedRange
+        let historyBefore = history
+        #expect(!textView.handleHardwareKey(keyCode, modifierFlags: []))
+        #expect(upCalls == 0)
+        #expect(downCalls == 0)
+        #expect(textView.text == textBefore)
+        #expect(textView.selectedRange == selectionBefore)
+        #expect(history == historyBefore)
+        if hasMarkedText {
+            let markedRange = try #require(textView.markedTextRange)
+            #expect(textView.offset(from: textView.beginningOfDocument, to: markedRange.start) == 0)
+            #expect(textView.offset(from: markedRange.start, to: markedRange.end) == 2)
+            #expect(textView.text(in: markedRange) == "ka")
+            textView.unmarkText()
+        } else {
+            textView.selectedRange = NSRange(location: 0, length: 0)
+        }
+        try #require(textView.markedTextRange == nil)
+        try #require(textView.selectedRange.length == 0)
+
+        #expect(textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: []))
+        #expect(textView.text == "older")
+        #expect(textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: []))
+        #expect(textView.text == "ka newer")
+        #expect(textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: []))
+        #expect(textView.text == draft)
+        #expect(!history.isRecalling)
+        #expect(history.stashedDraft == nil)
+        #expect(upCalls == 1)
+        #expect(downCalls == 2)
+    }
+
+    @Test("The installed router uses the current parent for history and image paste")
+    func routesThroughCurrentParent() throws {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
+        let pasteboard = try #require(UIPasteboard.withUniqueName())
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let png = try #require(UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }.pngData())
+        pasteboard.setData(png, forPasteboardType: UTType.png.identifier)
+
+        var routes: [String] = []
+        coordinator.parent.onHistoryUp = { _ in
+            routes.append("old up")
+            return true
+        }
+        coordinator.parent.onPasteImageAttachment = { _, _, _ in routes.append("old paste") }
+        var destination = coordinator.parent
+        destination.onHistoryUp = { _ in
+            routes.append("new up")
+            return true
+        }
+        destination.onHistoryDown = {
+            routes.append("new down")
+            return true
+        }
+        destination.onPasteImageAttachment = nil
+        coordinator.parent = destination
+
+        #expect(textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: []))
+        #expect(textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: []))
+        #expect(!textView.pasteImageAttachments(from: pasteboard))
+        coordinator.parent.onPasteImageAttachment = { _, _, _ in routes.append("new paste") }
+        #expect(textView.pasteImageAttachments(from: pasteboard))
+        #expect(routes == ["new up", "new down", "new paste"])
     }
 
     @Test func `pasted images become attachments and text falls through`() throws {
@@ -70,8 +239,10 @@ struct ChatComposerTextViewIOSTests {
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let png = try #require(UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }.pngData())
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
         var pasted: [ChatComposerPasteSupport.ImageAttachment] = []
-        textView.onPasteImageAttachment = { pasted.append(($0, $1, $2)) }
+        coordinator.parent.onPasteImageAttachment = { pasted.append(($0, $1, $2)) }
 
         pasteboard.setData(png, forPasteboardType: UTType.png.identifier)
         #expect(textView.pasteImageAttachments(from: pasteboard))
@@ -104,9 +275,25 @@ struct ChatComposerTextViewIOSTests {
 
         pasted = []
         pasteboard.image = UIImage(data: png)
-        textView.onPasteImageAttachment = nil
+        coordinator.parent.onPasteImageAttachment = nil
         #expect(!textView.pasteImageAttachments(from: pasteboard))
         #expect(pasted.isEmpty)
+    }
+}
+
+@MainActor
+private final class RecordingInputDelegate: NSObject, UITextInputDelegate {
+    var events: [String] = []
+    func selectionWillChange(_: (any UITextInput)?) {}
+    func selectionDidChange(_: (any UITextInput)?) {}
+    func textWillChange(_: (any UITextInput)?) {
+        self.events.append("textWillChange")
+    }
+
+    func conversationContext(_: UIConversationContext?, didChange _: (any UITextInput)?) {}
+
+    func textDidChange(_: (any UITextInput)?) {
+        self.events.append("textDidChange")
     }
 }
 #endif

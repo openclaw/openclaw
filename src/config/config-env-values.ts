@@ -1,9 +1,5 @@
 import { resolveEnvNormalizationKeys } from "../infra/env.js";
-import {
-  clearFsSafeEnvFallback,
-  fsSafeEnvInput,
-  normalizeFsSafeNativeEnv,
-} from "../infra/fs-safe-env.js";
+import { clearFsSafeEnvFallback, fsSafeEnvInput } from "../infra/fs-safe-env.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -22,8 +18,10 @@ export function isConfigRuntimeEnvVarAllowed(key: string, value: string): boolea
     upperKey !== ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV &&
     upperKey !== "OPENCLAW_INCLUDE_ROOTS" &&
     upperKey !== "OPENCLAW_CONFIG_READONLY" &&
+    upperKey !== "OPENCLAW_CONFIG_READONLY_NOTICE" &&
     upperKey !== "OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS" &&
     upperKey !== "OPENCLAW_DISABLE_CRON_HOST_EXECUTION" &&
+    upperKey !== "OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS" &&
     !isDangerousHostEnvVarName(key) &&
     !isDangerousHostEnvOverrideVarName(key) &&
     !containsEnvVarReference(value)
@@ -62,6 +60,19 @@ export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): 
   }
   const upperKey = key.toUpperCase();
   return Object.keys(env).find((candidate) => candidate.toUpperCase() === upperKey);
+}
+
+/** Capture selected values with the same exact-key precedence as a runtime env clone. */
+export function pickConfigEnvValues(source: NodeJS.ProcessEnv, keys: readonly string[]) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of keys) {
+    const actual = process.platform === "win32" ? findCaseInsensitiveEnvKey(source, key) : key;
+    const value = actual === undefined ? undefined : source[actual];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
 }
 
 export type EnvSnapshotEntry = {
@@ -127,24 +138,4 @@ export function snapshotEnvProperties(
   env: Readonly<NodeJS.ProcessEnv>,
 ): Map<string, EnvSnapshotEntry> {
   return new Map(Object.entries(fsSafeEnvInput(env)).map(([key, value]) => [key, { key, value }]));
-}
-
-export type PublishedConfigRuntimeEnvChange = {
-  before: EnvSnapshotEntry | undefined;
-  after: EnvSnapshotEntry | undefined;
-};
-
-export function rollbackConfigRuntimeEnvChanges(
-  env: NodeJS.ProcessEnv,
-  changes: ReadonlyMap<string, PublishedConfigRuntimeEnvChange>,
-): void {
-  let current: ReadonlyMap<string, EnvSnapshotEntry> | undefined;
-  for (const [key, change] of changes) {
-    const currentEntry = (current ??= snapshotEnvByPlatformKey(env)).get(key);
-    if (!envSnapshotEntriesEqual(currentEntry, change.after)) {
-      continue;
-    }
-    replaceEnvSnapshotEntry(env, currentEntry, change.before);
-  }
-  normalizeFsSafeNativeEnv(env);
 }

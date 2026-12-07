@@ -184,7 +184,8 @@ export function registerNativeDeviceDispatchTests({
           undefined,
           expect.objectContaining({
             code: ErrorCodes.FORBIDDEN,
-            details: expect.objectContaining({ missingScope: "operator.admin" }),
+            message:
+              "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it.",
           }),
         );
         expect(dispatch).not.toHaveBeenCalled();
@@ -248,7 +249,7 @@ export function registerNativeDeviceDispatchTests({
         },
       }),
       expect.any(Function),
-      undefined,
+      expect.any(Function),
       undefined,
     );
     expect(respond).toHaveBeenCalledWith(

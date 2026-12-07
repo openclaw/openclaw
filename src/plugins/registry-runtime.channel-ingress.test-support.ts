@@ -17,7 +17,7 @@ import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { markPluginRegistryActive } from "./registry-lifecycle.js";
-import { createPluginRegistry } from "./registry.js";
+import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { bindGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { createPluginRecord } from "./status.test-fixtures.js";
@@ -40,14 +40,10 @@ export function createRuntimeBuilder(params: {
     getRuntimeConfig: () => ({}),
   } as GatewayRequestContext;
   bindGatewayContextResolver(subagent, params.gatewayContextResolver ?? (() => context));
-  const builder = createPluginRegistry({
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
-    runtime: {
-      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
-      subagent,
-    } as PluginRuntime,
-    activateGlobalSideEffects: false,
-  });
+  const builder = createTestPluginRegistry({
+    channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    subagent,
+  } as PluginRuntime);
   const record = createPluginRecord({
     id: params.id ?? "channel-owner",
     origin: params.origin,
@@ -90,7 +86,6 @@ export function createRuntimeBuilder(params: {
     api,
     instance,
     buildContext: runtime.inbound.buildContext,
-    ingress: runtime.inbound.ingress,
     resolveIngress: (
       participantId: string,
       overrides?: Parameters<typeof resolveIngressForRuntime>[2],
@@ -128,7 +123,7 @@ export async function resolveIngressForRuntime(
 }
 
 export function contextParams(
-  params: Partial<Pick<ContextParams, "conversation" | "route" | "reply" | "messageId">> & {
+  params: Partial<Pick<ContextParams, "conversation" | "route" | "messageId">> & {
     ingress: ResolvedChannelMessageIngress | readonly ResolvedChannelMessageIngress[];
     channelId?: string;
     senderId?: string;
@@ -142,7 +137,7 @@ export function contextParams(
     sender: { id: params.senderId ?? "person-a" },
     conversation: params.conversation ?? { kind: "direct", id: "dm-1" },
     route: params.route ?? { agentId: "main", routeSessionKey: sessionKey },
-    reply: params.reply ?? { to: "channel-owner:dm-1" },
+    reply: { to: "channel-owner:dm-1" },
     messageId: params.messageId ?? "message-1",
     message: {
       rawBody: "hello",

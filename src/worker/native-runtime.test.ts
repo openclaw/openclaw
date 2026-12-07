@@ -1,22 +1,40 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, realpath, rename, symlink, unlink, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDefaultAiTransportHost, type Context } from "@openclaw/ai";
+import {
+  createAiTransportHost,
+  getDefaultAiTransportHost,
+  runWithAiTransportHost,
+  type Context,
+} from "@openclaw/ai";
 import { registerSessionResourceCleanup } from "@openclaw/ai/internal/runtime";
+import { createAnthropicMessagesTransportStreamFn } from "@openclaw/ai/transports";
 import { build } from "esbuild";
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkerModelEvent } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sealSecretSentinel } from "../secrets/sentinel.js";
+import { createNativeInferenceStreamGuard } from "./native-inference-stream.js";
+import {
+  createNativeModelObservation,
+  observeNativeModelFetch,
+} from "./native-model-observation.js";
 import { NativeRuntimeConfigSchema, type NativeRuntimeConfig } from "./native-runtime-config.js";
+import { buildNativeRuntimeFetch } from "./native-runtime-transport.js";
 import {
   createNativeRuntime,
   type NativeRuntime,
   type NativeRuntimeResolved,
 } from "./native-runtime.js";
-import { closeNativeServers, nativeProviderFixture } from "./native-worker.test-support.js";
+import {
+  closeNativeServers,
+  listenNativeServer,
+  nativeProviderFixture,
+} from "./native-worker.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const runtimes: NativeRuntime[] = [];
@@ -34,18 +52,6 @@ const binding = {
 const selection = { provider: "openai", modelId: "local-model" };
 const turn = { binding, selection };
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] };
-
-function trackedEnv(reads: PropertyKey[], value?: string): NodeJS.ProcessEnv {
-  return new Proxy(
-    {},
-    {
-      get: (_target, key) => {
-        reads.push(key);
-        return value;
-      },
-    },
-  );
-}
 
 function configFor(
   workspace = tempDirs.make("native-runtime-"),
@@ -67,11 +73,7 @@ function configFor(
     workspace,
   };
 }
-async function start(
-  config = configFor(),
-  env: NodeJS.ProcessEnv = { NATIVE_TEST_KEY: "fixture-key" },
-) {
-  const credential = env.NATIVE_TEST_KEY!;
+async function start(config = configFor(), credential = "fixture-key") {
   const runtime = await createNativeRuntime(config, {
     "openai/local-model": credential,
     "openai/other-model": credential,
@@ -98,11 +100,11 @@ beforeAll(async () => {
     },
   });
 });
-async function probe(scenario: string, config: NativeRuntimeConfig, env: NodeJS.ProcessEnv) {
+async function probe(config: NativeRuntimeConfig, env: NodeJS.ProcessEnv) {
   const root = tempDirs.make("native-probe-startup-");
   const file = path.join(root, "runtime.json");
   await writeFile(file, JSON.stringify(config), { mode: 0o600 });
-  const child = spawn(process.execPath, [probeEntry, file, scenario], {
+  const child = spawn(process.execPath, [probeEntry, file], {
     cwd: root,
     env,
     stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -119,29 +121,20 @@ async function probe(scenario: string, config: NativeRuntimeConfig, env: NodeJS.
 }
 
 describe("native runtime startup authority", () => {
-  it("guards every configured header value", async () => {
+  it("guards configured headers and HTTP-normalized credential values", async () => {
     const config = configFor();
     config.models[0]!.headers = {
       "x-route": "synthetic-route",
       "x-session": "synthetic-custom-auth",
       "x-short": "abcdefghi",
+      "x-api-key": "  synthetic-header-secret  ",
     };
-    const runtime = await start(config);
+    const runtime = await start(config, "synthetic-http-secret  ");
     await runtime.withTurn(turn, async (resolved) => {
       expect(() => resolved.assertProtocolSafe({ role: "assistant" })).not.toThrow();
-      expect(() => resolved.assertProtocolSafe({ text: "synthetic-custom-auth" })).toThrow(
-        "Native credential appeared",
-      );
       expect(
         ["ordinaryz", "synthetic-custom-", "a", "abcdefg"].map(resolved.hasCredentialPrefix),
       ).toEqual([false, true, true, true]);
-    });
-  });
-  it("filters HTTP-normalized representations of startup credential values", async () => {
-    const config = configFor();
-    config.models[0]!.headers = { "x-api-key": "  synthetic-header-secret  " };
-    const runtime = await start(config, { NATIVE_TEST_KEY: "synthetic-http-secret  " });
-    await runtime.withTurn(turn, async (resolved) => {
       const headers = new Headers({
         Authorization: "Bearer synthetic-http-secret  ",
         ...config.models[0]!.headers,
@@ -149,6 +142,7 @@ describe("native runtime startup authority", () => {
       expect(headers.get("authorization")).toBe("Bearer synthetic-http-secret");
       expect(headers.get("x-api-key")).toBe("synthetic-header-secret");
       for (const secret of [
+        "synthetic-custom-auth",
         headers.get("authorization")!.slice("Bearer ".length),
         headers.get("x-api-key")!,
       ]) {
@@ -175,33 +169,280 @@ describe("native runtime startup authority", () => {
       expect(Object.isFrozen(selected.thinkingLevelMap)).toBe(true);
     });
   });
-  it("settles only its own provider session resources on success and failure", async () => {
+  it("settles its own resources and revokes escaped streams on success, failure, and close", async () => {
     const runtime = await start();
     const cleaned: Array<string | undefined> = [];
     const unregister = registerSessionResourceCleanup((id) => cleaned.push(id));
     try {
-      await runtime.withTurn(turn, async () => {
-        expect(cleaned).toHaveLength(0);
-      });
-      await expect(
-        runtime.withTurn(turn, async () => {
-          throw new Error("native failure");
-        }),
-      ).rejects.toThrow("native failure");
+      for (const failure of [false, true]) {
+        let saved: NativeRuntimeResolved | undefined;
+        const pending = runtime.withTurn(turn, async (resolved) => {
+          saved = resolved;
+          expect(cleaned).toHaveLength(failure ? 1 : 0);
+          if (failure) {
+            throw new Error("native failure");
+          }
+        });
+        if (failure) {
+          await expect(pending).rejects.toThrow("native failure");
+        } else {
+          await pending;
+        }
+        await expect(saved!.streamFn(saved!.model, context)).rejects.toThrow("turn is closed");
+      }
       expect(cleaned).toHaveLength(2);
       expect(new Set(cleaned).size).toBe(2);
       for (const id of cleaned) {
         expect(typeof id).toBe("string");
         expect(id).not.toBe(binding.sessionId);
       }
+      await expect(
+        runtime.withTurn(turn, async (resolved) => {
+          runtime.close();
+          await expect(resolved.streamFn(resolved.model, context)).rejects.toThrow(
+            "runtime is closed",
+          );
+        }),
+      ).rejects.toThrow("runtime is closed");
+      await expect(runtime.withTurn(turn, async () => {})).rejects.toThrow("runtime is closed");
+      runtime.close();
     } finally {
       unregister();
     }
   });
+  const expectSingleAttempt = (
+    records: WorkerModelEvent[],
+    httpStatus: number,
+    stage: "succeeded" | "failed" = "failed",
+  ) => {
+    const modelCallId = records[0]?.modelCallId;
+    expect(records).toEqual([
+      { modelCallId, stage: "started" },
+      { modelCallId, stage: "attempt", attempt: 1, httpStatus },
+      { modelCallId, stage },
+    ]);
+  };
+  it.each([
+    ["google-interactions", "sdk", "/v1beta/", "/v1beta/interactions"],
+    ["anthropic-messages", "sdk", "/proxy", "/proxy/v1/messages"],
+    ["anthropic-messages", "sdk", "/proxy/v1", "/proxy/v1/v1/messages"],
+    ["anthropic-messages", "transport", "/proxy", "/proxy/v1/messages"],
+    ["anthropic-messages", "transport", "/proxy/v1", "/proxy/v1/messages"],
+    ["anthropic-messages", "transport", "/proxy/v1/", "/proxy/v1/messages"],
+  ] as const)(
+    "counts %s %s attempts with the configured base %s",
+    async (api, route, base, expectedPath) => {
+      const requests: string[] = [];
+      const port = await listenNativeServer(
+        createServer((req, res) => {
+          req.resume();
+          requests.push(`${req.method} ${req.url?.split("?")[0]}`);
+          res.writeHead(401, { "content-type": "application/json" }).end("{}");
+        }),
+        servers,
+      );
+      const config = configFor(
+        tempDirs.make("native-model-base-"),
+        `http://127.0.0.1:${port}${base}`,
+      );
+      config.models[0]!.api = api;
+      const runtime = await start(config);
+      const records: WorkerModelEvent[] = [];
+      await runtime.withTurn(turn, async (local) => {
+        const guard = createNativeInferenceStreamGuard(local, (event) => records.push(event));
+        if (route === "transport") {
+          const host = createAiTransportHost({ buildModelFetch: buildNativeRuntimeFetch });
+          const stream = createAnthropicMessagesTransportStreamFn();
+          await runWithAiTransportHost(host, () =>
+            guard(() => stream(local.model, context, { apiKey: "fixture-key" })).result(),
+          );
+        } else {
+          await guard(() => local.streamFn(local.model, context)).result();
+        }
+      });
+      expect(requests).toEqual([`POST ${expectedPath}`]);
+      expectSingleAttempt(records, 401);
+    },
+  );
+  it.each([
+    ["gemini", "publishers/google/models/gemini", "/vertex"],
+    ["google/gemini", "publishers/google/models/gemini", "/vertex/v1"],
+    ["models/gemini", "models/gemini", "/vertex"],
+    [
+      "projects/test-project/locations/us-central1/publishers/google/models/gemini",
+      "projects/test-project/locations/us-central1/publishers/google/models/gemini",
+      "/vertex",
+    ],
+  ])("counts successful Vertex attempts for %s", async (modelId, resource, base) => {
+    const requests: string[] = [];
+    const otherResource = resource.replace(/gemini$/, "another-model");
+    const frame = {
+      candidates: [
+        { content: { role: "model", parts: [{ text: "hello" }] }, finishReason: "STOP" },
+      ],
+    };
+    const port = await listenNativeServer(
+      createServer((req, res) => {
+        req.resume();
+        const pathname = req.url?.split("?")[0];
+        requests.push(`${req.method} ${pathname}`);
+        if (pathname?.endsWith(":countTokens")) {
+          res.writeHead(200, { "content-type": "application/json" }).end('{"totalTokens":1}');
+          return;
+        }
+        res
+          .writeHead(200, { "content-type": "text/event-stream" })
+          .end(`data: ${JSON.stringify(frame)}\n\n`);
+      }),
+      servers,
+    );
+    const config = configFor(tempDirs.make("native-vertex-"), `http://127.0.0.1:${port}${base}`);
+    config.models[0] = {
+      ...config.models[0]!,
+      provider: "google-vertex",
+      id: modelId,
+      api: "google-vertex",
+    };
+    const runtime = await createNativeRuntime(config, {
+      [`google-vertex/${modelId}`]: "fixture-key",
+    });
+    runtimes.push(runtime);
+    const records: WorkerModelEvent[] = [];
+    const result = await runtime.withTurn(
+      { binding, selection: { provider: "google-vertex", modelId } },
+      async (local) => {
+        const guard = createNativeInferenceStreamGuard(local, (event) => records.push(event));
+        const fetcher = buildNativeRuntimeFetch(local.model);
+        return guard(async () => {
+          for (const route of [
+            `${resource}:countTokens`,
+            `${otherResource}:streamGenerateContent`,
+          ]) {
+            await (
+              await fetcher(`http://127.0.0.1:${port}/vertex/v1/${route}`, { method: "POST" })
+            ).text();
+          }
+          return local.streamFn(local.model, context);
+        }).result();
+      },
+    );
+    expect(result.stopReason, result.errorMessage).toBe("stop");
+    expect(requests).toEqual([
+      `POST /vertex/v1/${resource}:countTokens`,
+      `POST /vertex/v1/${otherResource}:streamGenerateContent`,
+      `POST /vertex/v1/${resource}:streamGenerateContent`,
+    ]);
+    expectSingleAttempt(records, 200, "succeeded");
+  });
+  it.each([
+    [
+      "google-generative-ai",
+      "https://generativelanguage.googleapis.com/v1beta",
+      "gemini-2.5",
+      [
+        "/v1beta/models/gemini-2.5:streamGenerateContent",
+        "/v1beta/models/other-model:streamGenerateContent",
+        "/v1beta/models/gemini-2.5:countTokens",
+      ],
+      1,
+    ],
+    [
+      "google-generative-ai",
+      "https://generativelanguage.googleapis.com",
+      "tunedModels/custom-1",
+      [
+        "/v1beta/tunedModels/custom-1:streamGenerateContent",
+        "/v1beta/models/custom-1:streamGenerateContent",
+      ],
+      1,
+    ],
+    [
+      "google-vertex",
+      "https://vertex.example/base",
+      "endpoints/123",
+      [
+        "/base/v1/endpoints/123:streamGenerateContent",
+        "/base/v1/endpoints/456:streamGenerateContent",
+      ],
+      1,
+    ],
+    [
+      "google-vertex",
+      "https://vertex.example/base",
+      "tunedModels/t1",
+      ["/base/v1/tunedModels/t1:streamGenerateContent"],
+      1,
+    ],
+    [
+      "google-vertex",
+      "https://vertex.example/base",
+      "google/gemini/extra",
+      ["/base/v1/publishers/google/models/gemini:streamGenerateContent"],
+      0,
+    ],
+  ] as const)("binds %s route matching for %s", async (api, baseUrl, id, paths, expected) => {
+    const ok = async () => new Response("{}", { status: 200 });
+    const origin = new URL(baseUrl).origin;
+    const events: WorkerModelEvent[] = [];
+    const obs = createNativeModelObservation({ api, baseUrl, id }, (e) => events.push(e));
+    await obs.run(async () => {
+      for (const route of paths) {
+        await observeNativeModelFetch(new URL(origin + route), "POST", ok);
+      }
+    });
+    obs.finish("succeeded");
+    expect(events.filter((e) => e.stage === "attempt")).toHaveLength(expected);
+  });
+  it("keeps concurrent native attempts separate when the same model answers in reverse order", async () => {
+    const entered = createDeferred<ServerResponse>();
+    let count = 0;
+    const reject = (res: ServerResponse, status: number) =>
+      res
+        .writeHead(status, { "content-type": "application/json" })
+        .end(JSON.stringify({ error: { message: "provider refused", code: "fixture" } }));
+    const port = await listenNativeServer(
+      createServer((req, res) => {
+        req.resume();
+        if (++count === 1) {
+          entered.resolve(res);
+        } else {
+          reject(res, 400);
+        }
+      }),
+      servers,
+    );
+    const runtime = await start(
+      configFor(tempDirs.make("native-parallel-"), `http://127.0.0.1:${port}/v1`),
+    );
+    const first: WorkerModelEvent[] = [];
+    const second: WorkerModelEvent[] = [];
+    const run = (events: WorkerModelEvent[]) =>
+      runtime.withTurn(turn, (resolved) =>
+        createNativeInferenceStreamGuard(resolved, (event) => events.push(event))(() =>
+          resolved.streamFn(resolved.model, context),
+        ).result(),
+      );
+    const pending = run(first);
+    const held = await awaitGateBeforeSettlement(
+      entered.promise,
+      pending,
+      "no first provider request",
+    );
+    try {
+      expect((await run(second)).stopReason).toBe("error");
+    } finally {
+      reject(held, 503);
+      await pending;
+    }
+    expect(count).toBe(2);
+    expect(first[0]?.modelCallId).not.toBe(second[0]?.modelCallId);
+    expectSingleAttempt(first, 503);
+    expectSingleAttempt(second, 400);
+  });
   it("preserves opaque proxy auth over real HTTP without caller or ambient overrides", async () => {
     const provider = await providerServer();
     const workspace = tempDirs.make("native-runtime-");
-    const result = await probe("snapshot", configFor(workspace, provider.baseUrl), {
+    const result = await probe(configFor(workspace, provider.baseUrl), {
       NODE_NO_WARNINGS: "1",
       NATIVE_TEST_KEY: "synthetic-opaque/Case+lease=v1.%25",
     });
@@ -237,45 +478,47 @@ describe("native runtime startup authority", () => {
     const provider = await providerServer();
     const workspace = tempDirs.make("native-opaque-host-");
     const values = [known, "prefix-" + unknown + "-suffix"];
-    await Promise.all(
+    const before = { cwd: process.cwd(), context: structuredClone(context) };
+    const active = await Promise.all(
       values.map(async (value) => {
         const config = configFor(workspace, provider.baseUrl);
         config.models[0]!.headers = { "x-custom-auth": value };
-        const runtime = await start(config, { NATIVE_TEST_KEY: value });
+        const runtime = await start(config, value);
         await runtime.withTurn(turn, async (resolved) => {
           const stream = await resolved.streamFn(resolved.model, context);
           const response = await stream.result();
           expect(response.stopReason, response.errorMessage).toBe("stop");
           expect(() => resolved.assertProtocolSafe(value)).toThrow("Native credential appeared");
         });
+        return runtime;
       }),
     );
+    active[0]!.close();
+    await active[1]!.withTurn(turn, async ({ streamFn, model }) => {
+      expect((await (await streamFn(model, context)).result()).stopReason).toBe("stop");
+    });
+    expect(process.cwd()).toBe(before.cwd);
+    expect(context).toEqual(before.context);
+    const sentValues = [values[0]!, values[1]!, values[1]!];
     const sortedHeader = (name: string) =>
       provider.requests
         .map(({ headers }) => String(headers[name] ?? ""))
         .toSorted((a, b) => a.localeCompare(b));
     expect(sortedHeader("authorization")).toEqual(
-      values.map((value) => "Bearer " + value).toSorted((a, b) => a.localeCompare(b)),
+      sentValues.map((value) => "Bearer " + value).toSorted((a, b) => a.localeCompare(b)),
     );
-    expect(sortedHeader("x-custom-auth")).toEqual(values.toSorted((a, b) => a.localeCompare(b)));
+    expect(sortedHeader("x-custom-auth")).toEqual(
+      sentValues.toSorted((a, b) => a.localeCompare(b)),
+    );
     expect(getDefaultAiTransportHost()).toBe(gatewayHost);
     expect(gatewayHost.resolveSecretSentinel(known)).toBe("synthetic-local-provider-value");
     expect(() => gatewayHost.resolveSecretSentinel(unknown)).toThrow("not registered");
   });
 
-  it("reads only named env keys once and fails missing credentials before opening workspaces", async () => {
-    const config = configFor("/nonexistent-native-test-workspace");
-    const reads: PropertyKey[] = [];
-    const env = trackedEnv(reads);
+  it("fails missing credentials before opening workspaces", async () => {
     await expect(
-      createNativeRuntime(config, { "openai/local-model": env.NATIVE_TEST_KEY! }),
+      createNativeRuntime(configFor("/nonexistent-native-test-workspace"), {}),
     ).rejects.toThrow("openai/local-model");
-    expect(reads).toEqual(["NATIVE_TEST_KEY"]);
-    config.workspace = tempDirs.make("native-runtime-");
-    config.models.push({ ...config.models[0]!, id: "second-model" });
-    reads.length = 0;
-    await start(config, trackedEnv(reads, "fixture-key"));
-    expect(reads).toEqual(["NATIVE_TEST_KEY"]);
   });
 
   it("rejects extra wire-style startup fields and endpoint interpolation", () => {
@@ -387,25 +630,6 @@ describe("native runtime startup authority", () => {
     await expect(runtime.withTurn(turn, async () => {})).rejects.toThrow("workspace changed");
   });
 
-  it("isolates concurrent native credentials and registries without mutating cwd or context", async () => {
-    const provider = await providerServer();
-    const result = await probe(
-      "isolation",
-      configFor(tempDirs.make("native-isolation-"), provider.baseUrl),
-      { NODE_NO_WARNINGS: "1", NATIVE_FIRST_KEY: "first-key", NATIVE_SECOND_KEY: "second-key" },
-    );
-    expect(result).toEqual({
-      reasons: ["stop", "stop", "stop"],
-      cwdUnchanged: true,
-      contextUnchanged: true,
-    });
-    expect(
-      provider.requests
-        .map((request) => request.headers.authorization)
-        .toSorted((a, b) => (a ?? "").localeCompare(b ?? "")),
-    ).toEqual(["Bearer first-key", "Bearer second-key", "Bearer second-key"]);
-  });
-
   it("rechecks close after asynchronous admission and honors cancellation before I/O", async () => {
     const runtime = await start();
     await runtime.withTurn(turn, async (resolved) => {
@@ -420,29 +644,5 @@ describe("native runtime startup authority", () => {
     runtime.close();
     await expect(pending).rejects.toThrow("runtime is closed");
     expect(callback).not.toHaveBeenCalled();
-  });
-
-  it("revokes escaped stream functions after completion, failure, and runtime close", async () => {
-    const runtime = await start();
-    const saved = await runtime.withTurn(turn, async (resolved) => resolved);
-    await expect(saved.streamFn(saved.model, context)).rejects.toThrow("turn is closed");
-    let failed: NativeRuntimeResolved | undefined;
-    await expect(
-      runtime.withTurn(turn, async (resolved) => {
-        failed = resolved;
-        throw new Error("fixture failure");
-      }),
-    ).rejects.toThrow("fixture failure");
-    await expect(failed!.streamFn(failed!.model, context)).rejects.toThrow("turn is closed");
-    await expect(
-      runtime.withTurn(turn, async (resolved) => {
-        runtime.close();
-        await expect(resolved.streamFn(resolved.model, context)).rejects.toThrow(
-          "runtime is closed",
-        );
-      }),
-    ).rejects.toThrow("runtime is closed");
-    await expect(runtime.withTurn(turn, async () => {})).rejects.toThrow("runtime is closed");
-    runtime.close();
   });
 });

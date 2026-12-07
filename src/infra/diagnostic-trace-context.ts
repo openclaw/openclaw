@@ -1,8 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
+import { AsyncContext } from "../shared/async-context.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const TRACEPARENT_VERSION = "00";
 const DEFAULT_TRACE_FLAGS = "01";
@@ -28,30 +27,19 @@ type DiagnosticTraceContextInput = Partial<DiagnosticTraceContext> & {
   traceparent?: string;
 };
 
-type DiagnosticTraceScopeState = {
-  marker: symbol;
-  storage: AsyncLocalStorage<DiagnosticTraceContext | undefined>;
-};
-
 function isNonZeroHex(value: string): boolean {
   return !/^0+$/.test(value);
 }
 
-function randomNonZeroHex(bytes: number): string {
-  let value = randomBytes(bytes).toString("hex");
+function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("hex")): string {
+  let value = initial;
   while (!isNonZeroHex(value)) {
     value = randomBytes(bytes).toString("hex");
   }
   return value;
 }
 
-const traceScopeState = resolveGlobalSingleton<DiagnosticTraceScopeState>(
-  DIAGNOSTIC_TRACE_SCOPE_STATE_KEY,
-  () => ({
-    marker: DIAGNOSTIC_TRACE_SCOPE_STATE_KEY,
-    storage: new AsyncLocalStorage<DiagnosticTraceContext | undefined>(),
-  }),
-);
+const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
 
 /** Returns whether a value is a non-zero W3C trace id. */
 export function isValidDiagnosticTraceId(value: unknown): value is string {
@@ -66,6 +54,31 @@ export function isValidDiagnosticSpanId(value: unknown): value is string {
 /** Returns whether a value is a valid W3C trace-flags byte. */
 export function isValidDiagnosticTraceFlags(value: unknown): value is string {
   return typeof value === "string" && TRACE_FLAGS_RE.test(value);
+}
+
+/** Validates external trace fields without generating ids or changing their case. */
+export function normalizeDiagnosticTraceContext(
+  value: unknown,
+): DiagnosticTraceContext | undefined {
+  const candidate = asOptionalRecord(value);
+  if (!candidate || !isValidDiagnosticTraceId(candidate.traceId)) {
+    return undefined;
+  }
+  if (candidate.spanId !== undefined && !isValidDiagnosticSpanId(candidate.spanId)) {
+    return undefined;
+  }
+  if (candidate.parentSpanId !== undefined && !isValidDiagnosticSpanId(candidate.parentSpanId)) {
+    return undefined;
+  }
+  if (candidate.traceFlags !== undefined && !isValidDiagnosticTraceFlags(candidate.traceFlags)) {
+    return undefined;
+  }
+  return {
+    traceId: candidate.traceId,
+    ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
+    ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
+    ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
+  };
 }
 
 function normalizeTraceField(
@@ -130,14 +143,12 @@ export function createDiagnosticTraceContext(
   input: DiagnosticTraceContextInput = {},
 ): DiagnosticTraceContext {
   const parsed = parseDiagnosticTraceparent(input.traceparent);
-  const traceId =
-    normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ??
-    parsed?.traceId ??
-    randomNonZeroHex(16);
-  const spanId =
-    normalizeTraceField(input.spanId, isValidDiagnosticSpanId) ??
-    parsed?.spanId ??
-    randomNonZeroHex(8);
+  let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
+  let spanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId) ?? parsed?.spanId;
+  // A fresh root draws both independent IDs at once. Each must still reject its own all-zero value.
+  const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
+  traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
+  spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
   const parentSpanId = normalizeTraceField(input.parentSpanId, isValidDiagnosticSpanId);
   return {
     traceId,
@@ -191,7 +202,7 @@ export function freezeDiagnosticTraceContext(
 
 /** Returns the trace context bound to the current async scope. */
 export function getActiveDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
-  return traceScopeState.storage.getStore();
+  return traceContext.getStore();
 }
 
 /** Runs a callback with a frozen trace context, or explicitly without a trace. */
@@ -200,7 +211,7 @@ export function runWithDiagnosticTraceContext<T>(
   callback: () => T,
 ): T {
   return runWithAsyncStore(
-    traceScopeState.storage,
+    traceContext,
     trace === undefined ? undefined : freezeDiagnosticTraceContext(trace),
     callback,
   );

@@ -13,6 +13,8 @@ import { bindBrowserHttpFailures } from "../../app/browser-http.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import type * as SettingsDistributionModule from "../../plugins/control-ui-settings-distribution.ts";
+import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
@@ -20,6 +22,15 @@ import {
   createChannelSettingsPresentation,
 } from "./channel-settings-presentation.tsx";
 import { createChannelsViewProps } from "./view.test-support.ts";
+
+vi.mock("../../plugins/control-ui-settings-distribution.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof SettingsDistributionModule>()),
+  controlUiSettingsDistributions: [
+    {
+      settingsViews: [{ section: "channels", panel: "detail", channelId: "profile-fixture" }],
+    },
+  ],
+}));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -76,24 +87,21 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
       clients.push(client);
       return client;
     };
-    const snapshot: ApplicationGatewaySnapshot = {
+    const snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
       client: createClient(),
       phase: "connected",
-      offlineStable: false,
-      canvasPluginSurfaceUrl: null,
       hello: {
         type: "hello-ok",
         protocol: 3,
         auth: { role: "operator", scopes, deviceToken: "fixture-device-token" },
       },
-      assistantAgentId: null,
       sessionKey: "main",
-      lastError: null,
-      lastErrorCode: null,
-    };
+    });
     const listeners = new Set<(next: ApplicationGatewaySnapshot) => void>();
     const retained = createDeferred<ControlUiChannelSettingsContext>();
+    const channels = {};
     const application = {
+      router: { getState: () => ({ location: new URL(origin) }) },
       gateway: {
         snapshot,
         connection: { token: "fixture-saved-token", password: "" },
@@ -102,7 +110,7 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
           return () => listeners.delete(listener);
         },
       },
-      channels: {},
+      acquireChannels: () => channels,
       runtimeConfig: {},
       plugins: {
         async loadSettingsView(_placement: unknown, mountSignal: AbortSignal) {

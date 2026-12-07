@@ -1,9 +1,12 @@
-import type { AgentIdentityResult, SessionsListResult } from "../../api/types.ts";
+import type { AgentIdentityResult, GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import type { AgentIdentityCapability } from "../../lib/agents/identity.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
+import { usesGatewayTimedSessionPins } from "../../lib/gateway-methods.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveSessionNavigationAgentId } from "../../lib/sessions/route-navigation.ts";
-import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import {
+  parseAgentSessionKey,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 
 export function sessionAgentId(key: string, context: ApplicationContext): string | undefined {
   const { agentId } = scopedAgentParamsForSession(
@@ -20,10 +23,25 @@ export function sessionPathAgentId(key: string, context: ApplicationContext): st
   return sessionAgentId(key, context) ?? resolveSessionNavigationAgentId(context);
 }
 
-function sessionAgentIds(result: SessionsListResult | null): string[] {
+/** Resolve the table's navigation from the same connected agent and profile as its menu. */
+export function sessionTableNavigation(context: ApplicationContext) {
+  const gateway = context.gateway.snapshot;
+  return {
+    agentId: resolveSessionNavigationAgentId(context),
+    allAgentsScope: context.agentSelection.state.scopeId === null,
+    mainKey: resolveUiConfiguredMainKey({
+      agentsList: context.agents.state.agentsList,
+      hello: gateway.hello,
+    }),
+    personalSidebarEntries: context.navigation.snapshot.sidebarEntries,
+    gatewayTimedPins: usesGatewayTimedSessionPins(gateway),
+  };
+}
+
+export function sessionAgentIds(rows: readonly GatewaySessionRow[]): string[] {
   return [
     ...new Set(
-      (result?.sessions ?? [])
+      rows
         .map((row) => parseAgentSessionKey(row.key)?.agentId)
         .filter((agentId): agentId is string => Boolean(agentId)),
     ),
@@ -31,26 +49,12 @@ function sessionAgentIds(result: SessionsListResult | null): string[] {
 }
 
 export function sessionAgentIdentityById(
-  result: SessionsListResult | null,
+  rows: readonly GatewaySessionRow[],
   getIdentity: (agentId: string) => AgentIdentityResult | undefined,
 ): Record<string, AgentIdentityResult> {
   return Object.fromEntries(
-    sessionAgentIds(result)
+    sessionAgentIds(rows)
       .map((agentId) => [agentId, getIdentity(agentId)] as const)
       .filter((entry): entry is readonly [string, AgentIdentityResult] => Boolean(entry[1])),
   );
-}
-
-export function ensureSessionAgentIdentities(
-  identity: Pick<AgentIdentityCapability, "get" | "ensure"> | undefined,
-  result: SessionsListResult | null,
-): void {
-  if (!identity || !result) {
-    return;
-  }
-  const agentIds = sessionAgentIds(result).filter((agentId) => !identity.get(agentId));
-  if (agentIds.length === 0) {
-    return;
-  }
-  void identity.ensure(agentIds);
 }

@@ -3,10 +3,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { assertServingUpdate } from "../../../../extensions/qa-lab/update-oracle.ts";
 import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
+import {
+  assertCompletedUpdate,
+  assertTerminalUpdateReceipt,
+} from "../../../lib/update-receipt.mjs";
 import {
   UPGRADE_SURVIVOR_ASSERTION_SCENARIOS,
   usesCronOwnerAtBaseline,
@@ -25,6 +30,7 @@ import {
   seedLegacyExecApprovalPolicy,
 } from "./exec-approval-fixture.mjs";
 import { readDatabase } from "./observations.mjs";
+import { captureSessionArchives, readSessionArchiveBytes } from "./session-archive-proof.mjs";
 import * as sessionSourceFixture from "./session-source-fixture.mjs";
 import {
   assertUpgradeVolumeMigrated,
@@ -51,6 +57,7 @@ const PERSONA_FILES = new Map([
 const LEGACY_SESSION_MAIN_ID = "upgrade-main-session";
 const LEGACY_SESSION_DIRECT_ID = "upgrade-direct-session";
 const LEGACY_SESSION_GROUP_ID = "upgrade-group-session";
+const LEGACY_CHILD_KEY = "agent:main:subagent:upgrade-policy-child";
 const LEGACY_ACP_META = {
   backend: "acpx",
   agent: "codex",
@@ -163,6 +170,13 @@ function seedLegacySessionMetadata(stateDir) {
       lastTo: "CUPGRADE",
       ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
     },
+    [LEGACY_CHILD_KEY]: {
+      ...entry("upgrade-policy-child", 300),
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["message"],
+    },
   };
   writeJson(path.join(legacySessionsDir, "sessions.json"), sessions);
   for (const { sessionId, sessionFile } of Object.values(sessions)) {
@@ -216,15 +230,20 @@ function seedLegacyMeetingTranscripts(stateDir) {
 
 async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
   const createdAtMs = Date.parse("2026-07-01T10:00:00.000Z");
+  // These jobs prove authority migration, not execution. Keep them from coming due
+  // while the Gateways serve: startup runs missed agent jobs two minutes later, and
+  // that turn rebuilds the main session's legacy skills snapshot before the
+  // automatic-migration assertion reads it.
+  const anchorMs = Date.now();
   const base = {
     enabled: true,
     createdAtMs,
     updatedAtMs: createdAtMs,
-    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: createdAtMs },
+    schedule: { kind: "every", everyMs: 86_400_000, anchorMs },
     sessionTarget: "isolated",
     wakeMode: "now",
     delivery: { mode: "none" },
-    state: { nextRunAtMs: createdAtMs + 3_600_000 },
+    state: { nextRunAtMs: anchorMs + 86_400_000 },
   };
   const jobs = [
     {
@@ -371,6 +390,23 @@ async function seedState(packageRoot) {
     agentId: "main",
     title: "Existing user session",
   });
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    writeJson(path.join(workspace, "state/my-job/cursor.json"), { lastProcessed: 41 });
+    const id = "agent:main:acp:retained";
+    writeJson(path.join(workspace, "state/sessions", `${encodeURIComponent(id)}.json`), {
+      schema: "acpx.session.v1",
+      acpx_record_id: id,
+      acp_session_id: "retained",
+      name: id,
+      agent_command: "fixture",
+      cwd: workspace,
+      created_at: "2026-09-01T00:00:00Z",
+      last_used_at: "2026-09-01T00:00:00Z",
+      last_seq: 0,
+      messages: [],
+      updated_at: "2026-09-01T00:00:00Z",
+    });
+  }
   seedLegacySessionMetadata(stateDir);
   sessionSourceFixture.recordLegacySessionSources(stateDir);
   seedLegacyExecApprovalPolicy(stateDir);
@@ -495,6 +531,41 @@ function assertConfigSurvived() {
     }
   }
 
+  if (coverage && acceptsIntent(coverage, "workspace-only-read")) {
+    assert(config.tools?.fs?.workspaceOnly === true, "Update dropped workspace-only file access");
+  }
+
+  if (coverage && acceptsIntent(coverage, "skill-library-split")) {
+    const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
+    const mode = process.env.OPENCLAW_FROZEN_UPGRADE_SURVIVOR_SKILL_LIBRARY_MODE ?? "current";
+    assert(mode === "current" || mode === "preserve", "Unknown skill library migration contract");
+    const alreadySplit = coverage.baselineSkillLibraryToolSplit === true;
+    const preserve = baseline || alreadySplit || mode === "preserve";
+    assert(
+      JSON.stringify(config.tools?.allow) ===
+        JSON.stringify(
+          preserve ? ["read", "skill_workshop"] : ["read", "skill_workshop", "skill_library"],
+        ),
+      "Pre-split skill_workshop allowlist did not keep covering skill_library exactly once",
+    );
+    assert(
+      (baseline && coverage.baselineSkillLibraryToolSplit === undefined) ||
+        config.meta?.migrations?.skillLibraryToolSplit ===
+          (alreadySplit || (!baseline && mode === "current") ? true : undefined),
+      "Skill library split migration marker was not recorded",
+    );
+  }
+
+  if (coverage && acceptsIntent(coverage, "retired-openai-image-models")) {
+    const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
+    assertStrict.deepEqual(config.agents?.defaults?.mediaModels?.image, {
+      primary: baseline ? "openai/gpt-image-1" : "openai/gpt-image-2",
+      fallbacks: [
+        "other/image",
+        baseline ? "openai/gpt-image-1-mini@openai:work" : "openai/gpt-image-2@openai:work",
+      ],
+    });
+  }
   if (coverage && acceptsIntent(coverage, "silent-reply-internal-retirement")) {
     const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
     assertStrict.deepEqual(
@@ -522,6 +593,16 @@ function assertConfigSurvived() {
 
   if (acceptsIntent(coverage, "skills")) {
     assert(config.skills?.allowBundled?.includes("memory"), "memory skill allowlist changed");
+  }
+
+  if (coverage && acceptsIntent(coverage, "skill-workshop-settings")) {
+    // Candidates since the plugin move keep these settings in the plugin's own config.
+    const workshop = config.plugins?.entries?.["skill-workshop"]?.config ?? config.skills?.workshop;
+    assertStrict.deepEqual(
+      { mode: workshop?.autonomous?.mode, maxSkillBytes: workshop?.maxSkillBytes },
+      { mode: "off", maxSkillBytes: 8000 },
+      "Skill Workshop settings changed across the update",
+    );
   }
 
   if (acceptsIntent(coverage, "plugins")) {
@@ -666,6 +747,9 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
   let witness;
   try {
+    // Managed candidate workers strip NODE_OPTIONS. The external service shim
+    // observes after Doctor, before startup recovery and terminal cleanup.
+    captureSessionArchives(stateDir, path.join(artifactRoot, "session-archives"));
     readDatabase(path.join(stateDir, "agents/ops/agent/openclaw-agent.sqlite"), (db) => {
       witness = { row: readLegacyOperatorPendingDelivery(db) };
     });
@@ -682,7 +766,7 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
@@ -709,7 +793,8 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     }
   });
   let row = liveRow;
-  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
+  const resident = restartRoute === "resident";
+  if (!resident && process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
     const witness = readJson(
       path.join(artifactRoot, "legacy-operator-pending-delivery-before-start.json"),
     );
@@ -720,30 +805,39 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
   assertStrict.equal(row.current_session_id, "legacy-pending-delivery");
   const entry = JSON.parse(row.entry_json);
   assertStrict.equal(entry.sessionId, "legacy-pending-delivery");
-  assertStrict.deepEqual(entry.pendingFinalDelivery, {
+  const expectedDelivery = {
     kind: "replayable",
     text: "Saved July reply",
     createdAt: 1710000000000,
     context: { channel: "telegram", to: "synthetic-recipient" },
     intentId: "legacy-pending-intent",
-  });
-  assertStrict.deepEqual(
-    Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
-    ["pendingFinalDelivery"],
-  );
+  };
+  // Resident activation replaces the child behind the launcher, not the service
+  // behind the shim. If startup already consumed the pending delivery, the
+  // durable recovery input below is the witness instead of the shim's receipt.
+  if (!resident || entry.pendingFinalDelivery !== undefined) {
+    assertStrict.deepEqual(entry.pendingFinalDelivery, expectedDelivery);
+    assertStrict.deepEqual(
+      Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
+      ["pendingFinalDelivery"],
+    );
+  }
   const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
   const archived = fs
     .readdirSync(runsDir)
     .filter((name) => name.endsWith(".json"))
     .map((name) => readJson(path.join(runsDir, name)))
-    .filter((run) => run.completedAt)
-    .flatMap((run) => run.targets.flatMap((target) => target.completedMoves))
+    .filter((run) => run.completedAt && !run.failedAt)
+    .flatMap((run) =>
+      run.targets
+        .filter((target) => target.validationBeforeArchive === "passed")
+        .flatMap((target) => target.completedMoves),
+    )
     .some(
       (move) =>
         move.kind === "legacy-store" &&
         move.sourcePath === fixture.storePath &&
-        fs.existsSync(move.archivePath) &&
-        fs.readFileSync(move.archivePath, "utf8") === fixture.original,
+        readSessionArchiveBytes(move).toString("utf8") === fixture.original,
     );
   assert(archived, "published update did not archive the original legacy session bytes");
   assert(liveRow, "startup removed the imported legacy session");
@@ -757,7 +851,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     [],
   );
   if (liveEntry.pendingFinalDelivery?.intentId === "legacy-pending-intent") {
-    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, entry.pendingFinalDelivery);
+    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, expectedDelivery);
   } else {
     assert(
       recoveredInputs.some((message) => {
@@ -781,7 +875,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     );
   }
   console.log(
-    "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged.",
+    "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged and retained or verifiably retired.",
   );
 }
 
@@ -795,6 +889,11 @@ function assertStateSurvived() {
     return;
   }
   assert(fs.existsSync(path.join(workspace, "IDENTITY.md")), "workspace identity file missing");
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    assertStrict.deepEqual(readJson(path.join(workspace, "state/my-job/cursor.json")), {
+      lastProcessed: 41,
+    });
+  }
   if (scenario === "watchos-direct-node" || scenario === "mobile-pairing-reconnect") {
     return;
   }
@@ -1167,6 +1266,10 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   assert(main?.sessionId === LEGACY_SESSION_MAIN_ID, "main legacy session row missing");
   assert(direct?.sessionId === LEGACY_SESSION_DIRECT_ID, "direct legacy session row missing");
   assert(group?.sessionId === LEGACY_SESSION_GROUP_ID, "channel legacy session row missing");
+  const child = store[LEGACY_CHILD_KEY];
+  assertStrict.equal(child?.sessionId, "upgrade-policy-child");
+  assertStrict.deepEqual(child.inheritedToolAllow, ["message"]);
+  assertStrict.equal(child.inheritedTelegramPostingRestrictions, undefined);
   if (getScenario() === "acpx-openclaw-tools-bridge") {
     assertStrict.deepEqual(
       readSavedAcpMetadata(stateDir, group),
@@ -1358,13 +1461,20 @@ function readInstalledPluginIndex() {
 
 function assertBaselinePlugin([expectedVersion, pluginId, tag]) {
   assert(["latest", "beta", "alpha"].includes(tag), "baseline plugin selector is not moving");
-  const record = readInstalledPluginIndex().installRecords[pluginId];
-  assert(record?.source === "npm", "baseline plugin was not installed from npm");
-  assert(record.spec === `@openclaw/${pluginId}@${tag}`, "baseline plugin selector changed");
-  const installed = readJson(path.join(resolveHomePath(record.installPath), "package.json"));
+  const records = readInstalledPluginIndex().installRecords;
+  const record = records[pluginId];
+  const installed =
+    record?.source === "npm"
+      ? readJson(path.join(resolveHomePath(record.installPath), "package.json"))
+      : assertExternalPluginInstall(records, pluginId, `@openclaw/${pluginId}`);
+  const prefix = record.source === "clawhub" ? "clawhub:" : "";
+  assert(
+    record.spec === `${prefix}@openclaw/${pluginId}@${tag}`,
+    "baseline plugin selector changed",
+  );
   assert(installed.name === `@openclaw/${pluginId}`, "baseline plugin package identity changed");
   assert(installed.version === expectedVersion, "baseline plugin is not the baseline version");
-  console.log(`Baseline npm plugin: @openclaw/${pluginId}@${expectedVersion}, selector=${tag}.`);
+  console.log(`Baseline plugin: @openclaw/${pluginId}@${expectedVersion}, selector=${tag}.`);
 }
 
 function assertExternalPluginInstall(records, pluginId, packageName) {
@@ -1502,7 +1612,6 @@ function assertNpmPluginInstall([
   const records = readInstalledPluginIndex().installRecords ?? {};
   const packageJson = assertExternalPluginInstall(records, pluginId, packageName);
   const record = records[pluginId];
-  assert(record.source === "npm", `${pluginId} plugin must be installed from npm`);
   assertPluginArtifactConsent(
     record,
     pluginId,
@@ -1529,8 +1638,25 @@ function assertNpmPluginInstall([
     expectedTarball = publishedCompanionTarball;
   }
   const archive = fs.readFileSync(expectedTarball);
-  const integrity = `sha512-${createHash("sha512").update(archive).digest("base64")}`;
-  assert(record.integrity === integrity, `${pluginId} plugin registry artifact integrity changed`);
+  const npmIntegrity = `sha512-${createHash("sha512").update(archive).digest("base64")}`;
+  // ClawHub records the archive's SHA-256 separately from npm's SHA-512.
+  // Check every recorded digest so a matching field cannot hide stale provenance.
+  const expectedDigests =
+    record.source === "clawhub"
+      ? {
+          integrity: `sha256-${createHash("sha256").update(archive).digest("base64")}`,
+          npmIntegrity,
+          clawpackSha256: createHash("sha256").update(archive).digest("hex"),
+        }
+      : { integrity: npmIntegrity };
+  const recordedDigests = Object.keys(expectedDigests).filter(
+    (field) => record[field] !== undefined,
+  );
+  assert(
+    recordedDigests.length > 0 &&
+      recordedDigests.every((field) => record[field] === expectedDigests[field]),
+    `${pluginId} plugin registry artifact integrity changed`,
+  );
 }
 
 function assertCompanionPluginInstalls([expectedVersion, capabilityConsentSupported]) {
@@ -1673,8 +1799,49 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file]) {
+function assertStatusJson([file, candidate, trialFile, updateFile]) {
   const status = readJson(file);
+  if (candidate) {
+    assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
+    const build = readJson(candidate);
+    let trial;
+    if (updateFile) {
+      const receipt = readUpdateJson(updateFile);
+      const run = receipt.run ?? receipt;
+      const hasTrial = fs.statSync(trialFile, { throwIfNoEntry: false }) !== undefined;
+      if (run.status === "skipped" && run.reason === "already-current") {
+        assertTerminalUpdateReceipt(run, "skipped");
+        assert(!hasTrial, "Already-current update started a release trial");
+      } else {
+        const prepared = run.phase === "activating" && run.status === "running";
+        if (!prepared) {
+          assertCompletedUpdate(receipt);
+          if (receipt.run && run.phase !== undefined) {
+            assertTerminalUpdateReceipt(run, "succeeded");
+          }
+        }
+        // Published npm drivers can swap the package in place, without a release launcher.
+        const inPlaceSwap =
+          receipt.run &&
+          receipt.mode === "npm" &&
+          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
+        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
+          assert(hasTrial, "Update reported activation without a launcher trial");
+          trial = readJson(trialFile);
+          assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
+        }
+      }
+    } else if (trialFile) {
+      trial = readJson(trialFile);
+    }
+    assertServingUpdate(build.buildId, status.rpc.server?.buildId, trial);
+    assertStrict.equal(
+      status.rpc.server?.version,
+      build.version,
+      "Gateway is not serving the candidate version",
+    );
+    return;
+  }
   assert(status && typeof status === "object", "gateway status JSON was not an object");
   const text = JSON.stringify(status);
   assert(/running|connected|ok|ready/u.test(text), "gateway status did not report a healthy state");
@@ -1804,14 +1971,29 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
   return failures;
 }
 
-function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot]) {
+function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot, verifyRestart]) {
   let result;
   let outcome = "failed";
   let message;
   try {
     assert(file && expectedVersion, "assert-successful-update-json requires a path and version");
     result = readUpdateJson(file);
-    assertSuccessfulUpdateResult(result, expectedVersion);
+    const lifecycle = assertSuccessfulUpdateResult(result, expectedVersion);
+    if (lifecycle && verifyRestart === "1") {
+      assertStrict.equal(result.target?.version, expectedVersion);
+      assertStrict.equal(result.verification?.runningVersion, expectedVersion);
+      assertStrict.equal(result.verification?.runningBuildId, result.after?.buildId);
+      assert(result.after?.buildId, "serving Gateway did not report an activated build");
+      assert(
+        result.verification.booted &&
+          result.verification.serviceRunning &&
+          result.verification.coreReady &&
+          result.verification.versionMatch &&
+          result.steps.some(({ step, status }) => step === "activating" && status === "completed"),
+        "update did not verify activation of the serving Gateway",
+      );
+      process.stdout.write("resident");
+    }
     outcome = "passed";
   } catch (error) {
     message = error instanceof Error ? error.message : String(error);
@@ -1827,7 +2009,13 @@ function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot]) {
 
 function assertSuccessfulUpdateResult(result, expectedVersion) {
   const plugins = result?.postUpdate?.plugins;
-  assert(result?.status === "ok", `update did not report ok: ${String(result?.status)}`);
+  const lifecycle = assertCompletedUpdate(result);
+  if (lifecycle) {
+    assert(
+      result.steps?.every((step) => step.status === "completed" || step.status === "skipped"),
+      "successful update contained an unfinished step",
+    );
+  }
   if (["projects-doctor", "projects-startup-migration"].includes(getScenario())) {
     assertStrict.equal(
       result.before?.version,
@@ -1857,40 +2045,82 @@ function assertSuccessfulUpdateResult(result, expectedVersion) {
     result?.after?.version === expectedVersion,
     `successful update version changed: ${String(result?.after?.version)}`,
   );
-  assert(
-    Array.isArray(result?.steps) &&
-      result.steps.every(
+  if (lifecycle) {
+    return true;
+  }
+  const rejectedStepIndex = Array.isArray(result?.steps)
+    ? result.steps.findIndex(
         (step) =>
-          step?.exitCode === 0 ||
-          (step?.name === "openclaw doctor" &&
-            step.exitCode === 86 &&
-            step.advisory?.kind === "package-post-install-doctor") ||
-          (step?.name === "candidate-gateway-startup-cleanup" &&
-            step.exitCode === null &&
-            step.advisory?.kind === "recoverable-maintenance" &&
-            !step.termination &&
-            !step.signal &&
-            !step.killed &&
-            !step.outputLimitExceeded &&
-            !step.failureFacts?.length &&
-            result.steps.some(
-              (primary) => primary?.name === "candidate-gateway-startup" && primary.exitCode === 0,
-            )) ||
-          // Doctor lint exits 1 for selected INFO findings after verified activation.
-          (step?.name === "post-activation doctor inspections" &&
-            step.exitCode === 1 &&
-            step.advisory?.kind === "recoverable-maintenance" &&
-            step.termination === "exit" &&
-            !step.signal &&
-            !step.killed &&
-            !step.outputLimitExceeded &&
-            !step.failureFacts?.length &&
-            Array.isArray(step.doctorLintFindings) &&
-            step.doctorLintFindings.length > 0 &&
-            step.doctorLintFindings.every((finding) => finding?.severity === "info")),
-      ),
-    "successful update contained a failed core step",
+          !(
+            step?.exitCode === 0 ||
+            (step?.name === "openclaw doctor" &&
+              step.exitCode === 86 &&
+              step.advisory?.kind === "package-post-install-doctor") ||
+            // The update owner intentionally skips this probe for remote/TLS profiles
+            // and when an existing Gateway owns the state; restart proof is separate.
+            (step?.name === "activated-gateway-startup" &&
+              step.exitCode === null &&
+              step.advisory?.kind === "recoverable-maintenance" &&
+              !step.termination &&
+              !step.signal &&
+              !step.killed &&
+              !step.outputLimitExceeded &&
+              !step.failureFacts?.length) ||
+            (step?.name === "candidate-gateway-startup-cleanup" &&
+              step.exitCode === null &&
+              step.advisory?.kind === "recoverable-maintenance" &&
+              !step.termination &&
+              !step.signal &&
+              !step.killed &&
+              !step.outputLimitExceeded &&
+              !step.failureFacts?.length &&
+              result.steps.some(
+                (primary) =>
+                  primary?.name === "candidate-gateway-startup" && primary.exitCode === 0,
+              )) ||
+            // Doctor lint exits 1 for selected INFO findings after verified activation.
+            (step?.name === "post-activation doctor inspections" &&
+              step.exitCode === 1 &&
+              step.advisory?.kind === "recoverable-maintenance" &&
+              step.termination === "exit" &&
+              !step.signal &&
+              !step.killed &&
+              !step.outputLimitExceeded &&
+              !step.failureFacts?.length &&
+              Array.isArray(step.doctorLintFindings) &&
+              step.doctorLintFindings.length > 0 &&
+              step.doctorLintFindings.every((finding) => finding?.severity === "info"))
+          ),
+      )
+    : -1;
+  const rejectedStep = result?.steps?.[rejectedStepIndex];
+  const rejectedDoctorFindings = Array.isArray(rejectedStep?.doctorLintFindings)
+    ? rejectedStep.doctorLintFindings
+    : undefined;
+  const rejectedStepMetadata = {
+    termination: String(rejectedStep?.termination).slice(0, 24),
+    signal: String(rejectedStep?.signal).slice(0, 24),
+    killed: Boolean(rejectedStep?.killed),
+    outputLimitExceeded: Boolean(rejectedStep?.outputLimitExceeded),
+    failureFactsCount: Array.isArray(rejectedStep?.failureFacts)
+      ? rejectedStep.failureFacts.length
+      : "missing",
+    doctorFindingsCount: rejectedDoctorFindings?.length ?? "missing",
+    doctorFindings: rejectedDoctorFindings?.slice(0, 8).map((finding) => ({
+      checkId: String(finding?.checkId).slice(0, 120),
+      severity: String(finding?.severity).slice(0, 16),
+      target: String(finding?.target ?? "").slice(0, 160),
+    })),
+  };
+  const rejectedStepContext =
+    rejectedStepIndex < 0
+      ? ""
+      : `: step ${rejectedStepIndex + 1} of ${result.steps.length}; name=${JSON.stringify(String(rejectedStep?.name).slice(0, 160))}; exitCode=${String(rejectedStep?.exitCode).slice(0, 16)}; advisory=${JSON.stringify(String(rejectedStep?.advisory?.kind).slice(0, 80))}; metadata=${JSON.stringify(rejectedStepMetadata)}`;
+  assert(
+    Array.isArray(result?.steps) && rejectedStepIndex === -1,
+    `successful update contained a failed core step${rejectedStepContext}`,
   );
+  return false;
 }
 
 function assertRepairJson([file]) {

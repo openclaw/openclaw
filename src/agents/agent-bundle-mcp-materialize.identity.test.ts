@@ -22,9 +22,9 @@ vi.mock("./agent-bundle-mcp-manager-cleanup.js", () => ({
 vi.mock("./agent-bundle-mcp-requester-connect.js", () => ({
   mergeMcpConnectCatalog: (catalog: unknown) => catalog,
 }));
-vi.mock("./mcp-client-elicitation.js", () => ({
+vi.mock("./mcp-client-elicitation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mcp-client-elicitation.js")>()),
   createMcpClientElicitationHandler: mocks.elicitation,
-  runWithMcpElicitationHandler: async (_handler: unknown, run: () => Promise<unknown>) => run(),
 }));
 vi.mock("../gateway/mcp-app-form-resources.js", () => ({
   createMcpAppFormResourceContext: mocks.form,
@@ -43,11 +43,12 @@ vi.mock("./mcp-content.js", () => ({
   setMcpCodeModeGuestResult: (value: unknown) => value,
   setMcpCodeModeGuestResultFromAgentResult: (value: unknown) => value,
 }));
-vi.mock("../gateway/mcp-app-operations.js", () => ({
+vi.mock("../gateway/mcp-app-operations.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/mcp-app-operations.js")>()),
   prepareModelCreatedAppToolCall: mocks.approve,
   executeMcpAppOperation: vi.fn(),
   parseMcpAppOperation: vi.fn(),
-  requireMcpAppInteraction: vi.fn(),
+  supportsMcpAppInteraction: vi.fn(),
   withMcpAppActiveView: vi.fn(),
 }));
 vi.mock("../gateway/http-common.js", () => ({

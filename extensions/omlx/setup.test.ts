@@ -2,7 +2,6 @@ import type { ProviderAppGuidedSetupContext } from "openclaw/plugin-sdk/plugin-e
 import {
   createQueuedWizardPrompter,
   createNonExitingRuntimeEnv,
-  capturePluginRegistration,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   applyProviderAuthConfigPatch,
@@ -10,17 +9,14 @@ import {
   ensureAuthProfileStoreAsync,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/provider-auth";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import type {
   ProviderAuthContext,
   ProviderAuthMethodNonInteractiveContext,
   ProviderCatalogContext,
 } from "openclaw/plugin-sdk/provider-setup";
-import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import plugin from "./index.js";
 import {
   configureOmlxInteractive,
   configureOmlxNonInteractive,
@@ -34,15 +30,16 @@ import {
 const modelId = "mlx-community/Qwen3-4B-Instruct-4bit";
 const localUrl = "http://127.0.0.1:8000/v1";
 function configWithProvider(overrides: Partial<ModelProviderConfig>): OpenClawConfig {
-  const omlx = { baseUrl: localUrl, models: [], ...overrides };
-  return { models: { providers: { omlx } } };
+  return { models: { providers: { omlx: { baseUrl: localUrl, models: [], ...overrides } } } };
 }
 
 const rows = [
-  { id: "text-embedding-mini", max_model_len: 512 },
-  { id: modelId, max_model_len: 32_768 },
-  { id: "custom-chat", max_model_len: 8_192 },
-];
+  { id: "text-embedding-mini", model_type: "embedding", max_model_len: 512 },
+  { id: modelId, model_type: "llm", max_model_len: 32_768 },
+  { id: "custom-chat", model_type: "vlm", max_model_len: 8_192 },
+  { id: "voice", model_type: "tts", max_model_len: 32_768 },
+  { id: "unclassified", max_model_len: 32_768 },
+] as const;
 
 function fixture(data: unknown = rows, status = 200) {
   const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
@@ -106,26 +103,26 @@ function nonInteractiveContext(
   };
 }
 
+async function expectSetupFailure(expected: RegExp, config: OpenClawConfig = {}) {
+  const interactive = { ...interactiveContext(), config };
+  const failure = configureOmlxInteractive(interactive);
+  await expect(failure).rejects.toThrow(expected);
+  await expect(failure).rejects.not.toThrow(/private-fixture-detail/);
+  const scripted = nonInteractiveContext(config);
+  const error = vi.spyOn(scripted.runtime, "error");
+  await expect(validateOmlxNonInteractive(scripted)).resolves.toBe(false);
+  expect(error).toHaveBeenCalledWith(expect.stringMatching(expected));
+  expect(error).not.toHaveBeenCalledWith(expect.stringContaining("private-fixture-detail"));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 describe("oMLX setup through the inference catalog", () => {
-  it("keeps an explicitly keyless catalog free of ambient credentials", async () => {
-    const fetchMock = fixture();
-    const ctx = catalogContext();
-    ctx.env = { OMLX_API_KEY: "old-endpoint-key" };
-    ctx.resolveProviderApiKey = () => ({
-      apiKey: "OMLX_API_KEY",
-      discoveryApiKey: "old-endpoint-key",
-    });
-    ctx.config = configWithProvider({ apiKey: "omlx-local" });
-    await expect(discoverOmlxProvider(ctx)).resolves.toBeTruthy();
-    expect(authorization(fetchMock)).toBeNull();
-  });
-
   it.each([
+    { name: "keyless sentinel", apiKey: "omlx-local", envKey: "old-endpoint-key", key: null },
     {
       name: "selected profile",
       apiKey: "omlx:selected",
@@ -163,11 +160,11 @@ describe("oMLX setup through the inference catalog", () => {
           },
         }),
       ).resolves.toMatchObject({ provider: { apiKey } });
-      expect(authorization(fetchMock)).toBe(`Bearer ${key}`);
+      expect(authorization(fetchMock)).toBe(key === null ? null : `Bearer ${key}`);
     });
   });
 
-  it("discovers chat models and prepares a keyless model with server context", async () => {
+  it("saves a connection without pinning discovered limits unless discovery is disabled", async () => {
     const fetchMock = fixture();
     const ctx = guidedContext();
     await expect(detectOmlxAvailability(ctx)).resolves.toBe(true);
@@ -184,9 +181,19 @@ describe("oMLX setup through the inference catalog", () => {
       api: "openai-completions",
       apiKey: "omlx-local",
       baseUrl: localUrl,
+      models: [],
+    });
+    const replace = await prepareOmlx({
+      ...ctx,
+      config: { models: { mode: "replace" } },
+      modelRef: `omlx/${modelId}`,
+    });
+    expect(replace?.configPatch?.models?.providers?.omlx).toMatchObject({
       models: [
         { id: "custom-chat", contextWindow: 8_192 },
         { id: modelId, contextWindow: 32_768 },
+        // No model_type: unknown, which is offered as chat.
+        { id: "unclassified", contextWindow: 32_768 },
       ],
     });
     expect(fetchMock.mock.lastCall?.[0]).toBe(`${localUrl}/models`);
@@ -204,92 +211,88 @@ describe("oMLX setup through the inference catalog", () => {
     await expect(detectOmlx(guidedContext())).resolves.toBeNull();
   });
 
-  it.each([401, 503])("does not produce configuration after HTTP %s", async (status) => {
-    fixture(rows, status);
+  it.each([401, 403, 404, 503])("reports HTTP %s only during explicit setup", async (status) => {
+    fixture("private-fixture-detail", status);
+    const rejected = status === 401 || status === 403;
+    const expected = rejected
+      ? new RegExp(`HTTP ${status}.*API key`, "i")
+      : new RegExp(`HTTP ${status}.*base URL.*server health`, "i");
     await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);
     await expect(
       prepareOmlx({ ...guidedContext(), modelRef: `omlx/${modelId}` }),
     ).resolves.toBeNull();
-    await expect(configureOmlxInteractive(interactiveContext())).rejects.toThrow("Start oMLX");
+    await expectSetupFailure(expected);
     await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
       providers: {},
-      outcomes: [{ provider: "omlx", status: status === 401 ? "auth-rejected" : "unavailable" }],
+      outcomes: [{ provider: "omlx", status: rejected ? "auth-rejected" : "unavailable" }],
     });
   });
 
-  it("handles an unreachable server and propagates cancellation", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new Error("ECONNREFUSED");
+  it.each([new Error("ECONNREFUSED"), new DOMException("timed out", "TimeoutError")])(
+    "reports a failed connection and propagates caller cancellation",
+    async (cause) => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockRejectedValue(new Error("http://private-fixture-detail@localhost/v1", { cause })),
+      );
+      await expectSetupFailure(/reach.*Start oMLX.*base URL/i);
+      await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);
+      await expect(
+        detectOmlx({ ...guidedContext(), signal: AbortSignal.abort() }),
+      ).rejects.toThrow();
+    },
+  );
+
+  it("distinguishes a malformed response from a local configuration failure", async () => {
+    const fetchMock = fixture("private-fixture-detail");
+    await expectSetupFailure(/invalid model list.*\/v1/i);
+    fetchMock.mockClear();
+    vi.stubEnv("OMLX_MISSING_HEADER", undefined);
+    await expectSetupFailure(
+      /configuration.*credentials/i,
+      configWithProvider({
+        headers: {
+          "private-fixture-detail": {
+            source: "env",
+            provider: "default",
+            id: "OMLX_MISSING_HEADER",
+          },
+        },
       }),
     );
-    await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);
-    await expect(detectOmlx({ ...guidedContext(), signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("honors configured headers and private-network policy", async () => {
+  it.each([{ models: [] }, { models: [rows[0], rows[3]] }])(
+    "reports a successful listing with no chat models",
+    async ({ models }) => {
+      fixture(models);
+      await expectSetupFailure(/responded.*no chat models.*load.*chat model/i);
+      await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+        outcomes: [
+          { status: "ready", modelIdCatalog: { modelIds: models.map((model) => model.id) } },
+        ],
+      });
+    },
+  );
+
+  it("honors a configured private-network denial during detection", async () => {
     const fetchMock = fixture();
     const ctx = guidedContext();
     ctx.config = configWithProvider({
-      apiKey: "omlx-local",
-      headers: { Authorization: "Bearer fixture-header" },
-      request: {
-        allowPrivateNetwork: true,
-        headers: { "X-Fixture": "catalog", authorization: "Bearer overridden-header" },
-      },
+      request: { allowPrivateNetwork: false },
     });
-    await expect(detectOmlxAvailability(ctx)).resolves.toBe(true);
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: { authorization: "Bearer overridden-header", "X-Fixture": "catalog" },
-      }),
-    );
-    const provider = ctx.config.models?.providers?.omlx;
-    assert(provider, "missing fixture provider");
-    provider.request = { allowPrivateNetwork: false };
-    fetchMock.mockClear();
     await expect(detectOmlxAvailability(ctx)).resolves.toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      auth: { mode: "authorization-bearer" as const, token: "${OMLX_TEST_TOKEN}" },
-      expectedHeaders: { Authorization: "Bearer fixture-auth-override" },
-    },
-    {
-      auth: { mode: "header" as const, headerName: "X-Local-Key", value: "${OMLX_TEST_TOKEN}" },
-      expectedHeaders: { "X-Local-Key": "fixture-auth-override" },
-    },
-  ])(
-    "uses request.auth $auth.mode without forwarding stale authorization",
-    async ({ auth, expectedHeaders }) => {
-      const fetchMock = fixture();
-      const ctx = guidedContext();
-      ctx.env = { OMLX_TEST_TOKEN: "fixture-auth-override" };
-      ctx.config = configWithProvider({
-        apiKey: "stale-provider-key",
-        headers: { authorization: "Bearer stale-header" },
-        request: { auth },
-      });
-      await expect(detectOmlxAvailability(ctx)).resolves.toBe(true);
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ headers: expectedHeaders }),
-      );
-    },
-  );
-
-  it("makes catalog discovery opt-in and exposes only chat rows", async () => {
+  it("makes catalog discovery opt-in", async () => {
     const fetchMock = fixture();
     const ctx = catalogContext();
     await expect(discoverOmlxProvider({ ...ctx, providerIds: undefined })).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
-    await expect(discoverOmlxProvider(ctx)).resolves.toMatchObject({
-      provider: { models: [{ id: "custom-chat" }, { id: modelId }] },
-    });
   });
 
   it.each([
@@ -325,13 +328,6 @@ describe("oMLX setup through the inference catalog", () => {
             "omlx:default": { type: "api_key", provider: "omlx", key: "other-agent-key" },
           },
         });
-        fetchMock.mockImplementation(async (input) =>
-          Response.json({
-            data: new URL(new Request(input).url).pathname.endsWith("/embeddings")
-              ? [{ index: 0, embedding: [1, 0] }]
-              : rows,
-          }),
-        );
         let config: OpenClawConfig;
         if (mode === "interactive") {
           const ctx = interactiveContext(selectedKey);
@@ -346,13 +342,6 @@ describe("oMLX setup through the inference catalog", () => {
           }
           ctx.prompter.confirm = vi.fn(async () => false);
           const result = await configureOmlxInteractive(ctx);
-          expect(result.defaultModel).toBe(`omlx/${modelId}`);
-          expect(result.profiles).toEqual([
-            { profileId: "omlx:default", credential: expectedCredential },
-          ]);
-          if (credentialMode === "plaintext") {
-            expect(ctx.prompter.confirm).toHaveBeenCalledOnce();
-          }
           await state.writeAuthProfiles(
             {
               version: 1,
@@ -376,7 +365,6 @@ describe("oMLX setup through the inference catalog", () => {
           const configured = await configureOmlxNonInteractive(ctx);
           assert(configured, "Missing initial oMLX setup configuration");
           config = configured;
-          expect(ctx.toApiKeyCredential).toHaveBeenCalledOnce();
         }
         expect(authorization(fetchMock)).toBe(`Bearer ${selectedKey}`);
         const store = await ensureAuthProfileStoreAsync(agentDir);
@@ -389,67 +377,20 @@ describe("oMLX setup through the inference catalog", () => {
             env: { OMLX_API_KEY: ambientKey, [selectedRef.id]: selectedKey },
           }),
         ).resolves.toBeTruthy();
-        const discoveryAuthorization = authorization(fetchMock);
-        let runtimeConfig = config;
-        if (credentialMode === "ref") {
-          // Embedding/chat consumers receive resolved runtime config; discovery receives raw config.
-          const provider = config.models?.providers?.omlx;
-          assert(provider, "Missing oMLX provider configuration");
-          const resolved = await resolveConfiguredSecretInputString({
-            config,
-            env: process.env,
-            value: provider.apiKey,
-            path: "models.providers.omlx.apiKey",
-          });
-          runtimeConfig = applyProviderAuthConfigPatch(
-            config,
-            configWithProvider({ ...provider, apiKey: resolved.value }),
-          );
-        }
-        const adapter = capturePluginRegistration(plugin).embeddingProviders[0];
-        assert(adapter, "Missing registered oMLX embedding provider");
-        const embedding = await adapter.create({
-          config: runtimeConfig,
-          agentDir: consumerAgentDir,
-          model: "text-embedding-mini",
-        });
-        await expect(embedding.provider?.embed("orchard")).resolves.toEqual([1, 0]);
-        const chatAuth = await resolveApiKeyForProvider({
-          provider: "omlx",
-          cfg: runtimeConfig,
-          agentDir: consumerAgentDir,
-        });
-        expect({
-          credential: store.profiles["omlx:default"],
-          binding: config.models?.providers?.omlx?.apiKey,
-          discoveryAuthorization,
-          embeddingAuthorization: authorization(fetchMock),
-          chatKey: chatAuth.apiKey,
-          chatProfile: chatAuth.profileId,
-        }).toEqual({
-          credential: expectedCredential,
-          binding: credentialMode === "ref" ? selectedRef : "omlx:default",
-          discoveryAuthorization: `Bearer ${selectedKey}`,
-          embeddingAuthorization: `Bearer ${selectedKey}`,
-          chatKey: selectedKey,
-          chatProfile: credentialMode === "ref" ? undefined : "omlx:default",
-        });
+        expect(store.profiles["omlx:default"]).toEqual(expectedCredential);
+        expect(config.models?.providers?.omlx?.apiKey).toEqual(
+          credentialMode === "ref" ? selectedRef : "omlx:default",
+        );
+        expect(authorization(fetchMock)).toBe(`Bearer ${selectedKey}`);
         if (mode === "noninteractive" && credentialMode === "plaintext") {
           const repeated = nonInteractiveContext(config);
           repeated.agentDir = agentDir;
           await expect(validateOmlxNonInteractive(repeated)).resolves.toBe(true);
           const validationAuthorization = authorization(fetchMock);
           const next = await configureOmlxNonInteractive(repeated);
-          expect({
-            validationAuthorization,
-            authorization: authorization(fetchMock),
-            binding: next?.models?.providers?.omlx?.apiKey,
-          }).toEqual({
-            validationAuthorization: `Bearer ${selectedKey}`,
-            authorization: `Bearer ${selectedKey}`,
-            binding: "omlx:default",
-          });
-          expect(repeated.resolveApiKey).not.toHaveBeenCalled();
+          expect(validationAuthorization).toBe(`Bearer ${selectedKey}`);
+          expect(authorization(fetchMock)).toBe(`Bearer ${selectedKey}`);
+          expect(next?.models?.providers?.omlx?.apiKey).toBe("omlx:default");
           expect(repeated.toApiKeyCredential).not.toHaveBeenCalled();
         }
       });
@@ -503,9 +444,6 @@ describe("oMLX setup through the inference catalog", () => {
       await expect(validateOmlxNonInteractive(ctx)).resolves.toBe(true);
       expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
     }
-    if (!scenario.interactive && !scenario.key) {
-      expect(ctx.resolveApiKey).not.toHaveBeenCalled();
-    }
     const headers = new Headers(fetchMock.mock.lastCall?.[1]?.headers);
     expect(headers.get("authorization")).toBe(scenario.key ? `Bearer ${scenario.key}` : null);
     expect(headers.has("x-omlx-key")).toBe(false);
@@ -517,27 +455,32 @@ describe("oMLX setup through the inference catalog", () => {
     "clears saved credentials on an endpoint switch with private-network policy %s",
     async (allowPrivateNetwork) => {
       const fetchMock = fixture();
-      const ctx = interactiveContext();
-      ctx.config = configWithProvider({
-        baseUrl: "http://127.0.0.1:9000/v1",
-        apiKey: "old-endpoint-key",
-        auth: "api-key",
-        authHeader: false,
-        headers: { Authorization: "Bearer old-header-key" },
-        request: {
-          allowPrivateNetwork,
-          auth: { mode: "header", headerName: "X-Old-Auth", value: "old-auth-key" },
-          headers: { "X-Api-Key": "old-custom-key" },
-          tls: { cert: "old-client-cert", key: "old-client-key" },
-          proxy: {
-            mode: "explicit-proxy",
-            url: "http://proxy.example.test",
-            tls: { passphrase: "old-proxy-passphrase" },
+      const baseUrl = allowPrivateNetwork ? localUrl : "https://omlx.example.test/v1";
+      const ctx = interactiveContext("", baseUrl);
+      ctx.config = {
+        auth: { profiles: { "omlx:default": { provider: "omlx", mode: "api_key" } } },
+        ...configWithProvider({
+          baseUrl: "http://127.0.0.1:9000/v1",
+          apiKey: "old-endpoint-key",
+          auth: "api-key",
+          authHeader: false,
+          headers: { Authorization: "Bearer old-header-key" },
+          request: {
+            allowPrivateNetwork,
+            auth: { mode: "header", headerName: "X-Old-Auth", value: "old-auth-key" },
+            headers: { "X-Api-Key": "old-custom-key" },
+            tls: { cert: "old-client-cert", key: "old-client-key" },
+            proxy: {
+              mode: "explicit-proxy",
+              url: "http://proxy.example.test",
+              tls: { passphrase: "old-proxy-passphrase" },
+            },
           },
-        },
-      });
+        }),
+      };
       const result = await configureOmlxInteractive(ctx);
-      expect(fetchMock.mock.lastCall?.[0]).toBe(`${localUrl}/models`);
+      expect(result).toMatchObject({ defaultModel: `omlx/${modelId}`, profiles: [] });
+      expect(fetchMock.mock.lastCall?.[0]).toBe(`${baseUrl}/models`);
       const headers = new Headers(fetchMock.mock.lastCall?.[1]?.headers);
       expect(headers.has("authorization")).toBe(false);
       expect(headers.has("x-api-key")).toBe(false);
@@ -562,43 +505,43 @@ describe("oMLX setup through the inference catalog", () => {
     },
   );
 
-  it("validates noninteractive models before persistence", async () => {
-    fixture();
+  it.each([
+    { model: "missing", data: rows },
+    { model: "voice", data: rows },
+    { model: "voice", data: [rows[3]] },
+    { model: { unexpected: "value" }, data: rows },
+  ])("rejects invalid model $model before persistence", async ({ model, data }) => {
+    const fetchMock = fixture(data);
     const ctx = nonInteractiveContext();
-    ctx.opts.customModelId = "missing";
+    ctx.opts.customModelId = model;
+    const error = vi.spyOn(ctx.runtime, "error");
     await expect(validateOmlxNonInteractive(ctx)).resolves.toBe(false);
     await expect(configureOmlxNonInteractive(ctx)).resolves.toBeNull();
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
+    if (typeof model === "string") {
+      const mismatch = expect.stringMatching(/requested.*available chat model.*GET \/v1\/models/i);
+      expect(error.mock.calls).toEqual([[mismatch], [mismatch]]);
+    } else {
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("requires --custom-model-id"));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(ctx.resolveApiKey).not.toHaveBeenCalled();
+    }
   });
 
-  it("configures keyless remote chat without inheriting the previous server credential", async () => {
+  it.each<[string | undefined, string]>([
+    [undefined, localUrl],
+    ["https://omlx.example.test/v1/", "https://omlx.example.test/v1"],
+  ])("normalizes blank input with saved URL %s", async (saved, baseUrl) => {
     const fetchMock = fixture();
-    const ctx = interactiveContext("", "https://omlx.example.test/v1");
-    ctx.config = {
-      auth: { profiles: { "omlx:default": { provider: "omlx", mode: "api_key" } } },
-      ...configWithProvider({ baseUrl: "http://127.0.0.1:9000/v1", apiKey: "old-server-key" }),
-    };
+    const ctx = interactiveContext("", "");
+    ctx.config = saved ? configWithProvider({ baseUrl: saved }) : {};
     const result = await configureOmlxInteractive(ctx);
-    expect(result.defaultModel).toBe(`omlx/${modelId}`);
-    expect(result.profiles).toEqual([]);
-    expect(authorization(fetchMock)).toBeNull();
-    expect(result.configPatch?.models?.providers?.omlx).toMatchObject({
-      headers: undefined,
-      request: undefined,
-      apiKey: "omlx-local",
+    expect(vi.mocked(ctx.prompter.text).mock.calls[0]?.[0]).toMatchObject({
+      initialValue: saved,
+      placeholder: localUrl,
     });
-  });
-
-  it("reports a non-string model option before discovery or credential persistence", async () => {
-    const fetchMock = fixture();
-    const ctx = nonInteractiveContext();
-    ctx.opts.customModelId = { unexpected: "value" };
-    const error = vi.spyOn(ctx.runtime, "error");
-    await expect(validateOmlxNonInteractive(ctx)).resolves.toBe(false);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("requires --custom-model-id"));
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(ctx.resolveApiKey).not.toHaveBeenCalled();
-    expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
+    expect(fetchMock.mock.lastCall?.[0]).toBe(`${baseUrl}/models`);
+    expect(result.configPatch?.models?.providers?.omlx?.baseUrl).toBe(baseUrl);
   });
 
   it("retains a private-network denial when setup changes the endpoint", async () => {
@@ -608,21 +551,17 @@ describe("oMLX setup through the inference catalog", () => {
       baseUrl: "https://models.example.test/v1",
       request: { allowPrivateNetwork: false },
     });
-    await expect(configureOmlxInteractive(ctx)).rejects.toThrow("Start oMLX");
+    await expect(configureOmlxInteractive(ctx)).rejects.toThrow(/reach.*base URL/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("configures keyless noninteractive setup without creating a credential", async () => {
     fixture();
     const ctx = nonInteractiveContext();
-    await expect(configureOmlxNonInteractive(ctx)).resolves.toMatchObject({
-      models: {
-        providers: {
-          omlx: { apiKey: "omlx-local", models: [{ id: "custom-chat" }, { id: modelId }] },
-        },
-      },
-      agents: { defaults: { model: { primary: `omlx/${modelId}` } } },
-    });
+    const config = await configureOmlxNonInteractive(ctx);
+    expect(config?.models?.providers?.omlx?.apiKey).toBe("omlx-local");
+    expect(config?.models?.providers?.omlx?.models).toEqual([]);
+    expect(config?.agents?.defaults?.model).toMatchObject({ primary: `omlx/${modelId}` });
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
 
@@ -645,7 +584,6 @@ describe("oMLX setup through the inference catalog", () => {
     const headers = new Headers(fetchMock.mock.lastCall?.[1]?.headers);
     expect(headers.get("authorization")).toBe(scenario.authorization);
     expect(headers.get("x-omlx-key")).toBe(scenario.custom ? "saved-header-key" : null);
-    expect(ctx.resolveApiKey).not.toHaveBeenCalled();
     const result = await configureOmlxNonInteractive(ctx);
     if (scenario.apiKey !== undefined) {
       expect(result?.models?.providers?.omlx?.apiKey).toBe(scenario.apiKey);

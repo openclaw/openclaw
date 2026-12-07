@@ -1,5 +1,9 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
+import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
 import { isRecord } from "../../utils.js";
 import { isStringOption } from "../../utils/string-readers.js";
 
@@ -51,6 +55,7 @@ const CRON_RECOVERABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "pacing",
   "activeHours",
   "idleOnly",
+  "cyberAccessProgram",
   "trigger",
   "sessionTarget",
   "wakeMode",
@@ -77,8 +82,8 @@ const CRON_NESTABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "failureAlert",
   "owner",
   "pacing",
-  "activeHours",
   "idleOnly",
+  "cyberAccessProgram",
   "payload",
   "schedule",
   "trigger",
@@ -240,6 +245,26 @@ function canonicalizeCronToolSchedule(value: Record<string, unknown>): void {
       schedule.kind = "every";
     } else if (schedule.expr !== undefined) {
       schedule.kind = "cron";
+    }
+  }
+
+  if (schedule.kind === "at" && schedule.tz !== undefined && typeof schedule.at === "string") {
+    const at = schedule.at.trim();
+    if (isOffsetlessIsoDateTime(at)) {
+      const zone = resolveReportedTimeZone(schedule.tz);
+      if (!zone) {
+        throw new Error("For a local reminder, supply a named time zone such as America/New_York.");
+      }
+      const parsed = parseOffsetlessIsoDateTimeInTimeZone(at, zone, "reject");
+      if (!parsed.ok) {
+        throw new Error(
+          parsed.reason === "ambiguous-datetime"
+            ? "That local time occurs twice. Ask which occurrence to use, then supply its explicit offset."
+            : "That local date and time does not exist in this time zone. Ask for another time.",
+        );
+      }
+      schedule.at = parsed.iso;
+      delete schedule.tz;
     }
   }
 
@@ -455,10 +480,30 @@ function hasCronCreateSignal(value: Record<string, unknown>): boolean {
   );
 }
 
+export function prepareCronToolArguments(args: unknown): unknown {
+  if (
+    !isRecord(args) ||
+    (args.action !== "add" && args.action !== "update") ||
+    args.job === undefined ||
+    isRecord(args.job)
+  ) {
+    return args;
+  }
+  const parsedJob = typeof args.job === "string" ? safeParseJsonRecord(args.job) : undefined;
+  if (parsedJob) {
+    return { ...args, job: parsedJob };
+  }
+  const prepared = { ...args };
+  readCronToolJob(prepared, args.action);
+  // Execution must still recognize a recovered update and reject empty patches.
+  prepared.job = undefined;
+  return prepared;
+}
+
 export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
   let recovered = false;
   // Models sometimes flatten job fields beside action; create requires a schedule/payload signal.
-  if (!params.job || (isRecord(params.job) && Object.keys(params.job).length === 0)) {
+  if (!isRecord(params.job) || Object.keys(params.job).length === 0) {
     const synthetic = recoverCronObjectFromFlatParams(params);
     if (synthetic.found && (action === "update" || hasCronCreateSignal(synthetic.value))) {
       params.job = synthetic.value;
@@ -466,7 +511,7 @@ export function readCronToolJob(params: Record<string, unknown>, action: "add" |
     }
   }
   if (!isRecord(params.job)) {
-    throw new Error("job required");
+    throw new Error("job required: provide an object or usable flat job fields");
   }
   return {
     job: canonicalizeCronToolObject(params.job),

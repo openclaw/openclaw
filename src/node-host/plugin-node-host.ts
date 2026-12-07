@@ -16,7 +16,10 @@ import type {
   PluginNodeHostCommandRegistration,
   PluginRegistry,
 } from "../plugins/registry-types.js";
-import { getActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  getActivePluginRegistry,
+  prepareActivePluginRegistryShutdown,
+} from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type {
   OpenClawPluginNodeHostCommandAvailabilityContext,
@@ -53,6 +56,8 @@ export async function ensureNodeHostPluginRegistry(params: {
     onlyPluginIds: params.onlyPluginIds,
     logger: params.logger,
   });
+  // Like the Gateway, the node can still own these instances after npm replaces dist.
+  await prepareActivePluginRegistryShutdown();
   // Resolve this registry's native readiness before publishing the first manifest.
   // No process-wide preparation cache: a replacement registry owns fresh resources.
   await withPluginRuntimeRegistryScope(registry, async () => {
@@ -367,7 +372,6 @@ function resetNodeHostPluginRegistry(): void {
 
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.nodeHostPluginTestApi")] = {
-    getNodeHostPluginRegistry: () => nodeHostPluginRegistry,
     resetNodeHostPluginRegistry,
   };
 }

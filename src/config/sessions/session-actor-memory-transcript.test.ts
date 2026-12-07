@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   SessionActorAppend,
   SessionActorOutcome,
   SessionActorReceipt,
 } from "./session-actor-contract.js";
 import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
+import { commitMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionPendingInputWorkerFacts } from "./session-pending-input.types.js";
-import { buildRestartRecoveryExpectedState } from "./session-transcript-turn-state.js";
+import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -95,17 +97,17 @@ function turn(
   };
 }
 
-async function fixture(
-  initialEntry: Partial<InternalSessionEntry> = {},
-  cliWriter?: SessionTurnPlan["cliWriter"],
-) {
-  const { actor } = await openFixture(sessionKey);
+async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
+  const { actor, store } = await openFixture(sessionKey);
   committed(
     await actor.acceptInput(
       {
         commandId: "initialize",
         phaseId: "turn",
-        expectedState: buildRestartRecoveryExpectedState({ sessionId: "session-1", updatedAt: 1 }),
+        expectedState: buildSessionTranscriptTurnExpectedState({
+          sessionId: "session-1",
+          updatedAt: 1,
+        }),
         lifecycle: {},
         turn: {
           ...turn(
@@ -118,7 +120,6 @@ async function fixture(
               initialSessionEntry: { sessionId, incognito: true, updatedAt: 1, ...initialEntry },
             },
           ),
-          cliWriter,
         },
       },
       authority,
@@ -127,15 +128,12 @@ async function fixture(
   let command = 0;
   const append = (plan: SessionTurnPlan) =>
     actor.appendToolResult(
-      {
-        commandId: `append-${++command}`,
-        phaseId: "turn",
-        turn: plan,
-      },
+      { commandId: `append-${++command}`, phaseId: "turn", turn: plan },
       authority,
     );
   return {
     actor,
+    store,
     append,
     write: async (...args: Parameters<typeof turn>) => committed(await append(turn(...args))),
     metadata: (
@@ -156,7 +154,7 @@ async function fixture(
         {
           commandId,
           phaseId: "turn",
-          expectedState: buildRestartRecoveryExpectedState({ sessionId, updatedAt: 1 }),
+          expectedState: buildSessionTranscriptTurnExpectedState({ sessionId, updatedAt: 1 }),
           lifecycle: {},
           pending: {
             kind: "stage",
@@ -192,7 +190,10 @@ describe("memory actor transcript", () => {
       ...messageInput("assistant-1", "user-1", messageJson),
       view: { loadedVersion: { generation: null, rawSeq: null, updatedAt: null } },
     };
+    using parse = vi.spyOn(JSON, "parse");
     const first = committed(await metadata("metadata", input));
+    // Decode once for admission and once for the detached result; reload uses the envelope.
+    expect(parse.mock.calls.filter(([json]) => json === messageJson).length).toBeLessThanOrEqual(2);
     const result = metadataResult(first);
     assert(result.reload?.ok && result.reload.value.kind === "full");
     expect(result.reload.value.snapshot.eventJson?.at(-1)).toContain(`"message":${messageJson}}`);
@@ -289,6 +290,7 @@ describe("memory actor transcript", () => {
       timestamp: 2,
       idempotencyKey: "pending",
     };
+    const displayOnly = { ...message, excludeFromContext: true };
     const custody = pendingFacts(message, "input-2");
     committed(await stage("stage", custody));
     const plan = {
@@ -310,52 +312,110 @@ describe("memory actor transcript", () => {
       await metadata("promote", {
         ...messageInput("host-candidate", "user-1", custody.messageJson),
         message: {
-          messageJson: JSON.stringify({ ...message, content: "New host candidate" }),
+          messageJson: JSON.stringify({ ...displayOnly, content: "New host candidate" }),
           cwd: "/synthetic",
           validateTurn: false,
           pendingInput: { facts: custody },
         },
       }),
     );
-    expectMessage(promoted.receipt, true, "input-2", message);
+    expectMessage(promoted.receipt, true, "input-2", displayOnly);
     expectPending(promoted.receipt, "input-2", ["input-2"]);
     expect(actor.snapshot(authority)?.pendingInputs).toEqual([]);
     const replay = committed(await append(plan));
-    expectMessage(replay.receipt, false, "input-2", message);
+    expectMessage(replay.receipt, false, "input-2", displayOnly);
     expectPending(replay.receipt, "input-2", []);
     const relocation = {
-      ...turn({ message, eventId: "relocated", idempotencyLookup: "caller-checked" }),
+      ...turn({ message: displayOnly, eventId: "relocated", idempotencyLookup: "caller-checked" }),
       custody,
       relocation: "input-2",
     };
     const relocated = committed(await append(relocation));
-    expectMessage(relocated.receipt, true, "relocated", message);
+    expectMessage(relocated.receipt, true, "relocated", displayOnly);
     expectPending(relocated.receipt, "relocated", []);
     expect(actor.snapshot(authority)?.transcript.idempotency).toContainEqual(
       expect.objectContaining({ key: "pending", eventId: "relocated" }),
     );
     const retried = committed(await append(relocation));
-    expectMessage(retried.receipt, false, "relocated", message);
+    expectMessage(retried.receipt, false, "relocated", displayOnly);
     expectPending(retried.receipt, "relocated", []);
   });
 
   it("replays collected promotion when its transcript identity differs from source input identity", async () => {
-    const { append, stage } = await fixture();
+    const { append, stage, store } = await fixture();
     const message = {
       role: "user",
       content: "Collected input",
       timestamp: 2,
       idempotencyKey: "collected",
     };
-    const source = pendingFacts(message, "source-input", "collected-transcript");
-    committed(await stage("stage-collected", source));
-    const plan = { ...turn({ message }), custody: { ...source, sources: [source] } };
+    const sources = ["a", "b"].map((id) =>
+      pendingFacts({ ...message, idempotencyKey: id }, "source-" + id),
+    );
+    for (const source of sources) {
+      committed(await stage("stage-" + source.inputId, source));
+    }
+    const plan = {
+      ...turn({ message }),
+      custody: { ...pendingFacts(message, "aggregate-input", "collected-transcript"), sources },
+    };
+    const expectSourcePositions = async (entryId: string) => {
+      for (const source of sources) {
+        const snapshot = await readMemory(store, "session.pendingInput.read", {
+          kind: "source",
+          sessionKey,
+          sessionId,
+          idempotencyKey: source.idempotencyKey,
+          pendingOnly: false,
+        });
+        expect(snapshot).toMatchObject({
+          committedMessageSeq: 2,
+          pending: { consumed_event_id: entryId },
+        });
+      }
+    };
     const first = committed(await append(plan));
-    expectPending(first.receipt, "collected-transcript", ["source-input"]);
+    expectPending(first.receipt, "collected-transcript", ["source-a", "source-b"]);
+    await expectSourcePositions("collected-transcript");
     const replay = committed(await append(plan));
     expectMessage(replay.receipt, false, "collected-transcript", message);
     expectPending(replay.receipt, "collected-transcript", []);
     expect(replay.receipt.transcript.after).toEqual(first.receipt.transcript.after);
+    const moved = committed(
+      await append({
+        ...turn({
+          message,
+          eventId: "copy",
+          parentId: "user-1",
+          idempotencyLookup: "caller-checked",
+        }),
+        custody: plan.custody,
+        relocation: "collected-transcript",
+      }),
+    );
+    expectPending(moved.receipt, "copy", []);
+    await expectSourcePositions("copy");
+    const afterMove = committed(
+      await append({ ...plan, custody: { ...plan.custody, transcriptInputId: "copy" } }),
+    );
+    expectMessage(afterMove.receipt, false, "copy", message);
+
+    // No live custody is supplied for a maintenance copy of an earlier collection.
+    const history = await readMemory(store, "session.history.hydrate", { sessionId });
+    assert(history.kind === "full");
+    const source = history.snapshot.events.find(
+      (event) => isIndexedSessionEntry(event) && event.id === "copy",
+    );
+    assert(isIndexedSessionEntry(source) && source.type === "message");
+    const copy = { ...source, id: "historical-copy", parentId: "user-1" };
+    await commitMemory(store, "session.transcript.rewrite", {
+      scope,
+      version: history.snapshot.version,
+      appendParentId: "copy",
+      entries: [copy],
+      sources: [[copy.id, source]],
+    });
+    await expectSourcePositions(copy.id);
   });
 
   it("rebases active appends, preserves explicit branches, and rolls back a mixed atomic batch", async () => {
@@ -405,43 +465,6 @@ describe("memory actor transcript", () => {
       ),
     ).toMatchObject({ kind: "rolled-back" });
     expect(actor.snapshot(authority)).toEqual(before);
-  });
-
-  it("advances CLI account coverage only across its own contiguous writes", async () => {
-    const writer = {
-      runId: "cli-run",
-      authFingerprint: "a".repeat(64),
-      lifecycleRevision: "cli-life",
-    };
-    const { actor, append } = await fixture(
-      {
-        activeWriterRunId: writer.runId,
-        lifecycleRevision: writer.lifecycleRevision,
-        cliHistoryBoundary: {
-          version: 1,
-          state: "known",
-          sessionId,
-          writerRunId: writer.runId,
-          authFingerprint: writer.authFingerprint,
-          generation: null,
-          maxSeq: null,
-        },
-      },
-      writer,
-    );
-    expect(actor.snapshot(authority)?.entry?.cliHistoryBoundary).toMatchObject({ maxSeq: 1 });
-    const message = { role: "assistant", content: "CLI output" };
-    committed(await append({ ...turn({ message, eventId: "cli-2" }), cliWriter: writer }));
-    expect(actor.snapshot(authority)?.entry?.cliHistoryBoundary).toMatchObject({ maxSeq: 2 });
-    committed(
-      await append({
-        ...turn({ message, eventId: "other-account" }),
-        cliWriter: { ...writer, authFingerprint: "b".repeat(64) },
-      }),
-    );
-    committed(await append({ ...turn({ message, eventId: "after-gap" }), cliWriter: writer }));
-    expect(actor.snapshot(authority)?.entry?.cliHistoryBoundary).toMatchObject({ maxSeq: 2 });
-    expect(actor.snapshot(authority)?.transcript.anchors.at(-1)?.entryId).toBe("after-gap");
   });
 
   it("commits a Goal with its admission turn and replays the receipt without another user message", async () => {

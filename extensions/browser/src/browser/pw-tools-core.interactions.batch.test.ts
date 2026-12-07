@@ -89,7 +89,7 @@ vi.mock("./pw-session-connection.js", () => ({
 
 const { executeActViaPlaywright } = await import("./pw-tools-core.interactions.execution.js");
 
-const target = { cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
 const click = { kind: "click", ref: "1" } as const;
 const hover = { kind: "hover", ref: "2" } as const;
 const type = { kind: "type", ref: "1", text: "value" } as const;
@@ -101,22 +101,12 @@ const proxyPolicy = {
 function nested(actions: BrowserActRequest[]): BrowserActRequest {
   return { kind: "batch", actions, stopOnError: false };
 }
-function expectProxyGuard() {
-  expect(withPageNavigationRequestGuard).toHaveBeenCalledWith({
-    action: expect.any(Function),
-    onPolicyCheckStarted: expect.any(Function),
-    onPolicyDenied: expect.any(Function),
-    page,
-    ...proxyPolicy,
-  });
-}
-
 function batch(
   actions: BrowserActRequest[],
   {
     stopOnError,
     ...options
-  }: Omit<Parameters<typeof executeActViaPlaywright>[0], "cdpUrl" | "action"> & {
+  }: Omit<Parameters<typeof executeActViaPlaywright>[0], "cdpUrl" | "action" | "cdpPolicy"> & {
     stopOnError?: boolean;
   } = {},
 ) {
@@ -213,12 +203,18 @@ describe("executeActViaPlaywright batches", () => {
       });
 
       expect(result).toEqual({ targetId: "tab-1", results: [{ ok: true }] });
-      expectProxyGuard();
+      const guard = { page, signal: expect.any(AbortSignal), ...proxyPolicy };
+      expect(withPageNavigationRequestGuard).toHaveBeenCalledWith({
+        ...guard,
+        action: expect.any(Function),
+        onPolicyCheckStarted: expect.any(Function),
+        onPolicyDenied: expect.any(Function),
+      });
       expect(assertPageNavigationCompletedSafely).toHaveBeenLastCalledWith({
-        ...target,
-        page,
+        cdpUrl: target.cdpUrl,
+        targetId: target.targetId,
+        ...guard,
         response: null,
-        ...proxyPolicy,
       });
     },
   );
@@ -277,5 +273,37 @@ describe("executeActViaPlaywright batches", () => {
     }
     expect(locator.hover).not.toHaveBeenCalled();
     expect(page.keyboard.press).not.toHaveBeenCalled();
+  });
+
+  it("filters retained dialog details from an interrupted action", async () => {
+    const permitted = {
+      id: "d1",
+      type: "alert",
+      message: "allowed dialog",
+      openedAt: "1",
+      observationSource: ["https://93.184.215.14"],
+    };
+    const blocked = {
+      id: "d2",
+      type: "alert",
+      message: "denied dialog",
+      openedAt: "2",
+      observationSource: ["http://127.0.0.1:8080"],
+    };
+    locator.fill.mockRejectedValueOnce(
+      new BrowserObservedDialogBlockedError({
+        dialogs: { pending: [blocked], recent: [permitted] },
+      }),
+    );
+    expect(await batch([type], { ssrfPolicy: {} })).toEqual({
+      targetId: "tab-1",
+      blockedByDialog: true,
+      browserState: {
+        dialogs: {
+          pending: [],
+          recent: [{ id: "d1", type: "alert", message: "allowed dialog", openedAt: "1" }],
+        },
+      },
+    });
   });
 });

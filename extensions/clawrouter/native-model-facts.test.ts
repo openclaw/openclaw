@@ -7,6 +7,8 @@ import {
   clearLiveCatalogCacheForTests,
   type LiveModelCatalogFetchGuard,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
+import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const providerAuthRuntimeMocks = vi.hoisted(() => ({
@@ -19,6 +21,7 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMo
 import plugin from "./index.js";
 import {
   buildClawRouterProviderConfig,
+  decisionCapabilities,
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
 
@@ -51,10 +54,11 @@ async function buildCatalog(providers: unknown[]) {
     finalUrl: "https://clawrouter.example/v1/catalog",
     release: async () => undefined,
   });
+  const guardedFetch = vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(fetchGuard);
+  onTestFinished(() => guardedFetch.mockRestore());
   return await buildClawRouterProviderConfig({
     apiKey: "fixture-key",
     baseUrl: "https://clawrouter.example",
-    fetchGuard,
   });
 }
 
@@ -121,19 +125,85 @@ async function captureRequestBody(
 }
 
 describe("ClawRouter native model facts", () => {
+  it("publishes only matching Luna routes and preserves the complete Decision execution row", async () => {
+    const registered = await registerSingleProviderPlugin(plugin);
+    const route = {
+      provider: "clawrouter",
+      id: "openai/gpt-6-luna",
+      name: "Luna",
+      api: "openai-responses",
+      baseUrl: "https://router.example/v1",
+      contextWindow: 100_000,
+      params: { marker: "configured" },
+    } as const;
+    const nonChat = { ...route, baseUrl: "https://second.example/v1", inference: { chat: false } };
+    const entries = [
+      { ...route, provider: "another" },
+      { ...route, id: "another-model" },
+      { ...route, api: "openai-completions" as const },
+      route,
+      nonChat,
+    ];
+    const rows = await registered.augmentModelCatalog?.({ env: {}, entries });
+    expect(rows).toEqual([
+      { ...route, inference: { ...decisionCapabilities, chat: true } },
+      { ...nonChat, inference: { ...decisionCapabilities, chat: false } },
+    ]);
+  });
+
   beforeEach(() => {
     clearLiveCatalogCacheForTests();
   });
 
+  it("sends Mistral's native completion fields through the router", async () => {
+    const catalog = await buildCatalog([
+      {
+        ...catalogProvider("mistral", "mistral-large-latest", ["llm.chat"]),
+        openaiCompatible: true,
+      },
+    ]);
+    const row = catalog.models[0];
+    if (!row || row.api !== "openai-completions") {
+      throw new Error("missing routed Mistral model");
+    }
+    const model: Model = {
+      ...row,
+      provider: "clawrouter",
+      api: row.api,
+      baseUrl: row.baseUrl ?? catalog.baseUrl,
+      input: ["text"],
+    };
+    const registered = await registerSingleProviderPlugin(plugin);
+    const wrapped = registered.wrapStreamFn?.({
+      provider: "clawrouter",
+      modelId: model.id,
+      streamFn: streamSimple,
+    });
+    if (!wrapped) {
+      throw new Error("missing ClawRouter stream wrapper");
+    }
+    const body = await captureRequestBody(() =>
+      wrapped(
+        model,
+        { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+        { apiKey: "fixture-key", maxTokens: 64 },
+      ),
+    );
+    expect(body).toMatchObject({ model: "mistral/mistral-large-latest", max_tokens: 64 });
+    expect(body).not.toHaveProperty("max_completion_tokens");
+    expect(body).not.toHaveProperty("store");
+  });
+
   it("gives routed OpenAI and Claude rows the native facts for the same upstream model", async () => {
+    const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
+    anthropic.models.push(...catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES).models);
     const provider = await buildCatalog([
       catalogProvider("openai", "gpt-6.1-sol", ...RESPONSES, [], {
         supportedReasoningEfforts: ["low", "high"],
       }),
       catalogProvider("openai", "gpt-6-luna", ...RESPONSES),
       catalogProvider("openai", "gpt-5.5", ...RESPONSES),
-      catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES),
-      catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES),
+      anthropic,
     ]);
     const routed = Object.fromEntries(
       provider.models.map((model) => [model.id, modelFacts(model)]),
@@ -191,15 +261,54 @@ describe("ClawRouter native model facts", () => {
     }
   });
 
+  it("names routed rows with the family their bundled catalog declares for the same model", async () => {
+    const google: [string[], Array<[string, string]>] = [
+      ["llm.stream"],
+      [["/v1beta/models/${model}:streamGenerateContent", "google.generate_content"]],
+    ];
+    const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
+    // Not in the bundled catalog: the developer is not inferred from the id or provider.
+    anthropic.models.push(...catalogProvider("anthropic", "claude-opus-6", ...MESSAGES).models);
+    const provider = await buildCatalog([
+      anthropic,
+      catalogProvider("openai", "gpt-6.1-sol", ...RESPONSES),
+      catalogProvider("google-gemini", "gemini-3.5-flash", ...google),
+      // Another wire API is another route contract, so it inherits no identity facts.
+      catalogProvider("openai", "gpt-6-astra", ["llm.chat"]),
+      catalogProvider("acme", "claude-opus-5-5", ...MESSAGES),
+    ]);
+    const families = Object.fromEntries(provider.models.map(({ id, family }) => [id, family]));
+    const declared = (pluginId: "openai" | "anthropic" | "google") =>
+      (
+        JSON.parse(
+          fs.readFileSync(new URL(`../${pluginId}/openclaw.plugin.json`, import.meta.url), "utf8"),
+        ) as { modelCatalog: { providers: Record<string, { family?: string }> } }
+      ).modelCatalog.providers[pluginId]?.family;
+
+    expect(families).toEqual({
+      "anthropic/claude-opus-5-5": declared("anthropic"),
+      "openai/gpt-6.1-sol": declared("openai"),
+      "google-gemini/gemini-3.5-flash": declared("google"),
+      "anthropic/claude-opus-6": undefined,
+      "openai/gpt-6-astra": undefined,
+      "acme/claude-opus-5-5": undefined,
+    });
+    // Pin the oracle so a manifest edit cannot make both sides vacuously empty.
+    expect([declared("anthropic"), declared("openai"), declared("google")]).toEqual([
+      "anthropic",
+      "openai",
+      "google",
+    ]);
+  });
+
   it("resolves routed Claude models with the native image limits used for compression", async () => {
     // Runtime model resolution prefers this hook's model; image compression reads its mediaInput.
     const registered = await registerSingleProviderPlugin(plugin);
+    const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
+    anthropic.models.push(...catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES).models);
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json({
-        providers: [
-          catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES),
-          catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES),
-        ],
+        providers: [anthropic],
       }),
     );
     onTestFinished(() => fetchMock.mockRestore());
@@ -307,14 +416,7 @@ describe("ClawRouter native model facts", () => {
             api: "anthropic-messages",
             provider: "clawrouter",
             model: model.id,
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
+            usage: createZeroUsageFixture(),
             stopReason: "stop",
             timestamp: 1,
           },

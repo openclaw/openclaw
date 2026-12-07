@@ -1,8 +1,9 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
+import { resolveEmbedSandbox } from "./canvas-embed-policy.ts";
 import { resolveToolDisplayIcon } from "./tool-display-icon.ts";
-import { formatToolDetail, resolveEmbedSandbox, resolveToolDisplay } from "./tool-display.ts";
+import { formatToolDetail, resolveToolDisplay } from "./tool-display.ts";
 
 describe("tool display", () => {
   it("shares semantic icons across compact and full tool displays", () => {
@@ -12,6 +13,8 @@ describe("tool display", () => {
       { name: "read", icon: "fileText" },
       { name: "message", icon: "mail" },
       { name: "image_generate", icon: "image" },
+      { name: "automations", icon: "automations" },
+      { name: "cron", icon: "automations" },
       { name: "unknown_tool", icon: "puzzle" },
       { name: "constructor", icon: "puzzle" },
     ]) {

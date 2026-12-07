@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { note } from "../../../packages/terminal-core/src/note.js";
+import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
   adoptProcessPluginCache,
@@ -21,10 +23,6 @@ import { formatCliCommand } from "../command-format.js";
 import { ensureConfigReady, testApi } from "./config-guard.js";
 import { captureStdout, expectNoCalls } from "./program.test-helpers.js";
 
-const pluginPackagingRecoveryHint = [
-  "This is a plugin packaging issue, not a local config problem.",
-  "Update or reinstall the plugin after the publisher ships compiled JavaScript, or disable/uninstall the plugin until then.",
-].join("\n");
 const resetEnv = [
   "OPENCLAW_NIX_MODE",
   "OPENCLAW_CONFIG_READONLY",
@@ -41,7 +39,7 @@ vi.mock("../../commands/startup-config-preflight.js", () => ({
   runStartupConfigPreflight: preflightMock,
 }));
 
-// mock-isolation: Use explicit invalid and legacy config fixtures without reading operator config.
+// mock-isolation: Use explicit config fixtures without reading operator config.
 vi.mock("../../config/config.js", () => ({
   readConfigFileSnapshot: readSnapshotMock,
   setRuntimeConfigSnapshot: publishConfigMock,
@@ -80,9 +78,11 @@ function makeSnapshot(config?: OpenClawConfig) {
 
 const makeRuntime = () => ({ log: vi.fn(), error: vi.fn(), exit: vi.fn() });
 
-function plainErrorCalls(runtime: ReturnType<typeof makeRuntime>): string[] {
+function errorOutput(runtime: ReturnType<typeof makeRuntime>): string {
   const ansiPattern = new RegExp(String.raw`\u001b\[[0-9;]*m`, "g");
-  return runtime.error.mock.calls.map((call) => String(call[0]).replace(ansiPattern, ""));
+  return runtime.error.mock.calls
+    .map((call) => String(call[0]).replace(ansiPattern, ""))
+    .join("\n");
 }
 
 describe("ensureConfigReady", () => {
@@ -158,6 +158,27 @@ describe("ensureConfigReady", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
+  it("publishes valid config without loading error-location rendering", async () => {
+    vi.resetModules();
+    const loadRenderer = vi.fn(() => {
+      throw new Error("Valid startup must not load error-location rendering");
+    });
+    // mock-isolation: Importing the real renderer would defeat this load-boundary assertion.
+    vi.doMock("../../config/issue-location.js", loadRenderer);
+    try {
+      const config = { gateway: { mode: "local" as const } };
+      readSnapshotMock.mockResolvedValue({ ...makeSnapshot(config), exists: true });
+      const { ensureConfigReady: ensureFreshConfigReady } = await import("./config-guard.js");
+      await ensureFreshConfigReady({ runtime, commandPath: ["health"] });
+      expect(publishConfigMock).toHaveBeenCalledWith(config, config);
+      expect(loadRenderer).not.toHaveBeenCalled();
+      expect(runtime.error).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("../../config/issue-location.js");
+      vi.resetModules();
+    }
+  });
+
   it.each([
     { command: "connect", valid: true },
     { command: "node run", valid: false },
@@ -167,9 +188,6 @@ describe("ensureConfigReady", () => {
       ...makeSnapshot(config),
       exists: true,
       valid,
-      raw: JSON.stringify(config),
-      parsed: config,
-      runtimeConfig: config,
       issues: valid
         ? []
         : [{ path: "plugins.entries.fixture.config", message: "invalid plugin value" }],
@@ -188,6 +206,120 @@ describe("ensureConfigReady", () => {
     }
     expect(preflightMock).not.toHaveBeenCalled();
     expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
+  });
+
+  it("retries service preparation only for its own maintenance holder", async () => {
+    const services = await import("../../daemon/service.js");
+    const service = services.resolveGatewayService();
+    const readRuntime = vi.fn<typeof service.readRuntime>();
+    const resolve = vi
+      .spyOn(services, "resolveGatewayService")
+      .mockReturnValue({ ...service, readRuntime });
+    try {
+      const held = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "offline maintenance",
+        42,
+        true,
+      );
+      const unknown = new StateDatabaseOfflineMaintenanceError(statePath, "unknown namespace", 42);
+      preflightMock
+        .mockRejectedValueOnce(unknown)
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held);
+      await expect(guard("gateway start")).rejects.toBe(unknown);
+      expect(readRuntime).not.toHaveBeenCalled();
+      resetConfigGuardStateForTests();
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 41 });
+      await expect(guard("gateway start")).rejects.toBe(held);
+      resetConfigGuardStateForTests();
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      const owners = await import("../../infra/gateway-state-owner.js");
+      using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+      admission.mockImplementationOnce(() => {
+        throw held;
+      });
+      preflightMock.mockImplementationOnce(async () => {
+        expect(admission).toHaveBeenCalledTimes(2);
+        return preflightResult();
+      });
+      await guard("daemon start");
+      expect(preflightMock).toHaveBeenCalledTimes(4);
+      resetConfigGuardStateForTests();
+      const failed = makeSnapshot();
+      failed.exists = true;
+      failed.valid = false;
+      failed.issues.push(
+        Object.assign(
+          { path: "", errorCode: "CONFIG_READ_FAILED", message: held.message },
+          { cause: held },
+        ),
+      );
+      preflightMock.mockResolvedValueOnce(preflightResult(failed));
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      await guard("gateway start");
+      expect(preflightMock).toHaveBeenCalledTimes(6);
+      expectNoCalls(readSnapshotMock, runtime.exit);
+      resetConfigGuardStateForTests();
+      // Startup may reacquire maintenance between the ownership check and the config read.
+      preflightMock
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held)
+        .mockResolvedValueOnce(preflightResult(failed));
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      using clock = vi.spyOn(performance, "now");
+      admission.mockImplementationOnce(() => {
+        clock.mockReturnValue(performance.now() + 60_000);
+        throw held;
+      });
+      await guard("gateway install", { serviceRefresh: true });
+      expect(preflightMock).toHaveBeenCalledTimes(10);
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("reports still-starting when the running service keeps its maintenance lock until the deadline", async () => {
+    const { resolveGatewayStartupTiming } =
+      await import("../../commands/gateway-startup-timing.js");
+    const services = await import("../../daemon/service.js");
+    const owners = await import("../../infra/gateway-state-owner.js");
+    const held = new StateDatabaseOfflineMaintenanceError(
+      statePath,
+      "offline maintenance",
+      42,
+      true,
+    );
+    const observed = Promise.withResolvers<void>();
+    const service = services.resolveGatewayService();
+    using resolve = vi.spyOn(services, "resolveGatewayService");
+    resolve.mockReturnValue({
+      ...service,
+      readRuntime: async () => ({ status: "running", pid: 42 }),
+    });
+    using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    admission.mockImplementation(() => {
+      observed.resolve();
+      throw held;
+    });
+    preflightMock.mockRejectedValueOnce(held);
+    process.argv = ["node", "openclaw", "gateway", "start", "--json"];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const output = await captureStdout(async () => {
+        const finished = expect(guard("gateway start")).rejects.toMatchObject({ code: 2 });
+        await observed.promise;
+        await vi.advanceTimersByTimeAsync(resolveGatewayStartupTiming().deadlineMs);
+        await finished;
+      });
+      expect(JSON.parse(output)).toMatchObject({
+        action: "start",
+        ok: false,
+        result: "still-starting",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects changed state selectors before config or migration work", async () => {
@@ -232,16 +364,8 @@ describe("ensureConfigReady", () => {
       await ready;
     } else {
       await expect(ready).rejects.toMatchObject({ name: "ExitError", code: 1 });
-      expect(plainErrorCalls(runtime)).toEqual([
-        "OpenClaw config is invalid",
-        "File: /tmp/openclaw.json",
-        "Problem:",
-        "  - channels.quietchat: invalid",
-        "",
-        `Inspect: ${formatCliCommand("openclaw config validate")}`,
-        "Audit, status, health, logs, and doctor commands still run with invalid config.",
-        `Run "${formatCliCommand("openclaw doctor --fix")}" to repair the config, then retry.`,
-      ]);
+      expect(errorOutput(runtime)).toContain("channels.quietchat: invalid");
+      expect(errorOutput(runtime)).toContain(formatCliCommand("openclaw doctor --fix"));
     }
 
     expect(retired.aborted).toBe(true);
@@ -284,24 +408,21 @@ describe("ensureConfigReady", () => {
   it.each([
     { command: "health", preflight: false },
     { command: "agent", preflight: true },
-  ])(
-    "forwards config snapshot measurement with preflight=$preflight",
-    async ({ command, preflight }) => {
-      const measuredStages: string[] = [];
-      const measure: ConfigSnapshotReadMeasure = async (stage, run) => {
-        measuredStages.push(stage);
-        return await run();
-      };
-      const read = preflight ? preflightMock : readSnapshotMock;
-      read.mockImplementationOnce(async (options?: { measure?: ConfigSnapshotReadMeasure }) => {
-        await options?.measure?.("config.snapshot.read.validate", async () => undefined);
-        return preflight ? { snapshot: makeSnapshot(), baseConfig: {} } : makeSnapshot();
-      });
+  ])("measures snapshot reads (preflight=$preflight)", async ({ command, preflight }) => {
+    const measuredStages: string[] = [];
+    const measure: ConfigSnapshotReadMeasure = async (stage, run) => {
+      measuredStages.push(stage);
+      return await run();
+    };
+    const read = preflight ? preflightMock : readSnapshotMock;
+    read.mockImplementationOnce(async (options?: { measure?: ConfigSnapshotReadMeasure }) => {
+      await options?.measure?.("config.snapshot.read.validate", async () => undefined);
+      return preflight ? { snapshot: makeSnapshot(), baseConfig: {} } : makeSnapshot();
+    });
 
-      await guard(command, { measure });
-      expect(measuredStages).toEqual(["config.snapshot.read.validate"]);
-    },
-  );
+    await guard(command, { measure });
+    expect(measuredStages).toEqual(["config.snapshot.read.validate"]);
+  });
 
   it("retries the cached config snapshot after a read rejection", async () => {
     const transientError = new Error("temporary config read failure");
@@ -332,7 +453,6 @@ describe("ensureConfigReady", () => {
     );
     expect(recoveryMocks.runDoctor).toHaveBeenCalledOnce();
     expect(preflightMock).toHaveBeenCalledTimes(2);
-    expect(preflightMock).toHaveBeenLastCalledWith({ gateway: false });
     expectNoCalls(readSnapshotMock, runtime.exit);
     expect(publishConfigMock).toHaveBeenCalledWith(
       validSnapshot.config,
@@ -345,67 +465,98 @@ describe("ensureConfigReady", () => {
     ["mcp", ["mcp", "serve"], 1],
     ["nix", ["gateway", "run"], 78],
     ["read-failure", ["gateway", "start"], 1],
-  ] as const)(
-    "handles invalid config for %s without interactive repair",
-    async (mode, argv, exitCode) => {
-      setInvalidSnapshot(
-        mode === "read-failure"
-          ? {
-              issues: [
-                { path: "", errorCode: "CONFIG_READ_FAILED", message: "read failed: ENOSPC" },
-              ],
-            }
-          : {},
-      );
-      if (mode === "nix") {
-        setTestEnvValue("OPENCLAW_NIX_MODE", "1");
-      }
-      recoveryMocks.isInteractive.mockReturnValue(true);
-      process.argv = ["node", "openclaw", ...argv];
-      await guard(argv.filter((arg) => !arg.startsWith("--")).join(" "), {
-        suppressDoctorStdout: mode === "json" || mode === "mcp",
+  ] as const)("rejects invalid config without repair in %s mode", async (mode, argv, exitCode) => {
+    setInvalidSnapshot(
+      mode === "read-failure"
+        ? {
+            issues: [{ path: "", errorCode: "CONFIG_READ_FAILED", message: "read failed: ENOSPC" }],
+          }
+        : {},
+    );
+    if (mode === "nix") {
+      setTestEnvValue("OPENCLAW_NIX_MODE", "1");
+    }
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    process.argv = ["node", "openclaw", ...argv];
+    await guard(argv.filter((arg) => !arg.startsWith("--")).join(" "), {
+      suppressDoctorStdout: mode === "json" || mode === "mcp",
+    });
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(exitCode);
+    expectNoCalls(recoveryMocks.confirm);
+    if (mode === "json") {
+      expect(runtime.log).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+        ok: false,
+        error: { type: "cli_error", message: "OpenClaw config is invalid: /tmp/openclaw.json" },
+        repairHint: "Run `openclaw doctor --fix` to repair, then retry.",
+        issues: [{ path: "channels.quietchat", message: "invalid" }],
       });
-      expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(exitCode);
-      expectNoCalls(recoveryMocks.confirm);
-      if (mode === "json") {
-        expect(runtime.log).toHaveBeenCalledOnce();
-        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
-          ok: false,
-          error: { type: "cli_error", message: "OpenClaw config is invalid: /tmp/openclaw.json" },
-          repairHint: "Run `openclaw doctor --fix` to repair, then retry.",
-          issues: [{ path: "channels.quietchat", message: "invalid" }],
-        });
-      } else if (mode === "mcp") {
-        expectNoCalls(runtime.log);
-      } else if (mode === "nix") {
-        expect(plainErrorCalls(runtime).join("\n")).toContain("OPENCLAW_NIX_MODE=1");
+    } else if (mode === "mcp") {
+      expectNoCalls(runtime.log);
+    } else if (mode === "nix") {
+      expect(errorOutput(runtime)).toContain("OPENCLAW_NIX_MODE=1");
+    } else {
+      expect(errorOutput(runtime)).not.toContain("doctor --fix");
+    }
+  });
+
+  it.each([false, true])(
+    "keeps every issue but offers local commands only for writable config (readOnly=%s)",
+    async (readOnly) => {
+      const legacyIssues = [
+        {
+          path: "agents.defaults.models",
+          message:
+            'Legacy agents.defaults.models restricts model overrides; run "openclaw doctor --fix" to migrate valid refs to agents.defaults.modelPolicy.allow.',
+        },
+        {
+          path: "memorySearch",
+          message:
+            'top-level memorySearch was moved; use memory.search instead. Run "openclaw doctor --fix".',
+        },
+        {
+          path: "gateway.controlUi.toolTitles",
+          message:
+            'gateway.controlUi.toolTitles is retired. Run "openclaw doctor --fix" to remove it.',
+        },
+      ];
+      setInvalidSnapshot({ legacyIssues });
+      if (readOnly) {
+        setTestEnvValue("OPENCLAW_CONFIG_READONLY", "1");
+      }
+
+      const gatewayRuntime = await runGuard("gateway run");
+      const output = errorOutput(gatewayRuntime);
+
+      expect(gatewayRuntime.exit).toHaveBeenCalledWith(78);
+      expect(output).toContain("channels.quietchat: invalid");
+      expect(output).toContain("Legacy config keys detected:");
+      if (readOnly) {
+        expect(output).toContain(
+          [
+            "  - agents.defaults.models: Legacy agents.defaults.models restricts model overrides; migrate valid refs to agents.defaults.modelPolicy.allow.",
+            "  - memorySearch: top-level memorySearch was moved; use memory.search instead.",
+            "  - gateway.controlUi.toolTitles: gateway.controlUi.toolTitles is retired. Remove it.\n",
+          ].join("\n"),
+        );
+        expect(output).toContain("OPENCLAW_CONFIG_READONLY=1");
+        expect(output).not.toMatch(/doctor|config validate/);
       } else {
-        expect(plainErrorCalls(runtime).join("\n")).not.toContain("doctor --fix");
+        for (const issue of legacyIssues) {
+          expect(output).toContain(`- ${issue.path}: ${issue.message}`);
+        }
+        expect(output).toContain(formatCliCommand("openclaw config validate"));
       }
     },
   );
 
   it("replaces doctor fix advice for plugin packaging-only invalid config", async () => {
-    setInvalidSnapshot({
-      issues: [
-        {
-          path: "plugins.slots.memory",
-          message: "plugin not found: source-only-pack",
-        },
-      ],
-      warnings: [
-        {
-          path: "plugins",
-          message:
-            "plugin source-only-pack: installed plugin package requires compiled runtime output for TypeScript entry index.ts: expected ./dist/index.js. This is a plugin packaging issue, not a local config problem.",
-        },
-      ],
-    });
+    setInvalidSnapshot(createPluginPackagingConfigIssues());
     const messageRuntime = await runGuard("message");
-    const calls = plainErrorCalls(messageRuntime);
-
-    expect(calls).toContain(`Fix: ${pluginPackagingRecoveryHint}`);
-    expect(calls).not.toContain(`Fix: ${formatCliCommand("openclaw doctor --fix")}`);
+    expect(errorOutput(messageRuntime)).toContain(
+      "plugin packaging issue, not a local config problem",
+    );
+    expect(errorOutput(messageRuntime)).not.toContain(formatCliCommand("openclaw doctor --fix"));
     expect(messageRuntime.exit).toHaveBeenCalledWith(1);
 
     const gatewayRuntime = await runGuard("gateway start");

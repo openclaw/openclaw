@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate as waitForNextTask } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { logInfo } from "openclaw/plugin-sdk/logging-core";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
@@ -28,6 +30,7 @@ import {
   readWebSelfId,
   WHATSAPP_AUTH_UNSTABLE_CODE,
 } from "./session.js";
+import { addWhatsAppLinkedOwner } from "./setup-finalize.js";
 import { resolveWhatsAppSocketTiming, type WhatsAppSocketTimingOptions } from "./socket-timing.js";
 
 type WaSocket = Awaited<ReturnType<typeof createWaSocket>>;
@@ -35,7 +38,7 @@ type StartWebLoginWithQrResult = {
   qrDataUrl?: string;
   message: string;
   connected?: boolean;
-  code?: typeof WHATSAPP_AUTH_UNSTABLE_CODE;
+  code?: typeof WHATSAPP_AUTH_UNSTABLE_CODE | "signed-out";
 };
 
 type ActiveLogin = {
@@ -68,6 +71,8 @@ type LoginQrRaceResult =
 
 const ACTIVE_LOGIN_TTL_MS = 3 * 60_000;
 const activeLogins = new Map<string, ActiveLogin>();
+// Accounts a QR login linked since their channel last started; that start records the number.
+const qrLinkedAccounts = new Set<string>();
 
 async function resetActiveLogin(accountId: string, reason?: string) {
   const login = activeLogins.get(accountId);
@@ -277,6 +282,7 @@ export async function startWebLoginWithQr(
     const selfId = readWebSelfId(account.authDir);
     const who = selfId.e164 ?? selfId.jid ?? "unknown";
     return {
+      connected: true,
       message: `WhatsApp is already linked (${who}). Say “relink” if you want a fresh QR.`,
     };
   }
@@ -436,6 +442,7 @@ export async function startWebLoginWithQr(
     await resetActiveLogin(account.accountId);
     return {
       message: loginStartResult.message,
+      ...(nextLogin.errorStatus === 401 ? { code: "signed-out" as const } : {}),
     };
   }
 
@@ -475,7 +482,12 @@ export async function waitForWebLogin(
     accountId?: string;
     currentQrDataUrl?: string;
   } = {},
-): Promise<{ connected: boolean; message: string; qrDataUrl?: string }> {
+): Promise<{
+  connected: boolean;
+  message: string;
+  qrDataUrl?: string;
+  code?: "qr-expired" | "wait-timeout" | "signed-out";
+}> {
   const runtime = opts.runtime ?? defaultRuntime;
   const cfg = await captureRuntimeConfigAsyncReader()();
   const account = resolveWhatsAppAccount({ cfg, accountId: opts.accountId });
@@ -483,6 +495,7 @@ export async function waitForWebLogin(
   if (!activeLogin) {
     return {
       connected: false,
+      code: "qr-expired",
       message: "No active WhatsApp login in progress.",
     };
   }
@@ -492,11 +505,12 @@ export async function waitForWebLogin(
     await resetActiveLogin(account.accountId);
     return {
       connected: false,
+      code: "qr-expired",
       message: "The login QR expired. Ask me to generate a new one.",
     };
   }
   const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 120_000, 1000);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const currentQrDataUrl = opts.currentQrDataUrl;
 
   while (true) {
@@ -507,13 +521,18 @@ export async function waitForWebLogin(
           : `WhatsApp login failed: ${login.error}`;
       await resetActiveLogin(account.accountId, message);
       runtime.log(danger(message));
-      return { connected: false, message };
+      return {
+        connected: false,
+        message,
+        ...(login.errorStatus === 401 ? { code: "signed-out" as const } : {}),
+      };
     }
 
     if (login.connected) {
       const message = "✅ Linked! WhatsApp is ready.";
       runtime.log(success(message));
       await resetActiveLogin(account.accountId);
+      qrLinkedAccounts.add(account.accountId);
       return { connected: true, message };
     }
 
@@ -525,12 +544,9 @@ export async function waitForWebLogin(
       };
     }
 
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) {
-      return {
-        connected: false,
-        message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
-      };
+      break;
     }
     const result = await raceWithTimeout(
       Promise.race([
@@ -542,15 +558,45 @@ export async function waitForWebLogin(
     );
 
     if (result === "timeout") {
-      return {
-        connected: false,
-        message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
-      };
+      break;
     }
 
     if (result === "qr-update" || login.connected || login.error) {
       continue;
     }
-    return { connected: false, message: "Login ended without a connection." };
+    return { connected: false, code: "qr-expired", message: "Login ended without a connection." };
   }
+  return {
+    connected: false,
+    code: "wait-timeout",
+    message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
+  };
+}
+
+/**
+ * Called as a channel starts. After a QR link on the owner's own phone, admits the linked number
+ * through the config writer; allowlist changes reload without restarting the channel.
+ */
+export async function recordQrLinkedOwner(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+  e164: string | null;
+}): Promise<void> {
+  const { accountId, e164 } = params;
+  if (
+    !qrLinkedAccounts.delete(accountId) ||
+    !e164 ||
+    !addWhatsAppLinkedOwner(params.cfg, accountId, e164)
+  ) {
+    return;
+  }
+  await mutateConfigFile({
+    afterWrite: { mode: "auto" },
+    mutate: (draft) => {
+      const next = addWhatsAppLinkedOwner(draft, accountId, e164);
+      if (next) {
+        draft.channels = next.channels;
+      }
+    },
+  });
 }

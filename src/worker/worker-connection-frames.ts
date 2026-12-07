@@ -2,46 +2,60 @@ import { randomUUID } from "node:crypto";
 import { toStructuredErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { WebSocket } from "ws";
-import {
-  lazyCompile,
-  type ProtocolValidator,
-} from "../../packages/gateway-protocol/src/protocol-validator.js";
+import type { ProtocolValidator } from "../../packages/gateway-protocol/src/protocol-validator.js";
 import {
   type WorkerConnectParams,
   type WorkerHeartbeatParams,
-  WorkerHeartbeatResponseFrameSchema,
   type WorkerLiveEventParams,
-  WorkerLiveEventResponseFrameSchema,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   type WorkerTranscriptCommitParams,
-  WorkerTranscriptCommitResponseFrameSchema,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerComputerParams } from "../../packages/gateway-protocol/src/schema/worker-computer.js";
 import {
-  type WorkerComputerParams,
-  WorkerComputerResponseFrameSchema,
-} from "../../packages/gateway-protocol/src/schema/worker-computer.js";
+  WORKER_EXEC_APPROVAL_METHOD,
+  type WorkerExecApprovalParams,
+} from "../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import {
   type WorkerGatewayToolInvokeParams,
   type WorkerGatewayToolCancelParams,
   type WorkerGatewayToolUpdateFrame,
-  WorkerGatewayToolResponseFrameSchema,
-  WorkerGatewayToolCancelResponseFrameSchema,
   WORKER_GATEWAY_TOOL_METHODS,
   isWorkerGatewayToolFrameWithinBudget,
   validateWorkerGatewayToolUpdateFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   type WorkerInferenceCancelParams,
-  WorkerInferenceCancelResponseFrameSchema,
   type WorkerInferenceEventFrame,
   type WorkerInferenceStartParams,
-  WorkerInferenceStartResponseFrameSchema,
   type WorkerInferenceTerminalFrame,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
   validateWorkerInferenceEventFrame,
   validateWorkerInferenceTerminalFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_MODEL_OBSERVATION_MAX_PENDING,
+  type WorkerModelObservation,
+  validateWorkerModelObservationResponse,
+} from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import {
+  type WorkerTurnAdmissionParams,
+  WORKER_TURN_ADMISSION_METHOD,
+} from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import {
+  validateWorkerTurnAdmissionResponseFrame,
+  validateWorkerExecApprovalResponseFrame,
+  validateWorkerGatewayToolResponseFrame,
+  validateWorkerGatewayToolCancelResponseFrame,
+  validateWorkerHeartbeatResponseFrame,
+  validateWorkerTranscriptCommitResponseFrame,
+  validateWorkerLiveEventResponseFrame,
+  validateWorkerComputerResponseFrame,
+  validateWorkerInferenceStartResponseFrame,
+  validateWorkerInferenceCancelResponseFrame,
+} from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
   createPendingRequestRegistry,
@@ -49,43 +63,55 @@ import {
 } from "../shared/pending-request-registry.js";
 import { WorkerConnectionInterruptedError } from "./worker-connection-contract.js";
 
+const log = createSubsystemLogger("worker/connection");
+
 const WORKER_REQUEST_SPECS = {
+  "exec-approval": {
+    method: WORKER_EXEC_APPROVAL_METHOD,
+    validateResponse: validateWorkerExecApprovalResponseFrame,
+  },
+  "turn-admission": {
+    method: WORKER_TURN_ADMISSION_METHOD,
+    validateResponse: validateWorkerTurnAdmissionResponseFrame,
+  },
   "gateway-tool": {
     method: WORKER_GATEWAY_TOOL_METHODS.invoke,
-    validateResponse: lazyCompile(WorkerGatewayToolResponseFrameSchema),
+    validateResponse: validateWorkerGatewayToolResponseFrame,
   },
   "gateway-tool-cancel": {
     method: WORKER_GATEWAY_TOOL_METHODS.cancel,
-    validateResponse: lazyCompile(WorkerGatewayToolCancelResponseFrameSchema),
+    validateResponse: validateWorkerGatewayToolCancelResponseFrame,
   },
   heartbeat: {
     method: "worker.heartbeat",
-    validateResponse: lazyCompile(WorkerHeartbeatResponseFrameSchema),
+    validateResponse: validateWorkerHeartbeatResponseFrame,
   },
   transcript: {
     method: "worker.transcript.commit",
-    validateResponse: lazyCompile(WorkerTranscriptCommitResponseFrameSchema),
+    validateResponse: validateWorkerTranscriptCommitResponseFrame,
   },
   "live-event": {
     method: "worker.live-event",
-    validateResponse: lazyCompile(WorkerLiveEventResponseFrameSchema),
+    validateResponse: validateWorkerLiveEventResponseFrame,
   },
   computer: {
     method: "worker.computer",
-    validateResponse: lazyCompile(WorkerComputerResponseFrameSchema),
+    validateResponse: validateWorkerComputerResponseFrame,
   },
   "inference-start": {
     method: "worker.inference.start",
-    validateResponse: lazyCompile(WorkerInferenceStartResponseFrameSchema),
+    validateResponse: validateWorkerInferenceStartResponseFrame,
   },
   "inference-cancel": {
     method: "worker.inference.cancel",
-    validateResponse: lazyCompile(WorkerInferenceCancelResponseFrameSchema),
+    validateResponse: validateWorkerInferenceCancelResponseFrame,
   },
 } as const;
 
 type WorkerRequestKind = keyof typeof WORKER_REQUEST_SPECS;
 type WorkerRequestParams = {
+  "exec-approval": WorkerExecApprovalParams;
+  "turn-admission": WorkerTurnAdmissionParams;
   "gateway-tool": WorkerGatewayToolInvokeParams;
   "gateway-tool-cancel": WorkerGatewayToolCancelParams;
   heartbeat: WorkerHeartbeatParams;
@@ -130,6 +156,8 @@ export function closeInvalidWorkerFrame(socket: WorkerFrameSocket): void {
 }
 
 export class WorkerConnectionFrameDispatcher {
+  private readonly observations = new Set<string>();
+  private warnedObservationLoss = false;
   private readonly pending = createPendingRequestRegistry<
     string,
     WorkerResponseFrame,
@@ -149,6 +177,12 @@ export class WorkerConnectionFrameDispatcher {
   dispatchReadyFrame(frame: unknown, socket: WorkerFrameSocket): void {
     if (isRecord(frame)) {
       if (frame.type === "res" && typeof frame.id === "string") {
+        if (this.observations.delete(frame.id)) {
+          if (!validateWorkerModelObservationResponse(frame) || !frame.ok) {
+            this.warnObservationLoss();
+          }
+          return;
+        }
         const pending = this.pending.get(frame.id);
         if (pending && this.resolvePendingFrame(frame.id, pending, frame)) {
           return;
@@ -188,7 +222,49 @@ export class WorkerConnectionFrameDispatcher {
     closeInvalidWorkerFrame(socket);
   }
 
+  private warnObservationLoss(): void {
+    if (!this.warnedObservationLoss) {
+      this.warnedObservationLoss = true;
+      process.emitWarning("Worker model observations could not be delivered");
+    }
+  }
+
+  // Use the turn socket's FIFO ordering, but never wait for a reply or interrupt
+  // the socket on a missing reply. Keep at most eight IDs until ACK or disconnect.
+  sendModelObservation(observation: WorkerModelObservation): void {
+    const socket = this.options.isReady() ? this.options.socket() : undefined;
+    if (
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      this.observations.size >= WORKER_MODEL_OBSERVATION_MAX_PENDING
+    ) {
+      this.warnObservationLoss();
+      return;
+    }
+    const id = randomUUID();
+    const frame = { type: "req", id, method: WORKER_MODEL_OBSERVATION_METHOD, params: observation };
+    this.observations.add(id);
+    const failed = () => {
+      if (this.observations.delete(id)) {
+        this.warnObservationLoss();
+      }
+    };
+    try {
+      socket.send(JSON.stringify(frame), (error) => {
+        if (error) {
+          failed();
+        }
+      });
+    } catch {
+      failed();
+    }
+  }
+
   rejectPending(error: Error): void {
+    if (this.observations.size > 0) {
+      this.observations.clear();
+      this.warnObservationLoss();
+    }
     this.pending.rejectAll(error);
   }
 
@@ -234,7 +310,7 @@ export class WorkerConnectionFrameDispatcher {
       return Promise.reject(toStructuredErrorObject(error));
     }
     const payloadLimit =
-      kind === "inference-start" || kind === "transcript"
+      kind === "inference-start" || kind === "transcript" || kind === "turn-admission"
         ? WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES
         : WORKER_PROTOCOL_MAX_PAYLOAD_BYTES;
     if (Buffer.byteLength(encoded, "utf8") > payloadLimit) {
@@ -255,7 +331,22 @@ export class WorkerConnectionFrameDispatcher {
       return Promise.reject(new Error("worker request id collision"));
     }
     try {
+      if (kind === "inference-start" && log.isEnabled("debug")) {
+        log.debug("worker inference send", {
+          runId: this.options.connectParams().admission.runId,
+          requestId: id,
+          bufferedBytes: readySocket.bufferedAmount,
+        });
+      }
       readySocket.send(encoded, (error) => {
+        if (kind === "inference-start" && log.isEnabled("debug")) {
+          log.debug("worker inference write complete", {
+            runId: this.options.connectParams().admission.runId,
+            requestId: id,
+            ok: !error,
+            bufferedBytes: readySocket.bufferedAmount,
+          });
+        }
         if (!error) {
           return;
         }
@@ -300,6 +391,13 @@ export class WorkerConnectionFrameDispatcher {
     } catch (error) {
       completed.reject(toStructuredErrorObject(error));
       return true;
+    }
+    if (completed.value.kind === "turn-admission" && log.isEnabled("debug")) {
+      log.debug("worker turn admission response received", {
+        runId: this.options.connectParams().admission.runId,
+        requestId: id,
+        ok: frame.ok,
+      });
     }
     completed.resolve(frame);
     return true;

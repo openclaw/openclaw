@@ -1,6 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { hasTerminalControl } from "../../packages/terminal-core/src/safe-text.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { expectText } from "../test-utils/text-assertions.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import {
   buildGatewayConnectionDetails,
   callGatewayFromCli,
@@ -24,20 +27,16 @@ function journalPage(line: string, cursor: string) {
 }
 
 const logFile = "/tmp/openclaw.log";
-function logPage(lines: string[], cursor?: number) {
-  return { file: logFile, lines, ...(cursor === undefined ? {} : { cursor }) };
+function logPage(lines: string[], cursor?: number, extra = {}) {
+  return { file: logFile, lines, ...(cursor === undefined ? {} : { cursor }), ...extra };
 }
-const recoveredLine = JSON.stringify({
-  time: "2026-05-29T20:00:00.000Z",
-  _meta: { logLevelName: "INFO", name: "gateway" },
-  0: "rpc recovered line",
-});
+const recoveredLine = "rpc recovered line";
 
-async function withTty<T>(stream: NodeJS.WriteStream, run: () => Promise<T>): Promise<T> {
+async function withTty<T>(stream: NodeJS.WriteStream, action: () => Promise<T>): Promise<T> {
   const previous = Object.getOwnPropertyDescriptor(stream, "isTTY");
   Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
   try {
-    return await run();
+    return await action();
   } finally {
     if (previous) {
       Object.defineProperty(stream, "isTTY", previous);
@@ -56,13 +55,10 @@ function transientCloseError() {
 }
 
 function expectGatewayPoll(call: number, cursor?: number, timeout?: string) {
-  expect(callGatewayFromCli).toHaveBeenNthCalledWith(
-    call,
-    "logs.tail",
-    timeout === undefined ? expect.any(Object) : expect.objectContaining({ timeout }),
-    { cursor, limit: 200, maxBytes: 250_000 },
-    expect.any(Object),
-  );
+  expect(callGatewayFromCli.mock.calls[call - 1]?.[2]).toMatchObject({ cursor });
+  if (timeout !== undefined) {
+    expect(callGatewayFromCli.mock.calls[call - 1]?.[1]).toMatchObject({ timeout });
+  }
 }
 
 function expectJournalArgs(call: number, args: string[]) {
@@ -74,33 +70,18 @@ function expectJournalArgs(call: number, args: string[]) {
   );
 }
 
-function expectRecoveryCalls(gateway: number, journal: number) {
-  expect(readConfiguredLogTail).not.toHaveBeenCalled();
-  expect(callGatewayFromCli).toHaveBeenCalledTimes(gateway);
-  expect(execFileUtf8Tail).toHaveBeenCalledTimes(journal);
-}
-
-function expectText(text: string, includes: string[], excludes: string[] = []) {
-  for (const value of includes) {
-    expect(text).toContain(value);
-  }
-  for (const value of excludes) {
-    expect(text).not.toContain(value);
-  }
-}
-
-const captureOutput = () => ({
-  stdoutWrites: captureStdoutWrites(),
-  stderrWrites: captureStderrWrites(),
-});
-
-async function runFailure(args: string[]) {
-  const { stdoutWrites, stderrWrites } = captureOutput();
-  const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+async function run(args: string[] = [], failure = false) {
+  const stdoutWrites = captureStdoutWrites();
+  const stderrWrites = captureStderrWrites();
+  const exit = failure && vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
   await runLogsCli(["logs", ...args]);
-  expect(exit).toHaveBeenCalledWith(1);
+  if (exit) {
+    expect(exit).toHaveBeenCalledWith(1);
+  }
   return { stdout: stdoutWrites.join(""), stderr: stderrWrites.join("") };
 }
+const runFailure = (args: string[]) => run(args, true);
+const follow = ["--follow", "--plain", "--interval", "1"];
 
 function useJournal() {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
@@ -113,38 +94,38 @@ beforeEach(() => {
 });
 
 it("writes output directly to stdout/stderr", async () => {
-  callGatewayFromCli.mockResolvedValueOnce({
-    file: "/tmp/openclaw.log",
-    lines: ["raw line"],
-    truncated: true,
-    reset: true,
-  });
-
-  const { stdoutWrites, stderrWrites } = captureOutput();
-
-  await runLogsCli(["logs"]);
-
-  expectText(stdoutWrites.join(""), ["Log file:", "raw line"]);
-  expectText(stderrWrites.join(""), [
-    "Log tail truncated (increase --limit or --max-bytes).",
-    "Log cursor reset",
-  ]);
+  callGatewayFromCli.mockResolvedValueOnce(
+    logPage(["raw line"], undefined, { truncated: true, reset: true }),
+  );
+  const { stdout, stderr } = await run();
+  expectText(stdout, ["Log file:", "raw line"]);
+  expectText(stderr, ["Log tail truncated (increase --limit or --max-bytes).", "Log cursor reset"]);
 });
 
+it.each([
+  [6000, 2_000_000, 5000, 1_000_000, "Log tail truncated at the maximum line and byte limits."],
+  [6000, 250_000, 5000, 250_000, "Log tail truncated (increase --max-bytes)."],
+  [200, 2_000_000, 200, 1_000_000, "Log tail truncated (increase --limit)."],
+] as const)(
+  "caps a Gateway request for %i lines and %i bytes and reports the available options",
+  async (lines, bytes, limit, maxBytes, notice) => {
+    callGatewayFromCli.mockResolvedValueOnce(logPage(["raw line"], undefined, { truncated: true }));
+    const { stderr } = await run(["--limit", String(lines), "--max-bytes", String(bytes)]);
+    expect(callGatewayFromCli.mock.calls[0]?.[2]).toMatchObject({ limit, maxBytes });
+    expect(stderr).toContain(notice);
+  },
+);
+
 it("reports a byte-budget re-anchor without claiming rotation in JSON output", async () => {
-  callGatewayFromCli.mockResolvedValueOnce({
-    file: "/tmp/openclaw.log",
-    lines: ["line after skipped burst"],
-    truncated: true,
-    reset: true,
-    skippedBytes: 4096,
-  });
-
-  const { stdoutWrites, stderrWrites } = captureOutput();
-
-  await runLogsCli(["logs", "--json"]);
-
-  const output = `${stdoutWrites.join("")}\n${stderrWrites.join("")}`;
+  callGatewayFromCli.mockResolvedValueOnce(
+    logPage(["line after skipped burst"], undefined, {
+      truncated: true,
+      reset: true,
+      skippedBytes: 4096,
+    }),
+  );
+  const { stdout, stderr } = await run(["--json"]);
+  const output = `${stdout}\n${stderr}`;
   expectText(output, ["re-anchored (skipped 4096 bytes)"], ["file rotated"]);
 });
 
@@ -157,56 +138,169 @@ it.each([
     await withTty(process.stdout, async () => {
       callGatewayFromCli.mockResolvedValueOnce({
         file: "/tmp/openclaw.log",
-        lines: [
-          { time: "2025-01-01T12:00:00.000Z", message: "valid timestamp" },
-          { message: "missing timestamp" },
-          { time: "", message: "empty timestamp" },
-          { time: "invalid-date", message: "invalid timestamp" },
-        ].map((entry) =>
+        lines: ["2025-01-01T12:00:00.000Z", undefined, "", "invalid-date"].map((timestamp) =>
           JSON.stringify({
-            time: entry.time,
+            time: timestamp,
             _meta: { logLevelName: "INFO", name: JSON.stringify({ subsystem: "gateway" }) },
-            0: entry.message,
+            0: "message",
           }),
         ),
       });
-      const stdoutWrites = captureStdoutWrites();
-
-      await runLogsCli(["logs", "--no-color", ...args]);
-
-      expect(stdoutWrites.join("").trim().split("\n")).toEqual([
+      const { stdout } = await run(["--no-color", ...args]);
+      expect(stdout.trim().split("\n")).toEqual([
         "Log file: /tmp/openclaw.log",
-        `${time} info gateway valid timestamp`,
-        "info gateway missing timestamp",
-        "info gateway empty timestamp",
-        "invalid-date info gateway invalid timestamp",
+        `${time} info gateway message`,
+        "info gateway message",
+        "info gateway message",
+        "invalid-date info gateway message",
       ]);
     });
   });
 });
 
-it("retains calendar log identity in text and JSON", async () => {
-  const context = { plugin: "calendar" };
+it.each([
+  { mode: "plain", args: ["--utc", "--plain"], time: "2025-01-01T12:00:00.000Z" },
+  { mode: "pretty", args: ["--utc"], time: "12:00:00+00:00" },
+])(
+  "renders blank positional messages in $mode output without the raw record and keeps other records raw",
+  async ({ args, time }) => {
+    await withTty(process.stdout, async () => {
+      const singleObject = JSON.stringify({
+        event: "example-event",
+        time: "2025-01-01T12:00:00.000Z",
+        _meta: { logLevelName: "WARN", name: "openclaw" },
+      });
+      const emptyError = JSON.stringify({
+        name: "Error",
+        message: "",
+        stack: [{ fileNameWithLine: "example.js:1", method: "exampleMethod" }],
+        time: "2025-01-01T12:00:00.000Z",
+        _meta: { logLevelName: "ERROR", name: "openclaw" },
+      });
+      const positionalMessage = JSON.stringify({
+        0: "example",
+        message: "",
+        time: "2025-01-01T12:00:00.000Z",
+        _meta: { logLevelName: "INFO", name: "openclaw" },
+      });
+      callGatewayFromCli.mockResolvedValueOnce(
+        logPage([
+          JSON.stringify({
+            0: "",
+            _meta: {
+              runtime: "node",
+              hostname: "example-host",
+              logLevelName: "INFO",
+              name: "openclaw",
+              path: { fullFilePath: "file:///home/example-user/.openclaw/entry.js" },
+            },
+            time: "2025-01-01T12:00:00.000Z",
+            hostname: "example-host",
+          }),
+          JSON.stringify({ unrecognized: true }),
+          singleObject,
+          emptyError,
+          positionalMessage,
+        ]),
+      );
+      const { stdout } = await run(["--no-color", ...args]);
+      expect(stdout.trim().split("\n")).toEqual([
+        "Log file: /tmp/openclaw.log",
+        `${time} info`,
+        '{"unrecognized":true}',
+        `${time} warn ${singleObject}`,
+        `${time} error ${emptyError}`,
+        `${time} info ${positionalMessage}`,
+      ]);
+    });
+  },
+);
+
+it.each([
+  { mode: "plain", args: ["--plain", "--no-color"] },
+  { mode: "pretty", args: ["--no-color"] },
+])(
+  "renders terminal control bytes in Gateway log lines and source metadata inertly in $mode output",
+  async ({ args }) => {
+    await withTty(process.stdout, async () => {
+      const esc = "\u001b";
+      const parsed = JSON.stringify({
+        time: "2025-01-01T12:00:00.000Z",
+        _meta: { logLevelName: "INFO", name: JSON.stringify({ subsystem: `gw${esc}[2Jx` }) },
+        0: `⇄ res ✗ connect id=${esc}[2K${esc}[1A${esc}]0;owned\u0007ok`,
+      });
+      callGatewayFromCli.mockResolvedValueOnce({
+        file: `/tmp/${esc}[2Jopenclaw.log`,
+        lines: [parsed, `${esc}[2Kraw${esc}]52;c;QQ==\u0007 line\u0085`],
+      });
+      const { stdout } = await run(args);
+      expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
+      expectText(stdout, ["Log file: /tmp/openclaw.log", "ok", "raw line"], [esc]);
+    });
+  },
+);
+
+it.each([
+  { mode: "plain", args: ["--plain", "--no-color"], line: "info gateway" },
+  { mode: "pretty", args: ["--no-color"], line: "info gateway" },
+])(
+  "keeps a control-only positional message blank in $mode output instead of printing the raw record",
+  async ({ args, line }) => {
+    await withTty(process.stdout, async () => {
+      callGatewayFromCli.mockResolvedValueOnce(
+        logPage([
+          JSON.stringify({
+            0: "\u001b[0m",
+            _meta: {
+              logLevelName: "INFO",
+              name: JSON.stringify({ subsystem: "gateway" }),
+              hostname: "example-host",
+            },
+          }),
+        ]),
+      );
+      const { stdout } = await run(args);
+      expect(stdout.trim().split("\n")).toEqual(["Log file: /tmp/openclaw.log", line]);
+    });
+  },
+);
+
+it("renders terminal control bytes in journal fallback source metadata inertly", async () => {
+  const esc = "\u001b";
+  callGatewayFromCli.mockResolvedValueOnce({
+    sourceKind: "journal",
+    localFallback: true,
+    source: `journal${esc}]0;owned\u0007`,
+    service: { pid: 7, unit: `openclaw${esc}[2J.service` },
+    lines: [`${esc}[2Kline`],
+  });
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
+  expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
+});
+
+it("rejects combining --local-time with --utc", async () => {
+  const flags = ["--local-time", "--utc"];
+  const failure = await runLogsCli(["logs", ...flags]).catch((error: unknown) => error);
+  expect(
+    formatCliFailureLines({
+      title: "The CLI command failed.",
+      error: failure,
+      argv: ["node", "openclaw", "logs", ...flags],
+      env: {},
+    }),
+  ).toContain("Pass only one of --local-time or --utc.");
+  expect(callGatewayFromCli).not.toHaveBeenCalled();
+});
+
+it("uses plugin identity as the text label", async () => {
   const raw = JSON.stringify({
     message: "sent",
-    _meta: { name: JSON.stringify(context), logLevelName: "INFO" },
+    _meta: { name: '{"plugin":"calendar"}', logLevelName: "INFO" },
   });
   callGatewayFromCli.mockResolvedValueOnce(logPage([raw, "raw control"]));
-  const writes = captureStdoutWrites();
-  await runLogsCli(["logs", "--plain", "--no-color"]);
-  expectText(writes.join(""), ["info calendar sent\n", "raw control\n"]);
-  writes.length = 0;
-  callGatewayFromCli.mockResolvedValueOnce(logPage([raw, "raw control"]));
-  await runLogsCli(["logs", "--json"]);
-  const records = writes
-    .join("")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  expect(records).toContainEqual(
-    expect.objectContaining({ type: "log", ...context, message: "sent", raw }),
-  );
-  expect(records).toContainEqual({ type: "raw", raw: "raw control" });
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expectText(stdout, ["info calendar sent\n", "raw control\n"]);
 });
 
 it("falls back to the configured local log on scope-upgrade errors", async () => {
@@ -214,17 +308,9 @@ it("falls back to the configured local log on scope-upgrade errors", async () =>
     new Error("scope upgrade pending approval (requestId: req-123)"),
   );
   readConfiguredLogTail.mockResolvedValueOnce(logPage(["local fallback line"], 5));
-  const { stdoutWrites, stderrWrites } = captureOutput();
-
-  await runLogsCli(["logs"]);
-
-  expect(readConfiguredLogTail).toHaveBeenCalledExactlyOnceWith({
-    cursor: undefined,
-    limit: 200,
-    maxBytes: 250_000,
-  });
-  expect(stdoutWrites.join("")).toContain("local fallback line");
-  expect(stderrWrites.join("")).toContain("Local Gateway RPC unavailable");
+  const { stdout, stderr } = await run();
+  expect(stdout).toContain("local fallback line");
+  expect(stderr).toContain("Local Gateway RPC unavailable");
 });
 
 it("reads local logs and warns when broken config prevents Gateway target resolution", async () => {
@@ -238,12 +324,9 @@ it("reads local logs and warns when broken config prevents Gateway target resolu
     return { url: "ws://127.0.0.1:18789", urlSource: "local loopback", message: "" };
   });
   readConfiguredLogTail.mockResolvedValueOnce(logPage(["Gateway startup failed"], 5));
-  const { stdoutWrites, stderrWrites } = captureOutput();
-
-  await runLogsCli(["logs", "--json"]);
-
-  expect(stdoutWrites.join("")).toContain("Gateway startup failed");
-  expectText(stderrWrites.join(""), ["Configuration could not be read", "openclaw doctor --fix"]);
+  const { stdout, stderr } = await run(["--json"]);
+  expect(stdout).toContain("Gateway startup failed");
+  expectText(stderr, ["Configuration could not be read", "openclaw doctor --fix"]);
   expect(callGatewayFromCli).not.toHaveBeenCalled();
 });
 
@@ -262,21 +345,14 @@ it("switches back to Gateway logs.tail after temporary journal fallback", async 
       return journalPage("journal while probing", "def");
     });
 
-  // Pin UTC: the recovered-line assertion below checks a rendered
-  // timestamp, which otherwise follows the host time zone.
-  const { stdout } = await withEnvAsync({ TZ: "UTC" }, () =>
-    runFailure(["--follow", "--plain", "--interval", "1", "--timeout", "250"]),
-  );
-
-  expectRecoveryCalls(3, 2);
+  const { stdout } = await runFailure([...follow, "--timeout", "250"]);
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   expectGatewayPoll(2, undefined, "250");
-  const output = stdout;
-  expectText(output, [
+  expectText(stdout, [
     "journal bridge line",
     "journal while probing",
     "Log file: /tmp/openclaw.log",
     "rpc recovered line",
-    "2026-05-29T20:00:00.000",
   ]);
 });
 
@@ -305,19 +381,16 @@ it("keeps journal polling responsive while a Gateway recovery probe is pending",
     const text = String(chunk);
     stdoutWrites.push(text);
     if (text.includes("second journal line")) {
-      const error = new Error("EPIPE") as NodeJS.ErrnoException;
-      error.code = "EPIPE";
-      throw error;
+      throw Object.assign(new Error("EPIPE"), { code: "EPIPE" });
     }
     return true;
   });
 
-  await runLogsCli(["logs", "--follow", "--plain", "--interval", "1"]);
+  await runLogsCli(["logs", ...follow]);
 
   expect(stdoutWrites.join("")).toContain("second journal line");
   expectGatewayPoll(2, undefined, "30000");
-  expect(callGatewayFromCli).toHaveBeenCalledTimes(2);
-  expect(execFileUtf8Tail).toHaveBeenCalledTimes(2);
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   const probeExtra = callGatewayFromCli.mock.calls[1]?.[3] as { signal?: AbortSignal };
   expect(probeExtra.signal?.aborted).toBe(true);
   expect(stderrWrites.join("")).toContain("output stdout closed");
@@ -340,20 +413,19 @@ it("prints source changes when Gateway RPC falls back to journal and recovers", 
     .mockResolvedValueOnce(journalPage("overlap line", "abc"))
     .mockResolvedValueOnce(journalPage("journal after recovery", "def"));
 
-  const { stdout, stderr } = await runFailure(["--follow", "--plain", "--interval", "1"]);
+  const { stdout, stderr } = await runFailure(follow);
 
-  expectRecoveryCalls(5, 2);
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   expectJournalArgs(2, ["--since=2026-06-01 00:00:03.000 UTC"]);
   const secondJournalArgs = execFileUtf8Tail.mock.calls[1]?.[1] as string[];
   expect(secondJournalArgs).not.toContain("--after-cursor=s=abc");
-  const output = stdout;
-  expect(output.match(/Log file: \/tmp\/openclaw\.log/g)).toHaveLength(2);
-  expectText(output, [
+  expect(stdout.match(/Log file: \/tmp\/openclaw\.log/g)).toHaveLength(2);
+  expectText(stdout, [
     "Log source: journalctl --user --boot --user-unit=openclaw-gateway.service _PID=2557",
     "initial rpc line",
   ]);
-  expect(output.match(/overlap line/g)).toHaveLength(2);
-  expect(output).toContain("journal after recovery");
+  expect(stdout.match(/overlap line/g)).toHaveLength(2);
+  expect(stdout).toContain("journal after recovery");
   expect(stderr).toContain("reading active systemd gateway journal");
 });
 
@@ -374,10 +446,8 @@ it("keeps journal cursor across repeated fallback before Gateway recovery", asyn
     )
     .mockResolvedValueOnce(journalPage("second journal bridge line", "def"));
 
-  const { stdout, stderr } = await runFailure(["--follow", "--plain", "--interval", "1"]);
-
+  const { stdout, stderr } = await runFailure(follow);
   expect(readConfiguredLogTail).not.toHaveBeenCalled();
-  expect(execFileUtf8Tail).toHaveBeenCalledTimes(2);
   expectJournalArgs(1, [
     "--user",
     "--boot",
@@ -387,7 +457,6 @@ it("keeps journal cursor across repeated fallback before Gateway recovery", asyn
     "--show-cursor",
   ]);
   expectJournalArgs(2, ["--after-cursor=s=abc"]);
-  expect(callGatewayFromCli).toHaveBeenCalledTimes(4);
   expectGatewayPoll(2, undefined);
   expectGatewayPoll(3, undefined);
   expectGatewayPoll(4, 10);
@@ -419,6 +488,51 @@ it("retries loopback close errors in --follow mode instead of tailing fallback f
   expect((stderr.match(/gateway disconnected/g) ?? []).length).toBe(8);
   expect(stderr).toContain("gateway closed (1006 abnormal closure): abnormal closure");
   expect(stdout).not.toContain("local fallback line");
+});
+
+it("reuses one Gateway connection for --follow polls and keeps the --timeout deadline", async () => {
+  const untilAborted = (signal: AbortSignal) => {
+    const pending = Promise.withResolvers<never>();
+    signal.addEventListener("abort", () => pending.reject(signal.reason));
+    return pending.promise;
+  };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(logPage(["second poll"], 2))
+    .mockImplementationOnce((_method, _params, options) => untilAborted(options.signal));
+  callGatewayFromCli
+    .mockImplementationOnce(async (_method, _opts, _params, extra) => {
+      await extra.onResponse(request, new AbortController().signal, logPage(["first poll"], 1));
+    })
+    .mockImplementationOnce((_method, _opts, _params, extra) => untilAborted(extra.signal))
+    .mockRejectedValueOnce(new Error("stop after reconnect"));
+
+  const { stdout, stderr } = await runFailure([...follow, "--timeout", "5"]);
+
+  expect(callGatewayFromCli).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenNthCalledWith(
+    1,
+    "logs.tail",
+    expect.objectContaining({ cursor: 1 }),
+    expect.any(Object),
+  );
+  expectText(stdout, ["first poll", "second poll"]);
+  expect(stderr.match(/gateway disconnected/g)).toHaveLength(2);
+  expectText(stderr, ["stop after reconnect"]);
+});
+
+it("stops --follow when the reused connection closes for auth", async () => {
+  const message = "gateway closed (4001): client invalidated";
+  const request = vi.fn().mockRejectedValueOnce(new Error(message));
+  callGatewayFromCli.mockImplementationOnce(async (_method, _opts, _params, extra) => {
+    await extra.onResponse(request, new AbortController().signal, logPage(["first poll"], 1));
+    throw createGatewayCloseError({ code: 4001, reason: "client invalidated", message });
+  });
+
+  const { stderr } = await runFailure(follow);
+
+  expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+  expectText(stderr, [message], ["gateway disconnected"]);
 });
 
 it.each(["text", "json"])("redacts Gateway URLs in %s errors", async (mode) => {

@@ -28,19 +28,19 @@ function createOutput(
   return output as NodeJS.WriteStream;
 }
 
-function withStdinIsRaw<T>(isRaw: boolean, run: () => T): T {
-  const original = Object.getOwnPropertyDescriptor(process.stdin, "isRaw");
-  Object.defineProperty(process.stdin, "isRaw", {
+function withStdinMode<T>(isTTY: boolean, isRaw: boolean, run: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process, "stdin");
+  Object.defineProperty(process, "stdin", {
     configurable: true,
-    value: isRaw,
+    value: { isTTY, isRaw },
   });
   try {
     return run();
   } finally {
     if (original) {
-      Object.defineProperty(process.stdin, "isRaw", original);
+      Object.defineProperty(process, "stdin", original);
     } else {
-      Reflect.deleteProperty(process.stdin, "isRaw");
+      Reflect.deleteProperty(process, "stdin");
     }
   }
 }
@@ -74,13 +74,15 @@ describe("cli progress", () => {
     "bounds spinner output at %i columns and removes its resize listener",
     (columns, label, expected) => {
       const stream = createOutput(true, undefined, columns);
-      const reporter = progress({ label, stream });
-      if (expected === undefined) {
-        expect(spinnerInstance.start).not.toHaveBeenCalled();
-      } else {
-        expect(spinnerInstance.start).toHaveBeenCalledWith(theme.accent(expected));
-      }
-      reporter.done();
+      withStdinMode(true, false, () => {
+        const reporter = progress({ label, stream });
+        if (expected === undefined) {
+          expect(spinnerInstance.start).not.toHaveBeenCalled();
+        } else {
+          expect(spinnerInstance.start).toHaveBeenCalledWith(theme.accent(expected));
+        }
+        reporter.done();
+      });
       expect(stream.listenerCount("resize")).toBe(0);
     },
   );
@@ -98,12 +100,7 @@ describe("cli progress", () => {
 
   it("does not render progress updates after the reporter is finished", () => {
     const { writes, stream } = captureOutput(false);
-    const reporter = progress({
-      label: "Indexing memory...",
-      total: 10,
-      stream,
-      fallback: "log",
-    });
+    const reporter = progress({ label: "Indexing memory...", total: 10, stream, fallback: "log" });
     reporter.done();
     reporter.setLabel("Late progress");
     reporter.setPercent(50);
@@ -130,7 +127,7 @@ describe("cli progress", () => {
   it("routes clack spinner output through the progress stream", () => {
     const stream = createOutput(true, vi.fn());
 
-    withStdinIsRaw(false, () => {
+    withStdinMode(true, false, () => {
       const reporter = progress({ label: "Loading", stream, fallback: "spinner" });
       expect(spinner).toHaveBeenCalledWith({ output: stream });
       expect(spinnerInstance.start).toHaveBeenCalledWith(expect.stringContaining("Loading"));
@@ -138,9 +135,18 @@ describe("cli progress", () => {
     });
   });
 
+  it("keeps terminal progress from consuming redirected stdin", () => {
+    const stream = createOutput(true);
+
+    withStdinMode(false, false, () => {
+      progress({ label: "Loading", stream });
+      expect(spinner).not.toHaveBeenCalled();
+    });
+  });
+
   it("does not write terminal controls when raw TUI input suppresses the default spinner", () => {
     const { writes, stream } = captureOutput();
-    withStdinIsRaw(true, () => {
+    withStdinMode(true, true, () => {
       const reporter = progress({ label: "Scanning", total: 2, stream });
       reporter.setLabel("Still scanning");
       reporter.tick();
@@ -152,9 +158,7 @@ describe("cli progress", () => {
 
   it("unregisters a delayed tty progress line when done before start", () => {
     const { writes: firstWrites, stream: firstStream } = captureOutput();
-    const secondWrite = vi.fn();
-    const secondStream = createOutput(true, secondWrite);
-
+    const { writes: secondWrites, stream: secondStream } = captureOutput();
     const delayed = lineProgress("Delayed", firstStream, 10_000);
     delayed.done();
 
@@ -162,14 +166,17 @@ describe("cli progress", () => {
     next.done();
 
     expect(firstWrites).toStrictEqual([]);
-    expect(secondWrite).toHaveBeenCalledWith(theme.accent("Next"));
+    expect(secondWrites).toContain(theme.accent("Next"));
   });
 
   it.each(["resolve", "reject"] as const)(
     "releases the line after work callbacks %s",
     async (outcome) => {
       const { writes: events, stream } = captureOutput();
-      const oscSupported = supportsOscProgress(process.env);
+      const osc = (state: number) =>
+        supportsOscProgress(process.env) ? [`\x1b]9;4;${state};0\x1b\\`] : [];
+      const clearLine = "\r\x1b[2K";
+      const render = (label: string) => [...osc(3), clearLine, theme.accent(label)];
       const error = new Error("work failed");
       const work = withProgress({ label: "Work", stream, fallback: "line" }, async (reporter) => {
         onTestFinished(() => reporter.done());
@@ -187,15 +194,11 @@ describe("cli progress", () => {
         await expect(work).resolves.toBe("value");
       }
       expect(events).toEqual([
-        ...(oscSupported ? ["\x1b]9;4;3;0\x1b\\"] : []),
-        "\r\x1b[2K",
-        theme.accent("Work"),
+        ...render("Work"),
         "callback",
-        ...(oscSupported ? ["\x1b]9;4;3;0\x1b\\"] : []),
-        "\r\x1b[2K",
-        theme.accent("Updated"),
-        ...(oscSupported ? ["\x1b]9;4;0;0\x1b\\"] : []),
-        "\r\x1b[2K",
+        ...render("Updated"),
+        ...osc(0),
+        clearLine,
       ]);
       lineProgress("Next", stream);
       expect(events.at(-1)).toBe(theme.accent("Next"));

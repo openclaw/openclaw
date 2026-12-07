@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sanitizeUserFacingText } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { stripLeadingEmptyLines } from "../../shared/text/strip-leading-empty-lines.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import {
   copyReplyPayloadMetadata,
@@ -15,6 +16,10 @@ import type {
   NormalizeReplyOutcome as PayloadNormalizationOutcome,
   NormalizeReplySkipReason,
 } from "./normalize-reply-skip-reason.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import {
   resolveResponsePrefixTemplate,
   type ResponsePrefixContext,
@@ -43,8 +48,13 @@ function resolveNormalizeReplyTransformOwner(
 }
 
 type NormalizeReplyOptions = {
+  /** Destination-owned names, command permissions and resolved setting presentation. */
+  providerNotice?: ProviderNoticeOptions;
   responsePrefix?: string;
   applyChannelTransforms?: boolean;
+  preserveLeadingSourceBoundary?: boolean;
+  /** The same delivery owner already applied filtering, transforms, and prefix. */
+  prepared?: boolean;
   /** Context for template variable interpolation in responsePrefix */
   responsePrefixContext?: ResponsePrefixContext;
   onHeartbeatStrip?: () => void;
@@ -54,31 +64,41 @@ type NormalizeReplyOptions = {
 };
 
 export function normalizeReplyPayloadOutcome(
-  payload: ReplyPayload,
+  input: ReplyPayload,
   opts: NormalizeReplyOptions = {},
 ): NormalizeReplyOutcome {
+  const payload = prepareProviderFailurePayload(input, opts.providerNotice);
+  if (opts.prepared) {
+    // A prepared continuation can change dispatch lanes without repeating its
+    // prefix or channel transform; only the block's leading boundary changes.
+    return {
+      kind: "deliver",
+      payload:
+        !opts.preserveLeadingSourceBoundary && payload.text?.startsWith("\n")
+          ? copyReplyPayloadMetadata(payload, {
+              ...payload,
+              text: stripLeadingEmptyLines(payload.text),
+            })
+          : payload,
+    };
+  }
   const suppress = (reason: NormalizeReplySkipReason): NormalizeReplyOutcome => {
     opts.onSkip?.(reason);
     return { kind: "suppress", reason };
   };
   const applyChannelTransforms = opts.applyChannelTransforms ?? true;
   const hasContent = (text: string | undefined) =>
-    hasReplyPayloadContent(
-      {
-        ...payload,
-        text,
-      },
-      {
-        trimText: true,
-      },
-    );
-  const trimmed = normalizeOptionalString(payload.text) ?? "";
+    hasReplyPayloadContent({
+      ...payload,
+      text,
+    });
+  let text = payload.text;
+  const trimmed = normalizeOptionalString(text) ?? "";
   const hasSpeechContent = hasReplyPayloadSpeechContent(payload);
   if (!hasContent(trimmed) && !hasSpeechContent) {
     return suppress("empty");
   }
 
-  let text = payload.text;
   if (getReplyPayloadMetadata(payload)?.silentReply === true) {
     if (!hasContent("") && !hasSpeechContent) {
       return suppress("silent");
@@ -90,7 +110,7 @@ export function normalizeReplyPayloadOutcome(
     text = "";
   }
 
-  if (text?.includes(HEARTBEAT_TOKEN)) {
+  if (!payload.failure && text?.includes(HEARTBEAT_TOKEN)) {
     const stripped = stripHeartbeatToken(text, { mode: "message" });
     if (stripped.didStrip) {
       opts.onHeartbeatStrip?.();
@@ -105,13 +125,16 @@ export function normalizeReplyPayloadOutcome(
     return suppress("silent");
   }
 
-  if (text) {
+  if (text && !payload.failure) {
     text = payload.isError
       ? renderUserFacingText(text, {
           errorContext: true,
           conversationContext: opts.conversationContext,
         })
-      : sanitizeUserFacingText(text, { conversationContext: opts.conversationContext });
+      : sanitizeUserFacingText(text, {
+          conversationContext: opts.conversationContext,
+          preserveLeadingSourceBoundary: opts.preserveLeadingSourceBoundary,
+        });
   }
   if (!hasContent(text) && !hasSpeechContent) {
     return suppress("empty");
@@ -143,6 +166,7 @@ export function normalizeReplyPayloadOutcome(
 
   if (
     effectivePrefix &&
+    !payload.failure &&
     text &&
     text.trim() !== HEARTBEAT_TOKEN &&
     !text.startsWith(effectivePrefix)

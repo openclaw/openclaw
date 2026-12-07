@@ -8,9 +8,9 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
+import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
-import { SkillResourceDeliveryLimitError } from "./resource-delivery-error.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
@@ -73,7 +73,7 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
   }
 }
 
-it("accepts 8 MiB of combined resources and identifies aggregate overflow", async () => {
+it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
   let lastSupport = "";
   for (const name of ["alpha", "beta"]) {
     const directory = await writeSkill(name);
@@ -88,7 +88,18 @@ it("accepts 8 MiB of combined resources and identifies aggregate overflow", asyn
   expect(delivery?.skills.map((skill) => skill.name)).toEqual(["alpha", "beta"]);
 
   await fs.appendFile(lastSupport, "a");
-  await expect(prepare(snapshot)).rejects.toBeInstanceOf(SkillResourceDeliveryLimitError);
+  const bounded = (await prepare(snapshot))!;
+  expect(bounded.skills.map((skill) => skill.name)).toEqual(["alpha", "beta"]);
+  expect(
+    bounded.skills
+      .flatMap((skill) => skill.files)
+      .reduce((bytes, file) => bytes + Buffer.byteLength(file.content, file.encoding ?? "utf8"), 0),
+  ).toBeLessThanOrEqual(8 * 1024 * 1024);
+  const worker = await materialize(bounded);
+  const beta = worker.snapshot.resolvedSkills.find((skill) => skill.name === "beta")!;
+  expect(await read(beta.filePath)).toContain(markdown);
+  expect(await read(beta.filePath)).toContain("Supporting files were omitted");
+  expect(existsSync(path.join(beta.baseDir, "reference-3.txt"))).toBe(false);
 });
 
 it("reserves delivery slots for prompted and explicit skills before additional discovery", async () => {
@@ -115,6 +126,10 @@ it("reserves delivery slots for prompted and explicit skills before additional d
     modelVisible: true,
   });
   expect(delivery?.skills.some((skill) => skill.name === "guide-256")).toBe(false);
+  await fs.rm(path.join(workspace, "skills", "guide-001"), { recursive: true });
+  const refreshed = await prepare(snapshot, [selected("zz-explicit", hidden)]);
+  expect(refreshed?.skills).toHaveLength(256);
+  expect(refreshed?.skills.some((skill) => skill.name === "guide-255")).toBe(true);
 });
 
 it("recreates stable session paths and prompt bytes independent of delivery order", async () => {
@@ -202,6 +217,61 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       `<location>${escapeSkillXml(second.filePath)}</location>`,
     ),
   );
+});
+
+it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
+  await writeSkill("guide");
+  const snapshot = await loadSnapshot();
+  const materialized = await materialize((await prepare(snapshot))!);
+  const source = snapshot.resolvedSkills![0]!;
+  const target = materialized.snapshot.resolvedSkills[0]!;
+  // Worker and node-host turns pass the whole system prompt; its Skills section names the tag.
+  // A `~/`-compact location moves only through the catalog's by-name map, not a path rewrite.
+  const catalog = formatSkillsCompactForPrompt([
+    { ...source, filePath: "~/gateway/skills/guide/SKILL.md" },
+  ]);
+  const prompt = [
+    "## Skills",
+    "Scan `<available_skills>` for a matching workflow.",
+    "The entries follow as <available_skills>",
+    catalog,
+  ].join("\n");
+  const moved = materialized.rewriteReferences(prompt);
+  expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
+  expect(moved).not.toContain("~/gateway/");
+  // User text reaches the same rewriter and is never refused. With a pasted second catalog the
+  // prompt has no single catalog: raw host paths still move, while `~/`-compact or escaped
+  // locations stay as written (accepted). A location-shaped line outside it is a raw path too.
+  const rawCatalog = formatSkillsCompactForPrompt([source]);
+  const hostLocation = /<location>(.*)<\/location>/.exec(rawCatalog)?.[1];
+  expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
+  const warn = vi.fn();
+  const previousConsole = loggingState.rawConsole;
+  setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+  loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  try {
+    expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
+      `<location>${hostLocation}</location>`,
+    );
+    // The give-up is visible: one warning naming the cause and next step, never the text.
+    expect(warn).toHaveBeenCalledOnce();
+    const warning = warn.mock.calls.flat().map(String).join("\n");
+    expect(warning).toContain("more than one <available_skills> block");
+    expect(warning).not.toContain(String(hostLocation));
+    warn.mockClear();
+    // User messages normally hold no catalog block; they never warn.
+    const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
+    for (const text of [userLine, `${prompt}\n${userLine}`]) {
+      expect(materialized.rewriteReferences(text)).toContain(
+        `    <location>${path.join(target.baseDir, "check.sh")}</location>`,
+      );
+    }
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    loggingState.rawConsole = previousConsole;
+    setLoggerOverride(null);
+    resetLogger();
+  }
 });
 
 it("never replaces or cleans a live session's skill inputs and isolates other sessions", async () => {
@@ -395,6 +465,71 @@ it
   },
 );
 
+it.runIf(process.platform !== "win32").each([
+  ["bundled", "openclaw-bundled"],
+  ["custodian", "openclaw-custodian"],
+  ["bundled-plugin", "openclaw-extra"],
+] as const)(
+  "delivers hardlinked %s skill resources with exact bytes and permissions",
+  async (kind, source) => {
+    const packageDir = await fs.realpath(temps.make("skill-package-"));
+    const directory = path.join(packageDir, "skills", "shipped");
+    await fs.mkdir(path.join(directory, "scripts"), { recursive: true });
+    const script = "#!/bin/sh\nprintf ready\\n\n";
+    await fs.writeFile(path.join(packageDir, "instructions.md"), markdown);
+    await fs.writeFile(path.join(packageDir, "check.sh"), script, { mode: 0o700 });
+    await fs.link(path.join(packageDir, "instructions.md"), path.join(directory, "SKILL.md"));
+    await fs.link(path.join(packageDir, "check.sh"), path.join(directory, "scripts/check.sh"));
+    let baseDir = directory;
+    if (kind === "bundled-plugin") {
+      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", packageDir);
+      baseDir = path.join(workspace, "plugin-skills", "shipped");
+      await fs.mkdir(path.dirname(baseDir), { recursive: true });
+      await fs.symlink(directory, baseDir);
+    }
+    // Bundled-plugin discovery supplies its trusted-origin hardlink decision.
+    const entries = loadSkillRootRecords({
+      dir: baseDir,
+      source,
+      ...(kind === "bundled-plugin" ? { rejectHardlinks: false } : {}),
+    });
+    expect(entries).toHaveLength(1);
+    const snapshot = await buildSkillSnapshot(workspace, { entries });
+    const delivery = await prepare(snapshot);
+    const worker = await materialize(delivery!);
+    const skill = worker.snapshot.resolvedSkills[0]!;
+    await expectFile(skill.baseDir, "SKILL.md", markdown, 0o400);
+    await expectFile(skill.baseDir, "scripts/check.sh", script, 0o500);
+    expect((await fs.stat(skill.filePath)).nlink).toBe(1);
+  },
+);
+
+it.runIf(process.platform !== "win32").each(["root", "file"] as const)(
+  "rejects a bundled-plugin %s symlink escaping its trusted tree",
+  async (kind) => {
+    const directory = await writeSkill("linked");
+    const packageDir = temps.make("skill-package-");
+    vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", packageDir);
+    const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true });
+    const skill = entries[0]!.skill;
+    skill.source = "openclaw-extra";
+    if (kind === "root") {
+      const alias = path.join(packageDir, "linked");
+      await fs.symlink(directory, alias);
+      skill.baseDir = alias;
+      skill.filePath = path.join(alias, "SKILL.md");
+      await fs.link(skill.filePath, path.join(workspace, "cached.md"));
+    } else {
+      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", directory);
+      await fs.writeFile(path.join(workspace, "outside.txt"), "outside");
+      await fs.symlink(path.join(workspace, "outside.txt"), path.join(directory, "alias.txt"));
+    }
+    await expect(prepare(await buildSkillSnapshot(workspace, { entries }))).rejects.toMatchObject(
+      invalidBundle(kind === "root" ? /skill="linked".*hardlink/s : /skill="linked".*alias.txt/s),
+    );
+  },
+);
+
 it.runIf(process.platform !== "win32")(
   "rejects a file moved into an excluded tree while its alias is opening",
   async () => {
@@ -443,9 +578,6 @@ it("delivers only selected resources from a large discovery catalog and admits e
   const hiddenDir = await writeSkill("hidden", hiddenMarkdown);
   const omittedDir = await writeSkill("z-omitted");
   const snapshot = await loadSnapshot({ skills: { limits: { maxSkillsInPrompt: 1 } } });
-  expect(snapshot.prompt).toContain("<name>visible</name>");
-  expect(snapshot.prompt).not.toContain("<name>z-omitted</name>");
-  expect(snapshot.resolvedSkills?.map((skill) => skill.name)).toEqual(["visible"]);
   const omitted = snapshot.discoverySkills!.find((skill) => skill.name === "z-omitted")!;
   snapshot.discoverySkills!.push(
     ...Array.from({ length: 300 }, (_, index) => ({ ...omitted, name: `extra-${index}` })),

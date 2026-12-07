@@ -1,14 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ModelServingContextLimit } from "../agents/model-serving-context.js";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  recordModelServingContextLimit,
+  type ModelServingContextLimit,
+} from "../agents/model-serving-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type CatalogExpiryCapture = {
   providers: Map<string, number>;
   servingLimits: Map<string, ModelServingContextLimit[]>;
   observedServingLimits?: ModelServingContextLimit[];
-  refreshKeys?: Set<string>;
+  refresh?: { seen: Set<string>; retained: Set<string> };
   expiresAt?: number;
-  discoveryBudget?: { timeoutMs: number | null; deadlineMs: number };
+  discoveryBudget?: {
+    timeoutMs: number | null;
+    deadlineMs: number;
+    providerTimeouts?: Readonly<Record<string, number>>;
+  };
 };
 
 const capture = resolveGlobalSingleton(
@@ -20,6 +28,7 @@ const capture = resolveGlobalSingleton(
 export async function withProviderCatalogDiscoveryBudget<T>(
   timeoutMs: number | null,
   load: () => Promise<T>,
+  providerTimeouts?: Readonly<Record<string, number>>,
 ): Promise<T> {
   const parent = capture.getStore();
   const current: CatalogExpiryCapture = {
@@ -28,6 +37,7 @@ export async function withProviderCatalogDiscoveryBudget<T>(
       servingLimits: new Map(),
     }),
     discoveryBudget: {
+      providerTimeouts: providerTimeouts ?? parent?.discoveryBudget?.providerTimeouts,
       timeoutMs:
         timeoutMs === null
           ? (parent?.discoveryBudget?.timeoutMs ?? null)
@@ -50,23 +60,44 @@ export function getProviderCatalogDiscoveryBudget() {
   return capture.getStore()?.discoveryBudget;
 }
 
+/** Operator settings replace transport defaults; the admitted deadline still bounds acquisition. */
+export function resolveProviderCatalogDiscoveryTimeoutMs(providerId: string, timeoutMs?: number) {
+  if (timeoutMs === 0) {
+    return 0;
+  }
+  const budget = getProviderCatalogDiscoveryBudget();
+  return (
+    budget?.providerTimeouts?.[normalizeProviderId(providerId)] ??
+    timeoutMs ??
+    budget?.timeoutMs ??
+    5_000
+  );
+}
+
 export async function captureProviderCatalogExpiries<T>(
   load: () => Promise<T>,
   options: { refresh?: boolean } = {},
 ) {
   const providers = new Map<string, number>();
-  const refreshKeys = options.refresh ? new Set<string>() : undefined;
+  const refresh = options.refresh
+    ? { seen: new Set<string>(), retained: new Set<string>() }
+    : undefined;
   const servingLimits = new Map<string, ModelServingContextLimit[]>();
   const value = await capture.run(
     {
       providers,
-      refreshKeys,
+      refresh,
       servingLimits,
       discoveryBudget: capture.getStore()?.discoveryBudget,
     },
     load,
   );
-  return { value, providerExpiries: providers, servingLimits };
+  return {
+    value,
+    providerExpiries: providers,
+    servingLimits,
+    refreshedResponseKeys: refresh?.retained,
+  };
 }
 
 export async function withProviderCatalogExpiry<T>(
@@ -81,7 +112,7 @@ export async function withProviderCatalogExpiry<T>(
     providers: parent.providers,
     servingLimits: parent.servingLimits,
     observedServingLimits: [],
-    refreshKeys: parent.refreshKeys,
+    refresh: parent.refresh,
     discoveryBudget: parent.discoveryBudget,
   };
   const value = await capture.run(current, load);
@@ -99,7 +130,7 @@ export async function withProviderCatalogExpiry<T>(
 
 /** Bypass each selected response once, even when sibling hooks share its cache key. */
 export function consumeLiveCatalogRefresh(key: string): boolean {
-  const keys = capture.getStore()?.refreshKeys;
+  const keys = capture.getStore()?.refresh?.seen;
   if (!keys || keys.has(key)) {
     return false;
   }
@@ -108,15 +139,25 @@ export function consumeLiveCatalogRefresh(key: string): boolean {
   return true;
 }
 
-/** Hook-local observations publish only when the catalog owner accepts the hook result. */
-export function recordLiveServingContextLimit(limit: ModelServingContextLimit): void {
-  capture.getStore()?.observedServingLimits?.push(limit);
+/** Discovery publishes with its accepted catalog; request observations live only in this process. */
+export function recordLiveServingContextLimit(
+  limit: ModelServingContextLimit,
+  provider?: string,
+): void {
+  if (provider === undefined) {
+    capture.getStore()?.observedServingLimits?.push(limit);
+    return;
+  }
+  recordModelServingContextLimit(limit, provider);
 }
 
 /** Carry the cache's original deadline; a cache hit must not extend inventory freshness. */
-export function recordLiveCatalogExpiry(expiresAt: number): void {
+export function recordLiveCatalogExpiry(expiresAt: number, key?: string): void {
   const current = capture.getStore();
   if (current) {
     current.expiresAt = Math.min(current.expiresAt ?? Infinity, expiresAt);
+    if (key !== undefined) {
+      current.refresh?.retained.add(key);
+    }
   }
 }

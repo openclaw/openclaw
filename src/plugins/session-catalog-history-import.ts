@@ -5,10 +5,10 @@ import type {
   SessionsCatalogReadResult,
 } from "../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
+import { catalogDisplayFacts, catalogItemTextPrefix } from "../chat/session-catalog-display.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentMessage } from "../plugin-sdk/agent-core.js";
 import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-runtime.js";
-import { wrapExternalContent } from "../security/external-content.js";
 
 const SESSION_CATALOG_CONTINUATION_LIMITS = { maxItems: 200, maxBytes: 512 * 1024 };
 export const SESSION_CATALOG_TRANSCRIPT_IMPORT_LIMITS = {
@@ -26,17 +26,21 @@ type SessionCatalogHistory = {
 // Claude and Codex transcript reads reject pages above 50 items; stay within every provider's cap.
 const SESSION_CATALOG_HISTORY_IMPORT_PAGE_LIMIT = 50;
 
+type ImportedCatalogMessage = Extract<AgentMessage, { role: "user" | "assistant" }> & {
+  __openclaw: Record<string, unknown>;
+};
+
 function importedSessionCatalogMessage(params: {
   catalogId: string;
   item: SessionCatalogTranscriptItem;
   fallbackTimestamp: number;
-}): AgentMessage | undefined {
+}): ImportedCatalogMessage | undefined {
   const timestamp = parseDateStringTimestampMs(params.item.timestamp) ?? params.fallbackTimestamp;
-  const importedText = params.item.text?.trim();
-  if (!importedText && params.item.type === "reasoning") {
+  const importedText = params.item.text?.trim() ? params.item.text : undefined;
+  if (!importedText && params.item.type === "reasoning" && !params.item.truncated) {
     return undefined;
   }
-  const text = importedText || "[Unsupported catalog transcript item]";
+  const text = importedText || "[Unsupported chat history item]";
   if (params.item.type === "userMessage") {
     // Imported native rows are not OpenClaw-authored; mirrorOrigin excludes them
     // from self-echo provenance so a repeated external prompt stays observable.
@@ -44,25 +48,21 @@ function importedSessionCatalogMessage(params: {
       role: "user",
       content: text,
       timestamp,
-      __openclaw: { mirrorOrigin: `${params.catalogId}-catalog-import` },
-    } as AgentMessage;
+      __openclaw: {
+        mirrorOrigin: `${params.catalogId}-catalog-import`,
+        catalogDisplay: catalogDisplayFacts(params.item),
+      },
+    };
   }
-  const prefix =
-    params.item.type === "reasoning"
-      ? "Thinking\n\n"
-      : params.item.type === "toolCall"
-        ? "Tool call\n\n"
-        : params.item.type === "toolResult"
-          ? "Tool result\n\n"
-          : params.item.type === "other"
-            ? "Other\n\n"
-            : "";
-  return sessionCatalogAssistantMessage(
-    `${prefix}${text}`,
-    timestamp,
-    params.catalogId,
-    params.item.model ?? "native-history",
-  );
+  return {
+    ...sessionCatalogAssistantMessage(
+      `${catalogItemTextPrefix(params.item.type)}${text}`,
+      timestamp,
+      params.catalogId,
+      params.item.model ?? "native-history",
+    ),
+    __openclaw: { catalogDisplay: catalogDisplayFacts(params.item) },
+  };
 }
 
 function sessionCatalogAssistantMessage(
@@ -70,7 +70,7 @@ function sessionCatalogAssistantMessage(
   timestamp: number,
   provider: string,
   model: string,
-): AgentMessage {
+): Extract<AgentMessage, { role: "assistant" }> {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
@@ -142,8 +142,20 @@ export async function readBoundedSessionCatalogHistory(params: {
     // source order for persistence; timestamps do not define transcript order.
     for (const [index, item] of page.items.entries()) {
       const { raw: _raw, ...importableItem } = item;
-      const itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
       const remainingBytes = params.limits.maxBytes - bytes;
+      let itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
+      if (itemBytes > remainingBytes && importableItem.toolDetails !== undefined) {
+        delete importableItem.toolDetails;
+        importableItem.truncated = true;
+        itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
+        complete = false;
+      }
+      if (itemBytes > remainingBytes && importableItem.toolInput !== undefined) {
+        delete importableItem.toolInput;
+        importableItem.toolInputOmitted = true;
+        itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
+        complete = false;
+      }
       if (items.length > 0 && itemBytes > remainingBytes) {
         return result(false);
       }
@@ -264,7 +276,7 @@ export async function preserveSessionCatalogHistory(params: {
       },
       idempotencyLookup: "scan",
       // Replays retain the first notice's timestamp, just as source items retain
-      // their first fallback timestamp and randomized untrusted-content boundary.
+      // their first fallback timestamp.
       preparation: {
         prepareMessage: async (message) => message,
         source: params.commitGuard,
@@ -305,23 +317,7 @@ export async function preserveSessionCatalogHistory(params: {
         // transcript walk. Each source item needs one indexed lookup.
         idempotencyLookup: "scan",
         preparation: {
-          prepareMessage: async (message) => {
-            const wrapped = importedSessionCatalogMessage({
-              catalogId: params.catalogId,
-              item: {
-                ...item,
-                text: wrapExternalContent(
-                  item.text?.trim() || "[Unsupported catalog transcript item]",
-                  {
-                    source: "unknown",
-                    includeWarning: false,
-                  },
-                ),
-              },
-              fallbackTimestamp: fallbackTimestamp + index + 1,
-            });
-            return wrapped ? { ...wrapped, idempotencyKey } : message;
-          },
+          prepareMessage: async (message) => message,
           source: params.commitGuard,
         },
       });

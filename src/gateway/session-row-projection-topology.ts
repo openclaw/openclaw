@@ -21,6 +21,14 @@ export async function prepareSessionRowTopologySources() {
   return { env, profileCatalogPath, discoveryRead, subagents };
 }
 
+type TouchedSessionRow = { sessionKey: string; agentId?: string; storePath?: string };
+type SessionRowTopologyRead = {
+  /** Row publications during the read; their live state wins over the snapshot. */
+  touched: Map<string, TouchedSessionRow>;
+  /** A store-topology or config change during the read needs one more read. */
+  rerun: boolean;
+};
+
 /** Admission prepares physical stores; the projection alone publishes their rows and scope. */
 export function createSessionRowTopology(owner: {
   env: NodeJS.ProcessEnv;
@@ -30,7 +38,6 @@ export function createSessionRowTopology(owner: {
   state: () => {
     disposed: boolean;
     dirty: boolean;
-    epoch: number;
     cfg: records.Inputs["cfg"];
     stores: Map<string, records.SessionRowStore>;
   };
@@ -44,11 +51,15 @@ export function createSessionRowTopology(owner: {
   acquire: (row: records.Row, entry: records.Row["storedEntry"]) => void;
   setConfig: (cfg: records.Inputs["cfg"]) => void;
   setStores: (stores: Map<string, records.SessionRowStore>) => void;
-  publish: (scope: ReturnType<typeof prepareSessionRowScopes>) => void;
+  publish: (
+    scope: ReturnType<typeof prepareSessionRowScopes>,
+    read: SessionRowTopologyRead,
+  ) => void;
   prepareExactRows: (queries: readonly records.Lookup[]) => Promise<void> | undefined;
 }) {
   let pending: Promise<void> | undefined;
-  return () => {
+  let read: SessionRowTopologyRead | undefined;
+  const prepare = () => {
     const state = owner.state();
     if (
       state.disposed ||
@@ -65,16 +76,14 @@ export function createSessionRowTopology(owner: {
         if (current.disposed || !current.dirty) {
           return;
         }
-        const revision = current.epoch;
+        // Every completed read publishes; changes during it reconcile per key at publication.
+        read = { touched: new Map(), rerun: false };
         const nextConfig = owner.config();
         const prepared = await owner.discovery.readWithCurrentAdmission();
         prepared.assertCurrent();
-        const isCurrent = () => !owner.state().disposed && owner.state().epoch === revision;
-        if (!isCurrent()) {
-          return;
-        }
+        const isActive = () => !owner.state().disposed;
         const discovery = { env: owner.env, snapshot: prepared.snapshot };
-        while (isCurrent()) {
+        while (isActive()) {
           try {
             const storeRead = owner.createStoreRead({
               stores: owner.state().stores,
@@ -84,15 +93,19 @@ export function createSessionRowTopology(owner: {
             });
             await storeRead.loadCombinedStore(nextConfig, discovery, (load, scopes) => {
               prepared.assertCurrent();
-              if (!isCurrent()) {
+              if (!isActive()) {
                 return;
               }
               const loaded = load();
+              const completed = read!;
+              read = undefined;
               owner.setConfig(nextConfig);
               const acquisitions = records.seedSessionRowEntries({
                 targets: loaded.targetsBySessionKey,
                 rows: owner.rows,
                 replaced: storeRead.replaced,
+                touched: new Set(Array.from(completed.touched.values(), (row) => row.sessionKey)),
+                sources: storeRead.sources,
                 remove: owner.remove,
                 put: owner.put,
               });
@@ -106,16 +119,15 @@ export function createSessionRowTopology(owner: {
                 prepareSessionRowScopes(
                   nextConfig,
                   owner.byAgent.keys(),
-                  new Map(
-                    [...storeRead.sources].map(([locator, source]) => [source.filename, locator]),
-                  ),
+                  new Map(Array.from(storeRead.sources, ([key, { filename }]) => [filename, key])),
                   scopes,
                 ),
+                completed,
               );
             });
             break;
           } catch (error) {
-            if (!isCurrent()) {
+            if (!isActive()) {
               break;
             }
             if (!(error instanceof SessionRowFactsPending)) {
@@ -126,7 +138,23 @@ export function createSessionRowTopology(owner: {
         }
       })
       .finally(() => {
+        read = undefined;
         pending = undefined;
       }));
   };
+  return Object.assign(prepare, {
+    touch(this: void, { sessionKey, agentId, storePath }: TouchedSessionRow) {
+      // Reconciliation rereads committed state; it never replays the publication's facts.
+      read?.touched.set(JSON.stringify([agentId, storePath, sessionKey]), {
+        sessionKey,
+        agentId,
+        storePath,
+      });
+    },
+    rerun(this: void) {
+      if (read) {
+        read.rerun = true;
+      }
+    },
+  });
 }

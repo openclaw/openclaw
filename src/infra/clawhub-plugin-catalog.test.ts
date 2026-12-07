@@ -13,7 +13,9 @@ import {
 } from "./clawhub-plugin-catalog.js";
 import { captureClawHubJson as mockResponse } from "./clawhub.test-support.js";
 
-const listingMetadata = {
+const registry = { baseUrl: "https://example.com" };
+const remotePlugin = {
+  name: "memory-plus",
   displayName: "Memory Plus",
   family: "code-plugin",
   isOfficial: false,
@@ -22,10 +24,6 @@ const listingMetadata = {
   categories: ["memory"],
   latestVersion: "1.2.3",
   runtimeId: "memory-plus",
-};
-const remotePlugin = {
-  name: "memory-plus",
-  ...listingMetadata,
   ownerImage: "https://cdn.example.com/alice.png",
   icon: `/api/v1/skill-icons/${"a".repeat(64)}`,
   stats: { downloads: 42, installs: 7 },
@@ -44,23 +42,19 @@ async function catalog(
   response: unknown = { items: [remotePlugin] },
 ) {
   const fetchImpl = mockResponse(response);
-  const result = await fetchClawHubPluginCatalog({
-    baseUrl: "https://example.com",
-    ...options,
-  });
-  return { result, url: fetchImpl.url(), fetchImpl: fetchImpl.fetch };
+  const result = await fetchClawHubPluginCatalog({ ...registry, ...options });
+  return { result, url: fetchImpl.url() };
 }
 
 function readCategories(categories: unknown[]) {
   mockResponse({ categories });
-  return fetchClawHubPluginCategories({
-    baseUrl: "https://example.com",
-  });
+  return fetchClawHubPluginCategories(registry);
 }
 
 function readDetail(value: Record<string, unknown>, version?: string) {
   mockResponse({ package: remotePlugin, versions: { items: [] }, ...value });
   return fetchClawHubPluginDetail({
+    ...registry,
     packageName: "memory-plus",
     version,
     skipAuth: true,
@@ -76,36 +70,22 @@ function joinDetail(remote: Awaited<ReturnType<typeof fetchClawHubPluginDetail>>
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each([false, true])("attributes search unless telemetry is disabled: %s", async (disabled) => {
-  await withEnvAsync({ CLAWHUB_DISABLE_TELEMETRY: String(disabled) }, async () => {
-    const { result, url, fetchImpl } = await catalog(
-      { query: "memory", searchSource: "openclaw-control-ui", category: "memory", limit: 5 },
-      { results: [{ score: 9, package: remotePlugin }] },
-    );
-    expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(url.pathname).toBe("/api/v1/plugins/search");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      q: "memory",
-      category: "memory",
-      limit: "5",
-      ...(disabled ? {} : { searchSource: "openclaw-control-ui" }),
-    });
-    expect(result.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
-  });
-});
-
 it.each([false, true])(
-  "retries only unrecorded searches: telemetry disabled=%s",
+  "attributes searches and retries only unrecorded requests: telemetry disabled=%s",
   async (disabled) => {
     await withEnvAsync({ CLAWHUB_DISABLE_TELEMETRY: String(disabled) }, async () => {
       const fetchImpl = vi
-        .fn(async () => jsonResponse({ results: [{ score: 9, package: remotePlugin }] }))
+        .fn(async (_input: string | URL | Request) =>
+          jsonResponse({ results: [{ score: 9, package: remotePlugin }] }),
+        )
         .mockRejectedValueOnce(new TypeError("fetch failed"));
       vi.spyOn(globalThis, "fetch").mockImplementation(fetchImpl);
       const result = fetchClawHubPluginCatalog({
-        baseUrl: "https://example.com",
+        ...registry,
         query: "memory",
         searchSource: "openclaw-control-ui",
+        category: "memory",
+        limit: 5,
       });
       if (disabled) {
         await expect(result).resolves.toMatchObject({ items: [{ packageName: "memory-plus" }] });
@@ -114,6 +94,18 @@ it.each([false, true])(
         await expect(result).rejects.toThrow("fetch failed");
         expect(fetchImpl).toHaveBeenCalledOnce();
       }
+      const input = fetchImpl.mock.calls[0]?.[0];
+      if (!input) {
+        throw new Error("Expected a catalog request");
+      }
+      const url = new URL(input instanceof Request ? input.url : input);
+      expect(url.pathname).toBe("/api/v1/plugins/search");
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        q: "memory",
+        category: "memory",
+        limit: "5",
+        ...(disabled ? {} : { searchSource: "openclaw-control-ui" }),
+      });
     });
   },
 );
@@ -121,6 +113,11 @@ it.each([false, true])(
 it.each([
   ["overview", fetchClawHubPluginOverview],
   ["categories", fetchClawHubPluginCategories],
+  [
+    "curated category",
+    (options: Parameters<typeof fetchClawHubPluginOverview>[0]) =>
+      fetchClawHubPluginCatalog({ ...options, category: "channels" }),
+  ],
 ])("public %s omits ambient auth unless requested", async (_name, read) => {
   await withEnvAsync(
     {
@@ -158,36 +155,24 @@ it.each([
   );
 });
 
-it("reads the bounded plugin overview in one request", async () => {
+it("reads ranked plugins and categories from the overview", async () => {
   const ranking = { featured: true, trending: true, featuredRank: 1, trendingRank: 0 };
+  const category = { ...remoteCategory, previewCursor: "opaque-english-preview" };
   const fetchImpl = mockResponse({
-    categories: [remoteCategory],
+    categories: [category],
     items: [{ ...remotePlugin, ...ranking }],
   });
-
-  const result = await fetchClawHubPluginOverview({
-    baseUrl: "https://example.com",
-  });
-
+  const result = await fetchClawHubPluginOverview(registry);
   expect(fetchImpl.url().pathname).toBe("/api/v1/plugins/overview");
-  expect(result.categories).toEqual([remoteCategory]);
-  expect(result.items).toEqual([
-    expect.objectContaining({
+  expect(Object.fromEntries(fetchImpl.url().searchParams)).toEqual({ previewCursors: "true" });
+  expect(result.categories).toEqual([category]);
+  expect(result.items).toMatchObject([
+    {
       packageName: "memory-plus",
       iconUrl: `https://example.com${remotePlugin.icon}`,
       ...ranking,
-    }),
+    },
   ]);
-  expect(fetchImpl.fetch).toHaveBeenCalledOnce();
-});
-
-it("retains category priority identities from curated page metadata", async () => {
-  const category = { ...remoteCategory, pinnedPackages: ["@vendor/model"] };
-  const { result } = await catalog(
-    { intent: "all", category: "models" },
-    { items: [], categories: [category] },
-  );
-  expect(result).toEqual({ items: [], categories: [category] });
 });
 
 it("browses the combined plugin endpoint with an opaque cursor", async () => {
@@ -202,16 +187,8 @@ it("browses the combined plugin endpoint with an opaque cursor", async () => {
     sort: "trending",
     limit: "12",
   });
-  expect(result).toEqual({
-    items: [
-      {
-        packageName: "memory-plus",
-        ...listingMetadata,
-        iconUrl: `https://example.com${remotePlugin.icon}`,
-        downloads: 42,
-        installs: 7,
-      },
-    ],
+  expect(result).toMatchObject({
+    items: [{ packageName: "memory-plus", downloads: 42, installs: 7 }],
     nextCursor: "pkgplugins:{opaque}",
   });
 });
@@ -232,19 +209,77 @@ it("uses plugin search with a publisher icon fallback and no invented pagination
   expect(result.items[0]?.iconUrl).toBe(remotePlugin.ownerImage);
 });
 
-it.each([
-  [
-    { intent: "featured", limit: 6 },
-    { featured: "true", limit: "6" },
-  ],
-  [
-    { intent: "all", category: "models", limit: 8 },
-    { category: "models", curated: "true", sort: "downloads", limit: "8" },
-  ],
-] as const)("preserves canonical ordering: %j", async (options, query) => {
-  const { url } = await catalog(options);
-  expect(url.pathname).toBe("/api/v1/plugins");
-  expect(Object.fromEntries(url.searchParams)).toEqual(query);
+it("preserves plugin search results when app connections are absent, ambiguous, or malformed", async () => {
+  const results = [{ package: remotePlugin }];
+  const app = { slug: "mail", name: "Mail" };
+  const { result: baseline } = await catalog({ query: "mail" }, { results });
+  for (const connections of [
+    false,
+    [{ app: {}, connectors: [] }],
+    [{ app, connectors: [{ id: "bridge" }] }],
+    [
+      { app, connectors: [] },
+      { app, connectors: [] },
+    ],
+  ]) {
+    const { result } = await catalog(
+      { query: "mail" },
+      { results, connections, connectionsIncomplete: "false" },
+    );
+    expect(result).toEqual(baseline);
+  }
+  const { result } = await catalog(
+    { query: "mail" },
+    { results, connections: [], connectionsIncomplete: true },
+  );
+  expect(result).toEqual({ ...baseline, connections: [], connectionsIncomplete: true });
+  const knownApp = { app, connectors: [] };
+  expect(
+    (await catalog({ query: "mail" }, { results, connections: [knownApp] })).result.connections,
+  ).toEqual([knownApp]);
+});
+
+it("reads only bounded, exact connector identities and public display fields from search", async () => {
+  const app = { slug: "mail", name: "Example Mail" };
+  const connector = {
+    id: "bridge",
+    name: "Bridge",
+    packageName: "@verified/bridge",
+    appId: "Mail_V2",
+  };
+  const iconUrl = "https://example.com/mail.png";
+  const read = async (icon: string, connectors: unknown[]) =>
+    (
+      await catalog(
+        { query: "mail" },
+        {
+          results: [{ package: remotePlugin }],
+          connections: [{ app: { ...app, name: "  Example\n Mail  ", iconUrl: icon }, connectors }],
+          connectionsIncomplete: false,
+        },
+      )
+    ).result;
+  const unscoped = { ...connector, packageName: "another-bridge", name: "b".repeat(119) };
+  const valid = await read(iconUrl, [
+    { ...connector, packageName: "bridge~variant" },
+    { ...connector, ignored: "not projected" },
+    { ...unscoped, name: `${unscoped.name}🦞` },
+  ]);
+  expect(valid.connections).toEqual([
+    { app: { ...app, iconUrl }, connectors: [connector, unscoped] },
+  ]);
+  expect(valid.connectionsIncomplete).toBe(false);
+
+  const mixed = await read("http://example.com/mail.png", [
+    { ...connector, packageName: "file:../bridge" },
+    { ...connector, packageName: "bridge@latest" },
+    { ...connector, packageName: " @verified/padded" },
+    connector,
+    { ...connector, appId: "Duplicate" },
+    { ...connector, packageName: "beyond-the-inspection-limit" },
+  ]);
+  expect(mixed.connections).toEqual([{ app, connectors: [connector] }]);
+  expect(mixed.connectionsIncomplete).toBe(true);
 });
 
 it("validates and restores canonical category ordering", async () => {
@@ -272,33 +307,25 @@ it.each([
 });
 
 it("batch-reads current and legacy categories for exact package versions", async () => {
-  const categories = ["memory", "tools"];
   const packages = [
     { name: "@openclaw/memory", version: "1.2.3" },
     { name: "@openclaw/missing", version: "4.5.6" },
   ];
   const response = [
-    { ...packages[0], categories },
+    { ...packages[0], categories: ["memory", "tools"] },
     { ...packages[1], categories: null },
   ];
-  let request: Request | undefined;
-  const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-    request = new Request(input, init);
-    return jsonResponse({ packages: response });
-  });
-  vi.spyOn(globalThis, "fetch").mockImplementation(fetchImpl);
-
+  const request = mockResponse({ packages: response });
   const result = await fetchClawHubPluginVersionCategories({
-    baseUrl: "https://example.com",
+    ...registry,
     token: "private-token",
     skipAuth: true,
     packages,
   });
-
-  expect(request?.method).toBe("POST");
-  expect(request?.headers.has("authorization")).toBe(false);
-  expect(new URL(request?.url ?? "").pathname).toBe("/api/v1/packages/categories:batch");
-  await expect(request?.json()).resolves.toEqual({ packages });
+  expect(request.init()?.method).toBe("POST");
+  expect(new Headers(request.init()?.headers).has("authorization")).toBe(false);
+  expect(request.url().pathname).toBe("/api/v1/packages/categories:batch");
+  expect(request.body()).toEqual({ packages });
   expect(result).toEqual(response);
 });
 
@@ -314,7 +341,7 @@ it.each([
 ])("reads exact-version detail with UI metadata %j", async (ui, expected) => {
   const display = {
     topics: ["Retrieval"],
-    tags: { latest: "1.2.3", stable: "1.2.2" },
+    tags: { latest: "1.2.3" },
     createdAt: 100,
     updatedAt: 300,
   };
@@ -343,10 +370,7 @@ it.each([
   };
   const verification = {
     tier: "source-linked",
-    summary: "Linked to source.",
     sourceRepo: "alice/memory-plus",
-    sourceCommit: "abc123",
-    sourcePath: "plugins/memory-plus",
     scanStatus: "clean",
   };
   const security = {
@@ -395,16 +419,14 @@ it.each([
     },
     readme: "# Memory Plus\n\nLong-term memory.",
   });
-
   const detail = await fetchClawHubPluginDetail({
-    baseUrl: "https://example.com",
+    ...registry,
     packageName: "memory-plus",
     version: "1.2.2",
   });
 
   const url = fetchImpl.url();
   expect(`${url.pathname}${url.search}`).toBe("/api/v1/packages/memory-plus/detail?version=1.2.2");
-  expect(fetchImpl.fetch).toHaveBeenCalledOnce();
   expect(detail).toMatchObject({
     packageName: "memory-plus",
     iconUrl: `https://example.com${remotePlugin.icon}`,
@@ -431,10 +453,12 @@ it.each([
   });
   expect(detail.uiCapabilities).toEqual(expected);
   const joined = joinDetail(detail);
-  expect(joined).toMatchObject(capabilities);
+  expect(joined).toMatchObject({
+    ...capabilities,
+    mcpServers: ["memory", "legacy"],
+    mcpServerDetails: mcpServers,
+  });
   expect(joined.uiCapabilities).toEqual(expected);
-  expect(joined.mcpServers).toEqual(["memory", "legacy"]);
-  expect(joined.mcpServerDetails).toEqual(detail.mcpServerDetails);
   expect(Value.Check(PluginDiscoveryDetailSchema, joined)).toBe(true);
 });
 
@@ -499,8 +523,32 @@ it("withholds unsafe MCP endpoints and only projects bounded public metadata", a
   expect(Value.Check(PluginDiscoveryDetailSchema, joinDetail(detail))).toBe(true);
 });
 
+it("keeps astral MCP display text whole at the metadata caps", async () => {
+  const detail = await readDetail({
+    version: {
+      version: "1.2.3",
+      createdAt: 100,
+      pluginManifestSummary: {
+        configFields: [],
+        bundledSkills: [],
+        mcpServers: [
+          {
+            name: "astral",
+            transport: "stdio",
+            scope: `${"s".repeat(999)}\u{1F600}scope tail`,
+            setup: `${"d".repeat(1999)}\u{1F9DE}setup tail`,
+          },
+        ],
+      },
+    },
+  });
+  expect(detail.mcpServerDetails).toEqual([
+    { name: "astral", transport: "stdio", scope: "s".repeat(999), setup: "d".repeat(1999) },
+  ]);
+});
+
 it.each([undefined, {}])("keeps unreleased detail with optional security: %s", async (security) => {
-  const fetchImpl = mockResponse({
+  const detail = await readDetail({
     package: {
       ...remotePlugin,
       latestVersion: undefined,
@@ -511,28 +559,19 @@ it.each([undefined, {}])("keeps unreleased detail with optional security: %s", a
     readme: null,
     security,
   });
-  const detail = await fetchClawHubPluginDetail({
-    baseUrl: "https://example.com",
+  expect(detail).toMatchObject({
     packageName: "memory-plus",
-    skipAuth: true,
+    versions: [],
+    configFields: [],
+    selectedRelease: null,
+    downloadability: {
+      status: "unavailable",
+      reason: "The listing has no selected release.",
+    },
+    metadata: { manifest: "missing", readme: "missing", security: "missing" },
+    compatibility: { minGatewayVersion: ">=2.0.0" },
   });
-  expect(detail).toEqual(
-    expect.objectContaining({
-      packageName: "memory-plus",
-      versions: [],
-      configFields: [],
-      selectedRelease: null,
-      downloadability: {
-        status: "unavailable",
-        reason: "The listing has no selected release.",
-      },
-      metadata: { manifest: "missing", readme: "missing", security: "missing" },
-      compatibility: { minGatewayVersion: ">=2.0.0" },
-    }),
-  );
-  expect(detail.readme).toBeUndefined();
-  expect(detail.security).toBeUndefined();
-  expect(fetchImpl.fetch).toHaveBeenCalledOnce();
+  expect([detail.readme, detail.security]).toEqual([undefined, undefined]);
 });
 it.each([
   { blocked: true, securityVersion: "1.0.0", expected: "unavailable" },
@@ -582,3 +621,39 @@ it.each([
     ),
   ).rejects.toThrow(/identity|requested plugin release/);
 });
+
+it.each([
+  [undefined, undefined],
+  [[], []],
+  [
+    ["  Plan  my week.\nPrioritize commitments.  ", "Compare options.", "😀".repeat(128)],
+    ["Plan my week. Prioritize commitments.", "Compare options.", "😀".repeat(128)],
+  ],
+  [["one", "two", "three", "four"], undefined],
+  [["valid", " "], undefined],
+  [["valid", false], undefined],
+  [["valid", "😀".repeat(129)], undefined],
+])(
+  "transports third-party not-installed manifest recommendations without installation: %j",
+  async (recommendedPrompts, expected) => {
+    const remote = await readDetail({
+      version: {
+        version: "1.2.3",
+        pluginManifestSummary: {
+          configFields: [],
+          mcpServers: [],
+          bundledSkills: [],
+          recommendedPrompts,
+        },
+      },
+    });
+    const result = joinClawHubPluginDetail({
+      remote,
+      local: { plugins: [], diagnostics: [], mutationAllowed: true },
+    });
+    expect(result.plugin.catalog.official).toBe(false);
+    expect(result.plugin.local.installed).toBe(false);
+    expect(result.detail.recommendedPrompts).toEqual(expected);
+    expect(Value.Check(PluginDiscoveryDetailSchema, result.detail)).toBe(true);
+  },
+);

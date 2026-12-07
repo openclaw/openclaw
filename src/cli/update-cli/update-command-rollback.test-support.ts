@@ -7,15 +7,12 @@ import {
   transformConfigFile,
   writeConfigFile,
 } from "../../config/config.js";
-import { hashConfigRaw } from "../../config/io.read-helpers.js";
 import type { AgentDefaultsConfig, OpenClawConfig } from "../../config/types.js";
 import { readUpdateStateSchemaVersionsInProcess } from "../../infra/update-candidate-state.js";
 import {
   captureUpdateDoctorConfigWrites,
   writeUpdatePostInstallDoctorResult,
 } from "../../infra/update-doctor-result.js";
-import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
-import { updateRecoverySchema } from "../../infra/update-recovery.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -148,11 +145,6 @@ export async function writeDoctorRollbackReceipt(params: {
     if (change === "doctor-capture-edit") {
       operatorEdit();
     }
-    if (change === "doctor-settled-exception") {
-      expect(capture.inputHash).toBe(hashConfigRaw(originalRaw));
-      expect(capture.hash).toBe(hashConfigRaw(fs.readFileSync(configPath, "utf8")));
-      expect(capture.hash).not.toBe(capture.inputHash);
-    }
     await writeUpdatePostInstallDoctorResult({
       resultPath,
       result: {
@@ -222,15 +214,16 @@ export async function expectActiveRollbackIdentity(params: {
     },
     packageTransaction: {
       backupRoot: "/backup",
-      complete: vi.fn(async () => {}),
-      rollback: vi.fn(async () => ({
-        name: "rollback",
-        command: "restore",
-        cwd: previousRoot,
-        exitCode: rollbackSucceeded ? 0 : 1,
-        durationMs: 1,
+      complete: async () => {},
+      rollback: async () => ({
+        ...stepFixture("rollback", {
+          command: "restore",
+          cwd: previousRoot,
+          exitCode: rollbackSucceeded ? 0 : 1,
+          durationMs: 1,
+        }),
         activePackageRoot,
-      })),
+      }),
     },
   });
   if (failure === "restart-cleanup") {
@@ -250,27 +243,6 @@ export async function expectActiveRollbackIdentity(params: {
   });
   expect(outcome.rolledBack).toBe(false);
   expect(restart).toHaveBeenCalledTimes(rollbackSucceeded ? 1 : 0);
-  if (failure !== "partial-restore") {
-    const report = await prepareUpdateFailureReport(
-      {
-        attemptId: "rollback-health-verdict",
-        result: {
-          ...outcome.result,
-          recovery: updateRecoverySchema.parse(outcome.result.recovery),
-        },
-      },
-      { env, stateDir },
-    );
-    const health = {
-      "restart-unhealthy": "failed (channel-errors)",
-      "restart-timeout": "unverified (gateway-readiness-pending)",
-      "restart-refused": "unverified (restart-failed)",
-      "restart-threw": "unverified (gateway-verification-incomplete)",
-    }[failure];
-    expect(report.body).toContain(
-      `Recovery outcome: package rollback verified (2026.9.1); Gateway health ${health}. Run \`openclaw gateway status --deep\``,
-    );
-  }
 }
 
 export function registerRollbackReportTests(

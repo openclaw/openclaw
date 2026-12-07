@@ -1,6 +1,7 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
+import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
@@ -20,7 +21,11 @@ export type SubagentLifecycleOptions = {
   subagentAnnounceTimeoutMs: number;
   getRuntimeConfig(): OpenClawConfig;
   clearPendingLifecycleError(runId: string): void;
-  countPendingDescendantRuns(rootSessionKey: string, assertCurrent: () => void): Promise<number>;
+  countPendingDescendantRuns(
+    rootSessionKey: string,
+    assertCurrent: () => void,
+    options?: { excludeSettledDelivery?: boolean },
+  ): Promise<number>;
   getLatestRunForChildSession(
     childSessionKey: string,
     matches?: (entry: SubagentRunRecord) => boolean,
@@ -36,6 +41,11 @@ export type SubagentLifecycleOptions = {
     entry: SubagentRunRecord,
     assertCurrent?: () => void,
   ): Promise<void>;
+  adoptDescendantReview(
+    child: SubagentRunRecord,
+    review: PreparedSessionRun,
+    assertChildCurrent: () => void,
+  ): Promise<void>;
   resumeSubagentRun(runId: string): void;
   /** Confirms a provisional kill once its run's controller operation settles. */
   confirmProvisionalKill(entry: SubagentRunRecord): void;
@@ -50,7 +60,10 @@ export type SubagentLifecycleOptions = {
 
 export interface SubagentLifecycleCommonContext {
   readonly options: SubagentLifecycleOptions;
-  runBackgroundWork<T>(entry: SubagentRunRecord, run: () => Promise<T>): Promise<T>;
+  runBackgroundWork<T>(
+    entry: SubagentRunRecord,
+    run: (releasePreparation: () => void) => Promise<T>,
+  ): Promise<T>;
   newerGenerationOwnsSession(entry: SubagentRunRecord): boolean;
   shouldSuppressSessionEffects(
     entry: SubagentRunRecord,
@@ -111,7 +124,7 @@ export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonCon
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;
   runRequesterSettleWake(
     entry: SubagentRunRecord,
-    run: () => Promise<unknown>,
+    run: (releasePreparation: () => void) => Promise<unknown>,
     isCurrent: () => boolean,
   ): Promise<unknown>;
 }
@@ -125,6 +138,8 @@ export type CleanupBookkeepingParams = {
   preserveTranscript?: boolean;
   provisionalKill?: boolean;
   skipRequesterSettleWake?: boolean;
+  /** Keep the settled row until its session and attachment cleanup succeeds. */
+  retainForCleanup?: boolean;
   isCurrent?: () => boolean;
   finalizeDelivery?: (draft: SubagentRunRecord) => void;
 };

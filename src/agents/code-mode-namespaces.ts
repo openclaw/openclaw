@@ -108,6 +108,7 @@ export type CodeModeNamespaceRuntime = {
     namespaceId: string,
     path: string[],
     args: unknown[],
+    // The bridge owns JSON normalization and detachment of executed MCP results.
     executeTool: (params: {
       toolName: string;
       catalogId: string;
@@ -147,6 +148,8 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+export class McpNamespaceSchemaInputError extends Error {}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -176,7 +179,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new Error(
+    throw new McpNamespaceSchemaInputError(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
@@ -193,13 +196,6 @@ function scopeAtPath(root: McpNamespaceScope, path: readonly string[]): McpNames
   }
   return current;
 }
-
-type McpNamespaceModel = {
-  root: McpNamespaceScope;
-  calls: Map<string, McpNamespaceCall>;
-  docs: McpApiServerDoc[];
-  bindings: Map<string, CodeModeMcpCatalogBinding>;
-};
 
 type McpNamespaceServer = {
   key: string;
@@ -285,9 +281,7 @@ function mcpNodeLabel(node: NonNullable<McpNamespaceServer["node"]>): string {
   return truncateUtf16Safe((node.displayName?.trim() || node.id).replace(/\s+/gu, " "), 128);
 }
 
-function createMcpNamespaceModel(
-  catalog: readonly CodeModeNamespaceCatalogEntry[],
-): McpNamespaceModel | undefined {
+function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
   const plan = createMcpNamespacePlan(catalog);
   if (!plan) {
     return undefined;
@@ -386,6 +380,7 @@ interface AgentRunOptions {
   label?: string;
   model?: string;
   thinking?: string;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   fastMode?: boolean | "auto" | "ultrafast";
   agentId?: string;
   schema?: AgentJsonSchema;
@@ -503,12 +498,10 @@ export function createCodeModeNamespaceRuntime(
       if (!target.tool) {
         return toCodeModeJsonSafe(input);
       }
-      return toCodeModeJsonSafe(
-        await executeTool({
-          ...target.tool,
-          input,
-        }),
-      );
+      return await executeTool({
+        ...target.tool,
+        input,
+      });
     },
   };
 }

@@ -2,11 +2,11 @@ import {
   createStreamingDirectiveAccumulator,
   prepareAgentRunTerminalReply,
   type StreamingDirectiveAccumulator,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexAsyncQuestions, type CodexAsyncQuestion } from "./async-questions.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   createAssistantAsyncDelivery as buildAssistantAsyncDelivery,
   createAssistantCommentaryMessage as buildAssistantCommentaryMessage,
@@ -14,21 +14,18 @@ import {
   type AssistantMessageOptions,
 } from "./event-projector-assistant-message.js";
 import {
+  createAssistantItemSuppression,
+  type AssistantCompletion,
   shouldAdvancePersistableAssistantBarrier,
   shouldClearTerminalPresentationForNativeItem,
 } from "./event-projector-items.js";
 import { CodexSteeringAssistantSegments } from "./event-projector-steering.js";
-import { extractRawResponseItemText } from "./event-projector-values.js";
 import type { CodexThreadItem, JsonObject } from "./protocol.js";
 import type { CodexTranscriptCheckpointEntry } from "./transcript-checkpoint.js";
 import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 type AnswerCandidateStatus = "candidate" | "superseded" | "selected";
-type AssistantCompletion = Pick<CodexThreadItem, "type" | "id" | "text"> & {
-  phase?: unknown;
-  delivery?: unknown;
-};
 
 export class CodexAssistantProjection {
   readonly assistantTextByItem = new Map<string, string>();
@@ -61,17 +58,20 @@ export class CodexAssistantProjection {
   // finals (codex-rs userShell injects as user-role, never assistant). Filtering typed items
   // would drop legitimate verbatim answers ("reply with exactly the command output").
   private readonly rawPromotedAssistantItemIds = new Set<string>();
+  private readonly suppressItem = createAssistantItemSuppression(() => this.hasDeliveredFinal?.());
   private assistantStarted = false;
   private responseModel: string | undefined;
   // Native handoffs retire earlier finals; terminal summaries contain only the last answer.
   private persistableAssistantBarrier = 0;
+  // Stable partial answers survive native work, but not a completed transcript mirror.
+  private persistedAssistantBarrier = 0;
   // A completed answer mirrored before a steer is already durable. Do not
   // replay it as the enclosing turn's terminal answer if Codex emits no coda.
   private persistedAssistantBoundary = false;
   private readonly steeringSegments = new CodexSteeringAssistantSegments();
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly emitAgentEvent: (event: AgentEvent) => void,
     private readonly matchesToolProgressEcho: (text: string) => boolean,
     private readonly nextTranscriptTimestamp: () => number,
@@ -79,7 +79,7 @@ export class CodexAssistantProjection {
       itemId: string,
       entry: CodexTranscriptCheckpointEntry,
     ) => void,
-    private readonly hasDeliveredFinalSourceReply?: () => boolean,
+    private readonly hasDeliveredFinal?: () => boolean,
   ) {}
 
   handleNotification(method: string, params: JsonObject): void {
@@ -91,7 +91,7 @@ export class CodexAssistantProjection {
   async handleAssistantDelta(params: JsonObject, final = false): Promise<void> {
     const itemId = readString(params, "itemId") ?? "assistant";
     const delta = readString(params, "delta") ?? "";
-    if ((!delta && !final) || this.hasDeliveredFinalSourceReply?.()) {
+    if ((!delta && !final) || this.suppressItem(itemId)) {
       return;
     }
     if (itemId !== this.pendingRawTerminalAssistantEchoItemId) {
@@ -108,23 +108,24 @@ export class CodexAssistantProjection {
       this.assistantStarted = true;
       await this.params.onAssistantMessageStart?.();
     }
-    if (this.hasDeliveredFinalSourceReply?.()) {
+    if (this.suppressItem(itemId)) {
       return;
     }
     this.rememberAssistantItem(itemId);
     const text = `${this.assistantTextByItem.get(itemId) ?? ""}${delta}`;
     this.assistantTextByItem.set(itemId, text);
-    if (isAsync) {
+    if (isAsync || this.hasScopedScribeReport()) {
       return;
     }
     if (isCommentary) {
       this.emitCommentaryProgress({ itemId, text, phase: "update" });
       return;
     }
-    const knownFinalAnswer = this.isFinalAnswerAssistantItem(itemId);
+    const phase = this.assistantPhaseByItem.get(itemId);
+    const knownStableAnswer = phase === "partial_answer" || phase === "final_answer";
     const { occurrenceId, replacement, replaceable } = this.steeringSegments.recordStream(
       itemId,
-      knownFinalAnswer,
+      knownStableAnswer,
     );
     let prepared = this.preparedStreams.get(itemId);
     if (!prepared) {
@@ -133,8 +134,8 @@ export class CodexAssistantProjection {
     }
     const preparedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
     prepared.text += preparedDelta;
-    if (knownFinalAnswer) {
-      this.emitAnswerCandidate(itemId, "candidate");
+    if (phase === "final_answer") {
+      this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
     }
     if (!preparedDelta && !replacement) {
       return;
@@ -155,7 +156,7 @@ export class CodexAssistantProjection {
     });
     // Legacy channel preview callbacks are append-oriented and do not all
     // understand replacement snapshots.
-    if (knownFinalAnswer && !replaceable) {
+    if (knownStableAnswer && !replaceable) {
       await this.params.onPartialReply?.(streamPayload);
     }
   }
@@ -164,7 +165,7 @@ export class CodexAssistantProjection {
     item: CodexThreadItem | undefined,
     itemId: string | undefined,
   ): Promise<void> {
-    if (item?.type === "agentMessage" && this.hasDeliveredFinalSourceReply?.()) {
+    if (item?.type === "agentMessage" && this.suppressItem(item.id)) {
       return;
     }
     this.noteNativeWorkBarrier(item);
@@ -207,7 +208,7 @@ export class CodexAssistantProjection {
     item: CodexThreadItem | undefined,
     notification?: { itemId: string | undefined; activeItemIds: ReadonlySet<string> },
   ): { itemId: string; message: AssistantMessage; text: string } | undefined {
-    if (item?.type === "agentMessage" && this.hasDeliveredFinalSourceReply?.()) {
+    if (item?.type === "agentMessage" && this.suppressItem(item.id)) {
       return undefined;
     }
     this.adoptSteeringPrefixForCompletion(item);
@@ -250,7 +251,7 @@ export class CodexAssistantProjection {
         } else if (
           item.text &&
           !this.isAsyncAssistantItem(item.id) &&
-          this.isFinalAnswerAssistantItem(item.id)
+          this.assistantPhaseByItem.get(item.id) === "final_answer"
         ) {
           this.emitAnswerCandidate(item.id, "candidate");
         }
@@ -260,14 +261,17 @@ export class CodexAssistantProjection {
     return undefined;
   }
 
-  handleRawResponseItemCompleted(item: JsonObject, activeItemIds: ReadonlySet<string>): void {
-    const role = readString(item, "role");
+  handleRawResponseItemCompleted(
+    item: JsonObject,
+    activeItemIds: ReadonlySet<string>,
+    text: string | undefined,
+  ): void {
     const phase = readString(item, "phase");
     const rawItemId = readString(item, "id");
     const candidateWasSupersededBeforeRaw = this.latestTerminalAssistantCandidateSuperseded;
     const pendingTerminalAssistantEchoItemId = this.pendingRawTerminalAssistantEchoItemId;
     const isPendingTerminalAssistantEcho =
-      role === "assistant" &&
+      item.role === "assistant" &&
       phase !== "commentary" &&
       pendingTerminalAssistantEchoItemId !== undefined &&
       (rawItemId === undefined || rawItemId === pendingTerminalAssistantEchoItemId);
@@ -277,7 +281,7 @@ export class CodexAssistantProjection {
     if (!isPendingTerminalAssistantEcho) {
       this.markTerminalAssistantCandidateSupersededBy(rawItemId);
     }
-    if (role !== "assistant" || this.hasDeliveredFinalSourceReply?.()) {
+    if (item.role !== "assistant" || this.suppressItem(rawItemId)) {
       return;
     }
     if (phase === "commentary" && this.pendingRawCommentaryEchoes > 0) {
@@ -289,7 +293,6 @@ export class CodexAssistantProjection {
       // Contributors may rewrite or erase typed text without changing its raw echo.
       return;
     }
-    const text = extractRawResponseItemText(item);
     if (
       text === undefined ||
       (!text &&
@@ -301,7 +304,6 @@ export class CodexAssistantProjection {
     }
     const itemId = rawItemId ?? `raw-assistant-${this.assistantItemOrder.length + 1}`;
     const isIdlessTerminalAssistantAfterCompletedWork =
-      candidateWasSupersededBeforeRaw &&
       rawItemId === undefined &&
       pendingTerminalAssistantEchoItemId === undefined &&
       activeItemIds.size === 0;
@@ -358,7 +360,10 @@ export class CodexAssistantProjection {
   private readCommentaryMessage(itemId: string): AssistantMessage | undefined {
     const text = this.assistantTextByItem.get(itemId)?.trim();
     const timestamp = this.assistantTimestampByItem.get(itemId);
-    return this.isCommentaryAssistantItem(itemId) && text && timestamp !== undefined
+    return this.isCommentaryAssistantItem(itemId) &&
+      text &&
+      timestamp !== undefined &&
+      !this.isDraftScribeReport(text)
       ? buildAssistantCommentaryMessage(this.params, text, itemId, timestamp)
       : undefined;
   }
@@ -381,7 +386,9 @@ export class CodexAssistantProjection {
       if (
         (!completed && !this.steeringSegments.isVisible(itemId)) ||
         this.isNonTerminalAssistantItem(itemId) ||
-        (sourceText && this.isToolProgressEchoText(itemId, sourceText.trim()))
+        (sourceText &&
+          (this.isToolProgressEchoText(itemId, sourceText.trim()) ||
+            this.isDraftScribeReport(sourceText)))
       ) {
         return [];
       }
@@ -408,12 +415,13 @@ export class CodexAssistantProjection {
     if (prefix.completed) {
       const index = this.assistantItemOrder.indexOf(prefix.itemId);
       this.persistableAssistantBarrier = Math.max(this.persistableAssistantBarrier, index + 1);
+      this.persistedAssistantBarrier = Math.max(this.persistedAssistantBarrier, index + 1);
     }
     this.persistedAssistantBoundary = true;
   }
 
   finalizeAnswerCandidate(turn: { status?: string; items?: CodexThreadItem[] }): void {
-    if (turn.status !== "completed" || this.hasDeliveredFinalSourceReply?.()) {
+    if (turn.status !== "completed" || this.hasDeliveredFinal?.()) {
       this.supersedeVisibleAnswerCandidate();
       return;
     }
@@ -423,7 +431,8 @@ export class CodexAssistantProjection {
       if (
         !this.steeringSegments.isCompleted(itemId) &&
         !this.isAsyncAssistantItem(itemId) &&
-        (this.isFinalAnswerAssistantItem(itemId) || this.isCommentaryAssistantItem(itemId))
+        (this.assistantPhaseByItem.get(itemId) === "final_answer" ||
+          this.isCommentaryAssistantItem(itemId))
       ) {
         if (itemId === this.visibleAnswerCandidateItemId) {
           // Activity needs the preview text to publish its superseded transition.
@@ -436,6 +445,7 @@ export class CodexAssistantProjection {
     const authoritativeIndex = turnItems.findLastIndex((item) => {
       if (
         item.type !== "agentMessage" ||
+        this.suppressItem(item.id) ||
         typeof item.text !== "string" ||
         item.text.trim().length === 0
       ) {
@@ -581,8 +591,13 @@ export class CodexAssistantProjection {
     return this.isCommentaryAssistantItem(itemId) || this.isAsyncAssistantItem(itemId);
   }
 
-  private isFinalAnswerAssistantItem(itemId: string): boolean {
-    return this.assistantPhaseByItem.get(itemId) === "final_answer";
+  private hasScopedScribeReport(): boolean {
+    return typeof this.params.toolBindings?.knowledge_memory_import_report === "function";
+  }
+
+  private isDraftScribeReport(text: string): boolean {
+    const format = this.params.toolBindings?.knowledge_memory_import_report;
+    return typeof format === "function" && typeof format(text) === "string";
   }
 
   private emitCommentaryProgress(params: {
@@ -601,6 +616,7 @@ export class CodexAssistantProjection {
     const previous = this.lastCommentaryProgressEventByItem.get(params.itemId);
     if (
       !progressText.trim() ||
+      this.isDraftScribeReport(progressText) ||
       (previous?.phase === params.phase && previous.text === progressText)
     ) {
       return;
@@ -620,7 +636,15 @@ export class CodexAssistantProjection {
     });
   }
 
-  private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus): void {
+  private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus, delta = ""): void {
+    if (status !== "selected" && this.hasScopedScribeReport()) {
+      return;
+    }
+    const previous = this.lastAnswerCandidateEventByItem.get(itemId);
+    // The assistant stream owns growing text; snapshots belong to lifecycle boundaries.
+    if (delta && (previous?.status === status || (!previous && !delta.trim()))) {
+      return;
+    }
     const text = (
       this.preparedStreams.get(itemId)?.text ??
       prepareAgentRunTerminalReply({ rawText: this.assistantTextByItem.get(itemId) }).text
@@ -632,7 +656,6 @@ export class CodexAssistantProjection {
       this.supersedeVisibleAnswerCandidate();
       this.visibleAnswerCandidateItemId = itemId;
     }
-    const previous = this.lastAnswerCandidateEventByItem.get(itemId);
     if (previous?.status === status && previous.text === text) {
       return;
     }
@@ -655,11 +678,10 @@ export class CodexAssistantProjection {
 
   private supersedeVisibleAnswerCandidate(): void {
     const itemId = this.visibleAnswerCandidateItemId;
-    if (!itemId) {
-      return;
+    if (itemId) {
+      this.emitAnswerCandidate(itemId, "superseded");
+      this.visibleAnswerCandidateItemId = undefined;
     }
-    this.emitAnswerCandidate(itemId, "superseded");
-    this.visibleAnswerCandidateItemId = undefined;
   }
 
   private markLatestTerminalAssistantCandidate(
@@ -694,15 +716,15 @@ export class CodexAssistantProjection {
   private collectPersistableAssistantTexts(minIndex: number): string[] {
     let texts: string[] = [];
     let replaceable = false;
-    // Walk time order. Unphased text replaces the current segment. Explicit
-    // finals accumulate unless they follow a replacement. Native item identity,
+    // Walk time order. Unphased text replaces the current segment. Stable partial
+    // and final answers accumulate unless they follow a replacement. Native item identity,
     // not text content, determines which answer survives.
-    for (let index = 0; index < this.assistantItemOrder.length; index += 1) {
-      const itemId = this.assistantItemOrder[index];
+    for (const [index, itemId] of this.assistantItemOrder.entries()) {
+      const phase = this.assistantPhaseByItem.get(itemId);
+      const cutoff = phase === "partial_answer" ? this.persistedAssistantBarrier : minIndex;
       if (
-        !itemId ||
         this.isNonTerminalAssistantItem(itemId) ||
-        (index < minIndex && !this.steeringSegments.survivesHandoff(itemId))
+        (index < cutoff && !this.steeringSegments.survivesHandoff(itemId))
       ) {
         continue;
       }
@@ -710,10 +732,10 @@ export class CodexAssistantProjection {
       if (!text?.trim() || this.isToolProgressEchoText(itemId, text.trim())) {
         continue;
       }
-      const isTerminalFinal = this.assistantPhaseByItem.get(itemId) === "final_answer";
-      if (!isTerminalFinal || replaceable) {
+      const isStableAnswer = phase === "partial_answer" || phase === "final_answer";
+      if (!isStableAnswer || replaceable) {
         texts = [text];
-        replaceable = !isTerminalFinal;
+        replaceable = !isStableAnswer;
         continue;
       }
       texts.push(text);

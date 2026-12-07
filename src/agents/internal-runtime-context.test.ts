@@ -6,12 +6,15 @@ import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-  OPENCLAW_RUNTIME_CONTEXT_NOTICE,
-  relocateCurrentRuntimeContextCarrierToTail,
+  resolvePendingRuntimeContextReplay,
   stripInternalRuntimeContext,
+  SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "./internal-runtime-context.js";
 
-function carrier(content = "runtime ctx") {
+const OPENCLAW_RUNTIME_CONTEXT_NOTICE =
+  "This context is runtime-generated, not user-authored. Keep internal details private.";
+
+function carrier(content: string) {
   return {
     role: "custom",
     customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -35,6 +38,23 @@ function createDeterministicRng(seed: number): () => number {
 }
 
 describe("internal runtime context codec", () => {
+  it.each([
+    ["", ""],
+    ["<@U123> ordinary 🦞 text", "<@U123> ordinary 🦞 text"],
+    [
+      "<<<ordinary>>> <<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>> ",
+      "<<<ordinary>>> <<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>> ",
+    ],
+    [INTERNAL_RUNTIME_CONTEXT_BEGIN, "[[OPENCLAW_INTERNAL_CONTEXT_BEGIN]]"],
+    [INTERNAL_RUNTIME_CONTEXT_END, "[[OPENCLAW_INTERNAL_CONTEXT_END]]"],
+    [
+      `${INTERNAL_RUNTIME_CONTEXT_END}${INTERNAL_RUNTIME_CONTEXT_BEGIN}${INTERNAL_RUNTIME_CONTEXT_END}`,
+      "[[OPENCLAW_INTERNAL_CONTEXT_END]][[OPENCLAW_INTERNAL_CONTEXT_BEGIN]][[OPENCLAW_INTERNAL_CONTEXT_END]]",
+    ],
+  ])("escapes only complete protected delimiters in %j", (input, expected) => {
+    expect(escapeInternalRuntimeContextDelimiters(input)).toBe(expected);
+  });
+
   it("strips the current delimiter-free carrier without matching inline mentions", () => {
     expect(
       stripInternalRuntimeContext(
@@ -122,21 +142,36 @@ describe("internal runtime context codec", () => {
   });
 });
 
-describe("relocateCurrentRuntimeContextCarrierToTail", () => {
-  it("moves the carrier past tool-call/tool-result scaffolding to the absolute tail", () => {
-    const messages = [
-      carrier("meta"),
-      message("user", "active"),
-      message("assistant", "tool call"),
-      message("toolResult", "tool output"),
-    ];
-    const out = relocateCurrentRuntimeContextCarrierToTail(messages);
-    expect(out.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "custom"]);
-    expect(out[out.length - 1]).toEqual(carrier("meta"));
-  });
+describe("resolvePendingRuntimeContextReplay", () => {
+  it.each([false, true])(
+    "keeps additive fallback context while reusing the persisted carrier (system update=%s)",
+    (systemUpdate) => {
+      const runtimeUpdate = (content: string) => ({
+        role: "custom",
+        customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+        content,
+        details: { kind: "runtime-context", turnScoped: true },
+      });
+      const original = { ...message("user", "Describe the image."), idempotencyKey: "image:user" };
+      const primaryContext = systemUpdate
+        ? runtimeUpdate("Primary context")
+        : carrier("Primary context");
+      const replacement = runtimeUpdate("Replacement snapshot");
+      const fallbackContext = {
+        ...runtimeUpdate("Fresh fallback instructions"),
+        details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+      };
+      const ordinaryContext = message("custom", "Unrelated queued context");
 
-  it("leaves a carrier in place when there is no active user turn to anchor after", () => {
-    const messages = [carrier("meta"), message("assistant", "reply")];
-    expect(relocateCurrentRuntimeContextCarrierToTail(messages)).toBe(messages);
-  });
+      const result = resolvePendingRuntimeContextReplay({
+        messages: [original, primaryContext, message("assistant", "")],
+        pendingContextMessages: [replacement, fallbackContext, ordinaryContext],
+        persistedUserIdempotencyKey: original.idempotencyKey,
+      });
+
+      expect(result.persistedUserIndex).toBe(0);
+      expect(result.replayPersistedCarrier).toBe(true);
+      expect(result.pendingContextMessages).toEqual([fallbackContext, ordinaryContext]);
+    },
+  );
 });

@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
+  NotificationSessionScope,
   WebPushDetailLevel,
   WebPushDevicePreferences,
   WebPushNotificationCategory,
@@ -27,8 +28,10 @@ const DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES: WebPushNotificationPreferences 
     agentQuestion: false,
     humanMentioned: false,
     scheduledTaskFailed: false,
+    accountSecurity: true,
   },
   detailLevel: "private",
+  sessionScope: "involving-me",
   quietHours: {
     enabled: false,
     startMinute: 22 * 60,
@@ -46,11 +49,16 @@ const CATEGORY_TO_KEY: Record<WebPushNotificationCategory, CategoryKey> = {
   "agent-question": "agentQuestion",
   "human-mentioned": "humanMentioned",
   "scheduled-task-failed": "scheduledTaskFailed",
+  "account-security": "accountSecurity",
 };
 const CATEGORY_KEYS = Object.values(CATEGORY_TO_KEY);
 
 function detailLevel(value: unknown): WebPushDetailLevel | undefined {
   return value === "private" || value === "identified" || value === "detailed" ? value : undefined;
+}
+
+function sessionScope(value: unknown): NotificationSessionScope | undefined {
+  return value === "involving-me" || value === "all" ? value : undefined;
 }
 
 function normalizeAgentIds(value: unknown): string[] | undefined {
@@ -111,6 +119,7 @@ export function normalizeWebPushNotificationPreferences(
     },
     detailLevel:
       detailLevel(source.detailLevel) ?? DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.detailLevel,
+    sessionScope: sessionScope(source.sessionScope) ?? "involving-me",
     quietHours:
       normalizeQuietHours(source.quietHours) ??
       DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.quietHours,
@@ -123,6 +132,7 @@ export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevice
   const categorySource = isRecord(source.categories) ? source.categories : undefined;
   const categories = normalizeCategories(categorySource);
   const normalizedDetailLevel = detailLevel(source.detailLevel);
+  const normalizedSessionScope = sessionScope(source.sessionScope);
   const normalizedQuietHours = normalizeQuietHours(source.quietHours);
   const normalizedAgentIds = normalizeAgentIds(source.agentIds);
   return {
@@ -130,6 +140,7 @@ export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevice
     label: normalizeWebPushDisplayLabel(source.label) ?? "",
     ...(categories && Object.keys(categories).length > 0 ? { categories } : {}),
     ...(normalizedDetailLevel ? { detailLevel: normalizedDetailLevel } : {}),
+    ...(normalizedSessionScope ? { sessionScope: normalizedSessionScope } : {}),
     ...(normalizedQuietHours ? { quietHours: normalizedQuietHours } : {}),
     ...(normalizedAgentIds ? { agentIds: normalizedAgentIds } : {}),
   };
@@ -138,7 +149,11 @@ export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevice
 export function resolveEffectiveWebPushPreferences(params: {
   user?: unknown;
   device?: unknown;
-}): WebPushNotificationPreferences & { enabled: boolean; label: string } {
+}): WebPushNotificationPreferences & {
+  enabled: boolean;
+  label: string;
+  sessionScope: NotificationSessionScope;
+} {
   const user = normalizeWebPushNotificationPreferences(params.user);
   const device = normalizeWebPushDevicePreferences(params.device);
   return {
@@ -146,6 +161,7 @@ export function resolveEffectiveWebPushPreferences(params: {
     label: device.label,
     categories: { ...user.categories, ...device.categories },
     detailLevel: device.detailLevel ?? user.detailLevel,
+    sessionScope: device.sessionScope ?? user.sessionScope ?? "involving-me",
     quietHours: device.quietHours ?? user.quietHours,
     agentIds: device.agentIds ?? user.agentIds,
   };
@@ -173,8 +189,8 @@ export function isWebPushQuietHours(
     minute: "2-digit",
     hourCycle: "h23",
   }).formatToParts(nowMs);
-  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? 0);
-  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? 0);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  const minute = Number(parts.find((part) => part.type === "minute")?.value);
   const current = hour * 60 + minute;
   return quiet.startMinute < quiet.endMinute
     ? current >= quiet.startMinute && current < quiet.endMinute

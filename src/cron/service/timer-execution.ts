@@ -1,24 +1,29 @@
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { isCronWithinActiveHours } from "../active-hours.js";
+import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
-import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { readDefaultProactiveJobReceiptsAsync } from "../proactive-job-receipt.js";
+import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import {
+  assertCronOccurrenceHumanOwner,
+  CronHumanOwnerUnavailableError,
+  resolveCronOwnerTransferRecoveryError,
+} from "../human-owner.js";
+import { cronOperatorSourceRefusal } from "../operator-source-error.js";
+import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-receipt.js";
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
+import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { resolveCronToolsAllowExecTargetRecoveryError } from "../scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "../scratch-contract.js";
-import { readCronScratchSnapshot } from "../scratch-read.js";
+import { readCronScratchSnapshotByKey } from "../scratch-read.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import { ownsCronSource } from "../source-schedule.js";
 import { appendCronPayloadText } from "../stream-schedule.js";
 import type {
-  CronJob,
   CronJobExecutionResult,
   CronStoredJob,
-  CronNextCheckProposal,
   CronRunOutcome,
   CronRunTelemetry,
   CronRunDeliveryResult,
@@ -26,17 +31,18 @@ import type {
 } from "../types.js";
 import { abortErrorMessage, cronAbortErrorClassification } from "./execution-errors.js";
 import { waitForCronExecutionIdle } from "./execution-idle.js";
+import { admitCronOccurrence, resolvePausedOccurrence } from "./occurrence-admission.js";
 import {
   describeCronHostExecutionRestriction,
   type CronServiceState,
   type CronSessionRunPreparation,
 } from "./state.js";
+import { executeScriptCronJob } from "./timer-execution-script.js";
 import {
   type ExecuteJobCoreOptions,
   resolveMainSessionCronDeliveryContext,
 } from "./timer-execution-timeout.js";
 import { preparesCronSessionEvents, runsCronMainSessionRoute } from "./timer-session-route.js";
-import { wake } from "./wake.js";
 
 /** Executes a cron job without mutating persisted job state. */
 export async function executeJobCore(
@@ -53,6 +59,10 @@ export async function executeJobCore(
   });
   if (abortSignal?.aborted) {
     return resolveAbortError();
+  }
+  const ownerTransferError = resolveCronOwnerTransferRecoveryError(job);
+  if (ownerTransferError) {
+    return { status: "error", error: ownerTransferError, executionStarted: false };
   }
   const executionBlockReason = describeCronHostExecutionRestriction(
     job,
@@ -109,7 +119,9 @@ export async function executeJobCore(
   );
   let migrationPending = options?.migrationPending;
   if (migrationPending === undefined && agentId) {
-    const receipts = await readDefaultProactiveJobReceiptsAsync(state.deps.storePath, [agentId]);
+    const receipts = await readDefaultProactiveJobReceiptsByKeyAsync(state.deps.storeKey, [
+      agentId,
+    ]);
     assertCurrent();
     migrationPending = isProactiveJobMigrationPending(receipts[agentId], job.id);
   }
@@ -128,7 +140,7 @@ export async function executeJobCore(
   ) {
     return {
       status: "skipped",
-      summary: "Outside this automation's active hours",
+      summary: OUTSIDE_CRON_ACTIVE_HOURS,
       admissionDeferred: job.schedule.kind === "at",
       admissionDeferredReason: "active-hours",
       executionStarted: false,
@@ -149,7 +161,7 @@ export async function executeJobCore(
       ) {
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           admissionDeferred: job.schedule.kind === "at",
           admissionDeferredReason: "active-hours",
           executionStarted: false,
@@ -170,6 +182,8 @@ export async function executeJobCore(
     }
   }
   let sessionPreparation: CronSessionRunPreparation | undefined;
+  let occurrence: ScheduledOccurrence | undefined;
+  let settleSavedNotices: (() => Promise<void>) | undefined;
   try {
     if (preparesCronSessionEvents(job)) {
       const target = state.deps.resolveSessionEventTarget?.({
@@ -177,6 +191,7 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
@@ -192,8 +207,8 @@ export async function executeJobCore(
       }
     }
     if (job.payload.kind === "agentTurn" && job.payload.skipIfScratchEmpty) {
-      const snapshot = await readCronScratchSnapshot(
-        state.deps.storePath,
+      const snapshot = await readCronScratchSnapshotByKey(
+        state.deps.storeKey,
         { kind: "job", jobId: job.id, createdAtMsFallback: job.createdAtMs },
         {},
         { assertCurrent, signal: abortSignal },
@@ -207,12 +222,14 @@ export async function executeJobCore(
         !sessionPreparation?.notices.events.length &&
         isCronScratchEffectivelyEmpty(snapshot?.state.scratch?.content)
       ) {
+        // An empty checklist is a quiet check, not a failure: complete with nothing to deliver.
         return {
-          status: "skipped",
+          status: "ok",
           summary: "Automation scratch is explicitly empty",
           executionStarted: false,
           delivered: false,
           deliveryAttempted: false,
+          deliverySuppressionReason: "empty",
         };
       }
     }
@@ -242,6 +259,30 @@ export async function executeJobCore(
         return { status: "skipped", error: "stream batch source no longer current" };
       }
     }
+    try {
+      await assertCronOccurrenceHumanOwner(job);
+    } catch (error) {
+      if (!(error instanceof CronHumanOwnerUnavailableError)) {
+        throw error;
+      }
+      return {
+        status: "error",
+        error: error.message,
+        executionStarted: false,
+        ...(error.retryable ? { errorClassification: { kind: "transient-preflight" } } : {}),
+        failureNotificationDetail: {
+          kind: "human-owner-unavailable",
+          catalogUnavailable: error.retryable,
+        },
+      };
+    }
+    // One admission per occurrence, shared by its trigger and payload executors.
+    occurrence = await admitCronOccurrence(state, job, agentId);
+    const paused = resolvePausedOccurrence(job, occurrence);
+    if (paused) {
+      return paused;
+    }
+    assertCurrent();
     let effectiveJob = job;
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {
@@ -254,6 +295,7 @@ export async function executeJobCore(
         };
       }
       const evaluation = await evaluator({
+        occurrence,
         deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
         job,
         script: job.trigger.script,
@@ -261,19 +303,15 @@ export async function executeJobCore(
         streamBatch: options?.streamBatch,
         abortSignal,
         executionIdentity: options?.executionIdentity,
-      });
+      }).catch(cronOperatorSourceRefusal);
       sessionPreparation?.notices.assertCurrent();
       // Trigger scripts may settle after cancellation; never start payload work
       // or persist trigger results for a run that has already been aborted.
       if (abortSignal?.aborted) {
         return resolveAbortError();
       }
-      if (evaluation.kind === "busy") {
-        state.deps.log.debug({ jobId: job.id }, "cron: trigger evaluation skipped while busy");
-        return {
-          status: "ok",
-          triggerEval: { fired: false, stateChanged: false, busy: true },
-        };
+      if ("status" in evaluation) {
+        return evaluation;
       }
       if (evaluation.kind === "error") {
         return {
@@ -291,6 +329,38 @@ export async function executeJobCore(
       };
       if (!evaluation.fire) {
         return { status: "ok", triggerEval };
+      }
+      // The wait for a run slot pauses the run's time budget, like a lane wait.
+      const runSlot = await options?.onConditionFired?.({
+        signal: abortSignal,
+        onWait: (waiting) => options.onLaneWait?.({ waiting }),
+      });
+      if (abortSignal?.aborted) {
+        return resolveAbortError();
+      }
+      if (runSlot === "stopped") {
+        return {
+          status: "error",
+          error: "Automation stopped while waiting for a run slot",
+          errorClassification: { kind: "aborted" },
+        };
+      }
+      if (
+        !isCronWithinActiveHours(
+          job.activeHours,
+          state.deps.nowMs(),
+          state.deps.resolveUserTimezone?.(),
+        )
+      ) {
+        // The condition already spent this occurrence; skip its payload without replaying it.
+        return {
+          status: "skipped",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
+          executionStarted: false,
+          delivered: false,
+          deliveryAttempted: false,
+          triggerEval,
+        };
       }
       if (evaluation.message !== undefined) {
         effectiveJob = { ...job, payload: appendCronPayloadText(job.payload, evaluation.message) };
@@ -317,7 +387,14 @@ export async function executeJobCore(
       }
     }
     if (effectiveJob.payload.kind === "script") {
-      const result = await executeScriptCronJob(state, effectiveJob, abortSignal, options);
+      const result = await executeScriptCronJob(
+        state,
+        effectiveJob,
+        occurrence,
+        abortSignal,
+        assertCurrent,
+        options,
+      );
       return triggerEval ? { ...result, triggerEval } : result;
     }
     if (options?.streamBatch !== undefined) {
@@ -330,7 +407,9 @@ export async function executeJobCore(
       const result = await executeMainSessionCronJob(
         state,
         effectiveJob,
+        occurrence,
         abortSignal,
+        assertCurrent,
         options,
         sessionPreparation,
       );
@@ -338,17 +417,32 @@ export async function executeJobCore(
       return triggerEval ? { ...result, admissionDeferred: false, triggerEval } : result;
     }
 
-    const result = await executeDetachedCronJob(state, effectiveJob, abortSignal, options);
+    const result = await executeDetachedCronJob(
+      state,
+      effectiveJob,
+      occurrence,
+      abortSignal,
+      options,
+    );
     return triggerEval ? { ...result, triggerEval } : result;
   } finally {
+    occurrence?.release();
     sessionPreparation?.notices.release();
+    await settleSavedNotices?.().catch((error: unknown) => {
+      state.deps.log.warn(
+        { jobId: job.id, error: String(error) },
+        "cron: adopted notices await cleanup",
+      );
+    });
   }
 }
 
 async function executeMainSessionCronJob(
   state: CronServiceState,
   job: CronStoredJob,
+  occurrence: ScheduledOccurrence,
   abortSignal: AbortSignal | undefined,
+  assertCurrent: () => void,
   options?: ExecuteJobCoreOptions,
   sessionPreparation?: CronSessionRunPreparation,
 ): Promise<CronJobExecutionResult> {
@@ -370,18 +464,12 @@ async function executeMainSessionCronJob(
       error: "Session event execution is unavailable; restart the Gateway and retry",
     };
   }
-  const assertCurrent = () => {
-    abortSignal?.throwIfAborted();
-    options?.deliveryAttemptFence?.assertCurrent();
-    if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
-      throw new Error("Gateway restarting.");
-    }
-  };
   const deliveryContext = await resolveMainSessionCronDeliveryContext(state, job);
   assertCurrent();
   await options?.assertRunCurrent?.();
   assertCurrent();
   return await state.deps.runSessionEvent({
+    occurrence,
     waitForIdle: options?.waitForIdle,
     admissionSource: resolveCronRunAdmissionSource(job),
     sessionPreparation,
@@ -389,6 +477,7 @@ async function executeMainSessionCronJob(
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
     onLaneWait: options?.onLaneWait,
+    providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
     job,
     text,
@@ -396,16 +485,21 @@ async function executeMainSessionCronJob(
     prepare: options?.assertRunCurrent,
     assertCurrent,
     deliveryContext,
+    onReplyCommitted: options?.onReplyCommitted,
   });
 }
 
 async function executeDetachedCronJob(
   state: CronServiceState,
   job: CronStoredJob,
+  occurrence: ScheduledOccurrence,
   abortSignal: AbortSignal | undefined,
   options?: ExecuteJobCoreOptions,
 ): Promise<
-  CronRunOutcome & CronRunTelemetry & CronRunDeliveryResult & { nextCheck?: CronNextCheckProposal }
+  CronRunOutcome &
+    CronRunTelemetry &
+    CronRunDeliveryResult &
+    Pick<CronJobExecutionResult, "nextCheck" | "scriptEvidence">
 > {
   const interrupted = () => {
     const error = abortErrorMessage(abortSignal);
@@ -434,6 +528,7 @@ async function executeDetachedCronJob(
     }
     options?.onExecutionStarted?.();
     const res = await state.deps.runCommandJob({
+      occurrence,
       deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
       job,
       abortSignal,
@@ -457,6 +552,7 @@ async function executeDetachedCronJob(
       deliverySuppressionReason: res.deliverySuppressionReason,
       deliveryState: res.deliveryState,
       summary: res.summary,
+      result: res.result,
       delivered: res.delivered,
       deliveryAttempted: res.deliveryAttempted,
       delivery: res.delivery,
@@ -481,6 +577,8 @@ async function executeDetachedCronJob(
   }
 
   const res = await state.deps.runIsolatedAgentJob({
+    occurrence,
+    manualRun: options?.manualRun,
     waitForIdle: options?.waitForIdle,
     deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
     job,
@@ -490,6 +588,7 @@ async function executeDetachedCronJob(
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
     onLaneWait: options?.onLaneWait,
+    providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
   });
 
@@ -507,165 +606,25 @@ async function executeDetachedCronJob(
     interruptedByRestart: res.interruptedByRestart,
     // Forward the post-run delivery failure recorded on an otherwise
     // successful run so the service can persist it as `lastDeliveryError` and
-    // emit it on the finished event for CLI/UI/API run logs (#95419).
+    // emit it on the finished event for CLI/UI/API run logs.
     deliveryError: res.deliveryError,
     deliverySuppressionReason: res.deliverySuppressionReason,
     deliveryState: res.deliveryState,
     nextCheck: res.nextCheck,
     summary: res.summary,
+    result: res.result,
     delivered: res.delivered,
     deliveryAttempted: res.deliveryAttempted,
     delivery: res.delivery,
     sessionId: res.sessionId,
     sessionKey: res.sessionKey,
+    agentTerminal: res.agentTerminal,
     diagnostics: res.diagnostics,
     failureNotificationDetail: res.failureNotificationDetail,
+    rateLimitResetAt: res.rateLimitResetAt,
     model: res.model,
     provider: res.provider,
     usage: res.usage,
-  };
-}
-
-async function executeScriptCronJob(
-  state: CronServiceState,
-  job: CronJob,
-  abortSignal: AbortSignal | undefined,
-  options?: ExecuteJobCoreOptions,
-) {
-  if (state.deps.cronConfig?.triggers?.enabled === false) {
-    return {
-      status: "error" as const,
-      error:
-        "cron script payload execution is disabled because the operator set cron.triggers.enabled: false; remove it or set it to true to allow unattended scripts",
-    };
-  }
-  if (!state.deps.runScriptJob) {
-    return {
-      status: "error" as const,
-      error: "cron script payload executor is unavailable",
-      ...cronScriptFailureMetadata("payload", "runtime_unavailable"),
-    };
-  }
-  const expectedTarget = await state.deps.captureSessionEventTarget?.(job);
-  abortSignal?.throwIfAborted();
-  await options?.assertRunCurrent?.();
-  const result = await state.deps.runScriptJob({
-    deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
-    job,
-    streamBatch: options?.streamBatch,
-    abortSignal,
-    executionIdentity: options?.executionIdentity,
-  });
-  // Script runners may settle after ignoring an abort. Recheck both operator
-  // cancellation and scheduler ownership before any notify/wake side effect.
-  if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
-    return {
-      status: "error" as const,
-      error: "Gateway restarting.",
-      errorClassification: { kind: "aborted" as const },
-    };
-  }
-  if (abortSignal?.aborted) {
-    return {
-      status: "error" as const,
-      error: abortErrorMessage(abortSignal),
-      errorClassification: cronAbortErrorClassification(abortSignal),
-    };
-  }
-  if (options?.assertRunCurrent) {
-    await options.assertRunCurrent();
-    if (options.activeJobMarker?.cancellation?.kind === "requested") {
-      return {
-        status: "error" as const,
-        error: options.activeJobMarker.cancellation.reason,
-        errorClassification: { kind: "aborted" as const },
-      };
-    }
-    if (!isCronActiveJobMarkerCurrent(options.activeJobMarker)) {
-      return {
-        status: "error" as const,
-        error: "Gateway restarting.",
-        errorClassification: { kind: "aborted" as const },
-      };
-    }
-    if (abortSignal?.aborted) {
-      return {
-        status: "error" as const,
-        error: abortErrorMessage(abortSignal),
-        errorClassification: cronAbortErrorClassification(abortSignal),
-      };
-    }
-  }
-  if (result.status !== "ok") {
-    return result;
-  }
-  if (result.nextCheck && !job.pacing) {
-    return {
-      status: "error" as const,
-      error: "cron script payload returned nextCheck, but this job has no pacing bounds",
-      ...cronScriptFailureMetadata("payload", "invalid_input"),
-    };
-  }
-
-  const notify = result.notify?.trim() ? result.notify : undefined;
-  if ((job.sessionTarget === "main" && notify) || result.wake) {
-    const agentId = resolveCronJobEffectiveAgentId(
-      job,
-      state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-    );
-    const deliveryContext =
-      job.sessionTarget === "main"
-        ? await resolveMainSessionCronDeliveryContext(state, job)
-        : undefined;
-    await options?.assertRunCurrent?.();
-    abortSignal?.throwIfAborted();
-    options?.deliveryAttemptFence?.assertCurrent();
-    const eventOptions = { agentId, ...(deliveryContext ? { deliveryContext } : {}) };
-    if (job.sessionTarget === "main" && notify && !result.wake) {
-      state.deps.enqueueSystemEvent(notify, {
-        ...eventOptions,
-        contextKey: `cron:${job.id}:script`,
-      });
-    }
-    if (result.wake) {
-      if (!expectedTarget) {
-        return {
-          status: "error" as const,
-          error:
-            "Script follow-up has no original session target; inspect its result and request a fresh follow-up",
-        };
-      }
-      const wakeResult = await wake(state, {
-        mode: result.wake,
-        text: notify ?? `script job ${job.name} completed`,
-        agentId,
-        sessionKey: job.sessionKey,
-        expectedTarget,
-        commitGuard: () => {
-          abortSignal?.throwIfAborted();
-          options?.deliveryAttemptFence?.assertCurrent();
-          if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
-            throw new Error("Gateway restarting.");
-          }
-        },
-      });
-      if (!wakeResult.ok) {
-        return { status: "error" as const, error: wakeResult.reason ?? "Wake was refused" };
-      }
-    }
-  }
-  return {
-    status: "ok" as const,
-    ...(notify ? { summary: notify } : {}),
-    delivered: result.delivered,
-    deliveryAttempted: result.deliveryAttempted,
-    deliveryError: result.deliveryError,
-    deliverySuppressionReason: result.deliverySuppressionReason,
-    deliveryState: result.deliveryState,
-    delivery: result.delivery,
-    diagnostics: result.diagnostics,
-    nextCheck: result.nextCheck,
-    scriptStateChanged: result.stateChanged === true,
-    ...(result.stateChanged === true ? { scriptState: result.state } : {}),
+    scriptEvidence: res.scriptEvidence,
   };
 }

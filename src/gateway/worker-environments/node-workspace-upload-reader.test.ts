@@ -4,15 +4,16 @@ import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createFixtureDiagnostics } from "../../../test/helpers/fixture-diagnostics.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { MAX_WORKSPACE_RESULT_GIT_PACK_BYTES } from "../../worker/node-workspace-transfer-protocol.js";
 import { interceptUploadFile } from "./node-workspace-transfer-fixtures.test-support.js";
 import {
   nodeWorkspaceTransferInvalidReason,
   readNodeWorkspaceUpload,
 } from "./node-workspace-upload-reader.js";
+import { MAX_WORKSPACE_RESULT_CHANGED_PATHS } from "./workspace-inventory-limits.js";
 import * as manifestWorker from "./workspace-manifest-worker.js";
 import {
   serializeWorkerWorkspaceManifest,
@@ -50,11 +51,23 @@ function fixture(
   const currentRaw = manifest(entries);
   const headers = [baseRaw, currentRaw].flatMap((raw) => frame(Buffer.from(raw)));
   const payload = Buffer.concat([...headers, ...frame(file, 8)]);
-  const upload = (chunks: Iterable<Buffer>, contentLength = payload.length) => {
+  const upload = (
+    chunks: Iterable<Buffer>,
+    contentLength: number | null = payload.length,
+    resultVersion?: 2,
+  ) => {
     const request = Readable.from(chunks) as unknown as IncomingMessage;
-    request.headers = { "content-length": String(contentLength) };
+    request.headers = {
+      ...(contentLength === null
+        ? { "transfer-encoding": "chunked" }
+        : { "content-length": String(contentLength) }),
+      ...(resultVersion
+        ? { "content-type": "application/vnd.openclaw.worker-workspace-reconcile-v2" }
+        : {}),
+    };
     return readNodeWorkspaceUpload({
       request,
+      resultVersion,
       baseManifestRef: `sha256:${digest(Buffer.from(baseRaw))}`,
       temporaryRoot,
       signal: controller.signal,
@@ -99,11 +112,82 @@ function observeUploadFile(onOpen: (handle: FileHandle) => void) {
 }
 
 describe("workspace upload byte stream", () => {
-  it("uploads and applies a result larger than the former total byte limit", async ({
-    onTestFailed,
-  }) => {
-    const diagnostics = createFixtureDiagnostics("workspace-large-upload");
-    onTestFailed(() => diagnostics.report("failure"));
+  it.skipIf(process.platform === "win32")(
+    "contains path aliases in an uploaded manifest",
+    async () => {
+      const f = fixture();
+      const link = (entryPath: string, target: string) => ({
+        path: entryPath,
+        type: "symlink",
+        mode: 0o777,
+        target,
+      });
+      const current = JSON.stringify({
+        version: 1,
+        baseCommit: null,
+        entries: [
+          link("up0", "."),
+          link("up1", "up0/.."),
+          { path: "zz", type: "directory", mode: 0o700 },
+          link("zz/", "up1"),
+          {
+            path: "zz/proof.txt",
+            type: "file",
+            mode: 0o644,
+            size: file.length,
+            sha256: digest(file),
+          },
+        ],
+      });
+      const payload = Buffer.concat([
+        ...frame(Buffer.from(baseRaw)),
+        ...frame(Buffer.from(current)),
+        ...frame(file, 8),
+      ]);
+      await expect(f.upload([payload], payload.length)).rejects.toMatchObject({
+        reason: "manifest",
+      });
+      expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("preserves links to later-sorting files", async () => {
+    const f = fixture(undefined, [
+      { path: "first", type: "symlink", mode: 0o777, target: "result.bin" },
+      { path: "result.bin", type: "file", mode: 0o644, size: file.length, sha256: digest(file) },
+    ]);
+    const result = await f.upload([f.payload]);
+    expect(await fs.readlink(path.join(result.stagingRoot, "first"))).toBe("result.bin");
+    expect(await fs.readFile(path.join(result.stagingRoot, "first"))).toEqual(file);
+  });
+
+  it("accepts a framed upload without a declared content length", async () => {
+    const f = fixture();
+    const result = await f.upload([f.payload], null);
+    expect(await fs.readFile(path.join(result.stagingRoot, "result.bin"))).toEqual(f.file);
+  });
+
+  it("bounds the declared v2 pack before reading its bytes", async () => {
+    const f = fixture();
+    const trailer = Buffer.concat([
+      ...frame(Buffer.from("null")),
+      lengthHeader(MAX_WORKSPACE_RESULT_GIT_PACK_BYTES + 1, 8),
+    ]);
+    const payload = Buffer.concat([f.payload, trailer]);
+    await expect(f.upload([payload], payload.length, 2)).rejects.toMatchObject({
+      code: "workspace-transfer-limit",
+    });
+    expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
+  });
+  it("rejects a v2 body unless the upload owner negotiated it", async () => {
+    const f = fixture();
+    const payload = Buffer.concat([f.payload, ...frame(Buffer.from("null")), lengthHeader(0, 8)]);
+    await expect(f.upload([payload], payload.length)).rejects.toMatchObject({
+      reason: "trailing_bytes",
+    });
+    expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
+  });
+  it("uploads and applies a result larger than the former total byte limit", async () => {
     const local = temporary.make("workspace-large-upload-local-");
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
     // Exercise the upload size limit without generating a 540 MiB Git text patch.
@@ -130,14 +214,12 @@ describe("workspace upload byte stream", () => {
         yield* chunks;
       }
     }
-    diagnostics.stage("upload");
     const upload = await f.upload(
       body(),
       f.headers.reduce((size, buffer) => size + buffer.length, 0) +
         entries.length * (8 + fileBytes),
     );
     const stagedResultRef = workerWorkspaceResultRef("large-upload");
-    diagnostics.stage("stage-result");
     await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
       root: local,
       stagingRoot: upload.stagingRoot,
@@ -148,14 +230,12 @@ describe("workspace upload byte stream", () => {
       currentManifestRaw: upload.currentRaw,
     });
     const commit = vi.fn(async () => {});
-    diagnostics.stage("apply-result");
     const result = await applyStagedWorkerWorkspaceResult({
       root: local,
       stagedResultRef,
       expectedBaseManifestRef: upload.baseManifestRef,
       journal: { load: noop, begin: noop, commit, abort: noop },
     });
-    diagnostics.stage("assertions");
     expect(result.manifestRef).toBe(upload.currentManifestRef);
     expect(commit).toHaveBeenCalledWith(upload.currentManifestRef);
     for (const entry of entries) {
@@ -176,7 +256,7 @@ describe("workspace upload byte stream", () => {
               "workspace computation unavailable",
               outcome === "decode outage" ? "overloaded" : "unavailable",
             );
-      vi.spyOn(manifestWorker, "decodeWorkspaceManifest").mockImplementationOnce(async () => {
+      vi.spyOn(manifestWorker, "parseWorkspaceManifestPair").mockImplementationOnce(async () => {
         // The failure is already settled when the reader observes the later abort.
         if (outcome !== "decode outage") {
           queueMicrotask(() => controller.abort(reason));
@@ -188,6 +268,34 @@ describe("workspace upload byte stream", () => {
       expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
     },
   );
+
+  it("reuses the authenticated inventory for an identical upload pair", async () => {
+    const f = fixture(undefined, []);
+    const upload = await f.upload(f.headers, null);
+    expect(upload.currentManifestRef).toBe(upload.baseManifestRef);
+    expect(upload.current).toBe(upload.base);
+    expect(await fs.readdir(upload.stagingRoot)).toEqual([]);
+  });
+
+  it("rejects a directory-only delta above the upload path limit before staging", async () => {
+    const f = fixture(undefined, []);
+    const current = serializeWorkerWorkspaceManifest({
+      version: 1,
+      baseCommit: null,
+      entries: [],
+      directories: Array.from(
+        { length: MAX_WORKSPACE_RESULT_CHANGED_PATHS + 1 },
+        (_, index) => `directory-${index}`,
+      ),
+    });
+    await expect(
+      f
+        .upload([...frame(Buffer.from(f.baseRaw)), ...frame(Buffer.from(current))], null)
+        .catch(nodeWorkspaceTransferInvalidReason),
+    ).resolves.toBe("manifest");
+    expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
+  });
+
   it.each(["fragmented", "short writes"])(
     "stages consecutive manifest headers and file bodies in %s chunks",
     async (chunking) => {

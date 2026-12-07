@@ -15,6 +15,7 @@ import type {
   ControlUiView,
   ControlUiViewContext,
 } from "../../../src/plugin-sdk/control-ui.js";
+import { formatUiError } from "../lib/format-error.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -26,7 +27,14 @@ import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-type ViewKind = "pages" | "panels" | "accessories" | "widgets" | "replacements";
+type ViewKind =
+  | "pages"
+  | "panels"
+  | "accessories"
+  | "widgets"
+  | "inlineViews"
+  | "noticeViews"
+  | "replacements";
 
 type ViewRegistration = ControlUiRegistration<{ mount: ControlUiView<unknown> }>;
 type PluginViewProps = {
@@ -55,7 +63,10 @@ function MountedContent(props: { mount?: (target: HTMLElement) => () => void }) 
   );
 }
 
-const views = new WeakMap<HTMLElement, { focus(options?: FocusOptions): void }>();
+const views = new WeakMap<
+  HTMLElement,
+  { connected(): void; focus(options?: FocusOptions): void }
+>();
 
 function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   const context = useOptionalApplication();
@@ -69,6 +80,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   let handle: ReturnType<ControlUiView<unknown>>;
   let viewContext: ControlUiViewContext<unknown> | undefined;
   let disposed = false;
+  let pendingMount: (() => void) | undefined;
   const defaultContainers = new Map<HTMLElement, () => void>();
   host.style.display = "contents";
   const resolveRegistration = (): ViewRegistration | undefined => {
@@ -85,6 +97,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   registration = resolveRegistration();
   const [available, setAvailable] = createSignal(Boolean(registration));
   const unmount = () => {
+    pendingMount = undefined;
     mountAbort?.abort();
     mountAbort = undefined;
     const previous = handle;
@@ -121,10 +134,14 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         return;
       }
       // SAFETY: the prior bridge value is a host-rendered SDK props record; page props may omit session identity.
-      const previous = before as Partial<BoardGetParams> | undefined;
+      const previous = before as (Partial<BoardGetParams> & { toolCallId?: string }) | undefined;
       // SAFETY: the next bridge value follows the same host-rendered SDK props contract.
-      const next = after as Partial<BoardGetParams> | undefined;
-      if (previous?.sessionKey !== next?.sessionKey || previous?.agentId !== next?.agentId) {
+      const next = after as (Partial<BoardGetParams> & { toolCallId?: string }) | undefined;
+      if (
+        previous?.sessionKey !== next?.sessionKey ||
+        previous?.agentId !== next?.agentId ||
+        (host.kind === "inlineViews" && previous?.toolCallId !== next?.toolCallId)
+      ) {
         ownerChanged = true;
         mountAbort?.abort();
       }
@@ -184,7 +201,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   const fail = (failure: unknown) => {
     const pluginId = registration?.pluginId ?? "host";
     unmount();
-    setError(failure instanceof Error ? failure.message : String(failure));
+    setError(formatUiError(failure));
     context?.plugins.reportError(pluginId, failure);
   };
   const update = () => {
@@ -230,6 +247,11 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     listen(registration.signal, "abort", unmount, { once: true, signal: abort.signal });
     try {
       viewContext = {
+        reportError: (failure) => {
+          if (mountAbort === abort && !abort.signal.aborted && host.isConnected && !disposed) {
+            fail(failure);
+          }
+        },
         host: scopeControlUiHost(registration.host, abort.signal, () => host.isConnected),
         signal: abort.signal,
         props: scopedProps(abort.signal),
@@ -254,7 +276,13 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
           };
         },
       };
-      handle = registration.value.mount(container, viewContext);
+      const mounted = registration.value.mount(container, viewContext);
+      // A plugin can report a synchronous failure before returning its disposer.
+      if (abort.signal.aborted) {
+        mounted?.dispose?.();
+      } else {
+        handle = mounted;
+      }
     } catch (failure) {
       fail(failure);
     }
@@ -264,7 +292,14 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     const viewOwner = getOwner();
     let container!: HTMLDivElement;
     onSettled(() => {
-      runWithOwner(viewOwner, () => mount(container));
+      // A routed page can settle inside a workspace that its replacement inserts later.
+      pendingMount = () => {
+        pendingMount = undefined;
+        runWithOwner(viewOwner, () => mount(container));
+      };
+      if (host.isConnected) {
+        pendingMount();
+      }
     });
     return (
       <div
@@ -278,6 +313,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   }
   onSettled(() => {
     views.set(host, {
+      connected: () => pendingMount?.(),
       focus(options) {
         if (handle?.focus) {
           handle.focus();
@@ -336,6 +372,7 @@ export const PluginView = defineSolidBridge<
     mountReplacementCompanion: { default: undefined, attribute: false },
     presented: { default: true, type: Boolean },
   },
+  connected: (host) => views.get(host)?.connected(),
   methods: { focus: (host, options) => views.get(host)?.focus(options) },
 });
 
@@ -383,7 +420,8 @@ export function PluginSurface<S extends ControlUiSurface>(props: {
     return <span style={{ display: "contents" }}>{props.renderDefault()}</span>;
   }
   const mountDefault = (target: HTMLElement) => mount(target, DefaultView);
-  const mountCompanion = (target: HTMLElement) => mount(target, () => props.renderCompanion?.());
+  const mountCompanion = (target: HTMLElement) =>
+    mount(target, () => <>{props.renderCompanion?.()}</>);
   function ReplacementView() {
     let host!: HTMLElement;
     onSettled(() => props.replacementRef?.(host));

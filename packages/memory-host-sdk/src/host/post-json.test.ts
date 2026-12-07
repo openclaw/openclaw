@@ -1,9 +1,8 @@
 // Memory Host SDK tests cover post json behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../../test/helpers/promise.js";
 import { postJson } from "./post-json.js";
 import { withRemoteHttpResponse } from "./remote-http.js";
-import { createPendingResponse } from "./response-snippet.test-harness.js";
+import { expectPendingResponseAbort } from "./response-snippet.test-harness.js";
 
 vi.mock("./remote-http.js", () => ({
   withRemoteHttpResponse: vi.fn(),
@@ -61,42 +60,27 @@ describe("postJson", () => {
     expect(result).toEqual({ data: [{ embedding: [1, 2] }] });
   });
 
-  it.each([200, 429])("aborts response body reads for HTTP %s", async (status) => {
-    const fixture = createPendingResponse({ status });
-    const controller = new AbortController();
-    const expected = new Error("body aborted");
-    remoteHttpMock.mockImplementationOnce(async (params) => {
-      return await params.onResponse(fixture.response);
-    });
-
-    const read = postJson({
-      url: "https://memory.example/v1/post",
-      headers: {},
-      body: {},
-      signal: controller.signal,
-      errorPrefix: "post failed",
-      parse: () => ({}),
-    });
-    const settled = read.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    try {
-      await withTestTimeout(fixture.readStarted, 1_000, "POST JSON read did not start");
-      expect(fixture.response.body?.locked).toBe(true);
-      controller.abort(expected);
-
-      await expect(withTestTimeout(settled, 1_000, "POST JSON abort did not settle")).resolves.toBe(
-        expected,
-      );
-      expect(fixture.cancel).toHaveBeenCalledOnce();
-      expect(fixture.response.body?.locked).toBe(false);
-    } finally {
-      controller.abort(expected);
-      fixture.dispose();
-      await withTestTimeout(settled, 1_000, "POST JSON cleanup did not settle");
-    }
-  });
+  it.for([200, 429])("aborts response body reads for HTTP %s", (status, { signal }) =>
+    expectPendingResponseAbort({
+      status,
+      reason: new Error("body aborted"),
+      notStartedMessage: "POST JSON read did not start",
+      testSignal: signal,
+      start: (response, callerSignal) => {
+        remoteHttpMock.mockImplementationOnce(async (params) => {
+          return await params.onResponse(response);
+        });
+        return postJson({
+          url: "https://memory.example/v1/post",
+          headers: {},
+          body: {},
+          signal: callerSignal,
+          errorPrefix: "post failed",
+          parse: () => ({}),
+        });
+      },
+    }),
+  );
 
   it("preserves HTTP cooldown and structured quota metadata", async () => {
     remoteHttpMock.mockImplementationOnce(async (params) => {

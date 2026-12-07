@@ -1,12 +1,12 @@
 import { expect } from "playwright/test";
 import { it } from "vitest";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { configSnapshot } from "./model-setup-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Packaged Memory search" });
 suite.define(() => {
@@ -63,7 +63,7 @@ suite.define(() => {
             "agents.workspace.get",
           ],
           methodResponses: {
-            "config.get": configSnapshot(config, "memory-search-config"),
+            "config.get": sourceConfigSnapshot(config, "memory-search-config"),
             "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
             "plugins.controlUi.list": { plugins: [], diagnostics: [], revision: "empty" },
             "memory.search": response,
@@ -139,5 +139,23 @@ suite.define(() => {
         expect(errors).toEqual([]);
       },
     );
+  });
+
+  it("keeps Search in view after a long query finds no memories on mobile", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const noMatches = { agentId: "main", provider: "local", searchMode: "hybrid", results: [] };
+      await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "memory.search"],
+        methodResponses: { "memory.search": noMatches },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
+      const query = "deadbeef".repeat(8);
+      const memories = page.locator(".memory-memories");
+      await memories.getByRole("searchbox", { name: "Search memories" }).fill(query);
+      const search = memories.getByRole("button", { name: "Search", exact: true });
+      await search.click();
+      await memories.getByText(`No memories matched “${query}”.`, { exact: true }).waitFor();
+      await expect(search).toBeInViewport({ ratio: 1 });
+    });
   });
 });

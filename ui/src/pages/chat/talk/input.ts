@@ -15,6 +15,10 @@ export type RealtimeTalkCameraDevice = RealtimeTalkInputDevice;
 
 // Discovery owns failure reasons; each surface owns their presentation.
 const deviceIssueMessageKeys = {
+  "insecure-context": [
+    "chat.composer.microphoneInsecureContext",
+    "chat.composer.cameraInsecureContext",
+  ],
   "list-unsupported": [
     "chat.composer.microphoneListUnsupported",
     "chat.composer.cameraListUnsupported",
@@ -100,6 +104,13 @@ export function realtimeTalkDeviceIssueMessage(
   return t(kind === "audioinput" ? microphoneKey : cameraKey);
 }
 
+/** Browser microphone access problems are recoverable in place, so they warn rather than fail. */
+export function isRealtimeTalkMicrophoneIssueMessage(detail: string): boolean {
+  return Object.values(deviceIssueMessageKeys).some(
+    ([microphoneKey]) => t(microphoneKey) === detail,
+  );
+}
+
 // The picker owns the subscription and releases it when its surface closes.
 export function observeRealtimeTalkDevices(onChange: () => void): () => void {
   const devices = globalThis.navigator?.mediaDevices;
@@ -119,7 +130,9 @@ async function discoverRealtimeTalkDevices(
 ): Promise<RealtimeTalkDeviceDiscovery> {
   const devices = globalThis.navigator?.mediaDevices;
   if (!devices?.enumerateDevices) {
-    return { devices: [], permissionRequired: false, issue: "list-unsupported" };
+    // Browsers remove mediaDevices entirely outside HTTPS and localhost.
+    const issue = !globalThis.isSecureContext ? "insecure-context" : "list-unsupported";
+    return { devices: [], permissionRequired: false, issue };
   }
   const permissionRequestedAtStart = requestPermission();
   let entries: MediaDeviceInfo[];
@@ -178,30 +191,6 @@ function realtimeTalkAbortReason(signal: AbortSignal): Error {
     : new DOMException("Realtime Talk input cancelled", "AbortError");
 }
 
-async function awaitRealtimeTalkMediaRequest(
-  startRequest: () => Promise<MediaStream>,
-  signal: AbortSignal | undefined,
-): Promise<MediaStream> {
-  if (signal?.aborted) {
-    throw realtimeTalkAbortReason(signal);
-  }
-  const request = startRequest();
-  try {
-    return await racePromiseWithAbortSignal(request, signal, realtimeTalkAbortReason);
-  } catch (error) {
-    if (signal?.aborted) {
-      // Browser permission prompts are not cancellable. Release any stream that
-      // arrives after the lifecycle owner has already moved on.
-      void request.then(
-        (stream) => stream.getTracks().forEach((track) => track.stop()),
-        () => undefined,
-      );
-      throw realtimeTalkAbortReason(signal);
-    }
-    throw error;
-  }
-}
-
 export class RealtimeTalkSelectedMicrophoneError extends Error {
   constructor() {
     super(t("chat.composer.selectedMicrophoneUnavailable"));
@@ -217,32 +206,47 @@ async function openRealtimeTalkMedia(
   const devices = globalThis.navigator?.mediaDevices;
   if (!devices?.getUserMedia) {
     throw new Error(
-      t(
-        kind === "audioinput"
-          ? "chat.composer.realtimeTalkRequiresMicrophone"
-          : "chat.composer.cameraAccessFailed",
-      ),
+      !globalThis.isSecureContext
+        ? realtimeTalkDeviceIssueMessage("insecure-context", kind)
+        : t(
+            kind === "audioinput"
+              ? "chat.composer.realtimeTalkRequiresMicrophone"
+              : "chat.composer.cameraAccessFailed",
+          ),
     );
   }
   const deviceId = selectedDeviceId?.trim();
   let acquisition: MediaStream;
   try {
-    acquisition = await awaitRealtimeTalkMediaRequest(
-      () =>
-        devices.getUserMedia(
-          kind === "audioinput"
-            ? {
-                audio: {
-                  autoGainControl: true,
-                  echoCancellation: true,
-                  noiseSuppression: true,
-                  ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-                },
-              }
-            : { video: deviceId ? { deviceId: { exact: deviceId } } : true },
-        ),
-      signal,
+    if (signal?.aborted) {
+      throw realtimeTalkAbortReason(signal);
+    }
+    const request = devices.getUserMedia(
+      kind === "audioinput"
+        ? {
+            audio: {
+              autoGainControl: true,
+              echoCancellation: true,
+              noiseSuppression: true,
+              ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+            },
+          }
+        : { video: deviceId ? { deviceId: { exact: deviceId } } : true },
     );
+    try {
+      acquisition = await racePromiseWithAbortSignal(request, signal, realtimeTalkAbortReason);
+    } catch (error) {
+      if (signal?.aborted) {
+        // Browser permission prompts are not cancellable. Release any stream that
+        // arrives after the lifecycle owner has already moved on.
+        void request.then(
+          (stream) => stream.getTracks().forEach((track) => track.stop()),
+          () => undefined,
+        );
+        throw realtimeTalkAbortReason(signal);
+      }
+      throw error;
+    }
   } catch (error) {
     if (signal?.aborted) {
       throw realtimeTalkAbortReason(signal);
@@ -283,6 +287,14 @@ export class RealtimeTalkInputOwner {
     return this.media;
   }
 
+  hasEchoCancellation(): boolean {
+    return (
+      this.stream
+        ?.getAudioTracks()
+        .some((track) => track.getSettings?.().echoCancellation === true) === true
+    );
+  }
+
   requireStream(): MediaStream {
     const media = this.media;
     if (!media) {
@@ -319,7 +331,7 @@ export class RealtimeTalkInputOwner {
         this.onEnded(t("chat.composer.microphoneStopped"));
       };
       for (const track of media.getTracks()) {
-        track.addEventListener("ended", onEnded, { signal: controller.signal });
+        listen(track, "ended", onEnded, { signal: controller.signal });
       }
       // Only the current, successful acquisition advances the visible startup phase.
       // Cancellation must not overwrite idle or a replacement's microphone prompt.

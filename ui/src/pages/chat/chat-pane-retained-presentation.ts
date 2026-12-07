@@ -46,7 +46,6 @@ import { refreshChatMetadata } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
-import type { ChatDetailsOutputsIcons } from "./components/chat-details-types.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
 import {
   clearSessionWorkspacePreviews,
@@ -63,18 +62,33 @@ import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-mes
 const COMPOSER_PREFILL_ATTENTION_DURATION_MS = 600;
 const COMPOSER_PREFILL_ATTENTION_CLASS = "agent-chat__input--prefill-attention";
 
+type RetainedProgressCard = {
+  gatewayScope: object;
+  client: ChatPageHost["client"];
+  sessionKey: string;
+  sessionId: ChatPageHost["currentSessionId"];
+  agentId: string | undefined;
+  card: ProgressCard;
+  lifetime: object | undefined;
+  identity: string;
+};
+
 /** Owns foreground resources and composer state that follow one retained presentation. */
 export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   readonly activeSessionResources = new ChatPaneActiveResources();
 
   private detailsOutputsBinding?: DetailsOutputsBinding;
 
+  protected retireDetailsOutputs(): void {
+    this.detailsOutputsBinding?.stop();
+    this.detailsOutputsBinding = undefined;
+  }
+
   /** The Details host consumes this binding; native workspace/board projections already subscribe the pane. */
-  protected captureDetailsOutputs(icons: ChatDetailsOutputsIcons) {
+  protected captureDetailsOutputs(): ReturnType<typeof projectDetailsOutputs> {
     const state = this.state;
     if (!state || !this.presented || !this.isConnected) {
-      this.detailsOutputsBinding?.stop();
-      this.detailsOutputsBinding = undefined;
+      this.retireDetailsOutputs();
       return {};
     }
     const workspace = getSessionWorkspace(state);
@@ -111,12 +125,18 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         boardReady,
       );
     }
-    return projectDetailsOutputs(binding, workspace, board, icons);
+    return {
+      ...projectDetailsOutputs(binding, workspace, board),
+      // Artifacts can load alongside the Details module once the transcript paints.
+      // A failed history read also settles hydration; Outputs has independent recovery.
+      retainOutputs: this.secondarySessionReadsReady(this.sessionPresentation === "mobile")
+        ? binding.retain
+        : undefined,
+    };
   }
 
   override dispose(): void {
-    this.detailsOutputsBinding?.stop();
-    this.detailsOutputsBinding = undefined;
+    this.retireDetailsOutputs();
     super.dispose();
   }
 
@@ -197,7 +217,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         gateway: () => this.context.gateway,
         currentCard: () => this.detailsProgressCardPresentation?.card,
         clearSaved: (card) => this.clearSavedProgressCard(card),
-        openSettings: () => this.context.navigate("appearance"),
+        openSettings: () =>
+          this.context.navigate("appearance", {
+            search: "?from=task-progress",
+            hash: "#local.chatShowTaskProgress",
+          }),
       },
       canWrite,
     );
@@ -282,24 +306,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   readonly progressVisibility = {
     hiddenCards: new Map<string, { lifetime: object | undefined; revision: number }>(),
   };
-  private retainedProgressCard:
-    | {
-        gatewayScope: object;
-        client: ChatPageHost["client"];
-        sessionKey: string;
-        sessionId: ChatPageHost["currentSessionId"];
-        agentId: string | undefined;
-        card: ProgressCard;
-        lifetime: object | undefined;
-        identity: string;
-      }
-    | undefined;
+  private retainedProgressCard: RetainedProgressCard | undefined;
 
-  protected get detailsProgressCardPresentation(): {
-    card: ProgressCard;
-    lifetime: object | undefined;
-    identity: string;
-  } | null {
+  protected get detailsProgressCardPresentation(): RetainedProgressCard | null {
     const state = this.state;
     if (
       !state ||
@@ -389,12 +398,22 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     void this.progressCards
       .dismiss(target, card)
-      .catch(() => showToast({ message: t("sessionProgressCard.clearFailed") }));
+      .catch(() => showToast({ severity: "error", message: t("sessionProgressCard.clearFailed") }));
   };
 
-  protected hideProgressCard(card: ProgressCard): void {
+  protected hideProgressCard(rendered: RetainedProgressCard, card: ProgressCard): void {
     const presented = this.progressCardPresentation;
-    if (!presented || presented.card !== card) {
+    // Refreshes replace the card object without retiring its displayed lifetime.
+    if (
+      !presented ||
+      rendered.card !== card ||
+      presented.gatewayScope !== rendered.gatewayScope ||
+      presented.client !== rendered.client ||
+      presented.identity !== rendered.identity ||
+      presented.sessionId !== rendered.sessionId ||
+      presented.lifetime !== rendered.lifetime ||
+      presented.card.revision !== card.revision
+    ) {
       return;
     }
     this.progressVisibility.hiddenCards = new Map(this.progressVisibility.hiddenCards).set(
@@ -469,7 +488,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.composerPrefillAttentionTarget = null;
   }
 
-  protected showComposerPrefillAttention(input: HTMLElement): void {
+  protected showComposerPrefillAttention(input?: HTMLElement | null): void {
+    if (!input) {
+      return;
+    }
     this.clearComposerPrefillAttention();
     // Force a fresh animation frame when the same mounted composer is prompted again.
     void input.offsetWidth;
@@ -542,11 +564,13 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
 
   protected override presentedChanged(presented: boolean): void {
     if (!presented) {
-      this.detailsOutputsBinding?.stop();
-      this.detailsOutputsBinding = undefined;
+      // The hidden frame is parked; retire feedback without releasing its admitted publication.
+      this.publication.binding?.sync(null);
+      this.retireDetailsOutputs();
       this.retireHeaderSessionMutations();
       this.dashboardPresentationActivation = undefined;
       this.retainedProgressCard = undefined;
+      this.forgetMobilePresentation();
       this.syncSessionCompanionPresentation(false);
       this.activeSessionResources.sync(null);
       if (this.state) {
@@ -560,6 +584,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       return;
     }
     if (presented) {
+      this.resumeTranscriptReads();
       this.consumeSessionHandoff(this.sessionKey);
       this.activateComposerPresentation();
       this.syncActiveBindings();
@@ -567,18 +592,20 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       if (state) {
         this.unreadPatchGuard.beginActivation(state.sessionKey);
         void refreshChatMetadata(state);
-        void this.refreshTaskSuggestions({ automatic: true });
       }
       const deferredHydrationActive = this.resumeDeferredSessionHydration();
       if (state && !deferredHydrationActive) {
-        this.markSessionRead(selectedChatSessionRow(state));
+        const row = selectedChatSessionRow(state);
+        this.markSessionRead(row);
         if (
           state.connected &&
           this.resolveChatReadTarget() &&
-          (state.chatRunId || selectedChatSessionRow(state)?.hasActiveRun)
+          (state.chatRunId ||
+            row?.hasActiveRun ||
+            (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
         ) {
-          // Keep the retained transcript visible while reconciling the live run's
-          // authoritative start time and activity after a foreground return.
+          // A roster update can settle a hidden run without delivering its final message.
+          // Keep the retained transcript visible while catching up with that run.
           void loadChatHistory(state, { deferBranches: true });
         }
         if (
@@ -600,7 +627,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     this.swarm.hydrator?.dispose();
     this.swarm.hydrator = null;
-    this.clearHistoryObserver();
+    this.retireTranscriptReads(true);
     sessionPullRequestsForGateway(this.context.gateway).unwatch(this);
     this.syncActiveBindings();
     this.clearComposerPrefillAttention();

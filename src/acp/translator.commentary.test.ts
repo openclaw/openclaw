@@ -1,31 +1,28 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
-
-// mock-isolation: Command discovery loads unrelated plugin runtimes outside the text-stream contract.
-vi.mock("./commands.js", () => ({ getAvailableCommands: () => [] }));
 
 async function createHarness() {
   const harness = createPromptScenario({ send: () => ({}) });
   const { result: prompt, sent } = harness.start();
   const runId = await sent;
-  let seq = 0;
-  const send = (event: string, payload: Record<string, unknown>) => {
-    seq = typeof payload.seq === "number" ? payload.seq : seq + 1;
-    return harness.event(event, { runId, seq, ...payload });
-  };
+  const send = (event: string, payload: Record<string, unknown>) =>
+    harness.event(event, { runId, ...payload });
   const chat = (text: string, options: Record<string, unknown> = {}) =>
     send("chat", { state: "delta", message: { content: [{ type: "text", text }] }, ...options });
   const preamble = (itemId: string, progressText: string, options: Record<string, unknown> = {}) =>
     send("agent", {
       stream: "item",
-      data: { kind: "preamble", itemId, progressText, phase: "end" },
+      data: { kind: "preamble", itemId, progressText },
       preamble: { retainedText: "" },
       ...options,
     });
-  const tool = (toolCallId: string, phase: "start" | "result") =>
-    send("agent", { stream: "tool", data: { phase, name: "read", toolCallId } });
-  const assistant = (itemId: string, text: string, fields: Record<string, unknown> = {}) =>
-    send("agent", { stream: "assistant", data: { itemId, text, ...fields } });
+  let toolSeq = 0;
+  const tool = (toolCallId: string, phase: "start" | "result", textLengthBeforeTool?: number) =>
+    send("agent", {
+      seq: ++toolSeq,
+      stream: "tool",
+      data: { phase, name: "read", toolCallId, textLengthBeforeTool },
+    });
   const round = async (id = "read") => {
     await tool(id, "start");
     await tool(id, "result");
@@ -34,8 +31,7 @@ async function createHarness() {
     await chat(text, { state: "final" });
     return prompt;
   };
-  const answer = async (text: string, delta = false) => {
-    await assistant("answer", text, delta ? { delta: text } : {});
+  const answer = async (text: string) => {
     await chat(text);
     await chat("", { replace: true });
     return finish(text);
@@ -49,7 +45,7 @@ async function createHarness() {
         ? [`${update.toolCallId}:${update.status}`]
         : [];
     });
-  return { ...harness, prompt, answer, assistant, chat, preamble, tool, round, finish, updates };
+  return { ...harness, answer, chat, preamble, tool, round, finish, updates, runId };
 }
 
 let h: Awaited<ReturnType<typeof createHarness>>;
@@ -61,14 +57,12 @@ beforeEach(async () => {
 it("preserves narration and the answer when the replacement is deferred", async () => {
   const answer = "OK.";
   const narration = "I will read the sample now.";
-  await h.assistant("preview", narration, { delta: narration });
   await h.chat("I will");
   await h.preamble("commentary", narration);
   await h.preamble("commentary", narration);
   await h.round();
-  // Transcript publication releases the replacement with a later sequence.
   await h.chat("", { replace: true });
-  await h.answer(answer, true);
+  await h.answer(answer);
   expect(h.updates()).toEqual(["I will", " read the sample now.", ...readUpdates, answer]);
 });
 
@@ -78,9 +72,8 @@ it("delivers the complete answer after two tool rounds", async () => {
   for (let round = 0; round < 2; round++) {
     const narration = round === 0 ? "I will read the sample now." : "Checking again.";
     await h.chat(narration);
-    const seq = 100 + round;
-    await h.chat("", { replace: true, seq });
-    await h.preamble(`commentary-${round}`, narration, { seq });
+    await h.chat("", { replace: true });
+    await h.preamble(`commentary-${round}`, narration);
     // A completion echo must not retire another answer's baseline.
     await h.preamble(`commentary-${round}`, narration);
     await h.round(`read-${round}`);
@@ -90,11 +83,106 @@ it("delivers the complete answer after two tool rounds", async () => {
   expect(h.updates()).toEqual([...expected, answer]);
 });
 
+it("finishes a partially streamed answer when the final omits the pre-tool text", async () => {
+  await h.chat("Checking.");
+  await h.tool("read", "start", "Checking.".length);
+  await h.tool("read", "result");
+  await h.chat("Checking.\n\nIt's");
+  await h.chat("", { replace: true });
+  await expect(h.finish("It's noon.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", ...readUpdates, "\n\nIt's", " noon."]);
+});
+
+it("delivers missed tool calls and results once before ending a reconnected prompt", async () => {
+  const { runId, sessionKey } = h;
+  await h.tool("reused", "start");
+  await h.tool("read", "start");
+  const result = { content: [{ type: "text", text: "File not found" }] };
+  const event = (seq: number, data: Record<string, unknown>) => ({
+    sessionKey,
+    runId,
+    seq,
+    stream: "tool",
+    data,
+  });
+  const events = [
+    event(3, { phase: "result", toolCallId: "reused", isError: true, result }),
+    event(4, { phase: "result", toolCallId: "read", isError: true, result }),
+    event(5, { phase: "start", toolCallId: "offline", name: "read" }),
+    event(6, { phase: "result", toolCallId: "offline", result: "file contents" }),
+  ];
+  const history = Promise.withResolvers<unknown>();
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history" ? history.promise : {},
+  );
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await h.tool("reused", "result");
+  await h.tool("reused", "start");
+  const final = h.finish("Finished.");
+  history.resolve({ inFlightRun: { runId, text: "", events } });
+  await expect(final).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "reused:in_progress",
+    "read:in_progress",
+    "reused:completed",
+    "reused:in_progress",
+    "read:failed",
+    "offline:in_progress",
+    "offline:completed",
+    "Finished.",
+  ]);
+  expect(h.sessionUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      update: expect.objectContaining({ toolCallId: "read", status: "failed", rawOutput: result }),
+    }),
+  );
+});
+
+it("finishes the answer after reconnecting during an unseen tool call", async () => {
+  const text = "Reading the file.";
+  const { runId } = h;
+  const start = { runId, stream: "tool", data: { phase: "start", bufferEnd: text.length } };
+  const next = { runId, stream: "tool", data: { phase: "start" } };
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history" ? { inFlightRun: { runId, text, events: [start, next] } } : {},
+  );
+  await h.chat(text);
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await h.chat(text + "\n\nThe file");
+  await expect(h.finish("The file names two colors.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([text, "\n\nThe file", " names two colors."]);
+});
+
+it("delivers the answer after disconnecting partway through narration", async () => {
+  const { runId } = h;
+  const narration = "Reading the file.";
+  const answer = "The file names two colors.";
+  await h.chat("Reading");
+  h.agent.handleGatewayDisconnect("closed");
+  const events = [{ runId, stream: "tool", data: { phase: "start", bufferEnd: narration.length } }];
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? { inFlightRun: { runId, text: narration + "\n\nThe file", events } }
+      : { status: "timeout" },
+  );
+  h.agent.handleGatewayReconnect();
+  await expect(h.finish(answer)).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Reading", answer]);
+});
+
+it("ignores an incompatible final when a live tool offset exceeds the displayed text", async () => {
+  await h.chat("Earlier answer.");
+  await h.tool("read", "start", 40);
+  await h.tool("read", "result");
+  await expect(h.finish("Rewritten answer.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Earlier answer.", ...readUpdates]);
+});
+
 it("streams preamble-only snapshots once per item before the tool", async () => {
   const pending = [
-    h.preamble("first", "Checking", {
-      data: { kind: "preamble", itemId: "first", progressText: "Checking", phase: "update" },
-    }),
+    h.preamble("first", "Checking"),
     h.preamble("first", "Checking again."),
     h.preamble("first", "Checking again."),
     h.tool("read-1", "start"),
@@ -135,29 +223,20 @@ it("advances an item's boundary within an already displayed multi-item preview",
 });
 
 it.each([
-  { deferred: false, chatFirst: false, held: false },
-  { deferred: true, chatFirst: false, held: false },
-  { deferred: true, chatFirst: true, held: false },
-  { deferred: false, chatFirst: false, held: true },
+  { deferred: false, held: false },
+  { deferred: true, held: false },
+  { deferred: false, held: true },
 ])(
-  "keeps an earlier answer prefix (deferred=$deferred, chatFirst=$chatFirst, held=$held)",
-  async ({ deferred, chatFirst, held }) => {
+  "keeps an earlier answer prefix (deferred=$deferred, held=$held)",
+  async ({ deferred, held }) => {
     if (!held) {
-      await h.assistant("earlier-answer", "First answer.", { phase: "final_answer" });
       await h.chat("First answer.");
-      if (chatFirst) {
-        await h.chat("First answer.\n\nChecking again.");
-      }
-      await h.assistant("preview", "First answer.\n\nChecking again.");
-      if (!chatFirst) {
-        await h.chat("First answer.\n\nChecking again.");
-      }
+      await h.chat("First answer.\n\nChecking again.");
       if (!deferred) {
-        await h.chat("First answer.", { replace: true, seq: 100 });
+        await h.chat("First answer.", { replace: true });
       }
     }
     await h.preamble("commentary", "Checking again.", {
-      ...(held ? {} : { seq: 100 }),
       preamble: { retainedText: "First answer." },
     });
     if (deferred && !held) {
@@ -172,18 +251,12 @@ it.each([
   },
 );
 
-it("keeps a distinct preamble with identical text and ignores another run", async () => {
+it("keeps a distinct preamble with identical text and ignores unprojected or foreign events", async () => {
   await h.chat("Answer.");
-  await h.chat("", { replace: true, seq: 100 });
-  await h.preamble("foreign", "Answer.", { seq: 100, runId: "other-run" });
-  await h.preamble("unrelated", "Answer.", { seq: 101, preamble: {} });
+  await h.chat("", { replace: true });
+  await h.preamble("legacy", "Checking.", { preamble: undefined });
+  await h.preamble("foreign", "Answer.", { runId: "other-run" });
+  await h.preamble("unrelated", "Answer.", { preamble: {} });
   await h.finish("Answer.");
   expect(h.updates()).toEqual(["Answer.", "Answer."]);
-});
-it("keeps legacy events without projection metadata compatible", async () => {
-  await h.preamble("legacy", "Checking.", { preamble: undefined });
-  await h.round();
-  await h.chat("Done.");
-  await h.finish();
-  expect(h.updates()).toEqual([...readUpdates, "Done."]);
 });

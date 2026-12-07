@@ -1,19 +1,21 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, lazy, Show } from "solid-js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
-import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
+import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
+import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
+import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Picker } from "./solid/select-picker.tsx";
+import { InlineAlert } from "./solid/inline-alert.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
-type SessionFilterHost = Pick<SessionListHost, "sessionsStatusFilter">;
-
 /** The Sessions title owns the sidebar owner choice. */
+const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
+
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
+  let openOnLoad = false;
   const owners = createMemo(() => {
     // The row projection resolves the owner facet before its visibility is read.
     const options = props.host.sessionOwnerOptions;
@@ -45,46 +47,50 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
       : []),
   ];
   const picker = createMemo(
-    () => ({
-      keys: [
-        ownerId(),
-        selfId(),
-        props.host.sessionInvolvingMeFilterActive,
-        Boolean(props.host.sidebarSnapshot),
-        isMobileNavLayout(),
-        getLocale(),
-        ...owners().flatMap((entry) => [
-          entry.id,
-          entry.label,
-          entry.avatarUrl,
-          entry.identity ? sessionParticipantIdentityKey(entry.identity) : null,
-        ]),
-      ],
-      params: {
-        id: "sidebar-session-owner-title",
-        class: "sidebar-session-owner-filter",
-        label: t("sessionsView.owners"),
-        value: props.host.sessionInvolvingMeFilterActive
-          ? "involving-me"
-          : ownerId()
-            ? `owner:${ownerId()}`
-            : "all",
-        disabled: Boolean(props.host.sidebarSnapshot),
-        searchable: "always" as const,
-        sheet: isMobileNavLayout(),
-        showOptionTooltips: false,
-        renderLeading: (option: { value: string }) => {
-          const owner = owners().find((entry) => `owner:${entry.id}` === option.value);
-          return owner ? renderSessionOwnerAvatar(owner) : undefined;
+    () => {
+      // Leading content belongs to these compared picker facts, not the live sidebar revision.
+      const staticOwners = owners();
+      return {
+        keys: [
+          ownerId(),
+          selfId(),
+          props.host.sessionInvolvingMeFilterActive,
+          Boolean(props.host.sidebarSnapshot),
+          isMobileNavLayout(),
+          getLocale(),
+          ...staticOwners.flatMap((entry) => [
+            entry.id,
+            entry.label,
+            entry.avatarUrl,
+            entry.identity ? sessionParticipantIdentityKey(entry.identity) : null,
+          ]),
+        ],
+        params: {
+          id: "sidebar-session-owner-title",
+          class: "sidebar-session-owner-filter",
+          label: t("sessionsView.owners"),
+          value: props.host.sessionInvolvingMeFilterActive
+            ? "involving-me"
+            : ownerId()
+              ? `owner:${ownerId()}`
+              : "all",
+          disabled: Boolean(props.host.sidebarSnapshot),
+          searchable: "always" as const,
+          sheet: isMobileNavLayout(),
+          showOptionTooltips: false,
+          renderLeading: (option: { value: string }) => {
+            const owner = staticOwners.find((entry) => `owner:${entry.id}` === option.value);
+            return owner ? renderSessionOwnerAvatar(owner) : undefined;
+          },
+          options: options(),
+          onChange: (value: string) =>
+            props.host.setSessionOwnerFilter(
+              value.startsWith("owner:") ? value.slice("owner:".length) : null,
+              value === "involving-me",
+            ),
         },
-        options: options(),
-        onChange: (value: string) =>
-          props.host.setSessionOwnerFilter(
-            value.startsWith("owner:") ? value.slice("owner:".length) : null,
-            value === "involving-me",
-          ),
-      },
-    }),
+      };
+    },
     {
       equals: (previous, next) =>
         previous.keys.length === next.keys.length &&
@@ -94,73 +100,96 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   return (
     <Show
       when={owners().length > 0 || ownerId() !== null || props.host.sessionInvolvingMeFilterActive}
-      fallback={
-        <span class="sidebar-recent-sessions__label-text">{t("chat.sidebar.threads")}</span>
-      }
+      fallback={<span class="sidebar-panel-header__title">{t("chat.sidebar.threads")}</span>}
     >
-      <Picker {...picker().params} />
+      <SidebarViewBoundary
+        fallback={
+          <span
+            class={[
+              "sidebar-session-owner-filter",
+              { "picker-select--sheet": picker().params.sheet },
+            ]}
+          >
+            <button
+              type="button"
+              class="picker-select__trigger"
+              disabled={picker().params.disabled}
+              aria-label={`${picker().params.label}: ${label()}`}
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              onClick={() => (openOnLoad = true)}
+              onBlur={(event) => {
+                if (event.relatedTarget) {
+                  openOnLoad = false;
+                }
+              }}
+            >
+              <Show when={picker().params.renderLeading({ value: picker().params.value })}>
+                {(avatar) => <span class="picker-select__leading">{avatar()}</span>}
+              </Show>
+              <span class="picker-select__copy">
+                <span class="picker-select__label">{label()}</span>
+              </span>
+              <span class="picker-select__chevron" aria-hidden="true">
+                <Icon name={picker().params.sheet ? "chevronRight" : "chevronDown"} />
+              </span>
+            </button>
+          </span>
+        }
+      >
+        <OwnerPicker
+          {...picker().params}
+          focusRef={({ trigger }) => {
+            if (openOnLoad) {
+              openOnLoad = false;
+              trigger.click();
+            }
+          }}
+        />
+      </SidebarViewBoundary>
     </Show>
   );
 }
 
 /** Only the panel's Status choice contributes to its filter indicator. */
-export function countSidebarSessionFilters(host: SessionFilterHost) {
+export function countSidebarSessionFilters(host: Pick<SessionListHost, "sessionsStatusFilter">) {
   return Number(host.sessionsStatusFilter !== "active");
 }
 
-export function renderSessionListToolbar(host: SessionListHost & { onToggleSidebar?: () => void }) {
-  const count = createMemo(() => countSidebarSessionFilters(host));
+export function renderSessionListToolbar(host: SessionListHost) {
+  const statusLabel = () =>
+    host.sessionsStatusFilter === "active"
+      ? t("common.active")
+      : t(`sessionsView.${host.sessionsStatusFilter}`);
   return (
-    <div class="sidebar-session-toolbar sidebar-panel-header" onMouseDown={beginNativeWindowDrag}>
+    <>
       <SidebarOwnerPicker host={host} />
-      <button
-        type="button"
-        class={[
-          "sidebar-session-toolbar__button sidebar-session-sort",
-          { "sidebar-session-sort--filtered": count() > 0 },
-        ]}
+      <SidebarPanelFilter
+        menus={host.sidebarMenus}
+        menu="sessionSort"
+        filtered={countSidebarSessionFilters(host) > 0}
         title={t("chat.sidebar.sortSessions")}
-        aria-label={t("chat.sidebar.sortSessions")}
-        aria-description={
-          count() > 0
-            ? t("chat.sidebar.activeFilterCount", {
-                count: String(count()),
-              })
-            : undefined
-        }
-        aria-haspopup="dialog"
-        aria-expanded={host.sidebarMenus.sessionSortMenuPosition !== null ? "true" : "false"}
-        onClick={(event: MouseEvent) => {
-          if (event.currentTarget instanceof HTMLElement) {
-            host.sidebarMenus.togglePositionedMenu("sessionSort", event.currentTarget);
-          }
-        }}
-      >
-        <Icon name="listFilter" />
-      </button>
-      <SidebarCollapseToggle onToggle={() => host.onToggleSidebar?.()} />
-    </div>
+        label={`${t("chat.sidebar.sortSessions")} · ${statusLabel()}`}
+        description={`${t("sessionsView.status")}: ${statusLabel()}`}
+      />
+      <SidebarNewSessionAction
+        host={host}
+        class="sidebar-session-toolbar__button sidebar-new-session"
+      />
+    </>
   );
 }
-export function renderSessionMutationError(host: Pick<SessionListHost, "sessionData">) {
-  return host.sessionData.sessionMutationError ? (
-    <div
-      class="sidebar-session-error callout danger callout--dismissible"
-      role="alert"
+export function renderSessionListError(host: Pick<SessionListHost, "sessionData">) {
+  return host.sessionData.sessionListError ? (
+    <InlineAlert
+      tone="danger"
+      class="sidebar-session-error"
       data-sidebar-session-error=""
+      onDismiss={() => host.sessionData.dismissSessionListError()}
+      dismissLabel={t("chat.actions.dismissError")}
     >
-      <span class="callout__content">{host.sessionData.sessionMutationError}</span>
-      <openclaw-tooltip prop:content={t("chat.actions.dismissError")}>
-        <button
-          class="callout__dismiss"
-          type="button"
-          onClick={() => host.sessionData.dismissSessionMutationError()}
-          aria-label={t("chat.actions.dismissError")}
-        >
-          <Icon name="x" />
-        </button>
-      </openclaw-tooltip>
-    </div>
+      {host.sessionData.sessionListError}
+    </InlineAlert>
   ) : undefined;
 }
 

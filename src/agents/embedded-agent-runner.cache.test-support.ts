@@ -13,6 +13,7 @@ import { expect } from "vitest";
 import {
   assertStableProviderPrefix,
   snapshotProviderPrefix,
+  omitResponsesReplayEnvelopes,
   type ProviderPrefixSnapshot,
 } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mjs";
 import type { OpenClawConfig } from "../config/config.js";
@@ -21,11 +22,7 @@ import { createPluginCache, retirePluginCache, withPluginCache } from "../plugin
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { omitWireFields } from "./embedded-agent-runner.wire.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
-import {
-  buildStableCachePrefix,
-  logLiveCache,
-  type LiveResolvedModel,
-} from "./live-cache-test-support.js";
+import { buildStableCachePrefix, type LiveResolvedModel } from "./live-cache-test-support.js";
 import { buildUsageWithNoCost } from "./stream-message-shared.js";
 
 export function buildEmbeddedCachePrompt(suffix: string, sections = 48): string {
@@ -113,7 +110,6 @@ export function buildEmbeddedRunnerConfig(
   params: LiveResolvedModel & {
     agentDir: string;
     cacheRetention: "none" | "short" | "long";
-    compactionModel?: string;
     modelAlias?: string;
     transport?: "sse" | "websocket";
   },
@@ -140,7 +136,6 @@ export function buildEmbeddedRunnerConfig(
       entries: { main: { agentDir: params.agentDir } },
       defaults: {
         models: { [modelKey]: modelConfig },
-        ...(params.compactionModel ? { compaction: { model: params.compactionModel } } : {}),
       },
     },
   };
@@ -155,16 +150,12 @@ export async function runEmbeddedReleasePrefixScenario(
     probe: (config: OpenClawConfig, suffix: string) => Promise<AssistantMessage["usage"]>;
     readTraceEvents: () => Promise<
       Array<{
-        runId?: string;
         stage?: string;
         options?: {
           input?: number;
           cacheRead?: number;
           cacheWrite?: number;
-          requestIndex?: number;
-          requestGapMs?: number;
-          providerPrefix?: string;
-          changes?: Array<{ code?: string; detail?: string }>;
+          changes?: Array<{ code?: string }>;
         };
       }>
     >;
@@ -260,18 +251,7 @@ export async function runEmbeddedReleasePrefixScenario(
             } else {
               effectiveInput = payload.input;
             }
-            effectivePayload = {
-              ...payload,
-              input: effectiveInput.map((item) => {
-                // Responses may omit provider item envelopes during replay; call IDs
-                // and function-call-output envelopes remain part of the input contract.
-                return isRecord(item) &&
-                  (item.type === "function_call" ||
-                    (item.type === "message" && item.role === "assistant"))
-                  ? omitWireFields(item, ["id", "status"])
-                  : item;
-              }),
-            };
+            effectivePayload = { ...payload, input: omitResponsesReplayEnvelopes(effectiveInput) };
           }
           // Stored outputs have provider-owned object key order. Canonicalize the
           // effective context only; the captured wire and every content byte stay intact.
@@ -405,27 +385,9 @@ export async function runEmbeddedReleasePrefixScenario(
     const results = events.filter((event) => event.stage === "cache:result");
     expect(results, "one cache diagnostic per provider request").toHaveLength(4 * requestsPerTurn);
     let previousPromptTokens: number | undefined;
-    for (const [index, result] of results.entries()) {
+    for (const result of results) {
       const usage = result.options;
       const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
-      logLiveCache(
-        JSON.stringify({
-          scenario: "release-prefix-diagnostic",
-          provider,
-          turn: Math.floor(index / requestsPerTurn) + 1,
-          request: index + 1,
-          runId: result.runId,
-          input: usage?.input,
-          cacheRead: usage?.cacheRead,
-          cacheWrite: usage?.cacheWrite,
-          output: runs[Math.floor(index / requestsPerTurn)]?.output,
-          promptTokens,
-          cachedTokenRatio: promptTokens > 0 ? (usage?.cacheRead ?? 0) / promptTokens : 0,
-          requestGapMs: result.options?.requestGapMs,
-          providerPrefix: result.options?.providerPrefix ?? "no-cache-drop",
-          changes: result.options?.changes?.map((change) => change.code) ?? [],
-        }),
-      );
       if (previousPromptTokens !== undefined) {
         expect(
           usage?.cacheRead,

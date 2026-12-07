@@ -2,17 +2,27 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
+import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
+import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
   buildLaunchAgentPlist,
+  decodeLaunchdPlistMetadata,
+  readLaunchAgentCommandFields,
   readLaunchAgentProgramArgumentsFromFile as readCommand,
+  resolveLaunchAgentProgramArguments,
 } from "./launchd-plist.js";
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
+import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
   ownership: vi.fn<typeof import("./launchd-system.js").assertNoSystemLaunchDaemonOwnership>(),
@@ -84,7 +94,11 @@ const buildPlist = (overrides: Partial<Parameters<typeof buildLaunchAgentPlist>[
 const writePlist = (file: string, overrides: Parameters<typeof buildPlist>[0]) =>
   writeFile(file, buildPlist(overrides), 0o644);
 function mockPlutil() {
+  const runExec = exec.runExec;
   vi.spyOn(exec, "runExec").mockImplementation(async (file, args, options) => {
+    if (file === process.execPath) {
+      return runExec(file, args, options);
+    }
     if (file !== "/usr/bin/plutil" || typeof options !== "object" || !options.input) {
       throw new Error(`Unexpected native command: ${file}`);
     }
@@ -94,6 +108,53 @@ function mockPlutil() {
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);
+  it.each([undefined, "/runtime/bun", "/runtime/node", null])(
+    "observes Program=%s without rewriting saved argv",
+    async (Program) => {
+      const onEffectiveExecutable = vi.fn();
+      const command = await resolveLaunchAgentProgramArguments(
+        { Program, ProgramArguments: programArguments },
+        "/synthetic/gateway.plist",
+        { requireEffective: true, onEffectiveExecutable },
+      );
+      expect(command).toEqual({ programArguments, sourcePath: "/synthetic/gateway.plist" });
+      if (Program === null) {
+        expect(onEffectiveExecutable).not.toHaveBeenCalled();
+      } else {
+        expect(onEffectiveExecutable).toHaveBeenCalledExactlyOnceWith(
+          Program ?? programArguments[0],
+        );
+      }
+    },
+  );
+  it("resolves service paths without loading the XML policy editor", async () => {
+    const result = await runNodeScript(
+      [
+        "--import",
+        fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+        "--input-type=module",
+        "--eval",
+        `import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, nextResolve) {
+  if (specifier === "linkedom") throw new Error("Service path lookup loaded the XML policy editor");
+  return nextResolve(specifier, context);
+} });
+const { resolveLaunchAgentPlistPathForLabel } = await import(${JSON.stringify(new URL("./launchd-service-files.ts", import.meta.url).href)});
+assert.equal(resolveLaunchAgentPlistPathForLabel({ HOME: "/synthetic" }, "test.service"), "/synthetic/Library/LaunchAgents/test.service.plist");
+console.log("service-path-import-ok");`,
+      ],
+      {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        HOME: dirs.make("launchd-import-"),
+      },
+      30_000,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("service-path-import-ok");
+  });
+
   it("gives the installed Gateway 330 seconds to drain and exit", () => {
     expect(buildPlist()).toMatch(/<key>ExitTimeOut<\/key>\s*<integer>330<\/integer>/u);
   });
@@ -110,6 +171,7 @@ describe("LaunchAgent plist", () => {
       programArguments: ["/bin/sh", wrapper, envFile, ...programArguments],
       environment: strict ? { INLINE: "inline", SHARED: "original" } : undefined,
     });
+    const onEffectiveExecutable = vi.fn();
     const command = await readCommand(
       plistPath,
       strict
@@ -117,6 +179,7 @@ describe("LaunchAgent plist", () => {
             requireEffective: true,
             expectedEnvironmentWrapperPath: wrapper,
             expectedEnvironmentFilePath: envFile,
+            onEffectiveExecutable,
           }
         : undefined,
     );
@@ -126,11 +189,31 @@ describe("LaunchAgent plist", () => {
         : { EDITED: "$(id)", NEXT: "retained" },
     );
     if (strict) {
+      expect(onEffectiveExecutable).toHaveBeenCalledExactlyOnceWith(programArguments[0]);
       expect(command).toMatchObject({
         programArguments,
         environmentValueSources: { INLINE: "inline", SHARED: "inline-and-file", FILE: "file" },
       });
     }
+  });
+  it("observes Program instead of a generated-looking argv executable", async () => {
+    const { plistPath, wrapper, envFile } = fixture("program-wrapper", {});
+    await writeFile(envFile, "export FIXTURE='value'\n", 0o600);
+    const onEffectiveExecutable = vi.fn();
+    await resolveLaunchAgentProgramArguments(
+      {
+        Program: "/runtime/bun",
+        ProgramArguments: ["/bin/sh", wrapper, envFile, ...programArguments],
+      },
+      plistPath,
+      {
+        requireEffective: true,
+        expectedEnvironmentWrapperPath: wrapper,
+        expectedEnvironmentFilePath: envFile,
+        onEffectiveExecutable,
+      },
+    );
+    expect(onEffectiveExecutable).toHaveBeenCalledExactlyOnceWith("/runtime/bun");
   });
   it.each(["", "--max-old-space-size=24576"])("preserves NODE_OPTIONS=%j", async (nodeOptions) => {
     const { plistPath } = fixture("node-options", {});
@@ -152,6 +235,137 @@ const binaryPlist = Buffer.from(
 );
 
 describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", () => {
+  it.each([false, true])(
+    "keeps the selected executable on rewrite (private env: %s)",
+    async (wrap) => {
+      mockPlutil();
+      const { env, label, plistPath } = fixture("selected-program", {});
+      const argv = ["/usr/bin/false", "-c", 'printf "%s" "${FIXTURE:-direct}"'];
+      const plist = buildPlist({
+        programArguments: argv,
+        environment: wrap ? { FIXTURE: "private" } : {},
+      });
+      await writeFile(
+        plistPath,
+        plist.replace("<key>Label", "<key>Program</key><string>/bin/sh</string><key>Label"),
+        0o600,
+      );
+      await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+      const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+      const [argv0 = "", ...args] = readLaunchAgentCommandFields(job).args;
+      const executable = typeof job?.Program === "string" ? job.Program : argv0;
+      expect(spawnSync(executable, args, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
+        status: 0,
+        stdout: wrap ? "private" : "direct",
+      });
+      if (!wrap) {
+        expect(job?.Program).toBe("/bin/sh");
+        expect(argv0).toBe(argv[0]);
+      }
+    },
+  );
+
+  const actions = [
+    ["started", false],
+    ["started", true],
+    ["restarted", false],
+    ["native restart", false],
+  ] as const;
+  it.each(actions)("runs the moved nvm install: %s, pinned: %s", async (action, pinned) => {
+    mockPlutil();
+    const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
+    await seedCompletedRuntimePinMigration(env);
+    const { execPath } = stubNodeRuntime();
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const oldPrefix = path.join(home, ".nvm/versions/node/v24.22.1");
+    const nodePrefix = action === "started" ? path.join(home, "homebrew") : oldPrefix;
+    const oldNode = path.join(nodePrefix, "bin/node");
+    const script = "lib/node_modules/openclaw/dist/index.js";
+    const oldEntry = path.join(oldPrefix, script);
+    const newEntry = path.join(home, ".nvm/versions/node/v24.22.3", script);
+    await fs.mkdir(path.dirname(oldNode), { recursive: true });
+    await fs.symlink(execPath, oldNode);
+    for (const [entry, marker] of [
+      [oldEntry, "old"],
+      [newEntry, "new"],
+    ] as const) {
+      await writeFile(
+        entry,
+        `console.log(process.env.FIXTURE, "${marker}", ...process.argv.slice(2))`,
+        0o644,
+      );
+      await fs.writeFile(path.join(path.dirname(entry), "../package.json"), '{"name":"openclaw"}');
+    }
+    vi.spyOn(process, "argv", "get").mockReturnValue([execPath, newEntry]);
+    await stageLaunchAgent({
+      ...args,
+      environment: { ...args.environment, ...env },
+      programArguments: [oldNode, "--no-warnings", oldEntry, "gateway", "--port", "29123"],
+    });
+    const scope = { kind: "gateway" as const, env };
+    const pin = { runtime: "node" as const, path: oldNode };
+    if (pinned) {
+      const expected = readDaemonRuntimePin(scope, null);
+      commitDaemonRuntimePin(scope, { expected, pin }, await readLaunchAgentProgramArguments(env));
+    }
+    if (action !== "native restart") {
+      await fs.rm(oldPrefix, { recursive: true });
+    } else {
+      await fs.unlink(oldNode);
+    }
+    native.launchctl.mockImplementation(async ([command]) =>
+      command === "print" || command === "bootout"
+        ? { code: 113, termination: "exit", stdout: "", stderr: "Could not find service" }
+        : { code: 0, termination: "exit", stdout: "", stderr: "" },
+    );
+    if (action === "native restart") {
+      await restartLaunchAgent({ env, stdout: args.stdout });
+    } else {
+      await recoverInstalledLaunchAgent({ result: action, env });
+    }
+    const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    const [exe = "", ...argv] = readLaunchAgentCommandFields(job).args;
+    const run = spawnSync(exe, argv, { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe(
+      `started ${action === "native restart" ? "old" : "new"} gateway --port 29123\n`,
+    );
+    if (action === "started") {
+      expect(argv).toContain(oldNode);
+    }
+    if (pinned) {
+      expect(readDaemonRuntimePin(scope, await readLaunchAgentProgramArguments(env)).pin).toEqual(
+        pin,
+      );
+    }
+  });
+
+  it("preserves the private environment when Program runs the generated wrapper", async () => {
+    mockPlutil();
+    const { env, label, plistPath, wrapper, envFile, args } = fixture("override-wrapper", {
+      FILE_ONLY: "private",
+    });
+    await stageLaunchAgent(args);
+    const command = ["/bin/sh", "-c", 'printf "%s:%s" "$INLINE" "$FILE_ONLY"'];
+    await writePlist(plistPath, {
+      program: "/bin/bash",
+      programArguments: ["/bin/sh", wrapper, envFile, ...command],
+      environment: { INLINE: "inline" },
+    });
+    await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+    const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    expect(job?.Program).toBe("/bin/bash");
+    await expect(readLaunchAgentProgramArguments(env)).resolves.toMatchObject({
+      programArguments: command,
+    });
+    const [argv0 = "", ...rest] = readLaunchAgentCommandFields(job).args;
+    const executable = typeof job?.Program === "string" ? job.Program : argv0;
+    expect(spawnSync(executable, rest, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
+      status: 0,
+      stdout: "inline:private",
+    });
+  });
+
   it.each([
     ["three-line PEM", "-----BEGIN PRIVATE KEY-----  \nfixture\n-----END PRIVATE KEY-----"],
     ["escaped quotes and trailing newline", "first 'quoted'\nsecond 'line'\n"],

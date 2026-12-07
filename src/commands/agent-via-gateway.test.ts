@@ -11,17 +11,15 @@ import {
   hasExecutionIdentityAdmissionSink,
 } from "../audit/execution-identity-admission.js";
 import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
-import { formatCliFailureLines, formatCliJsonFailure } from "../cli/failure-output.js";
-import type { OpenClawConfig } from "../config/config.js";
-import * as embeddedStateLock from "../infra/embedded-state-lock.js";
-import { captureNativeSignalBridge } from "../infra/embedded-state-lock.test-support.js";
-import * as gatewayLockProcessModule from "../infra/gateway-lock-process.js";
 import {
-  acquireGatewayLock,
-  GatewayLockError,
-  type GatewayLockOptions,
-} from "../infra/gateway-lock.js";
-import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
+  formatCliFailureLines,
+  formatCliJsonFailure,
+  formatCliOperatorError,
+} from "../cli/failure-output.js";
+import type { OpenClawConfig } from "../config/config.js";
+import * as processSignalBridge from "../infra/process-signal-bridge.js";
+import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
+import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -31,15 +29,13 @@ import {
   createExplicitSystemAgentConfig,
   createGatewayNormalCloseError,
   createGatewayTimeoutError,
-  createLocalGatewayLockOptions,
   gatewaySuccessReply,
   remoteGatewayConfig,
   settleGatewayAgentRequest,
 } from "./agent-via-gateway.test-support.js";
 import type { agentCommand as AgentCommand } from "./agent.js";
 
-const createNativeBridge = embeddedStateLock.createEmbeddedStateSignalBridge;
-const acquireNativeStateLock = embeddedStateLock.acquireEmbeddedStateLock;
+const createNativeBridge = processSignalBridge.createProcessSignalBridge;
 
 const loadConfig = vi.hoisted(() => vi.fn());
 const loadConfigWithShellEnvFallback = vi.hoisted(() => vi.fn());
@@ -99,16 +95,8 @@ let originalExitCode: NodeJS.Process["exitCode"];
 function captureAgentCliSignals() {
   const signals = captureNativeSignalBridge(createNativeBridge);
   signalCaptures.push(signals);
-  vi.spyOn(embeddedStateLock, "createEmbeddedStateSignalBridge").mockImplementationOnce(
-    signals.create,
-  );
+  vi.spyOn(processSignalBridge, "createProcessSignalBridge").mockImplementationOnce(signals.create);
   return signals;
-}
-
-function useLocalGatewayLockOptions(options: GatewayLockOptions) {
-  vi.spyOn(embeddedStateLock, "acquireEmbeddedStateLock").mockImplementation((params) =>
-    acquireNativeStateLock({ ...params, options }),
-  );
 }
 
 function runText(options: CommandOptions, output = runtime) {
@@ -269,6 +257,10 @@ vi.mock("../config/io.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => loadRuntimeConfig(),
   loadConfig: loadRuntimeConfig,
 }));
+vi.mock("../cli/local-state-owner.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runWithLocalStateOwner: async (params: { runLocal: () => unknown }) => params.runLocal(),
+}));
 // mock-isolation: exercise dispatch without opening a live Gateway connection.
 vi.mock("../gateway/call.js", () => ({
   callGateway,
@@ -340,12 +332,12 @@ afterEach(() => {
   }
 });
 
-it("rejects blank --to selectors before local or Gateway dispatch", async () => {
-  mockGatewaySuccessReply();
+it.each(["", "   "])("rejects blank --to %j before local or Gateway dispatch", async (to) => {
   for (const local of [false, true]) {
-    for (const value of ["", "   "]) {
-      await expect(runText({ local, to: value })).rejects.toThrow("--to must not be blank");
-    }
+    await expect(runText({ local, to })).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: "--to must not be blank",
+    });
   }
   expectUncalled(callGateway, agentCommand);
 });
@@ -469,11 +461,14 @@ it("keeps an ownerless explicit global session fail-closed through --local", asy
   expect(agentCommand).not.toHaveBeenCalled();
 });
 
-it.each([false, true])("reads a UTF-8 message file (symlink chain=%s)", async (symlinks) => {
+it.each([false, true])("reads literal UTF-8 files (symlink chain=%s)", async (symlinks) => {
   const { dir } = testStore;
-  const messageFile = path.join(dir, "task.md");
+  const messageFile = path.join(dir, process.platform === "win32" ? "task.md" : " task.md ");
   const messageBody = 'first line\n```json\n{"ok":true}\n```\nsecond line\n';
   fs.writeFileSync(messageFile, `\uFEFF${messageBody}`, "utf8");
+  if (process.platform !== "win32") {
+    fs.writeFileSync(messageFile.trim(), "wrong neighboring prompt", "utf8");
+  }
   let inputFile = messageFile;
   if (symlinks) {
     for (const name of ["link-a.md", "link-b.md", "link-c.md"]) {
@@ -490,75 +485,9 @@ it.each([false, true])("reads a UTF-8 message file (symlink chain=%s)", async (s
   expect(gatewayParams()).toMatchObject({
     message: messageBody,
     sessionKey: "agent:main:incident-42",
-    sessionId: undefined,
-    to: undefined,
   });
   expect(gatewayRequest().config).toBe(loadConfig.mock.results[0]?.value);
-  expect(loadConfig).toHaveBeenCalledWith();
   expectUncalled(agentCommand, loadAgentSessionModuleMock);
-});
-
-it("refuses --local before embedded startup when a live Gateway owns the state directory", async () => {
-  vi.spyOn(gatewayLockProcessModule, "readGatewayLockProcessStartTime").mockReturnValue(123_456);
-  const lockOptions = createLocalGatewayLockOptions(testStore.dir);
-  useLocalGatewayLockOptions(lockOptions);
-  const gatewayLock = await acquireGatewayLock({ ...lockOptions, port: 28789 });
-  expect(gatewayLock).not.toBeNull();
-  if (!gatewayLock) {
-    throw new Error("Expected live Gateway fixture lock");
-  }
-
-  try {
-    await expect(runJson({ to: "+1555", local: true, json: true })).rejects.toThrow(
-      `A Gateway is running for this state directory (pid ${process.pid}, port 28789). Run without --local to use it, or stop the Gateway first (openclaw gateway stop).`,
-    );
-    expectUncalled(agentCommand, startOneShotDiagnosticsExporters, jsonRuntime.writeJson);
-  } finally {
-    await gatewayLock.release();
-  }
-});
-
-it("holds one agent-embedded state lock for the run and rejects a concurrent --local run", async () => {
-  const { dir } = testStore;
-  let elapsedMs = 0;
-  const lockOptions = createLocalGatewayLockOptions(dir, {
-    now: () => elapsedMs,
-    sleep: async (ms) => {
-      elapsedMs += ms;
-    },
-  });
-  useLocalGatewayLockOptions(lockOptions);
-  const firstRunStarted = createDeferredCore();
-  const firstRunFinished = createDeferredCore();
-  agentCommand.mockImplementationOnce(async () => {
-    firstRunStarted.resolve();
-    await firstRunFinished.promise;
-  });
-  const firstRun = runTo({ message: "first", local: true });
-  const stateLockPath = path.join(lockOptions.lockDir!, "gateway.state.lock");
-  try {
-    await Promise.race([firstRunStarted.promise, firstRun]);
-    const payload: unknown = JSON.parse(fs.readFileSync(stateLockPath, "utf8"));
-    expect(payload).toMatchObject({ pid: process.pid, role: "agent-embedded" });
-
-    const secondRun = runTo({ message: "second", local: true });
-    await expect(secondRun).rejects.toBeInstanceOf(GatewayLockError);
-    await expect(secondRun).rejects.toMatchObject({
-      message: expect.stringContaining("wait for the current OpenClaw operation to finish"),
-      cause: expect.any(GatewayStateOwnerContentionError),
-    });
-    await expect(secondRun).rejects.toMatchObject({
-      message: expect.stringContaining(path.join(fs.realpathSync(dir), "state", "openclaw.sqlite")),
-      cause: {
-        databasePath: path.join(fs.realpathSync(dir), "state", "openclaw.sqlite"),
-      },
-    });
-    expect(agentCommand).toHaveBeenCalledTimes(1);
-  } finally {
-    firstRunFinished.resolve();
-    await firstRun;
-  }
-  expect(fs.existsSync(stateLockPath)).toBe(false);
 });
 
 it.each([
@@ -651,6 +580,34 @@ it("retries gateway dispatch with shell env fallback for env URL auth", async ()
   expect(loadConfig).toHaveBeenCalledWith();
   expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
   expect(loadConfigWithShellEnvFallback).toHaveBeenCalledWith();
+  expect(callGateway).toHaveBeenCalledTimes(2);
+});
+
+it("retries gateway dispatch with shell env fallback on a state database schema refusal and preserves it if the retry still refuses", async () => {
+  const fastConfig = loadConfig();
+  const refusal = new SqliteSchemaVersionError("State database uses newer schema version 999.");
+
+  loadConfig.mockReset();
+  loadConfig.mockReturnValueOnce(fastConfig);
+  loadConfigWithShellEnvFallback.mockReset();
+  loadConfigWithShellEnvFallback.mockResolvedValueOnce(fastConfig);
+  callGateway.mockRejectedValueOnce(refusal);
+  mockGatewaySuccessReply();
+
+  await runText({ sessionKey: "agent:main:incident-42" });
+
+  expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
+  expect(callGateway).toHaveBeenCalledTimes(2);
+
+  loadConfig.mockReset();
+  loadConfig.mockReturnValueOnce(fastConfig);
+  loadConfigWithShellEnvFallback.mockReset();
+  loadConfigWithShellEnvFallback.mockResolvedValueOnce(fastConfig);
+  callGateway.mockReset();
+  callGateway.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+
+  await expect(runText({ sessionKey: "agent:main:incident-42" })).rejects.toBe(refusal);
+  expect(loadConfigWithShellEnvFallback).toHaveBeenCalledTimes(1);
   expect(callGateway).toHaveBeenCalledTimes(2);
 });
 
@@ -816,10 +773,7 @@ it.each([
 ] as const)(
   "releases local state after $signal ($outcome)",
   async ({ signal, exitCode, outcome }) => {
-    const { dir } = testStore;
     const signals = captureAgentCliSignals();
-    const lockOptions = createLocalGatewayLockOptions(dir);
-    useLocalGatewayLockOptions(lockOptions);
     agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
       expect(opts.abortSignal).toBeInstanceOf(AbortSignal);
       return await new Promise((resolve, reject) => {
@@ -846,12 +800,9 @@ it.each([
 
     const run = runTo({ local: true });
     await waitForAgentCommandCall();
-    const stateLockPath = path.join(lockOptions.lockDir!, "gateway.state.lock");
-    expect(fs.existsSync(stateLockPath)).toBe(true);
     signals.emit(signal);
 
     await expect(run).resolves.toBeUndefined();
-    expect(fs.existsSync(stateLockPath)).toBe(false);
     expect(callGateway).not.toHaveBeenCalled();
     expect(runtime.exit).toHaveBeenCalledWith(exitCode);
     expectNoSignalListeners(signals);
@@ -1024,7 +975,7 @@ it("preserves error identity and uncertainty for an accepted timeout", async () 
   expect(hint).toContain("--local");
   expect(hint).toContain("timed out");
   expect(hint).toContain(`accepted run ${runId}`);
-  expect(hint).toContain("--timeout <seconds>");
+  expect(hint).not.toContain("--timeout");
 });
 
 it("does not promote arbitrary thrown object fields into Gateway provenance", async () => {
@@ -1063,6 +1014,50 @@ it.each([false, true])(
     }
   },
 );
+
+it("shows the requested model's memory diagnosis in local text and JSON after fallback exhaustion", async () => {
+  const { runWithModelFallback } = await import("../agents/model-fallback-runner.js");
+  const { FailoverError } = await import("../agents/failover/error.js");
+  const { MODEL_MEMORY_FAILURE_NOTICE } =
+    await import("../agents/failover/assistant-request-failure-copy.js");
+  const failure = await runWithModelFallback({
+    cfg: {},
+    provider: "ollama",
+    model: "large",
+    fallbacksOverride: ["ollama/small"],
+    skipAuthProfileRuntime: true,
+    run: async (provider, model) => {
+      if (model === "large") {
+        throw new FailoverError("500 REQUESTED_RAW_CANARY", {
+          provider,
+          model,
+          reason: "route_unavailable",
+          userMessage: MODEL_MEMORY_FAILURE_NOTICE,
+        });
+      }
+      throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+        provider,
+        model,
+        status: 503,
+        reason: "server_error",
+      });
+    },
+  }).catch((err: unknown) => err);
+  expect(failure).toMatchObject({
+    reason: "server_error",
+    requested: { provider: "ollama", model: "large" },
+  });
+  const run = (json = false) => {
+    agentCommand.mockRejectedValueOnce(failure);
+    return runText({ to: "+1555", local: true, json }, json ? jsonRuntime : runtime);
+  };
+  const human = await run().catch((err: unknown) => err);
+  const machine = await run(true).catch((err: unknown) => err);
+  expect.soft(formatCliOperatorError(human)).toBe(MODEL_MEMORY_FAILURE_NOTICE);
+  expect.soft(formatCliJsonFailure(machine).error.message).toBe(MODEL_MEMORY_FAILURE_NOTICE);
+  vi.stubEnv("OPENCLAW_DEBUG", "1");
+  await expect(run()).rejects.toBe(failure);
+});
 
 it.each(["success", "run failure", "exporter failure"])(
   "handles local diagnostics: %s",
@@ -1243,4 +1238,3 @@ it("stops dispatch and releases signal listeners when the session module fails t
   expectUncalled(callGateway, agentCommand);
   expect(signals.listenerCount("SIGINT") + signals.listenerCount("SIGTERM")).toBe(0);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -18,11 +18,8 @@ import {
   readSqliteSessionGenerationWindows,
 } from "./session-accessor.sqlite-generation-copy.js";
 import {
-  collectSessionStateIdsForEntry,
   shouldRemoveSessionEntry,
-  readSessionGenerationIdsForKeys,
   planSessionStateAfterEntryRemoval,
-  readReferencedSessionIdsAfterTargetMutation,
 } from "./session-accessor.sqlite-lifecycle-state.js";
 import type {
   SessionDeletionPlanningOperation,
@@ -37,6 +34,11 @@ import type {
   SqliteSessionDeletionScope,
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import { readSessionNodeArtifactFingerprint } from "./session-accessor.sqlite-node-artifacts.js";
+import {
+  collectSessionStateIdsForEntry,
+  readSessionGenerationIdsForKeys,
+  readReferencedSessionIdsAfterTargetMutation,
+} from "./session-accessor.sqlite-references.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -136,9 +138,9 @@ function prepareSessionEntryDeletionInDatabase(
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
           archiveTranscript: params.archiveTranscript,
+          archiveCold: params.archiveTranscript,
           database,
           entry,
-          reason: "deleted",
           referencedSessionIds: referencedAfterDelete,
         }),
       )
@@ -161,7 +163,12 @@ function prepareSessionEntryDeletionInDatabase(
     database,
     admissionIdentities: input.admissionIdentities,
   });
-  for (const sessionId of historicalGenerationIds) {
+  // Cold windows were already covered by this fence. Keep them admitted even when
+  // their archive now commits atomically with the entry instead of as history.
+  const admissionSessionIds = historicalGenerationIds.concat(
+    entryPlans.filter((plan) => plan.snapshot.coldArchiveSha256).map((plan) => plan.sessionId),
+  );
+  for (const sessionId of admissionSessionIds) {
     if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
       throw new Error(
         `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
@@ -170,7 +177,14 @@ function prepareSessionEntryDeletionInDatabase(
   }
   return {
     kind: "ready",
-    value: { archiveDirectory, current, entryPlans, historicalGenerationIds, targetSnapshot },
+    value: {
+      admissionSessionIds,
+      archiveDirectory,
+      current,
+      entryPlans,
+      historicalGenerationIds,
+      targetSnapshot,
+    },
   };
 }
 
@@ -208,6 +222,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
+    archiveCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,

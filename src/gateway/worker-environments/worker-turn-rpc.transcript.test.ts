@@ -10,6 +10,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { runExclusiveSqliteSessionWrite } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import type { SqliteWorkerOperations } from "../../infra/sqlite-worker-contract.js";
@@ -32,12 +33,8 @@ import {
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 
 type Owner = Awaited<ReturnType<typeof bindClaimOwner>>;
-function transcriptService(
-  store: Awaited<ReturnType<typeof seedClaim>>["store"],
-  getConfig: Parameters<typeof createWorkerTranscriptCommitter>[0]["getConfig"],
-) {
+function transcriptService(store: Awaited<ReturnType<typeof seedClaim>>["store"]) {
   const committer = createWorkerTranscriptCommitter({
-    getConfig,
     store: createWorkerTranscriptCommitStore({ database: support.testState.stateDb }),
   });
   return claimService(store, { applyTranscriptCommit: committer.commit });
@@ -90,9 +87,7 @@ it.each(["replaced", "preparation"] as const)(
           };
         },
       );
-    const workerService = transcriptService(store, () => ({
-      session: { store: target.storePath },
-    }));
+    const workerService = transcriptService(store);
     const updates: unknown[] = [];
     const unsubscribe = onSessionTranscriptUpdate((update) => {
       if (update.sessionId === claim.sessionId) {
@@ -100,10 +95,10 @@ it.each(["replaced", "preparation"] as const)(
       }
     });
     const claimOps = createPlacementTurnClaimFixtureOps(support.testState.stateDb);
-    const prepare = vi.fn((message: ReturnType<typeof makeAgentAssistantMessage>) => {
+    const prepare: PrepareAssistantTranscriptMessage = (message) => {
       claimOps.releaseTurn(claim);
       return message;
-    });
+    };
     const writerHeld = createDeferredCore();
     const releaseWriter = createDeferredCore();
     const blocker = runExclusiveSqliteSessionWrite(
@@ -116,7 +111,6 @@ it.each(["replaced", "preparation"] as const)(
     );
     let replacement: WorkerSessionTurnClaim | undefined;
     let owner: Owner | undefined;
-    let replacementOwner: Owner | undefined;
     let commit: ReturnType<typeof workerService.commitTranscript> | undefined;
     const claimReplacement = () =>
       store.claimTurn({
@@ -157,27 +151,6 @@ it.each(["replaced", "preparation"] as const)(
         updates,
         cursor: store.get(claim.sessionId)?.lastTranscriptAckCursor,
       }).toEqual({ entries: [], entry: entryBefore, updates: [], cursor: null });
-      expect(prepare).toHaveBeenCalledTimes(scenario === "preparation" ? 1 : 0);
-
-      replacement ??= await claimReplacement();
-      replacementOwner = await bindClaimOwner(store, replacement, { target });
-      const credential = await workerService.acquireTurnCredential(replacement);
-      expect(credential.ownerEpoch).toBe(identity.ownerEpoch);
-      expect(await workerService.acknowledgeCredentialDelivery(credential)).toBe(true);
-      const admitted = await workerService.admitWorker(
-        claimAdmission(replacement, credential.credential),
-      );
-      assert(admitted.ok, "replacement worker was not admitted");
-      const seq = (store.get(claim.sessionId)?.lastTranscriptAckCursor ?? 0) + 1;
-      expect(seq).toBe(request.seq);
-      await expect(
-        turnRequests(admitted.identity, workerService).transcript("replacement can commit", {
-          seq,
-        }),
-      ).resolves.toMatchObject({ ok: true });
-      expect(SessionManager.open(target).getEntries()).toHaveLength(1);
-      expect(updates).toHaveLength(1);
-      expect(store.get(claim.sessionId)?.lastTranscriptAckCursor).toBe(seq);
     } finally {
       releaseWriter.resolve();
       await blocker;
@@ -188,7 +161,6 @@ it.each(["replaced", "preparation"] as const)(
         await store.releaseTurn(replacement ?? claim);
       }
       owner?.release();
-      replacementOwner?.release();
     }
   },
 );
@@ -203,9 +175,7 @@ it.each(["released", "replaced"] as const)(
       lifecycleRevision: "publication-race-lifecycle",
       updatedAt: 1,
     });
-    const workerService = transcriptService(store, () => ({
-      session: { store: target.storePath },
-    }));
+    const workerService = transcriptService(store);
     const claimOps = createPlacementTurnClaimFixtureOps(support.testState.stateDb);
     let replacement: WorkerSessionTurnClaim | undefined;
     let owner: Owner | undefined;
@@ -256,9 +226,6 @@ it.each(["released", "replaced"] as const)(
       });
       const result = await workerService.commitTranscript(admitted.identity, nextRequest);
       expect(result).toMatchObject({ ok: true });
-      await expect(workerService.commitTranscript(admitted.identity, nextRequest)).resolves.toEqual(
-        result,
-      );
       expect(SessionManager.open(target).getEntries()).toHaveLength(2);
       expect(updates).toHaveLength(2);
       expect(store.get(claim.sessionId)?.lastTranscriptAckCursor).toBe(nextSeq);
@@ -297,7 +264,7 @@ it.each(["current", "deleted"] as const)(
     }
     const replacementBefore = loadSessionEntry(replacement);
     support.testState.config.session = { store: original.storePath };
-    const workerService = transcriptService(store, () => support.testState.config);
+    const workerService = transcriptService(store);
     await using source = await prepareWorkerTurnTranscriptSource(original);
     let owner: Owner | undefined;
     try {

@@ -1,4 +1,5 @@
 // Codex tests cover native hook relay plugin behavior.
+import { setImmediate as flushDiagnosticEvents } from "node:timers/promises";
 import type { NativeHookRelayRegistrationHandle } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   onInternalDiagnosticEvent,
@@ -13,6 +14,10 @@ import {
   buildCodexNativeHookRelayDisabledConfig,
   emitCodexNativePreToolUseFailureDiagnostic,
 } from "./native-hook-relay.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import type { NativeModelSource } from "./native-subagent-monitor-types.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
@@ -20,6 +25,7 @@ import {
   createClient,
   createRuntime,
   directSpawnItem,
+  itemNotification,
   notifyChildStarted,
   successfulSendInputOutput,
   turnStartedNotification,
@@ -30,13 +36,9 @@ import {
 } from "./native-subagent-monitor.test-support.js";
 import { isJsonObject } from "./protocol.js";
 
-afterEach(() => resetDiagnosticEventsForTest());
+const nativeToolNames = buildCodexNativeToolNames();
 
-function flushDiagnosticEvents(): Promise<void> {
-  return new Promise((resolve) => {
-    setImmediate(resolve);
-  });
-}
+afterEach(() => resetDiagnosticEventsForTest());
 
 function expectedCommandHook(event: string, timeout = 10, commandTimeout = 9_000) {
   return [
@@ -94,14 +96,9 @@ describe("Codex native hook relay managed policy", () => {
       });
       original.bindTurn("parent-a");
       await notifyChildStarted(client);
-      await client.notify({
-        method: "item/completed",
-        params: {
-          threadId: "parent-thread",
-          turnId: "parent-a",
-          item: directSpawnItem("v2", "parent-thread", "child-thread"),
-        },
-      });
+      await client.notify(
+        itemNotification(directSpawnItem("v2", "parent-thread", "child-thread"), "parent-a"),
+      );
       await client.notify(turnStartedNotification("child-a"));
       await client.notify(
         childTurnCompletedNotification({
@@ -421,14 +418,9 @@ describe("Codex native hook relay managed policy", () => {
       });
       first.bindTurn("parent-a", mappingA);
       await notifyChildStarted(client);
-      await client.notify({
-        method: "item/completed",
-        params: {
-          threadId: "parent-thread",
-          turnId: "parent-a",
-          item: directSpawnItem("v1", "parent-thread", "child-thread"),
-        },
-      });
+      await client.notify(
+        itemNotification(directSpawnItem("v1", "parent-thread", "child-thread"), "parent-a"),
+      );
       await client.notify(turnStartedNotification("child-a"));
       const original = await monitor.captureModelSource({
         threadId: "child-thread",
@@ -597,6 +589,7 @@ describe("Codex native hook relay config", () => {
   it("builds deterministic Codex config overrides with command hooks", () => {
     const config = buildCodexNativeHookRelayConfig({
       relay: createRelay(),
+      nativeToolNames,
       hookTimeoutSec: 7,
     });
 
@@ -622,6 +615,7 @@ describe("Codex native hook relay config", () => {
   it("clears selected PreToolUse when the relay has no local work", () => {
     const config = buildCodexNativeHookRelayConfig({
       relay: createRelay({ inactiveEvents: ["pre_tool_use"] }),
+      nativeToolNames,
       events: ["pre_tool_use"],
     });
 
@@ -636,6 +630,7 @@ describe("Codex native hook relay config", () => {
     expect(
       buildCodexNativeHookRelayConfig({
         relay: createRelay(),
+        nativeToolNames,
         events: ["permission_request"],
         clearOmittedEvents: true,
       }),
@@ -655,6 +650,7 @@ describe("Codex native hook relay config", () => {
   it("omits matchers so Codex MCP tool names reach the relay with a stable trust hash", () => {
     const config = buildCodexNativeHookRelayConfig({
       relay: createRelay(),
+      nativeToolNames,
       events: ["pre_tool_use", "post_tool_use"],
     });
 
@@ -676,7 +672,7 @@ describe("Codex native hook relay config", () => {
     );
   });
 
-  it("projects canonical OpenClaw ids to Codex canonical and alias matcher names", () => {
+  it("builds Codex matchers by inverting the native tool name table", () => {
     const config = buildCodexNativeHookRelayConfig({
       relay: createRelay({
         matchers: {
@@ -684,21 +680,41 @@ describe("Codex native hook relay config", () => {
           post_tool_use: ["apply_patch", "spawn_agent"],
         },
       }),
+      nativeToolNames,
       events: ["pre_tool_use", "post_tool_use"],
     });
 
     expect(config["hooks.PreToolUse"]).toEqual([
-      expect.objectContaining({ matcher: "Bash|exec|exec_command" }),
+      expect.objectContaining({ matcher: "(?i)^(?:Bash|exec)$" }),
     ]);
     expect(config["hooks.PostToolUse"]).toEqual([
-      expect.objectContaining({ matcher: "Agent|Edit|Write|apply_patch|spawn_agent" }),
+      expect.objectContaining({
+        matcher: "(?i)^(?:apply_patch|collaborationspawn_agent|spawn_agent)$",
+      }),
     ]);
     expect(JSON.stringify(config)).not.toContain("web_search");
+  });
+
+  it("selects spawn_agent under a custom Codex V2 tool namespace", () => {
+    const config = buildCodexNativeHookRelayConfig({
+      relay: createRelay({ matchers: { pre_tool_use: ["spawn_agent"] } }),
+      nativeToolNames: buildCodexNativeToolNames(
+        resolveCodexNativeModelInputTools({
+          features: { multi_agent_v2: { tool_namespace: "agents" } },
+        }),
+      ),
+      events: ["pre_tool_use"],
+    });
+
+    expect(config["hooks.PreToolUse"]).toEqual([
+      expect.objectContaining({ matcher: "(?i)^(?:agentsspawn_agent|spawn_agent)$" }),
+    ]);
   });
 
   it("matches custom Codex tool names case-insensitively without widening the scope", () => {
     const config = buildCodexNativeHookRelayConfig({
       relay: createRelay({ matchers: { pre_tool_use: ["deploy"] } }),
+      nativeToolNames,
       events: ["pre_tool_use"],
     });
 
@@ -724,6 +740,7 @@ describe("Codex native hook relay config", () => {
           ],
         },
       }),
+      nativeToolNames,
       events: ["pre_tool_use"],
       hookTimeoutSec: 120,
     });
@@ -733,16 +750,8 @@ describe("Codex native hook relay config", () => {
       throw new Error("Expected a native pre-tool hook matcher and commands");
     }
     const { matcher, hooks } = hook;
-    const matches = new RegExp(`^(?:${matcher})$`, "u");
-    for (const name of [
-      "Bash",
-      "exec_command",
-      "write_stdin",
-      "read_file",
-      "list_dir",
-      "grep_files",
-      "apply_patch",
-    ]) {
+    const matches = new RegExp(matcher.replace("(?i)", ""), "iu");
+    for (const name of ["Bash", "exec", "write_stdin", "process", "read", "apply_patch"]) {
       expect(matches.test(name), name).toBe(true);
     }
     for (const name of ["web_search", "web_fetch", "request_user_input"]) {
@@ -755,6 +764,7 @@ describe("Codex native hook relay config", () => {
     expect(() =>
       buildCodexNativeHookRelayConfig({
         relay: createRelay({ matchers: { pre_tool_use: [] } }),
+        nativeToolNames,
         events: ["pre_tool_use"],
       }),
     ).toThrow("Codex native hook matcher requires at least one tool name");

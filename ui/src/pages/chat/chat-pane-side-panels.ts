@@ -1,27 +1,36 @@
 import type { SessionsCompanionStateResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
-import { shellViewport, type ShellViewportSnapshot } from "../../app/shell-viewport.ts";
+import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
+import { shellViewport } from "../../app/shell-viewport.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { sendSessionObserverVisibility } from "./chat-observer.ts";
+import { createChatPaneRails } from "./chat-pane-rails.ts";
+import { presentMobileSidebarLayout } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import {
   ChatSessionCompanionThreads,
   type ChatSessionCompanionTurn,
-  requestSessionCompanionAnswer,
+  createSessionCompanionAsk,
 } from "./chat-session-companion.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { resolveChatAgentId } from "./chat-state-route.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
+import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
+import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
+import {
+  isIncognitoComposerScope,
+  resolveChatComposerDurableScope,
+} from "./composer-persistence-state.ts";
 import type { SidebarLayout, SidebarSlotId } from "./sidebar-layout-types.ts";
 import {
   closeSlot,
-  ensureSidebarConversation,
   isSidebarSlotVisible,
-  isSidebarNewTabActive,
   openSlot,
   presentNarrowSidebarLayout,
   promoteSidebarPanel,
@@ -36,6 +45,8 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   readonly mobilePresentation: {
     session: string;
     open: boolean | undefined;
+    /** Closed, but the sheet is still sliding out with its last content presented. */
+    exiting: boolean;
     suspended: boolean;
     mode: "dock" | "expanded";
     height: number | undefined;
@@ -51,6 +62,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   } = {
     session: "",
     open: undefined,
+    exiting: false,
     suspended: false,
     mode: "dock",
     height: undefined,
@@ -76,18 +88,48 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     return (
       this.mergedChrome &&
       !this.compact &&
-      !this.onBackToSubagents &&
+      !this.subagentReader &&
       !parseCatalogSessionKey(this.state?.sessionKey ?? "")
     );
   }
 
-  /** Presentation memory belongs to this pane, never to a leaf or the saved desktop layout. */
-  protected mobileHost(layout: SidebarLayout): ChatMobileHost | undefined {
-    if (!this.usesMobileHost) {
-      return undefined;
+  readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
+    const destination = this.mobilePresentation.destination;
+    const backTo = destination.area === "details" ? destination : undefined;
+    this.navigateMobileHost({ area: "panels", slot, backTo });
+  };
+
+  protected layoutRails(
+    state: ChatPageHost,
+    sidebarLayout: SidebarLayout,
+    sessionTitle: string,
+    gatewaySnapshot: Parameters<typeof createChatPaneRails>[0]["gatewaySnapshot"],
+  ) {
+    return createChatPaneRails({
+      state,
+      sidebarLayout,
+      presentation: this.sessionPresentation,
+      visibleLayout: this.usesMobileHost ? this.presentSidebarLayout(sidebarLayout) : undefined,
+      presentationId: this.presentationId,
+      sessionTitle,
+      paneLabel: this.paneLabel,
+      presented: this.presented,
+      gatewaySnapshot,
+      setObserverVisibility: this.setSessionObserverVisibility,
+      updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
+      onOpenPanel: this.onSidebarPanelOpened,
+    });
+  }
+
+  /** Mobile presentation memory is scoped to one session; entering another starts fresh. */
+  private syncMobilePresentationSession(): void {
+    const state = this.state;
+    if (!state) {
+      return;
     }
-    const session = `${gatewayPresentationScope(this.context.gateway).key}\0${resolveChatAgentId(this.state!)}\0${this.state?.sessionKey}`;
+    const session = `${gatewayPresentationScope(this.context.gateway).key}\0${resolveChatAgentId(state)}\0${state.sessionKey}`;
     if (session !== this.mobilePresentation.session) {
+      this.cancelMobileExit();
       this.mobilePresentation.session = session;
       this.mobilePresentation.open = undefined;
       this.mobilePresentation.suspended = false;
@@ -101,12 +143,30 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       this.mobilePresentation.composerEditing = false;
       this.mobilePresentation.viewportRecovery = undefined;
     }
+  }
+
+  /** A parked pane forgets its mobile sheet, so returning to its session starts closed. */
+  protected forgetMobilePresentation(): void {
+    this.mobilePresentation.session = "";
+  }
+
+  /** Presentation memory belongs to this pane, never to a leaf or the saved desktop layout. */
+  protected mobileHost(layout: SidebarLayout): ChatMobileHost | undefined {
+    if (!this.usesMobileHost) {
+      return undefined;
+    }
+    this.syncMobilePresentationSession();
+    const open =
+      this.mobilePresentation.open ??
+      // Mobile enters each session on its conversation: the saved layout's open
+      // panels belong to desktop. Only a dashboard route reveals its saved board.
+      ((this.routeFace === "dashboard" || this.dashboardExpanded) &&
+        (layout.open === true ||
+          (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation"));
     return {
       scopeKey: this.mobilePresentation.session,
-      open:
-        this.mobilePresentation.open ??
-        (layout.open === true ||
-          (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation"),
+      open,
+      exiting: this.mobilePresentation.exiting,
       suspended: this.mobilePresentation.suspended,
       mode: this.mobilePresentation.mode,
       height:
@@ -120,14 +180,22 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       navigate: (destination, source) => this.navigateMobileHost(destination, source),
       reveal: (source) => this.navigateMobileHost(this.mobilePresentation.destination, source),
       close: () => {
+        // Host objects outlive renders: read the current state, not this render's snapshot.
+        const visible =
+          (this.mobilePresentation.open ?? open) && !this.mobilePresentation.suspended;
+        const exitMs = visible ? this.readMobileExitMs() : 0;
+        this.cancelMobileExit();
+        // Hidden, inert and the conversation's space change at once; the sheet keeps its
+        // last content while it slides out, and the rest of the close settles after.
         this.mobilePresentation.open = false;
-        this.mobilePresentation.sheetHeight = undefined;
-        if (this.mobilePresentation.destination.transient) {
-          this.mobilePresentation.destination = this.mobilePresentation.persistentDestination;
-        }
         this.mobilePresentation.reservedHeight = 0;
         this.mobilePresentation.source?.focus({ preventScroll: true });
-        this.syncMobileObserverVisibility();
+        if (exitMs > 0) {
+          this.mobilePresentation.exiting = true;
+          this.mobileExitTimer = setTimeout(this.finishMobileClose, exitMs);
+        } else {
+          this.finishMobileClose();
+        }
       },
       back: () => {
         if (this.mobilePresentation.destination.backTo) {
@@ -153,18 +221,43 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           return;
         }
         this.mobilePresentation.height = height;
-        if (mode) {
-          this.mobilePresentation.mode = mode;
-        }
-        if (reservedHeight !== undefined) {
-          this.mobilePresentation.reservedHeight = reservedHeight;
-        }
+        this.mobilePresentation.mode = mode;
+        this.mobilePresentation.reservedHeight = reservedHeight;
       },
-      keyboardVisible: shellViewport.snapshot?.keyboardVisible,
+      keyboardVisible:
+        this.mobilePresentation.publishedKeyboard ?? shellViewport.snapshot?.keyboardVisible,
       onComposerEditingChange: this.onMobileComposerEditingChange,
-      onViewportChange: this.onMobileViewportChange,
     };
   }
+
+  private mobileExitTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The sheet exit duration, including a gesture release's own spring; 0 skips the exit. */
+  private readMobileExitMs(): number {
+    const region = this.sidebarRegionElement;
+    if (!region || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return 0;
+    }
+    // Minified builds may serialize the token in seconds (".441s").
+    const duration = getComputedStyle(region).getPropertyValue("--motion-sheet-duration").trim();
+    const value = Number.parseFloat(duration) || 0;
+    return duration.endsWith("ms") ? value : value * 1000;
+  }
+
+  private cancelMobileExit(): void {
+    clearTimeout(this.mobileExitTimer);
+    this.mobileExitTimer = undefined;
+    this.mobilePresentation.exiting = false;
+  }
+
+  private readonly finishMobileClose = (): void => {
+    this.cancelMobileExit();
+    this.mobilePresentation.sheetHeight = undefined;
+    if (this.mobilePresentation.destination.transient) {
+      this.mobilePresentation.destination = this.mobilePresentation.persistentDestination;
+    }
+    this.syncMobileObserverVisibility();
+  };
 
   // The renderer keys attachment cleanup by this pane's stable callback.
   private readonly setMobileDetailsMount = (element: HTMLElement | null): void => {
@@ -197,10 +290,11 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (previousSuspended !== this.mobilePresentation.suspended) {
       this.syncMobileObserverVisibility();
     }
-    this.onMobileViewportChange(viewport);
+    this.onMobileViewportChange();
   };
 
-  private readonly onMobileViewportChange = (viewport: ShellViewportSnapshot | undefined): void => {
+  private readonly onMobileViewportChange = (): void => {
+    const viewport = shellViewport.snapshot;
     const recovery = this.mobilePresentation.viewportRecovery;
     const previousSuspended = this.mobilePresentation.suspended;
     if (viewport && recovery && this.mobilePresentation.suspended && viewport.nativeScale) {
@@ -234,10 +328,18 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
   };
 
+  observeMobileViewport(): () => void {
+    this.onMobileViewportChange();
+    return shellViewport.subscribe(this.onMobileViewportChange);
+  }
+
   protected navigateMobileHost(destination: MobileHostDestination, source?: HTMLElement): void {
     if (!this.usesMobileHost) {
       return;
     }
+    // An explicit open can arrive before this session's first render; scope it
+    // first so the session reset cannot discard it.
+    this.syncMobilePresentationSession();
     if (destination.page?.key !== this.mobilePresentation.destination.page?.key) {
       this.mobilePresentation.sheetHeight = undefined;
     }
@@ -245,6 +347,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!destination.transient) {
       this.mobilePresentation.persistentDestination = destination;
     }
+    this.cancelMobileExit();
     this.mobilePresentation.open = true;
     this.mobilePresentation.suspended = false;
     // Explicit reveal wins until a new editing transition, not a repeated fact.
@@ -274,25 +377,46 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   private sessionCompanionPresented = false;
   readonly companionIntents: {
     focusRequest?: () => boolean;
-    /** The subagent requested by the panel, or null for its list; taken once. */
+    /** The process instance or subagent requested by the panel, or null for its list; taken once. */
+    processesShowRequest?: () => ChatProcessShowRequest | undefined;
     subagentsShowRequest?: () => string | null | undefined;
     /** The narrow pane control to restore focus to; taken once by the region. */
     sideFocusOrigin?: () => HTMLElement | null;
   } = { focusRequest: undefined, subagentsShowRequest: undefined, sideFocusOrigin: undefined };
-  readonly sessionCompanionThreads = new ChatSessionCompanionThreads();
+  readonly sessionCompanionThreads = new ChatSessionCompanionThreads({
+    scope: (sessionKey, agentId) => {
+      const state = this.state;
+      if (!state) {
+        return null;
+      }
+      const conversation = resolveUiConversationIdentity(state, sessionKey, agentId);
+      if (isIncognitoComposerScope(state, conversation)) {
+        return null;
+      }
+      const scope = resolveChatComposerDurableScope(state, conversation);
+      return scope ? { ...scope, scopeKey: `comments:v1:${scope.scopeKey}` } : null;
+    },
+    onError: () => {
+      if (this.state) {
+        reportChatComposerDraftStorageError(this.state);
+      }
+    },
+  });
   protected readonly setSessionObserverVisibility = (visible: boolean) => {
-    const state = this.state;
-    if (state?.connected && state.client) {
-      void sendSessionObserverVisibility(state.client, visible).catch(() => undefined);
-    }
+    void sendSessionObserverVisibility(this.context.gateway.snapshot, visible).catch(
+      () => undefined,
+    );
   };
 
   protected restorePaneSidebarLayout(layout: SidebarLayout): SidebarLayout {
-    if (!this.compact) {
+    if (
+      !this.compact &&
+      (!isNativeMobileHost() || this.routeFace === "dashboard" || this.dashboardExpanded)
+    ) {
       return layout;
     }
-    // Home's visibility consumers share the restored Chat-first layout;
-    // the saved full-page task layout stays intact.
+    // Home and native mobile chat start with the conversation visible, without
+    // changing the saved full-page task layout or explicit dashboard navigation.
     const conversation = layout.columns[0]?.panels.find((panel) => panel.slot === "conversation");
     const restored = conversation ? promoteSidebarPanel(layout, conversation.id) : layout;
     return { ...restored, open: false, expanded: false };
@@ -369,11 +493,16 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.companionIntents.subagentsShowRequest = take;
     this.requestBackgroundPanel("subagents", "open");
     if (focus) {
-      void this.focusSubagentsPanel();
+      void this.focusSidePanel("subagents");
     }
   }
 
-  private async focusSubagentsPanel(): Promise<void> {
+  protected readonly openContextPanel = (): void => {
+    this.requestBackgroundPanel("context", "open");
+    void this.focusSidePanel("context");
+  };
+
+  private async focusSidePanel(slot: SidebarSlotId): Promise<void> {
     const state = this.state;
     if (!state) {
       return;
@@ -389,39 +518,26 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       this.isConnected &&
       this.state === state &&
       state.sessionKey === sessionKey &&
-      this.isSlotShown(state.sidebarLayout, "subagents")
+      this.isSlotShown(state.sidebarLayout, slot)
     ) {
       region?.focusActiveSideTab({ preventScroll: true });
     }
   }
 
   /** The layout as this pane shows it, which a narrow pane decides for the background panels. */
-  protected presentSidebarLayout(layout: SidebarLayout): SidebarLayout {
+  protected presentSidebarLayout(savedLayout: SidebarLayout): SidebarLayout {
+    const layout =
+      !savedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion") ||
+      canPresentGatewayMethod(
+        this.context.gateway.snapshot,
+        "sessions.companion.state",
+        "operator.read",
+      )
+        ? savedLayout
+        : closeSlot(savedLayout, "companion");
     const mobile = this.mobileHost(layout);
     if (mobile) {
-      const next = ensureSidebarConversation(layout);
-      const conversation = next.columns[0]!.panels.find((panel) => panel.slot === "conversation")!;
-      const shown =
-        next.mainPanelId === conversation.id ? next : promoteSidebarPanel(next, conversation.id);
-      const panels = layout.columns[0]?.panels;
-      const selected =
-        panels?.find(
-          (panel) => panel.slot === mobile.destination.slot && panel.slot !== "conversation",
-        ) ??
-        panels?.find(
-          (panel) => panel.id === layout.columns[0]?.activePanelId && panel.slot !== "conversation",
-        );
-      if (!mobile.destination.slot && isSidebarNewTabActive(layout)) {
-        shown.columns[0]!.activePanelId = layout.newTab!.id;
-      } else if (selected) {
-        shown.columns[0]!.activePanelId = selected.id;
-      }
-      return {
-        ...shown,
-        open: mobile.open && !mobile.suspended && mobile.destination.area === "panels",
-        expanded: false,
-        expandedSide: false,
-      };
+      return presentMobileSidebarLayout(layout, mobile);
     }
     return this.mergedChrome ? presentNarrowSidebarLayout(layout, { allPanels: true }) : layout;
   }
@@ -431,8 +547,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected requestBackgroundPanel(
-    slot: "subagents" | "processes",
+    slot: "subagents" | "processes" | "context",
     intent: "open" | "close" | "toggle",
+    processTarget?: ChatProcessShowRequest,
   ): void {
     const state = this.state;
     if (!state) {
@@ -444,6 +561,24 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         (this.usesMobileHost
           ? this.isSlotShown(state.sidebarLayout, slot)
           : isSidebarSlotVisible(state.sidebarLayout, slot)));
+    if (slot === "processes" && !closing) {
+      const readIdentity = () =>
+        JSON.stringify([
+          gatewayPresentationScope(this.context.gateway).key,
+          this.state?.sessionKey,
+          this.state && resolveChatAgentId(this.state),
+          this.state && selectedChatSessionRow(this.state)?.sessionId,
+        ]);
+      const identity = readIdentity();
+      const target = processTarget ?? { instanceId: null, fromDetails: false };
+      const take = () => {
+        if (this.companionIntents.processesShowRequest === take) {
+          this.companionIntents.processesShowRequest = undefined;
+        }
+        return readIdentity() === identity ? target : undefined;
+      };
+      this.companionIntents.processesShowRequest = take;
+    }
     let origin: HTMLElement | null = null;
     if (!closing && this.paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX) {
       // Desktop moves focus with the narrow region; the mobile dock retains
@@ -552,21 +687,16 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       attachments?.some((attachment) => !attachment.selectionAnnotation) &&
       !uploadsEnabled(state.uploadConfig)
     ) {
-      showToast({ message: uploadsDisabledMessage() });
+      showToast({ severity: "error", message: uploadsDisabledMessage() });
       return;
     }
     // The question carries the model controls shown when it was asked.
-    const modelSelection = this.sessionCompanionThreads.view(sessionKey, agentId).modelSelection;
-    const ask = (key: string, value: string, requestedAttachments?: ChatAttachment[]) =>
-      requestSessionCompanionAnswer(
-        client,
-        key,
-        value,
-        agentId,
-        requestedAttachments,
-        state.uploadConfig,
-        modelSelection,
-      );
+    const ask = createSessionCompanionAsk(
+      client,
+      agentId,
+      state.uploadConfig,
+      this.sessionCompanionThreads.view(sessionKey, agentId).modelSelection,
+    );
     await this.sessionCompanionThreads.submit(sessionKey, question, ask, agentId);
   };
 
@@ -595,7 +725,17 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
 
   protected hydrateSessionCompanion(sessionKey: string): void {
     const state = this.state;
-    if (!state?.connected || !state.client || !sessionKey || parseCatalogSessionKey(sessionKey)) {
+    if (
+      !state?.connected ||
+      !state.client ||
+      !sessionKey ||
+      parseCatalogSessionKey(sessionKey) ||
+      !canCallGatewayMethod(
+        this.context.gateway.snapshot,
+        "sessions.companion.state",
+        "operator.read",
+      )
+    ) {
       return;
     }
     const agentId = resolveChatAgentId(state);

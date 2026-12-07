@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import * as memoryFoundation from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import * as memorySessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
   clearConfigCache,
@@ -28,7 +27,7 @@ import {
 import * as cpuRuntime from "./manager-cpu-worker-runtime.js";
 import {
   SessionStartupCatchupHarness as Harness,
-  startupHarnessDatabases,
+  cleanupSessionStartupCatchupFixtures,
 } from "./manager-sync-ops.startup-catchup.test-support.js";
 
 describe("session startup catch-up", () => {
@@ -44,19 +43,7 @@ describe("session startup catch-up", () => {
     stateDir = testState.stateDir;
   });
 
-  afterEach(async () => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    for (const database of startupHarnessDatabases) {
-      await database.closeShadow();
-    }
-    startupHarnessDatabases.clear();
-    await testState.restoreEnv();
-    clearRuntimeConfigSnapshot();
-    clearConfigCache();
-    resetPluginStateStoreForTests();
-    await testState.cleanup();
-  });
+  afterEach(() => cleanupSessionStartupCatchupFixtures(testState));
 
   async function writeSessionFile(
     name: string,
@@ -163,8 +150,8 @@ describe("session startup catch-up", () => {
       },
     });
     const harness = await Harness.create([], true);
-    const parse = vi.spyOn(memorySessions, "buildSessionEntries");
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const parse = vi.spyOn(memorySessions, "streamSessionEntries");
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {
       await expect(harness.markStartupDirtyFiles(true)).resolves.toEqual([]);
       expect(harness.isSessionsDirty()).toBe(false);
@@ -189,6 +176,26 @@ describe("session startup catch-up", () => {
     }
   });
 
+  it("compares transcript statistics only for indexed SQLite sessions", async () => {
+    const indexed = await writeSqliteSession({ sessionId: "indexed" });
+    const fresh = await writeSqliteSession({ sessionId: "fresh" });
+    const harness = await Harness.create([
+      { path: indexed.corpusPath, hash: "old-revision", mtime: 0, size: 1 },
+    ]);
+    const stats = vi.spyOn(cpuRuntime, "readMemoryTranscriptStatsInWorker");
+    try {
+      expect((await harness.markStartupDirtyFiles()).toSorted()).toEqual(
+        [fresh.sessionKey, indexed.sessionKey].toSorted(),
+      );
+      const measured = stats.mock.calls.flatMap(([scopes]) =>
+        scopes.map((scope) => scope.sessionId),
+      );
+      expect(measured).toEqual([indexed.sessionId]);
+    } finally {
+      stats.mockRestore();
+    }
+  });
+
   it("prunes indexed sessions that are absent from the live corpus", async () => {
     const stalePath = "sessions/main/deleted.jsonl";
     const harness = await Harness.create(
@@ -196,7 +203,7 @@ describe("session startup catch-up", () => {
       true,
     );
 
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     await expect(harness.catchUp()).resolves.toEqual([]);
     expect(harness.syncCalls).toEqual([]);
     await flushSessionSync(harness);
@@ -233,7 +240,7 @@ describe("session startup catch-up", () => {
         expect(restored.hash).toBe(originalEntry.hash);
       }
       const harness = await Harness.create([sourceRow(originalEntry, original.mtimeMs)], true);
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       await expect(harness.catchUp()).resolves.toEqual([replacement.filePath]);
       await flushSessionSync(harness);
       if (changed) {
@@ -266,7 +273,7 @@ describe("session startup catch-up", () => {
     });
     const harness = await Harness.create([sourceRow(entry, 20)], true);
 
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const observed = observeHostDataSql();
     try {
       await expect(harness.catchUp()).resolves.toEqual([session.sessionKey]);
@@ -387,7 +394,7 @@ describe("session startup catch-up", () => {
     await writeSessionFile(`${recallRun.sessionId}${suffix}`, "Recall prompt that must stay out.");
     const harness = await Harness.create([], true);
 
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     await harness.catchUp();
     await flushSessionSync(harness);
 
@@ -404,7 +411,7 @@ describe("session startup catch-up", () => {
       true,
     );
 
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     await harness.catchUp();
     await flushSessionSync(harness);
 

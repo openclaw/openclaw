@@ -5,20 +5,29 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SlackMessageEvent } from "../types.js";
+import { draftReplySession } from "../draft-message-boundaries.js";
+import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
+import { resolveSlackMessageText } from "./block-text.js";
+import { resolveSlackIngressTurnLifecycle } from "./ingress.js";
+import {
+  attachBoltIngress,
+  createReceiverEvent,
+  type SlackIngressQueue,
+  withQueue,
+} from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
+import * as sessionRuns from "./session-run-targets.js";
 
 type HandlerParams = Parameters<typeof createSlackMessageHandler>[0];
 type DispatchReplayGuard = ReturnType<typeof dedupe.createSlackMessageDispatchReplayGuard>;
 
 function makeMessage(
   ts: string,
-  text: string,
+  text = "hello",
   overrides: Partial<SlackMessageEvent> = {},
 ): SlackMessageEvent {
   return { type: "message", channel: "C111", user: "U111", ts, text, ...overrides };
@@ -40,8 +49,11 @@ function queuedEntries() {
   return enqueueMock.mock.calls.map(([entry]) => entry);
 }
 
-function testHandler(params: HandlerParams) {
-  const handler = createSlackMessageHandler(params);
+function testHandler({ cfg, rememberSlackChannelType, ...params }: HandlerOverrides = {}) {
+  const handler = createSlackMessageHandler({
+    ...params,
+    ctx: params.ctx ?? createContext({ cfg, rememberSlackChannelType }),
+  });
   return (message: SlackMessageEvent, opts: Partial<Parameters<typeof handler>[1]> = {}) =>
     handler(message, { source: "message", ...opts });
 }
@@ -50,6 +62,16 @@ function expectUncalled(...mocks: unknown[]) {
   for (const mock of mocks) {
     expect(mock).not.toHaveBeenCalled();
   }
+}
+
+function makeClaim(key: string) {
+  return { keys: [key] as const, commit: vi.fn(async () => true), release: vi.fn() };
+}
+
+function mockReplayGuard(guard: Partial<DispatchReplayGuard>) {
+  vi.spyOn(dedupe, "createSlackMessageDispatchReplayGuard").mockReturnValueOnce(
+    guard as DispatchReplayGuard,
+  );
 }
 
 const debouncedConfig = { messages: { inbound: { debounceMs: 10 } } };
@@ -64,7 +86,10 @@ const lifecycle = () => ({
   onAbandoned: vi.fn(),
 });
 
-let useRealDebouncer = false;
+const { createChannelInboundDebouncer: createRealDebouncer } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/channel-inbound")
+>("openclaw/plugin-sdk/channel-inbound");
+let useRealDebouncer: DebouncerFactory | undefined;
 const enqueueMock = vi.fn(async (_entry: Record<string, unknown>) => {});
 const flushKeyMock = vi.fn(async (_key: string) => {});
 type DebouncerFactory =
@@ -74,6 +99,7 @@ type DebouncerFactory =
 const onFlushCallbacks: Array<Parameters<DebouncerFactory>[0]["onFlush"]> = [];
 const prepareMock = vi.fn(
   async (_params?: {
+    message: SlackMessageEvent;
     ctx: HandlerParams["ctx"];
     opts: { onVisibleDrop?: () => void };
   }): Promise<{
@@ -99,7 +125,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
     ) => {
       onFlushCallbacks.push(params.onFlush);
       if (useRealDebouncer) {
-        return actual.createChannelInboundDebouncer(params);
+        return useRealDebouncer(params);
       }
       return {
         debounceMs: 10,
@@ -135,7 +161,7 @@ vi.mock("./message-handler/pipeline.runtime.js", () => ({
   dispatchPreparedSlackMessage: dispatchMock,
 }));
 
-type HandlerOverrides = Pick<HandlerParams, "abortSignal"> & {
+type HandlerOverrides = Partial<HandlerParams> & {
   cfg?: OpenClawConfig;
   rememberSlackChannelType?: HandlerParams["ctx"]["rememberSlackChannelType"];
 };
@@ -156,31 +182,245 @@ function createContext(overrides?: HandlerOverrides) {
   return ctx;
 }
 
-function createHandlerWithTracker(overrides?: HandlerOverrides) {
-  const trackEvent = vi.fn();
-  const ctx = createContext(overrides);
-  const handler = testHandler({
-    ctx,
-    abortSignal: overrides?.abortSignal,
-    trackEvent,
+function attachDurableDms(queue: SlackIngressQueue) {
+  const pending: Array<{ ts: string | undefined; flush: () => void }> = [];
+  let manual = true;
+  useRealDebouncer = (params) => {
+    const result = createRealDebouncer(params);
+    const { enqueue, flushKey } = result.debouncer;
+    result.debouncer.enqueue = (entry) => {
+      if (!manual || !result.debouncer.shouldBuffer(entry)) {
+        return enqueue(entry);
+      }
+      // Stop only the timer armed synchronously by the real enqueue, not Bolt or SQLite timers.
+      using timer = vi.spyOn(globalThis, "setTimeout");
+      const queued = enqueue(entry);
+      const timeout = timer.mock.results[0];
+      if (timeout?.type === "return") {
+        clearTimeout(timeout.value);
+        const key = params.buildKey(entry)!;
+        pending.push({
+          ts: requireSlackMessageEvent(entry.message).ts,
+          flush: () => void flushKey(key),
+        });
+      }
+      return queued;
+    };
+    return result;
+  };
+  const waitForBuffered = (...timestamps: string[]) =>
+    vi.waitFor(() => expect(pending.map(({ ts }) => ts)).toEqual(timestamps));
+  const flushPending = () => pending.splice(0).forEach(({ flush }) => flush());
+  const flush = async (...timestamps: string[]) => {
+    await waitForBuffered(...timestamps);
+    flushPending();
+  };
+  const handler = testHandler({ cfg: debouncedConfig });
+  const { app, ingress, receive } = attachBoltIngress(queue);
+  app.event("message", async ({ event, context }) => {
+    await handler(event as SlackMessageEvent, {
+      awaitDispatch: true,
+      turnAdoptionLifecycle: resolveSlackIngressTurnLifecycle(context) ?? undefined,
+    });
   });
-  return { handler, trackEvent, ctx };
+  const receiveDm = (id: string, ts: string) => {
+    const envelope = createReceiverEvent(id);
+    envelope.body.event = makeMessage(ts, id, { channel: "D_TEST", user: "U_TEST" });
+    return receive(envelope);
+  };
+  return {
+    app,
+    ingress,
+    receive,
+    receiveDm,
+    queue,
+    handler,
+    flush,
+    waitForBuffered,
+    resumeTimers: () => {
+      manual = false;
+      flushPending();
+    },
+  };
+}
+
+async function withDurableDms(
+  run: (fixture: ReturnType<typeof attachDurableDms>) => Promise<void>,
+) {
+  await withQueue(async (queue) => {
+    const fixture = attachDurableDms(queue);
+    fixture.ingress.start();
+    try {
+      await run(fixture);
+    } finally {
+      fixture.resumeTimers();
+      for (const [turn] of dispatchMock.mock.calls) {
+        await turn.turnAdoptionLifecycle?.onAbandoned?.();
+      }
+      await fixture.ingress.stop();
+    }
+  });
 }
 
 describe("createSlackMessageHandler", () => {
   beforeEach(() => {
-    useRealDebouncer = false;
+    useRealDebouncer = undefined;
     clearRuntimeConfigSnapshot();
     enqueueMock.mockClear();
     flushKeyMock.mockClear();
     onFlushCallbacks.length = 0;
-    prepareMock.mockClear();
-    dispatchMock.mockClear();
+    prepareMock.mockReset();
+    dispatchMock.mockReset();
     resolveThreadTsMock.mockClear();
   });
 
   afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => vi.restoreAllMocks());
+
+  it("dispatches consecutive durable DMs as one turn and adopts both rows after deferral", async () => {
+    await withDurableDms(async ({ flush, ingress, receiveDm, queue }) => {
+      prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+      dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+        turnAdoptionLifecycle?.onDeferred?.();
+      });
+      await receiveDm("first", "1.0");
+      await receiveDm("second", "1.1");
+      await flush("1.0", "1.1");
+      await ingress.waitForIdle();
+      expectPrepared({ text: "first\nsecond" }, { sourceMessageIds: ["1.0", "1.1"] });
+      expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
+        "first",
+        "second",
+      ]);
+      await dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!.onAdopted();
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
+
+  it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
+    const now = Date.now.bind(Date);
+    let clockOffset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + clockOffset);
+    await withDurableDms(async ({ app, flush, ingress, receive, receiveDm, queue }) => {
+      const order: string[] = [];
+      const migration = createReceiverEvent("third");
+      migration.body.event = {
+        type: "channel_id_changed",
+        old_channel_id: "D_OLD",
+        new_channel_id: "D_TEST",
+      };
+      app.event("channel_id_changed", async () => {
+        order.push("migration");
+      });
+      // On the first attempt the migration is claimed but has not entered the Slack
+      // handler yet. On the second it is already waiting inside that handler.
+      const claim = queue.claim.bind(queue);
+      let migrationClaimCount = 0;
+      vi.spyOn(queue, "claim").mockImplementation(async (...args) => {
+        const row = await claim(...args);
+        if (row?.id === "third" && ++migrationClaimCount === 1) {
+          await vi.waitFor(async () =>
+            expect(await queue.listPending()).toMatchObject([
+              { id: "first", attempts: 1 },
+              { id: "second", attempts: 1 },
+            ]),
+          );
+        }
+        return row;
+      });
+      for (const attempt of [1, 2]) {
+        prepareMock.mockImplementationOnce(async () => {
+          await vi.waitFor(() => expect(migrationClaimCount).toBeGreaterThanOrEqual(attempt));
+          throw new Error("temporary preparation failure");
+        });
+      }
+      prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+      dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+        order.push("dm");
+        await turnAdoptionLifecycle?.onAdopted();
+      });
+      await receiveDm("first", "2.0");
+      await receiveDm("second", "2.1");
+      await receive(migration);
+      for (const attempts of [1, 2]) {
+        await flush("2.0", "2.1");
+        await ingress.waitForIdle();
+        expect(await queue.listPending()).toMatchObject([
+          { id: "first", attempts },
+          { id: "second", attempts },
+          { id: "third", attempts: 0 },
+        ]);
+        expect(order).toEqual([]);
+        // Wake the drain after both source rows' backoff has elapsed.
+        clockOffset += 10_000;
+        await receive(migration);
+      }
+      await flush("2.0", "2.1");
+      await ingress.waitForIdle();
+      expect(order).toEqual(["dm", "migration"]);
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
+
+  it("requeues a later same-key flush when the earlier flush fails before routing", async () => {
+    await withDurableDms(async ({ flush, ingress, receiveDm, queue }) => {
+      const fail = createDeferred<void>();
+      prepareMock.mockImplementationOnce(async () => {
+        await fail.promise;
+        throw new Error("temporary preparation failure");
+      });
+      try {
+        await receiveDm("first", "4.0");
+        await flush("4.0");
+        await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledOnce());
+        await receiveDm("second", "4.1");
+        await flush("4.1");
+      } finally {
+        fail.resolve();
+      }
+      await ingress.waitForIdle();
+      expect(prepareMock).toHaveBeenCalledOnce();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(await queue.listPending()).toMatchObject([
+        { id: "first", attempts: 1 },
+        { id: "second", attempts: 0 },
+      ]);
+    });
+  });
+
+  it("keeps native and relay DMs independently replayable after deferred turns are abandoned", async () => {
+    await withDurableDms(async ({ flush, handler, ingress, receiveDm, queue, waitForBuffered }) => {
+      ingress.attachRelayDispatch(async (raw, turnAdoptionLifecycle) => {
+        const message = requireSlackMessageEvent(raw);
+        await handler(message, { awaitDispatch: true, turnAdoptionLifecycle });
+      });
+      for (let i = 0; i < 2; ++i) {
+        prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+        dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+          turnAdoptionLifecycle?.onDeferred?.();
+        });
+      }
+      await receiveDm("native", "3.0");
+      await waitForBuffered("3.0");
+      await ingress.acceptRelayEvent({
+        deliveryId: "relay",
+        message: makeMessage("3.1", "relay", { channel: "D_TEST", user: "U_TEST" }),
+      });
+      await flush("3.0", "3.1");
+      await ingress.waitForIdle();
+      expect(prepareMock.mock.calls).toMatchObject([
+        [{ message: { text: "native" } }],
+        [{ message: { text: "relay" } }],
+      ]);
+      const ids = ["message:D_TEST:3.1", "native"];
+      expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual(ids);
+      for (const [turn] of dispatchMock.mock.calls) {
+        await turn.turnAdoptionLifecycle!.onAbandoned!();
+      }
+      expect((await queue.listPending()).map((row) => row.id).toSorted()).toEqual(ids);
+      expect(await queue.listClaims()).toEqual([]);
+    });
+  });
 
   it("keeps each in-flight message on its captured config snapshot", async () => {
     const startupConfig = thinkingConfig("max");
@@ -196,15 +436,13 @@ describe("createSlackMessageHandler", () => {
     });
 
     setRuntimeConfigSnapshot(firstConfig, firstConfig);
-    await handler(makeMessage("1709000000.009002", "first", { channel: "D1", user: "U1" }));
-    const firstEntry = queuedEntries()[0]!;
-    const firstFlush = runOnFlush([firstEntry]);
+    await handler(makeMessage("1.9002", "first", { channel: "D1", user: "U1" }));
+    const firstFlush = runOnFlush([queuedEntries()[0]!]);
     await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(1));
 
     setRuntimeConfigSnapshot(secondConfig, secondConfig);
-    await handler(makeMessage("1709000000.009003", "second", { channel: "D2", user: "U2" }));
-    const secondEntry = queuedEntries()[1]!;
-    await runOnFlush([secondEntry]);
+    await handler(makeMessage("1.9003", "second", { channel: "D2", user: "U2" }));
+    await runOnFlush([queuedEntries()[1]!]);
     firstPreparation.resolve();
     await firstFlush;
 
@@ -217,13 +455,10 @@ describe("createSlackMessageHandler", () => {
 
   it.each([
     { type: "reaction_added", channel: "D1", ts: "123.456" },
-    makeMessage("1709000000.000400", "<@U111> joined the channel", {
-      subtype: "channel_join",
-      channel: "C111",
-      user: "U111",
-    }),
+    makeMessage("1.400", "joined", { subtype: "channel_join" }),
   ])("does not track or enqueue non-user events: $type $subtype", async (message) => {
-    const { handler, trackEvent } = createHandlerWithTracker();
+    const trackEvent = vi.fn();
+    const handler = testHandler({ trackEvent });
     await handler(message as never);
     expectUncalled(trackEvent, resolveThreadTsMock, enqueueMock);
   });
@@ -237,7 +472,7 @@ describe("createSlackMessageHandler", () => {
       },
     );
     const rememberSlackChannelType = vi.fn();
-    const { handler } = createHandlerWithTracker({ rememberSlackChannelType });
+    const handler = testHandler({ rememberSlackChannelType });
     const handled = handler(
       makeMessage("123.456", "human seed", {
         channel: "C0MPDM42",
@@ -254,87 +489,139 @@ describe("createSlackMessageHandler", () => {
   });
 
   it("flushes buffered text before a table-bearing message", async () => {
-    const { handler } = createHandlerWithTracker({ cfg: debouncedConfig });
+    const handler = testHandler({ cfg: debouncedConfig });
 
-    await handler(makeMessage("1709000000.000100", "first buffered text"));
+    await handler(makeMessage("1.100"));
     await handler(
-      makeMessage("1709000000.000200", "table follows", {
+      makeMessage("1.200", "table", {
         attachments: [
           { blocks: [{ type: "table", rows: [[{ type: "raw_text", text: "kept" }]] }] },
         ],
       }),
     );
 
-    expect(flushKeyMock).toHaveBeenCalledWith("slack:default:C111:1709000000.000100:U111");
+    expect(flushKeyMock).toHaveBeenCalledWith("slack:default:C111:1.100:U111");
+  });
+
+  it("separates replies received before and after a group DM task finishes", async () => {
+    useRealDebouncer = createRealDebouncer;
+    const handler = testHandler({ cfg: debouncedConfig });
+    const thread = { channel_type: "mpim", thread_ts: "77.001" } as const;
+    const sessionKey = "agent:main:slack:group:c111";
+    vi.spyOn(sessionRuns, "getSlackThreadReplySessionKey").mockReturnValueOnce(sessionKey);
+    vi.useFakeTimers();
+    try {
+      await handler(makeMessage("77.002", "while running", thread));
+      await handler(makeMessage("77.003", "after completion", thread));
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.waitFor(() =>
+        expect(prepareMock.mock.calls).toMatchObject([
+          [{ message: { text: "while running", [draftReplySession]: sessionKey } }],
+          [{ message: { text: "after completion", [draftReplySession]: undefined } }],
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retires a buffered key when replay filtering drops every entry", async () => {
-    const { handler } = createHandlerWithTracker({ cfg: debouncedConfig });
-    const bufferedMessage = makeMessage("1709000000.000300", "duplicate buffered text");
+    const handler = testHandler({ cfg: debouncedConfig });
+    const bufferedMessage = makeMessage("1.300");
 
     await handler(bufferedMessage);
-    const first = queuedEntries()[0]!;
-    await runOnFlush([first]);
+    await runOnFlush([queuedEntries()[0]!]);
 
     await handler(bufferedMessage);
-    const duplicate = queuedEntries()[1]!;
-    await runOnFlush([duplicate]);
+    await runOnFlush([queuedEntries()[1]!]);
     expect(dispatchMock).toHaveBeenCalledTimes(1);
     flushKeyMock.mockClear();
 
-    await handler(
-      makeMessage("1709000000.000400", "file follows", {
-        subtype: "file_share",
-        files: [{ id: "F1" }],
-      }),
-    );
+    await handler(makeMessage("1.401", "file", { subtype: "file_share", files: [{ id: "F1" }] }));
 
     expect(flushKeyMock).not.toHaveBeenCalled();
   });
 
-  it("carries durable ingress ownership into prepared dispatch", async () => {
-    prepareMock.mockResolvedValueOnce({
-      ctxPayload: {},
-      route: { sessionKey: "agent:main:slack:channel:C111" },
-    });
-    const turnAdoptionLifecycle = { ...lifecycle(), onSessionRouted: vi.fn(async () => {}) };
-    const { handler } = createHandlerWithTracker();
-    const handled = handler(makeMessage("1709000000.000550", "durable message"), {
-      awaitDispatch: true,
-      turnAdoptionLifecycle,
-    });
+  it.each([
+    ["adopted", undefined],
+    ["queue-cap-old", undefined],
+    ["queue-cap-new", "async"],
+    ["queue-cap-new", "sync"],
+  ] as const)(
+    "carries durable ingress ownership through %s (%s failure)",
+    async (outcome, failureKind) => {
+      const handle = makeClaim("terminal-source");
+      const peerDrop = vi.fn();
+      mockReplayGuard({ claim: async () => ({ kind: "claimed", handle }) });
+      prepareMock.mockResolvedValueOnce({
+        ctxPayload: {},
+        route: { sessionKey: "agent:main:slack:channel:C111" },
+      });
+      const turnAdoptionLifecycle = {
+        ...lifecycle(),
+        onSessionRouted: vi.fn(async () => {}),
+        onDropped: vi.fn(() => {
+          const failure = new Error("terminal settlement failed");
+          if (failureKind === "sync") {
+            throw failure;
+          }
+          return failureKind ? Promise.reject(failure) : undefined;
+        }),
+      };
+      dispatchMock.mockImplementationOnce(async (prepared) => {
+        prepared.turnAdoptionLifecycle?.onDeferred?.();
+      });
+      const handler = testHandler();
+      const handled = handler(makeMessage("1.550"), {
+        awaitDispatch: true,
+        turnAdoptionLifecycle,
+      });
 
-    await vi.waitFor(() => expect(enqueueMock).toHaveBeenCalledTimes(1));
-    expect(resolveThreadTsMock).toHaveBeenCalledWith({
-      message: expect.objectContaining({ channel: "C111", ts: "1709000000.000550" }),
-      source: "message",
-      turnAdoptionLifecycle,
-    });
-    const entry = queuedEntries()[0]!;
-    let settled = false;
-    void handled.then(() => {
-      settled = true;
-    });
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    await runOnFlush([entry]);
-    await expect(handled).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(enqueueMock).toHaveBeenCalledTimes(1));
+      expect(resolveThreadTsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ turnAdoptionLifecycle }),
+      );
+      const settled = vi.fn();
+      void handled.then(settled);
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      await onFlushCallbacks[0]!(queuedEntries(), (params) =>
+        createTestInboundDebounceFlush({
+          ...params,
+          dispatch: (admission) => params.dispatch({ ...admission, onDropped: peerDrop }),
+        }),
+      ).completion;
+      await expect(handled).resolves.toBe(false);
 
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
-    expect(turnAdoptionLifecycle.onSessionRouted).toHaveBeenCalledExactlyOnceWith(
-      "agent:main:slack:channel:C111",
-    );
-    expect(turnAdoptionLifecycle.onSessionRouted.mock.invocationCallOrder[0]).toBeLessThan(
-      dispatchMock.mock.invocationCallOrder[0] ?? 0,
-    );
-    const prepared = dispatchMock.mock.calls[0]![0];
-    expect(prepared.turnAdoptionLifecycle?.admission).toBe("exclusive");
-    expect(prepared.turnAdoptionLifecycle?.abortSignal).toBe(turnAdoptionLifecycle.abortSignal);
-    await prepared.turnAdoptionLifecycle?.onAdopted();
-    expect(turnAdoptionLifecycle.onAdopted).toHaveBeenCalledTimes(1);
-    prepared.turnAdoptionLifecycle?.onDeferred?.();
-    expect(turnAdoptionLifecycle.onDeferred).toHaveBeenCalledTimes(1);
-  });
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+      expect(turnAdoptionLifecycle.onSessionRouted).toHaveBeenCalledExactlyOnceWith(
+        "agent:main:slack:channel:C111",
+      );
+      expect(turnAdoptionLifecycle.onSessionRouted.mock.invocationCallOrder[0]).toBeLessThan(
+        dispatchMock.mock.invocationCallOrder[0] ?? 0,
+      );
+      const prepared = dispatchMock.mock.calls[0]![0];
+      expect(prepared.turnAdoptionLifecycle?.admission).toBe("exclusive");
+      expect(prepared.turnAdoptionLifecycle?.abortSignal).toBe(turnAdoptionLifecycle.abortSignal);
+      if (outcome === "adopted") {
+        await prepared.turnAdoptionLifecycle?.onAdopted();
+        expect(turnAdoptionLifecycle.onAdopted).toHaveBeenCalledOnce();
+      } else {
+        const drop = prepared.turnAdoptionLifecycle?.onDropped?.(outcome);
+        if (outcome === "queue-cap-new") {
+          await expect(drop).rejects.toThrow("terminal settlement failed");
+        } else {
+          await drop;
+        }
+        expect(turnAdoptionLifecycle.onDropped).toHaveBeenCalledExactlyOnceWith(outcome);
+        expect(peerDrop).toHaveBeenCalledExactlyOnceWith(outcome);
+        expect(turnAdoptionLifecycle.onAbandoned).not.toHaveBeenCalled();
+      }
+      expect(handle.commit).toHaveBeenCalledTimes(outcome === "queue-cap-new" ? 0 : 1);
+      expect(handle.release).toHaveBeenCalledTimes(outcome === "queue-cap-new" ? 1 : 0);
+      expect(turnAdoptionLifecycle.onDeferred).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([false, true])(
     "prepares twins once and dispatches only when allowed (denied=%s)",
@@ -345,8 +632,8 @@ describe("createSlackMessageHandler", () => {
           return null;
         });
       }
-      const { handler } = createHandlerWithTracker();
-      const twinTs = denied ? "1709000000.001881" : "1709000000.001778";
+      const handler = testHandler();
+      const twinTs = denied ? "1.1881" : "1.1778";
       const message = makeMessage(twinTs, "<@UBOT> hello");
       const handleTwin = (source: "message" | "app_mention") =>
         handler(message as never, {
@@ -361,7 +648,8 @@ describe("createSlackMessageHandler", () => {
 
       await runOnFlush();
 
-      await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+      // A visible gate notice already told the sender, so neither twin reports a silent refusal.
+      await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
       expectPrepared(denied ? undefined : { text: message.text, ts: twinTs }, {
         source: "app_mention",
         wasMentioned: true,
@@ -374,28 +662,30 @@ describe("createSlackMessageHandler", () => {
   );
 
   it.each(["verified", "asserted"] as const)(
-    "preserves coalesced messages and %s sender assurance",
+    "preserves coalesced messages, forwarded attachments, and %s sender assurance",
     async (authentication) => {
-      const { handler } = createHandlerWithTracker();
+      const handler = testHandler();
+      const forward = { is_share: true, author_name: "Ada", text: "Review the release notes" };
       const messages = [
-        { ts: "1709000000.001779", text: "first message" },
-        { ts: "1709000000.001780", text: "second message" },
+        { ts: "1.1779", text: "first message" },
+        { ts: "1.1780", text: "second message" },
       ] as const;
       const handled = messages.map((message, index) =>
         handler(
           makeMessage(message.ts, message.text, {
             channel: authentication === "verified" ? "D111" : "D112",
+            attachments: index === 0 ? [forward] : undefined,
           }),
           { source: "message", senderAuthentication: index === 0 ? authentication : "verified" },
         ),
       );
-      await expect(Promise.all(handled)).resolves.toEqual([undefined, undefined]);
+      await expect(Promise.all(handled)).resolves.toEqual([false, false]);
       expect(enqueueMock).toHaveBeenCalledTimes(2);
 
       await runOnFlush();
 
       expectPrepared(
-        { text: "first message\nsecond message" },
+        { text: "first message\nsecond message", attachments: [forward] },
         { senderAuthentication: authentication },
       );
       expect(dispatchMock).toHaveBeenCalledOnce();
@@ -407,14 +697,42 @@ describe("createSlackMessageHandler", () => {
     },
   );
 
+  it.each(["rich-first", "rich-last"])(
+    "keeps complete text from both batched DMs (%s)",
+    async (order) => {
+      const fullText = `First paragraph ${"keeps going ".repeat(14)}\nSecond paragraph should still reach the agent after Slack's preview cutoff.`;
+      const plain = "Scope: staging only.";
+      const rich = {
+        text: `${fullText.slice(0, 200).replace(/\n/g, " ")}...`,
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [{ type: "rich_text_section", elements: [{ type: "text", text: fullText }] }],
+          },
+        ],
+      };
+      const messages = order === "rich-first" ? [rich, { text: plain }] : [{ text: plain }, rich];
+      const handler = testHandler();
+      for (const [index, message] of messages.entries()) {
+        await handler(
+          makeMessage(`1.51${index}`, message.text, {
+            ...message,
+            channel: order === "rich-first" ? "D121" : "D122",
+          }),
+        );
+      }
+      await runOnFlush();
+      expect(resolveSlackMessageText(prepareMock.mock.calls[0]![0]!.message)).toBe(
+        (order === "rich-first" ? [fullText, plain] : [plain, fullText]).join("\n"),
+      );
+    },
+  );
+
   it("releases every acquired claim when cancellation interrupts the next claim", async () => {
     const controller = new AbortController();
-    const pending = createDeferred<{
-      kind: "claimed";
-      handle: { keys: readonly [string]; commit: () => Promise<boolean>; release: () => void };
-    }>();
-    const first = { keys: ["first"] as const, commit: vi.fn(async () => true), release: vi.fn() };
-    const second = { keys: ["second"] as const, commit: vi.fn(async () => true), release: vi.fn() };
+    const pending = createDeferred<{ kind: "claimed"; handle: ReturnType<typeof makeClaim> }>();
+    const first = makeClaim("first");
+    const second = makeClaim("second");
     const claim = vi
       .fn()
       .mockResolvedValueOnce({ kind: "claimed", handle: first })
@@ -426,44 +744,36 @@ describe("createSlackMessageHandler", () => {
     });
     guard.claim = claim;
     vi.spyOn(dedupe, "createSlackMessageDispatchReplayGuard").mockReturnValueOnce(guard);
-    const { handler } = createHandlerWithTracker({
-      abortSignal: controller.signal,
-    });
-    for (const ts of ["1709000000.004001", "1709000000.004002"]) {
-      await handler({ type: "message", channel: "C_TEST", user: "U_TEST", ts, text: "hello" });
+    const handler = testHandler({ abortSignal: controller.signal });
+    for (const ts of ["1.4001", "1.4002"]) {
+      await handler(makeMessage(ts));
     }
-    const entries = enqueueMock.mock.calls.map(([entry]) => entry).filter(isRecord);
-    expect(entries).toHaveLength(2);
-    const flushing = runOnFlush(entries);
+    expect(queuedEntries()).toHaveLength(2);
+    const flushing = runOnFlush();
     const rejected = expect(flushing).rejects.toThrow("cancelled during claim");
     await vi.waitFor(() => expect(claim).toHaveBeenCalledTimes(2));
     controller.abort(new Error("cancelled during claim"));
     pending.resolve({ kind: "claimed", handle: second });
     await rejected;
-    expect(first.release).toHaveBeenCalledOnce();
-    expect(second.release).toHaveBeenCalledOnce();
+    for (const handle of [first, second]) {
+      expect(handle.release).toHaveBeenCalledOnce();
+    }
     expectUncalled(first.commit, second.commit, prepareMock, dispatchMock);
   });
 
   it("defers ingress before waiting for a duplicate's dispatch claim", async () => {
     const duplicate = createDeferred<boolean>();
     const onDispatchWaiting = vi.fn();
-    vi.spyOn(dedupe, "createSlackMessageDispatchReplayGuard").mockReturnValueOnce({
+    mockReplayGuard({
       claim: async () => ({ kind: "inflight", pending: duplicate.promise }),
-    } as unknown as DispatchReplayGuard);
+    });
     const handler = testHandler({ ctx: createContext() });
-    const handled = handler(
-      { type: "message", channel: "C_TEST", ts: "1709000000.009999", text: "hello" } as never,
-      {
-        awaitDispatch: true,
-        turnAdoptionLifecycle: { ...lifecycle(), onDispatchWaiting },
-      },
-    );
+    const handled = handler(makeMessage("1.9999"), {
+      awaitDispatch: true,
+      turnAdoptionLifecycle: { ...lifecycle(), onDispatchWaiting },
+    });
     await vi.waitFor(() => expect(enqueueMock).toHaveBeenCalledOnce());
-    const { createChannelInboundDebouncer } = await vi.importActual<
-      typeof import("openclaw/plugin-sdk/channel-inbound")
-    >("openclaw/plugin-sdk/channel-inbound");
-    const { debouncer } = createChannelInboundDebouncer<Record<string, unknown>>({
+    const { debouncer } = createRealDebouncer<Record<string, unknown>>({
       cfg: {},
       channel: "slack",
       debounceMsOverride: 0,
@@ -472,7 +782,7 @@ describe("createSlackMessageHandler", () => {
       onFlush: (entries, createFlush) => onFlushCallbacks[0]!(entries, createFlush),
     });
     let admitted = false;
-    const admission = debouncer.enqueue(enqueueMock.mock.calls[0]?.[0] as Record<string, unknown>);
+    const admission = debouncer.enqueue(queuedEntries()[0]!);
     void admission.then(() => {
       admitted = true;
     });
@@ -497,11 +807,9 @@ describe("createSlackMessageHandler", () => {
       .mockResolvedValue({ kind: "claimed", handle: { commit: vi.fn(), release: vi.fn() } })
       .mockResolvedValueOnce({ kind: "claimed", handle: { commit: vi.fn(), release } })
       .mockResolvedValueOnce({ kind: "inflight", pending: owner.promise });
-    vi.spyOn(dedupe, "createSlackMessageDispatchReplayGuard").mockReturnValueOnce({
-      claim,
-    } as unknown as DispatchReplayGuard);
-    const { handler } = createHandlerWithTracker();
-    for (const ts of ["1709000000.000701", "1709000000.000702"]) {
+    mockReplayGuard({ claim });
+    const handler = testHandler();
+    for (const ts of ["1.701", "1.702"]) {
       await handler(makeMessage(ts, "retry me"));
     }
     const flushing = runOnFlush();
@@ -516,15 +824,17 @@ describe("createSlackMessageHandler", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await flushing;
       expect(enqueueMock).toHaveBeenCalledTimes(4);
-      expect(enqueueMock.mock.calls[2]?.[0]).toMatchObject({ retry: { attempt: 1 } });
-      expect(enqueueMock.mock.calls[3]?.[0]).toMatchObject({ retry: { attempt: 1 } });
+      expect(queuedEntries().slice(2)).toMatchObject([
+        { retry: { attempt: 1 } },
+        { retry: { attempt: 1 } },
+      ]);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("settles rejected policy admission and dispatches after configuration is repaired", async () => {
-    useRealDebouncer = true;
+    useRealDebouncer = createRealDebouncer;
     const cfg: OpenClawConfig = {
       channels: { slack: { dmPolicy: "allowlist", allowFrom: ["U12345678"] } },
     };
@@ -555,12 +865,8 @@ describe("createSlackMessageHandler", () => {
 
   it.each([
     [
-      makeMessage("1709000000.000200", "hello", {
-        channel: "C123",
-        user: "U456",
-        parent_user_id: "U789",
-      }),
-      "slack:default:C123:maybe-thread:1709000000.000200:U456",
+      makeMessage("1.200", "hello", { channel: "C123", user: "U456", parent_user_id: "U789" }),
+      "slack:default:C123:maybe-thread:1.200:U456",
     ],
     [
       { type: "message", channel: "C123", user: "U456", text: "hello" } satisfies SlackMessageEvent,

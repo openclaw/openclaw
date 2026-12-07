@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -119,17 +120,12 @@ function createApplyResult(): MigrationsMemoryApplyResult {
 
 function createContext(request: ReturnType<typeof vi.fn>): TestContext {
   const client = { request } as unknown as GatewayBrowserClient;
-  const snapshot: ApplicationGatewaySnapshot = {
+  const snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
     client,
     phase: "connected",
-    offlineStable: false,
-    canvasPluginSurfaceUrl: null,
-    hello: null,
     assistantAgentId: "research",
     sessionKey: "agent:research:main",
-    lastError: null,
-    lastErrorCode: null,
-  };
+  });
   const gatewayFixture = createApplicationGateway(snapshot);
   const listeners = new Set<() => void>();
   const subscribe = (notify: () => void) => {
@@ -144,7 +140,10 @@ function createContext(request: ReturnType<typeof vi.fn>): TestContext {
       }
     },
     gateway: gatewayFixture.gateway,
-    router: { subscribe: () => () => {} },
+    router: {
+      getState: () => ({ location: { pathname: "/memory-import", search: "" } }),
+      subscribe: () => () => {},
+    },
     agents: {
       state: {
         client,
@@ -191,15 +190,15 @@ describe("MemoryImportPage", () => {
     context.gateway.snapshot.phase = "stopped";
     const page = await mountPage(context);
 
-    expect(page.textContent).toContain("Connect to the gateway to import memory.");
+    expect(page.textContent).toContain("Reconnect to import memory.");
     expect(page.querySelector(".memory-import")).toBeNull();
-    expect(page.textContent).not.toContain("Memory import requires operator.admin access.");
+    expect(page.textContent).not.toContain("You need admin access to import memory.");
     expect(request).not.toHaveBeenCalled();
 
     context.gateway.snapshot.phase = "connected";
     context.notify();
     await waitForButton(page, "import-provider-button");
-    expect(page.textContent).not.toContain("Connect to the gateway to import memory.");
+    expect(page.textContent).not.toContain("Reconnect to import memory.");
     expect(page.textContent).toContain("/tmp/openclaw-research");
   });
 
@@ -269,7 +268,7 @@ describe("MemoryImportPage", () => {
         ),
       );
       [...page.querySelectorAll<HTMLButtonElement>("button")]
-        .find((button) => button.textContent?.trim() === "Refresh")
+        .find((button) => button.getAttribute("aria-label") === "Refresh")
         ?.click();
       await waitForButton(page, "import-provider-button");
       expect(request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(2);
@@ -295,7 +294,7 @@ describe("MemoryImportPage", () => {
         ),
       );
       [...page.querySelectorAll<HTMLButtonElement>("button")]
-        .find((button) => button.textContent?.trim() === "Refresh")
+        .find((button) => button.getAttribute("aria-label") === "Refresh")
         ?.click();
       await waitForMemoryImport(() => expect(page.textContent).toContain("/tmp/openclaw-writer"));
       expect(request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(4);
@@ -326,7 +325,7 @@ describe("MemoryImportPage", () => {
 
     flush();
     expect(request).not.toHaveBeenCalled();
-    expect(page.textContent).toContain("Memory import requires operator.admin access.");
+    expect(page.textContent).toContain("You need admin access to import memory.");
   });
 
   it("keeps a failed plan stable until the operator explicitly refreshes", async () => {
@@ -346,7 +345,7 @@ describe("MemoryImportPage", () => {
     expect(page.textContent).not.toContain("sk-1234567890abcdef");
 
     const refresh = [...page.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent?.trim() === "Refresh",
+      (button) => button.getAttribute("aria-label") === "Refresh",
     );
     if (!refresh) {
       throw new Error("expected Refresh button");
@@ -434,7 +433,7 @@ describe("MemoryImportPage", () => {
     await openImportConfirmation(page);
     findButton(page, "import-confirm")?.click();
     await waitForMemoryImport(() =>
-      expect(page.querySelector(".memory-import__confirm [role='alert']")?.textContent).toBe(
+      expect(page.querySelector(".memory-import__confirm [role='alert']")?.textContent).toContain(
         "response lost",
       ),
     );
@@ -727,7 +726,11 @@ describe("MemoryImportPage", () => {
     },
   );
 
-  it("previews past-session candidates with the selected date range", async () => {
+  it.each([
+    { from: "2026-07-01", to: "2026-07-31" },
+    { from: "2026-07-01", to: "" },
+    { from: "", to: "2026-07-31" },
+  ])("previews past-session candidates from $from to $to", async ({ from, to }) => {
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
       "memory.sessionBackfill.preview": () => ({
@@ -745,15 +748,17 @@ describe("MemoryImportPage", () => {
     const dates = page.querySelectorAll<HTMLInputElement>(
       ".memory-import__backfill-dates input[type='date']",
     );
-    setDate(dates[0]!, "2026-07-01");
-    setDate(dates[1]!, "2026-07-31");
+    expect(page.textContent).toContain("Leave both dates blank to scan the full available range.");
+    setDate(dates[0]!, from);
+    setDate(dates[1]!, to);
     findButton(page, "backfill-preview")?.click();
 
     await waitForMemoryImport(() => expect(page.textContent).toContain("First memory"));
     expect(page.textContent).toContain("preview shows the first bounded batch");
+    expect(page.textContent).toContain("Candidates: 2 · Days: 1");
     expect(request.mock.calls.at(-1)).toEqual([
       "memory.sessionBackfill.preview",
-      { agentId: "research", from: "2026-07-01", to: "2026-07-31", limitDays: 14 },
+      { agentId: "research", ...(from ? { from } : {}), ...(to ? { to } : {}), limitDays: 14 },
     ]);
   });
 
@@ -769,6 +774,7 @@ describe("MemoryImportPage", () => {
             candidates: 3,
             staged: 2,
             perDay: [{ day: "2026-07-01", candidateCount: 3, sample: [] }],
+            legacyProgress: [{ source: "older-session", firstLine: 1, count: 1 }],
             cursor: { advanced: true, exhausted: false, hasMore: true },
           };
         }
@@ -795,8 +801,9 @@ describe("MemoryImportPage", () => {
     findButton(page, "backfill-apply")?.click();
 
     await waitForMemoryImport(() =>
-      expect(page.textContent).toContain("3 staged; promotion happens via dreaming"),
+      expect(page.textContent).toContain("Added to short-term memory: 3"),
     );
+    expect(page.textContent).toContain("left out to avoid duplicates");
     expect(applyCalls).toBe(3);
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
@@ -809,7 +816,7 @@ describe("MemoryImportPage", () => {
     }
     setDate(from, "2026-07-01");
     flush();
-    expect(page.textContent).not.toContain("3 staged; promotion happens via dreaming");
+    expect(page.textContent).not.toContain("Added to short-term memory: 3");
   });
 
   it("confirms rollback and surfaces gateway errors", async () => {

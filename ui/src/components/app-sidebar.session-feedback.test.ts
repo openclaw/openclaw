@@ -4,6 +4,7 @@ import type { SessionsCatalogListResult } from "../../../packages/gateway-protoc
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import {
@@ -36,11 +37,21 @@ import {
   SIDEBAR_SESSION_PAGE_SIZE,
   storeSidebarSessionOwnerFilter,
 } from "./app-sidebar-session-types.ts";
+import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 import "./app-sidebar.tsx";
+import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
 const pagination = ".sidebar-session-pagination--roster button";
 type Roster = Awaited<ReturnType<typeof mountRoster>>;
+const localPageButton = (sidebar: HTMLElement) =>
+  vi.waitFor(() => {
+    const button = sidebar.querySelector<HTMLButtonElement>(
+      '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+    );
+    expect(button).not.toBeNull();
+    return button!;
+  });
 
 async function expectHint(sidebar: Roster["sidebar"], visible = false) {
   await settleLitElement(sidebar);
@@ -188,12 +199,9 @@ describe("sidebar session feedback", () => {
         gateway.gateway,
         sessions,
         "panel",
-        {
-          defaultId: "main",
-          mainKey: "main",
-          scope: "per-sender",
+        makeBootRoster({
           agents: [{ id: "main", name: "Harbor" }],
-        },
+        }),
       );
       const plugin = registerSessionPluginAction(context, {
         id: "review",
@@ -293,11 +301,25 @@ describe("sidebar session feedback", () => {
       harness.sessions,
     );
     await selectFilter(sidebar, "status:all");
+    sidebar.activeRouteId = "chat";
+    sidebar.sessionKey = keys.at(-1)!;
+    await settleLitElement(sidebar);
+    const localMore = await localPageButton(sidebar);
+    expect(sidebar.querySelector(pagination)).toBeNull();
+    localMore.click();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
     await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
+    const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
+    const focusedButton = button();
+    focusedButton.focus();
+    sidebar.sessionKey = keys.at(-2)!;
+    await settleLitElement(sidebar);
+    expect(button()).toBe(focusedButton);
+    expect(document.activeElement).toBe(focusedButton);
     let pending = createDeferred<typeof first>();
     harness.list.mockClear();
     harness.list.mockImplementation(async () => await pending.promise);
-    const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
     expect(button().disabled).toBe(false);
     button().click();
     button().click(); // The owner is already pending before the renderer applies disabled.
@@ -307,16 +329,11 @@ describe("sidebar session feedback", () => {
     button().click();
     await sidebar.sessionData.loadMoreSidebarSessions();
     expect(harness.list).toHaveBeenCalledTimes(1);
-    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(SIDEBAR_SESSION_PAGE_SIZE);
-    expect(button().textContent).toContain("Loading");
-    const localMore = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]')!;
-    expect(localMore.disabled).toBe(false);
-    localMore.click();
-    await settleLitElement(sidebar);
     expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
+    expect(button().textContent).toContain("Loading");
     pending.reject(new Error("Fixture page failed"));
     await vi.waitFor(() => expect(button().disabled).toBe(false));
-    expect(button().textContent).toContain("Load more sessions");
+    expect(button().textContent).toContain("Show more");
     expect(button().getAttribute("aria-busy")).toBe("false");
     expect(sidebar.textContent).toContain("Fixture page failed");
     pending = createDeferred<typeof first>();
@@ -332,6 +349,44 @@ describe("sidebar session feedback", () => {
     });
     await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
     expect(sidebar.querySelector('[data-session-key="agent:main:last"]')).not.toBeNull();
+  });
+
+  it("does not expand a new grouping when a previous grouping's roster page settles", async () => {
+    const keys = Array.from({ length: 40 }, (_, index) => `agent:main:page-${index}`);
+    const harness = createSessionsHarness("main", keys);
+    harness.list.mockResolvedValue({
+      ...harness.sessions.state.result!,
+      hasMore: true,
+      nextOffset: 40,
+    });
+    const { sidebar } = await mountSidebar(
+      createGateway({} as GatewayBrowserClient),
+      harness.sessions,
+    );
+    await selectFilter(sidebar, "status:all");
+    // Flat view may auto-load the visible page before the click; either path
+    // must wait on this pending page.
+    const pending = createDeferred<typeof harness.sessions.state.result>();
+    harness.list.mockImplementation(async () => (await pending.promise)!);
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    await settleLitElement(sidebar);
+    // Reveal the held flat page before activating its remote continuation.
+    const reveal = await localPageButton(sidebar);
+    reveal.click();
+    await settleLitElement(sidebar);
+    sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
+    setSessionsGrouping(sidebar.sessionOrganizer, "category");
+    await settleLitElement(sidebar);
+    pending.resolve({
+      ...harness.sessions.state.result!,
+      hasMore: false,
+      nextOffset: 41,
+      sessions: [{ key: "agent:main:page-last", kind: "direct", updatedAt: 1 }],
+    });
+    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
+    expect(
+      sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
+    ).toHaveLength(15);
   });
 
   it("waits for catalog hydration, refresh, and hidden pages before explaining an empty list", async () => {
@@ -367,6 +422,32 @@ describe("sidebar session feedback", () => {
     );
     sidebar.invalidate();
     await expectHint(sidebar);
+  });
+
+  it("settles hidden discovery after a catalog-pending page completes empty", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const pendingPage = catalogPage([]);
+    pendingPage.catalogs[0]!.pending = true;
+    pendingPage.catalogs[0]!.hosts = [];
+    let page = 0;
+    reply(async () => (page++ === 0 ? catalogPage([], "fixture-next") : pendingPage));
+    enableCatalog();
+    await vi.waitFor(() => expect(sidebar.sessionData.sessionCatalogs[0]?.pending).toBe(true));
+    await vi.waitFor(() =>
+      expect(sidebar.sessionData.sessionCatalogLive.requestGeneration).toBeNull(),
+    );
+    expect(areSessionCatalogsSettled(sidebar.sessionData)).toBe(false);
+    expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("fixture-next");
+    expect(sidebar.textContent).not.toContain(hint);
+
+    reply(async () => catalogPage([]));
+    await sidebar.sessionData.loadMoreSessionCatalog("codex");
+    await settleLitElement(sidebar);
+    expect(sidebar.sessionData.sessionCatalogs[0]?.pending).toBeUndefined();
+    expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.pending).toBeUndefined();
+    expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBeUndefined();
+    expect(areSessionCatalogsSettled(sidebar.sessionData)).toBe(true);
+    expect(sidebar.textContent).toContain(hint);
   });
 
   it("keeps the empty-list hint hidden while a catalog host is pending", async () => {

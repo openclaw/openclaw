@@ -14,20 +14,23 @@ import {
   readWorkerPreparation,
   readWorkerProjectPreparation,
 } from "./preparation-identity.schema.js";
-import type { createWorkerProjectPreparation } from "./project-preparation.js";
+import {
+  readWorkerProjectSnapshot,
+  type createWorkerProjectPreparation,
+} from "./project-preparation.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { createWorkerProvisionCancellation } from "./provider-provisioning-cancellation.js";
-import type { WorkerEnvironmentRecord } from "./store.js";
+import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
 type NodeLease = Extract<WorkerLease, { node: { deviceId: string } }>;
 
 type WorkerNodeProvisioningOptions = Pick<
   WorkerProviderLifecycleOptions,
-  | "store"
   | "now"
   | "isStopping"
+  | "checkNodeRuntimeTarget"
   | "prepareNodeBootstrap"
   | "prepareInstallation"
   | "prepareNodeRuntime"
@@ -40,6 +43,7 @@ type WorkerNodeProvisioningOptions = Pick<
   | "saveError"
 > &
   Pick<ReturnType<typeof createWorkerProviderOwnerLifecycle>, "failBootstrap"> & {
+    store: Pick<WorkerEnvironmentStore, "get" | "hasSessionAttachment">;
     ownerSignal: AbortSignal;
     commitReady: WorkerCredentialBroker["commitReady"];
   };
@@ -76,6 +80,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     let installation: Awaited<ReturnType<typeof prepareBundle>>;
     // Replay also identifies the requested bytes; it must not relabel a previously enrolled node.
     try {
+      await options.checkNodeRuntimeTarget?.(record, signal);
       const [bootstrapResult, installationResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
           Promise.resolve().then(() => prepareNodeBootstrap(record, signal)),
@@ -220,9 +225,17 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
       get installation() {
         return pendingInstallation ?? preparedInstallation;
       },
+      get setupId() {
+        return enrollment?.mode === "connect" ? enrollment.setupId : undefined;
+      },
       prepareRuntime: prepareNodeRuntime
         ? async () => {
             assertCurrent();
+            if (enrollment) {
+              options.closeNodeEnrollment?.(enrollment);
+              enrollment = undefined;
+              pending = undefined;
+            }
             pendingRuntime ??= (async () => {
               const artifact = await racePromiseWithAbortSignal(
                 prepareInstallation(),
@@ -248,6 +261,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         if (runtime) {
           options.closeNodeRuntime?.(runtime);
           runtime = undefined;
+          pendingRuntime = undefined;
         }
         pending ??= prepareNodeEnrollment(record, controller.signal).then((prepared) => {
           // A provider timeout can close this operation during artifact preparation.
@@ -325,37 +339,58 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         record.profileSnapshot.executionMode !== "remote-exec" &&
         !(await options.store.hasSessionAttachment(record.environmentId));
       assertCurrent();
-      nodeBuild = await options.ensureNodeWorkerBundle({
-        reason: "provision",
-        environmentId: record.environmentId,
-        deviceId: lease.node.deviceId,
-        artifact,
-        prewarm,
-        signal: workSignal,
-        assertCurrent,
-      });
-      assertCurrent();
       if (preparation && lease.sharedHost !== false) {
         throw new Error("Prepared worker requires a dedicated environment");
       }
-      if (projectPreparation) {
-        if (
-          !preparedWorkspace ||
-          preparedWorkspace.preparationKey !== projectPreparation.key ||
-          preparedWorkspace.cacheKey !== projectPreparation.cacheKey ||
-          !options.registerPreparedWorkspace
-        ) {
-          throw new Error("Prepared worker requires its dedicated registered workspace");
-        }
-        await options.registerPreparedWorkspace({
-          record: options.store.get(record.environmentId)!,
+      // The enrolled node owns workspace capture independently of the agent bundle.
+      // Join both before READY or teardown so neither loses its transfer/lease owner.
+      const [installed, registered] = await Promise.allSettled([
+        options.ensureNodeWorkerBundle({
+          reason: "provision",
+          environmentId: record.environmentId,
           deviceId: lease.node.deviceId,
-          workspace: preparedWorkspace,
-          assertCurrent,
+          artifact,
+          prewarm,
           signal: workSignal,
-        });
-        assertCurrent();
+          assertCurrent,
+        }),
+        (async () => {
+          if (!projectPreparation) {
+            return;
+          }
+          if (
+            !preparedWorkspace ||
+            preparedWorkspace.preparationKey !== projectPreparation.key ||
+            preparedWorkspace.cacheKey !== projectPreparation.cacheKey ||
+            !options.registerPreparedWorkspace
+          ) {
+            throw new Error("Prepared worker requires its dedicated registered workspace");
+          }
+          const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
+          const snapshotId = project
+            ? await provider.resolvePreparedRepositorySnapshot?.(lease.leaseId, project.baseCommit)
+            : undefined;
+          assertCurrent();
+          await options.registerPreparedWorkspace({
+            ...(snapshotId
+              ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } }
+              : {}),
+            record: options.store.get(record.environmentId)!,
+            deviceId: lease.node.deviceId,
+            workspace: preparedWorkspace,
+            assertCurrent,
+            signal: workSignal,
+          });
+        })(),
+      ]);
+      if (installed.status === "rejected") {
+        throw installed.reason;
       }
+      if (registered.status === "rejected") {
+        throw registered.reason;
+      }
+      nodeBuild = installed.value;
+      assertCurrent();
     } catch (error) {
       await cancellation?.settleStopIntent();
       if (options.ownerSignal.aborted) {

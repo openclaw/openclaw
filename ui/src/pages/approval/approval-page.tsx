@@ -19,17 +19,27 @@ import {
   type ApprovalResolveResult,
   type ApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { controlUiPublicAssetPath } from "../../app/public-assets.ts";
+import {
+  GatewayMascot,
+  GatewayWordmarkText,
+} from "../../components/solid/gateway-connection-view.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
-import { ApprovalContent, approvalTitle, type ResolutionOrigin } from "./approval-presentation.tsx";
+import {
+  ApprovalContent,
+  approvalSeverity,
+  approvalTitle,
+  type ResolutionOrigin,
+} from "./approval-presentation.tsx";
 const APPROVAL_POLL_INTERVAL_MS = 2_000;
 const APPROVAL_MIN_POLL_DELAY_MS = 250;
 const APPROVAL_REQUIRED_SCOPE = "operator.approvals";
@@ -95,7 +105,6 @@ function createApprovalPage(
     completion.resolve();
     completion = Promise.withResolvers<void>();
     setRequest({ completion: completion.promise });
-    return completion.resolve;
   }
   const [optimisticDecision, setOptimisticDecision] = createOptimistic<ApprovalDecision | null>(
     null,
@@ -119,6 +128,10 @@ function createApprovalPage(
   });
   let clientOwner: GatewayBrowserClient | null = null;
   let operationGeneration = 0;
+  // Refreshes during an in-flight approval.get queue one follow-up instead of another request.
+  let activeLookup:
+    | { client: GatewayBrowserClient; id: string; generation: number; followUp: boolean }
+    | undefined;
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let boundApprovalId: string | undefined;
   let heading: HTMLHeadingElement | undefined;
@@ -245,11 +258,26 @@ function createApprovalPage(
     if (!client || !state.connected || !id || !hasApprovalAccess()) {
       return;
     }
+    if (
+      activeLookup?.generation === operationGeneration &&
+      activeLookup.client === client &&
+      activeLookup.id === id
+    ) {
+      activeLookup.followUp = true;
+      if (!options.background) {
+        beginRead();
+        notify();
+      }
+      return;
+    }
     const generation = ++operationGeneration;
+    const lookup = (activeLookup = { client, id, generation, followUp: false });
     const previousStatus = state.approval?.status;
     let shouldFocusTerminal = false;
     clearPollTimer();
-    const completeRead = options.background ? completion.resolve : beginRead();
+    if (!options.background) {
+      beginRead();
+    }
     notify();
     try {
       const result = await client.request<ApprovalGetResult>("approval.get", { id });
@@ -280,11 +308,19 @@ function createApprovalPage(
         state.requestError = "connection";
       }
     } finally {
+      if (activeLookup === lookup) {
+        activeLookup = undefined;
+      }
       if (isCurrentOperation(client, generation, id)) {
-        completeRead();
+        // Retry can attach a foreground read receipt to this same lookup.
+        completion.resolve();
         schedulePoll();
         notify();
       }
+    }
+    // Stale lookups returned above; a queued follow-up replaces the poll just armed.
+    if (lookup.followUp && pollTimer !== undefined) {
+      void loadApproval({ background: true });
     }
     if (shouldFocusTerminal && isCurrentOperation(client, generation, id)) {
       await focusTerminalState();
@@ -455,7 +491,7 @@ function createApprovalPage(
     const current = view.read();
     const pageTitle =
       current.connected && !current.approvalsAccess
-        ? t("common.disabled")
+        ? t("approvalPage.accessRequiredTitle")
         : current.requestError === "unavailable"
           ? t("approvalPage.unavailableTitle")
           : current.requestError === "connection" && !current.approval
@@ -480,7 +516,7 @@ function createApprovalPage(
   };
 }
 
-defineSolidBridge<ApprovalPageProps>(
+export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
   "openclaw-approval-page",
   (_props, host) => {
     const context = useApplication();
@@ -510,6 +546,11 @@ defineSolidBridge<ApprovalPageProps>(
       };
       const missingScope = () => read().connected && !read().approvalsAccess;
       const disconnected = () => read().requestError === "connection" && !read().approval;
+      const unavailable = () =>
+        !missingScope() &&
+        !props.loading &&
+        !disconnected() &&
+        (read().requestError === "unavailable" || !read().approval);
       const documentState = () =>
         missingScope()
           ? "missing-scope"
@@ -518,15 +559,7 @@ defineSolidBridge<ApprovalPageProps>(
             : disconnected()
               ? "connection-error"
               : (read().approval?.status ?? "loading");
-      const severity = () => {
-        const active = read().approval?.presentation;
-        const raw = active?.kind === "plugin" ? active.severity?.trim().toLowerCase() : null;
-        return active?.kind === "exec" || raw === "warning" || raw === "warn"
-          ? "warning"
-          : raw === "danger" || raw === "critical" || raw === "error"
-            ? "danger"
-            : "info";
-      };
+      const severity = () => approvalSeverity(read().approval?.presentation);
       const retry = (className: string) => (
         <button
           type="button"
@@ -541,7 +574,7 @@ defineSolidBridge<ApprovalPageProps>(
         const title = {
           loading: "approvalPage.loadingTitle",
           unavailable: "approvalPage.unavailableTitle",
-          "missing-scope": "common.disabled",
+          "missing-scope": "approvalPage.accessRequiredTitle",
           connection: "approvalPage.connectionErrorTitle",
         }[kind];
         const description = {
@@ -552,12 +585,14 @@ defineSolidBridge<ApprovalPageProps>(
         return (
           <div
             class={[
-              "approval-page__state",
+              kind === "unavailable" ? "gateway-connection-view__body" : "approval-page__state",
               `approval-page__state--${kind === "missing-scope" ? "unavailable" : kind}`,
             ]}
             role={kind === "loading" ? "status" : "alert"}
           >
-            {kind === "loading" ? (
+            {kind === "unavailable" ? (
+              <GatewayMascot pose="error" />
+            ) : kind === "loading" ? (
               <div class="approval-page__spinner" aria-hidden="true" />
             ) : (
               <div class="approval-page__state-mark" aria-hidden="true">
@@ -567,37 +602,63 @@ defineSolidBridge<ApprovalPageProps>(
             <h1 ref={page.setHeading} id="approval-page-title">
               {t(title)}
             </h1>
-            <p>
+            <p class={kind === "unavailable" ? "gateway-connection-view__description" : undefined}>
               {kind === "missing-scope" ? (
-                <code>{APPROVAL_REQUIRED_SCOPE}</code>
+                <>
+                  {t("approvalPage.accessRequiredDescription")}{" "}
+                  <code>{APPROVAL_REQUIRED_SCOPE}</code>
+                </>
               ) : (
                 t(description[kind])
               )}
             </p>
+            {kind === "unavailable" ? (
+              <div class="gateway-connection-view__actions">
+                <a class="btn primary" href={`${context.basePath}/chat`}>
+                  {t("approvalPage.openControlUi")}
+                </a>
+              </div>
+            ) : null}
             {kind === "connection" ? retry("btn") : null}
           </div>
         );
       };
       return (
-        <main class="approval-page" data-state={documentState()}>
-          <div class="approval-page__backdrop" aria-hidden="true" />
+        <main
+          class={["approval-page", { "approval-page--unavailable": unavailable() }]}
+          data-state={documentState()}
+        >
+          {unavailable() ? null : <div class="approval-page__backdrop" aria-hidden="true" />}
           <section
-            class={["approval-page__card", `approval-page__card--severity-${severity()}`]}
+            class={[
+              unavailable() ? "gateway-connection-view" : "approval-page__card",
+              { [`approval-page__card--severity-${severity()}`]: !unavailable() },
+            ]}
             aria-labelledby="approval-page-title"
             aria-busy={props.loading || page.resolvingDecision() !== null ? "true" : "false"}
           >
-            <header class="approval-page__brand">
-              <img
-                class="approval-page__logo"
-                src={controlUiPublicAssetPath("apple-touch-icon.png", context.resourceBasePath)}
-                alt=""
-              />
-              <div>
-                <div class="approval-page__eyebrow">{t("approvalPage.eyebrow")}</div>
-                <div class="approval-page__brand-name">{t("approvalPage.brandName")}</div>
-              </div>
-            </header>
-            <div class="approval-page__content">
+            {unavailable() ? (
+              <header class="topbar-connection-brand approval-page__status-brand">
+                <GatewayWordmarkText
+                  class="approval-page__status-wordmark"
+                  fill="currentColor"
+                  label={t("approvalPage.brandName")}
+                />
+              </header>
+            ) : (
+              <header class="approval-page__brand">
+                <img
+                  class="approval-page__logo"
+                  src={controlUiPublicAssetPath("apple-touch-icon.png", context.resourceBasePath)}
+                  alt=""
+                />
+                <div>
+                  <div class="approval-page__eyebrow">{t("approvalPage.eyebrow")}</div>
+                  <div class="approval-page__brand-name">{t("approvalPage.brandName")}</div>
+                </div>
+              </header>
+            )}
+            <div class={unavailable() ? undefined : "approval-page__content"}>
               {missingScope() ? (
                 renderState("missing-scope")
               ) : props.loading && !read().approval ? (
@@ -615,9 +676,11 @@ defineSolidBridge<ApprovalPageProps>(
               )}
             </div>
           </section>
-          <a class="approval-page__back-link" href={`${context.basePath}/chat`}>
-            {t("approvalPage.openControlUi")}
-          </a>
+          {unavailable() ? null : (
+            <a class="approval-page__back-link" href={`${context.basePath}/chat`}>
+              {t("approvalPage.openControlUi")}
+            </a>
+          )}
         </main>
       );
     }

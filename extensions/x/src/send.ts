@@ -2,16 +2,22 @@ import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-i
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
+import {
+  loadOutboundMediaFromUrl,
+  type OutboundMediaLoadOptions,
+} from "openclaw/plugin-sdk/outbound-media";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveXAccount } from "./accounts.js";
 import { XAllowlistChangedError } from "./allowlist.js";
 import type { XApiClient, XPost } from "./api.js";
 import { getXApi } from "./client.js";
-import type { XSenderTier } from "./guest-policy.js";
+import { resolveXMentionSessionTier, type XSenderTier } from "./guest-policy.js";
 import { resolveXIngress } from "./ingress.js";
-import { loadXMedia } from "./media.js";
+import type { XMediaUploadParams } from "./media-api.js";
+import { readXReplyOutcome } from "./outcome.js";
 import { resolveXRecipient } from "./recipient.js";
 import { getXRuntime } from "./runtime.js";
 import { XBudgetExceededError } from "./spend.js";
@@ -20,6 +26,9 @@ import { findXUrls } from "./urls.js";
 import { resolveXWorkOrigin } from "./work-origin.js";
 
 const DEFAULT_X_REPLY_SIGNATURE = "🤖 automated reply";
+type XMedia = Pick<XMediaUploadParams, "buffer" | "contentType" | "fileName" | "mediaCategory">;
+// Keep buffered uploads bounded on the Gateway, independently of X's larger account limits.
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 export type XVisibleWorkSession = Parameters<
   NonNullable<GetReplyOptions["onVisibleWorkSessions"]>
 >[0][number];
@@ -174,8 +183,16 @@ export async function sendXDelivery(
     mention?: XPost;
     senderTier?: XSenderTier;
     visibleWorkSessions?: XVisibleWorkSession[];
+    onPlatformSendDispatch?: () => Promise<void>;
+    onDeliveryResult?: (result: {
+      channel: "x";
+      messageId: string;
+      receipt: ReturnType<typeof xReceipt>;
+    }) => Promise<void> | void;
     assertDirectAdapterHandoff?: () => void;
     sessionKey?: string | null;
+    /** Core-routed automatic reply, including queued and resumed mention turns. */
+    routedReply?: Pick<ReplyPayload, "isError" | "isStatusNotice">;
   },
 ) {
   const mediaUrls = [
@@ -213,6 +230,8 @@ export async function sendXDelivery(
   let account: ReturnType<typeof resolveXAccount>;
   let api: XApiClient;
   let mention: XPost;
+  let senderTier = params.senderTier;
+  let replyText = params.text;
   try {
     account = resolveXAccount(params.cfg, params.accountId ?? origin?.accountId);
     api = await getXApi(account.accountId, params.cfg);
@@ -245,6 +264,38 @@ export async function sendXDelivery(
         { cause: undefined, retryable: false },
       );
     }
+    const mentionTier =
+      params.routedReply && params.sessionKey
+        ? resolveXMentionSessionTier(
+            resolveAgentRoute({
+              cfg: params.cfg,
+              channel: "x",
+              accountId: account.accountId,
+              peer: { kind: "group", id: mention.conversation_id },
+            }).sessionKey,
+            params.sessionKey,
+            mention.id,
+          )
+        : undefined;
+    if (mentionTier) {
+      senderTier = mentionTier;
+      const reply = readXReplyOutcome(params.text);
+      if (
+        params.routedReply?.isError ||
+        (reply.outcome !== "success" && !params.routedReply?.isStatusNotice)
+      ) {
+        const reason = params.routedReply?.isError ? "error" : reply.outcome;
+        // Keep model text out of the separate failure-notice delivery path.
+        runtime.logging
+          .getChildLogger({ channel: "x", accountId: account.accountId })
+          .info(`reply withheld post=${mention.id} reason=${reason} route=none delivery=routed`);
+        throw new PlatformMessageNotDispatchedError(
+          "X reply withheld: only replies that declare success are posted.",
+          { cause: undefined, retryable: false },
+        );
+      }
+      replyText = reply.text;
+    }
   } catch (cause) {
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
@@ -276,7 +327,7 @@ export async function sendXDelivery(
     );
     if (
       !authorization.ingress.senderAccess.allowed ||
-      (params.senderTier && authorization.tier !== params.senderTier)
+      (senderTier && authorization.tier !== senderTier)
     ) {
       throw new PlatformMessageNotDispatchedError("X reply author is no longer allowed.", {
         cause: undefined,
@@ -314,12 +365,62 @@ export async function sendXDelivery(
   if (mediaUrls.length) {
     await assertActive();
   }
-  const media = await loadXMedia(mediaUrls, params, params.signal);
+  const mediaSignal = params.signal;
+  const media: XMedia[] = [];
+  try {
+    if (mediaUrls.length > 4) {
+      throw new Error("X supports up to four images or one video/GIF per reply.");
+    }
+    for (const url of mediaUrls) {
+      mediaSignal?.throwIfAborted();
+      const loadedMedia = await loadOutboundMediaFromUrl(url, {
+        ...params,
+        maxBytes: MAX_VIDEO_BYTES,
+        optimizeImages: false,
+        requestInit: { signal: mediaSignal },
+      });
+      const contentType = loadedMedia.contentType ?? "";
+      const mediaCategory =
+        contentType === "video/mp4"
+          ? "tweet_video"
+          : contentType === "image/gif"
+            ? "tweet_gif"
+            : ["image/jpeg", "image/png", "image/webp"].includes(contentType)
+              ? "tweet_image"
+              : undefined;
+      if (!mediaCategory) {
+        throw new Error("X attachments must be JPEG, PNG, WebP, GIF, or MP4 video.");
+      }
+      const maxBytes =
+        mediaCategory === "tweet_video"
+          ? MAX_VIDEO_BYTES
+          : (mediaCategory === "tweet_gif" ? 15 : 5) * 1024 * 1024;
+      if (loadedMedia.buffer.length > maxBytes) {
+        throw new Error(
+          `X ${mediaCategory} exceeds the ${maxBytes / (1024 * 1024)} MiB attachment limit.`,
+        );
+      }
+      if (mediaUrls.length > 1 && mediaCategory !== "tweet_image") {
+        throw new Error(
+          "X video and GIF replies require exactly one attachment; do not mix them with images.",
+        );
+      }
+      media.push({
+        buffer: loadedMedia.buffer,
+        contentType,
+        fileName: loadedMedia.fileName ?? "proof",
+        mediaCategory,
+      });
+    }
+  } catch (cause) {
+    throw new PlatformMessageNotDispatchedError(
+      cause instanceof Error ? cause.message : "X attachment could not be loaded",
+      { cause, retryable: false },
+    );
+  }
   const logger = runtime.logging.getChildLogger({ channel: "x", accountId: account.accountId });
-  const replyText = params.text;
   const signature = account.config.replySignature;
-  const visibleWorkSessions =
-    params.senderTier === "guest" ? undefined : params.visibleWorkSessions;
+  const visibleWorkSessions = senderTier === "guest" ? undefined : params.visibleWorkSessions;
   const signal = params.signal;
   let chunks: string[];
   try {
@@ -349,6 +450,8 @@ export async function sendXDelivery(
           retryable: false,
         });
       }
+      // Uploads and X processing can outlast queue custody; re-check it before each visible post.
+      await params.onPlatformSendDispatch?.();
       const id = await api.reply({
         text,
         ...(postIds.length === 0 && mediaIds.length ? { mediaIds } : {}),
@@ -361,12 +464,15 @@ export async function sendXDelivery(
   } catch (cause) {
     if (postIds.length) {
       logger.warn(`partial reply posts=${postIds.join(",")}`);
+      const receipt = xReceipt(postIds, replyToId, media.length > 0);
+      // Report sent posts first: a not-dispatched cause alone would mark the whole reply as unsent.
+      await params.onDeliveryResult?.({ channel: "x", messageId: postIds.at(-1) ?? "", receipt });
       throw createChannelPartialDeliveryError(
         new Error("X reply chain failed after one or more posts were sent", { cause }),
         {
           visibleReplySent: true,
           content: chunks.slice(0, postIds.length).join("\n"),
-          receipt: xReceipt(postIds, replyToId, media.length > 0),
+          receipt,
         },
       );
     }

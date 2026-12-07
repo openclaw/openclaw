@@ -25,6 +25,7 @@ const messageShape = (externalId: string, content: unknown) => ({
 
 it("imports and seeds history only from the selected Claude config root", () =>
   withClaudeProjectsDir(async ({ homeDir, sessionId, filePath, readMessages }) => {
+    const selected = { role: "assistant", content: "Selected account answer" };
     const configDir = path.join(homeDir, "selected-claude");
     const projectDir = path.join(configDir, "projects", "configured-workspace");
     const selectedFile = path.join(projectDir, path.basename(filePath));
@@ -32,10 +33,10 @@ it("imports and seeds history only from the selected Claude config root", () =>
     await writeHistory(selectedFile, "selected-account", "Selected account answer", "assistant");
     await withEnvAsync({ CLAUDE_CONFIG_DIR: configDir }, async () => {
       expect(await readClaudeCliSessionMessagesAsync({ cliSessionId: sessionId })).toMatchObject([
-        { role: "assistant", content: "Selected account answer" },
+        selected,
       ]);
       expect(await readClaudeCliFallbackSeed({ cliSessionId: sessionId })).toMatchObject({
-        recentTurns: [{ role: "assistant", content: "Selected account answer" }],
+        recentTurns: [selected],
       });
       // Explicit offline homes remain isolated from the running Gateway's account.
       expect(await readMessages()).toHaveLength(3);
@@ -43,6 +44,47 @@ it("imports and seeds history only from the selected Claude config root", () =>
       expect(await readClaudeCliSessionMessagesAsync({ cliSessionId: sessionId })).toEqual([]);
       expect(await readClaudeCliFallbackSeed({ cliSessionId: sessionId })).toBeUndefined();
     });
+  }));
+
+it("reads native history and fallback seed only through the fork checkpoint", () =>
+  withClaudeProjectsDir(async ({ filePath, sessionId, projectsDir }) => {
+    const source = { cliSessionId: sessionId, projectsDir };
+    const pinned = { ...source, throughCheckpointId: "b294ea69-b2ff-47d6-bd5f-2577499bcc72" };
+    const missing = { ...source, throughCheckpointId: "6a42d655-3693-429c-8831-9b2e45afd08b" };
+    await fs.writeFile(
+      filePath,
+      createClaudeTextHistoryLines([
+        { role: "user", uuid: "native-user", content: "Native-only question" },
+        { role: "assistant", uuid: pinned.throughCheckpointId, content: "Answer at fork" },
+      ]),
+    );
+    await fs.appendFile(
+      filePath,
+      [
+        "",
+        JSON.stringify({ type: "summary", summary: "Later parent summary" }),
+        JSON.stringify({ type: "system", subtype: "compact_boundary" }),
+        history("later-user", "Later parent question"),
+      ].join("\n"),
+    );
+
+    const prefix = [
+      messageShape("native-user", "Native-only question"),
+      messageShape(pinned.throughCheckpointId, "Answer at fork"),
+    ];
+    const later = messageShape("later-user", "Later parent question");
+    expect(await readClaudeCliSessionMessagesAsync(source)).toMatchObject([...prefix, later]);
+    expect(await readClaudeCliFallbackSeed(source)).toMatchObject({
+      summaryText: "Later parent summary",
+      recentTurns: [later],
+    });
+
+    expect.soft(await readClaudeCliSessionMessagesAsync(pinned)).toMatchObject(prefix);
+    const seed = await readClaudeCliFallbackSeed(pinned);
+    expect.soft(seed?.recentTurns).toMatchObject(prefix);
+    expect.soft(seed?.summaryText).toBeUndefined();
+    expect.soft(await readClaudeCliSessionMessagesAsync(missing)).toEqual([]);
+    expect(await readClaudeCliFallbackSeed(missing)).toBeUndefined();
   }));
 
 it("reads changed Claude sources and preserves discovery precedence", () =>
@@ -75,15 +117,11 @@ it("preserves project precedence when a later matching transcript is found first
     const projectsDir = path.dirname(path.dirname(filePath));
     const otherProjectDir = path.join(projectsDir, "other-workspace");
     await fs.mkdir(otherProjectDir);
-    await writeHistory(
-      path.join(otherProjectDir, path.basename(filePath)),
-      "other-project-user",
-      "other project",
-    );
+    await writeHistory(path.join(otherProjectDir, path.basename(filePath)), "other", "other");
     const [firstPath, secondPath] = (await fs.readdir(projectsDir)).map((project) =>
       path.join(projectsDir, project, path.basename(filePath)),
     );
-    await writeHistory(filePath, "original-project-user", "original project");
+    await writeHistory(filePath, "original", "original");
     const releaseFirst = createDeferred();
     const foundSecond = createDeferred();
     const access = fs.access;
@@ -101,7 +139,7 @@ it("preserves project precedence when a later matching transcript is found first
       await Promise.race([foundSecond.promise, pending]);
       releaseFirst.resolve();
       expect(await pending).toMatchObject([
-        { content: firstPath === filePath ? "original project" : "other project" },
+        { content: firstPath === filePath ? "original" : "other" },
       ]);
     } finally {
       releaseFirst.resolve();
@@ -120,7 +158,6 @@ it("bounds oversized Claude messages and continues after malformed records", () 
       [
         record("oversized-user-0", oversized),
         "!".repeat(2 * 1024 * 1024),
-        record("oversized-user-1", oversized),
         record("oversized-tool-result", [
           { type: "tool_result", tool_use_id: "tool-1", content: oversized },
         ]),
@@ -128,12 +165,10 @@ it("bounds oversized Claude messages and continues after malformed records", () 
       ].join("\n"),
       "utf8",
     );
-    const messages = await readMessages();
-
     const omitted = expect.stringContaining("exceeded 1 MiB");
     // A tool result must keep its shape, or the placeholder renders as a user turn.
-    expect(messages).toMatchObject([
-      ...[0, 1].map((index) => messageShape(`oversized-user-${index}`, omitted)),
+    expect(await readMessages()).toMatchObject([
+      messageShape("oversized-user-0", omitted),
       messageShape("oversized-tool-result", [
         { type: "tool_result", tool_use_id: "tool-1", content: omitted },
       ]),

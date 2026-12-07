@@ -19,6 +19,7 @@ import {
 } from "./execution-identity-storage-inspection.js";
 import {
   assertNoGatewayLogSentinels,
+  extractGatewayMessageText,
   formatGatewayLogSentinelSummary,
   scanGatewayLogSentinels,
 } from "./gateway-log-sentinel.js";
@@ -61,6 +62,7 @@ const qaSuiteScenarioIdentityDeps = {
   sleep,
   randomUUID,
   projectQaToolMessages,
+  extractGatewayMessageText,
   // YAML scenarios resolve these bindings by name; keep the registry statically visible.
   ensureImageGenerationConfigured: suiteRuntimeAgentMedia.ensureImageGenerationConfigured,
   extractMediaPathFromText: suiteRuntimeAgentMedia.extractMediaPathFromText,
@@ -79,6 +81,7 @@ const qaSuiteScenarioIdentityDeps = {
   readQaSessionTranscriptEvents: suiteRuntimeAgentSession.readQaSessionTranscriptEvents,
   readRawQaSessionStore: suiteRuntimeAgentSession.readRawQaSessionStore,
   readSessionToolActivity: suiteRuntimeAgentSession.readSessionToolActivity,
+  waitForRestartCheckpoint: suiteRuntimeAgentSession.waitForRestartCheckpoint,
   readSessionTranscriptSummary: suiteRuntimeAgentSession.readSessionTranscriptSummary,
   readSkillStatus: suiteRuntimeAgentSession.readSkillStatus,
   readSubagentHandoffReply: suiteRuntimeAgentSession.readSubagentHandoffReply,
@@ -99,6 +102,8 @@ const qaSuiteScenarioIdentityDeps = {
   reportsDiscoveryScopeLeak: discoveryEval.reportsDiscoveryScopeLeak,
   reportsMissingDiscoveryFiles: discoveryEval.reportsMissingDiscoveryFiles,
   hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
+  hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
+  seedModelSwitchMission: modelSwitchEval.seedModelSwitchMission,
   formatMemoryDreamingDay,
   resolveSessionTranscriptsDirForAgent,
   buildAgentSessionKey,
@@ -241,6 +246,7 @@ export async function runQaSuiteScenarioDefinition(params: {
     throw new Error(`scenario missing flow: ${params.scenario.id}`);
   }
   const vars: Record<string, unknown> = {};
+  const runtimeParitySessionKeys = new Set<string>();
   const deadline = createQaScenarioDeadline(
     params.scenario.execution.timeoutMs,
     params.env.transport.whenUnhealthy,
@@ -297,6 +303,9 @@ export async function runQaSuiteScenarioDefinition(params: {
             ]
           : scenarioSteps;
       const result = await runQaSuiteScenarioSteps(name, preparedSteps);
+      if (runtimeParitySessionKeys.size > 0) {
+        result.runtimeParitySessionKeys = [...runtimeParitySessionKeys];
+      }
       return result.status === "fail"
         ? appendGatewayLogSentinelEvidence(result, env.gateway, gatewayLogMark)
         : result;
@@ -349,7 +358,15 @@ export async function runQaSuiteScenarioDefinition(params: {
         scanGatewayLogSentinels(readGatewayLogs(options?.since), { ...options, since: 0 }),
       assertNoGatewayLogSentinels: (options?: Parameters<typeof assertNoGatewayLogSentinels>[1]) =>
         assertNoGatewayLogSentinels(readGatewayLogs(options?.since), { ...options, since: 0 }),
-      runRuntimeToolFixture: runtimeToolFixture.runRuntimeToolFixture,
+      runRuntimeToolFixture: (
+        fixtureEnv: Parameters<typeof runtimeToolFixture.runRuntimeToolFixture>[0],
+        config: Parameters<typeof runtimeToolFixture.runRuntimeToolFixture>[1],
+      ) =>
+        runtimeToolFixture.runRuntimeToolFixture(fixtureEnv, config, (sessionKeys) => {
+          for (const sessionKey of sessionKeys) {
+            runtimeParitySessionKeys.add(sessionKey);
+          }
+        }),
       formatErrorMessage: formatQaErrorMessage,
       liveTurnTimeoutMs: resolveQaLiveTurnTimeoutMs,
       resolveQaLiveTurnTimeoutMs,
@@ -396,13 +413,31 @@ export async function runQaSuiteScenarioDefinition(params: {
     };
     // DSL finally actions share the suite owner without the expired acquisition signal.
     const cleanupApi = { ...api, webOpenPage: createWebPageOpener() };
-    return await runScenarioFlow({
+    const initialBoot = env.gateway.evidenceIdentity?.bootSequence;
+    const result = await runScenarioFlow({
       api,
       cleanupApi,
       flow: params.scenario.execution.flow,
       scenarioTitle: params.scenario.title,
       vars,
     });
+    const finalBoot = env.gateway.evidenceIdentity?.bootSequence;
+    if (
+      result.restartTrace &&
+      initialBoot !== undefined &&
+      finalBoot !== undefined &&
+      finalBoot >= initialBoot
+    ) {
+      result.restartTrace.gatewayRestarts = finalBoot - initialBoot;
+    }
+    if (result.restartTrace?.turn === "unknown" && typeof vars.sessionKey === "string") {
+      // A failed assistant row can be synthesized before inference. Look for provider output
+      // or an actual model tool call in this scenario's session, not usage or inbound delivery.
+      if (await suiteRuntimeAgentSession.hasQaSessionModelOutput(env, vars.sessionKey)) {
+        result.restartTrace.turn = "session-model-output";
+      }
+    }
+    return result;
   } finally {
     deadline.dispose();
   }

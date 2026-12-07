@@ -3,6 +3,7 @@
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import {
   collectNestedErrorCandidates,
@@ -39,9 +40,9 @@ import {
   type GatewayClientMode,
   type GatewayClientName,
 } from "../utils/message-channel.js";
-import type { GatewayClient } from "./client.js";
+import type { GatewayClient, GatewayClientOptions } from "./client.js";
 import { GatewayStartupCleanupError } from "./server-shutdown.js";
-import { startGatewayServer, type GatewayServerOptions } from "./server.js";
+import { startGatewayServer, type GatewayServer, type GatewayServerOptions } from "./server.js";
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
 import { reserveGatewayTestListener, startClaimedGateway } from "./test-helpers.listener.js";
 
@@ -69,6 +70,7 @@ export async function connectGatewayClient(params: {
   deviceIdentity?: DeviceIdentity;
   onEvent?: (evt: { event?: string; payload?: unknown }) => void;
   onHelloOk?: (hello: HelloOk) => void;
+  onClose?: GatewayClientOptions["onClose"];
   connectChallengeTimeoutMs?: number;
   preauthHandshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -136,6 +138,7 @@ export async function connectGatewayClient(params: {
       deviceIdentity,
       onEvent: params.onEvent,
       onHelloOk: params.onHelloOk,
+      onClose: params.onClose,
     },
     {
       // The Gateway answers or closes an unfinished handshake at its preauth deadline.
@@ -153,6 +156,24 @@ export async function connectGatewayClient(params: {
 /** Join a connected GatewayClient's bounded stop contract. */
 export async function disconnectGatewayClient(client: GatewayClient): Promise<void> {
   await client.stopAndWait();
+}
+
+/** A bare timeout ends one observation, not the accepted chat turn. */
+export async function waitForTestChatRun(
+  client: GatewayClient,
+  runId: string,
+  signal: AbortSignal,
+) {
+  for (;;) {
+    const result = await client.request<{ runId: string; status: string; error?: string }>(
+      "agent.wait",
+      { runId, timeoutMs: 30_000 },
+      { timeoutMs: 35_000, signal },
+    );
+    if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
+      return result;
+    }
+  }
 }
 
 type DeviceAuthConnectResponse = {
@@ -310,8 +331,13 @@ export async function startGatewayWithClient(
     origin?: string;
     clientDisplayName?: string;
     scopes?: string[];
+    caps?: string[];
     onEvent?: (evt: { event?: string; payload?: unknown }) => void;
+    beforeConnect?: (server: GatewayServer) => void | Promise<void>;
+    sidecarStartup?: GatewayServerOptions["sidecarStartup"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
+    channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
+    tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
   } & ({ port?: number; portClaim?: never } | { port?: never; portClaim: TestPortClaim }),
 ) {
   const gatewayStartupEnv = captureEnv([
@@ -341,12 +367,16 @@ export async function startGatewayWithClient(
         bind: "loopback",
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
+        sidecarStartup: params.sidecarStartup,
         hotReloadRecovery: params.hotReloadRecovery,
+        channelAutostartSuppression: params.channelAutostartSuppression,
+        tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,
       });
     const startedServer = secureClaim
       ? await startClaimedGateway(secureClaim, start)
       : await listener!.start(start);
     server = startedServer;
+    await params.beforeConnect?.(startedServer);
     const client = await connectGatewayClient({
       url: `${params.secure ? "wss" : "ws"}://127.0.0.1:${port}`,
       token: params.token,
@@ -358,6 +388,7 @@ export async function startGatewayWithClient(
       origin: params.origin,
       clientDisplayName: params.clientDisplayName,
       scopes: params.scopes,
+      caps: params.caps,
       onEvent: params.onEvent,
     });
 

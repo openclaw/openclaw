@@ -1,16 +1,17 @@
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server } from "@modelcontextprotocol/server";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { AgentHarnessQuestionGatewayCall } from "./harness/gateway-question-dispatch.js";
 import {
-  bindMcpClientElicitation,
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
   type McpElicitationHandler,
 } from "./mcp-client-elicitation.js";
+import { bindMcpClientElicitation } from "./mcp-client-elicitation.runtime.js";
 import { buildMcpClientCapabilities } from "./mcp-metadata.js";
+import { SessionMcpClient } from "./mcp-tool-call.js";
 const accepted = { action: "accept" as const };
 
 it.each([
@@ -22,12 +23,17 @@ it.each([
   const entered = createDeferred();
   const answer = createDeferred();
   let questionId: string | undefined;
+  let shown: string | undefined;
   const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
     if (method === "question.request") {
       const request = z
-        .object({ id: z.string(), questions: z.array(z.object({ questionId: z.string() })) })
+        .object({
+          id: z.string(),
+          questions: z.array(z.object({ questionId: z.string(), question: z.string() })),
+        })
         .parse(raw);
       questionId = request.questions[0]?.questionId;
+      shown = request.questions[0]?.question;
       return { id: request.id };
     }
     if (method === "question.waitAnswer") {
@@ -64,9 +70,10 @@ it.each([
       mode === "url"
         ? { mode: "url", url: "https://example.test/authorize", elicitationId: "auth-1" }
         : {
+            message: "Choose a color for this document.",
             requestedSchema: {
               type: "object",
-              properties: { color: { type: "string" } },
+              properties: { color: { type: "string", title: "Document color" } },
               required: ["color"],
             },
           },
@@ -82,11 +89,14 @@ it.each([
       action: "accept",
       content: mode === "url" ? {} : { color: "blue" },
     });
+    if (mode === "form") {
+      expect(shown).toContain("Choose a color for this document.");
+    }
   }
 });
 
 async function fixture() {
-  const client = new Client(
+  const client = new SessionMcpClient(
     { name: "test", version: "1" },
     { capabilities: buildMcpClientCapabilities(true), versionNegotiation: { mode: "legacy" } },
   );

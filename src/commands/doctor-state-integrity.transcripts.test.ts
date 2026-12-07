@@ -16,6 +16,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -26,7 +27,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { readTuiLastSessionKey, writeTuiLastSessionKey } from "../tui/tui-last-session.js";
-import { repairHeartbeatPoisonedMainSession } from "./doctor-heartbeat-main-session-repair.js";
 import {
   doctorChangesText,
   hasRepairPromptMessage,
@@ -60,12 +60,17 @@ vi.mock("../channels/plugins/package-state-probes.js", async (importOriginal) =>
 });
 const routeStateOwnerState = vi.hoisted(() => ({ owners: [] as Array<Record<string, unknown>> }));
 vi.mock("../plugins/doctor-contract-registry.js", async () => {
-  const actual = await vi.importActual<typeof import("../plugins/doctor-contract-registry.js")>(
+  const actual = await vi.importActual<typeof DoctorContractRegistry>(
     "../plugins/doctor-contract-registry.js",
   );
   return {
     ...actual,
-    listPluginDoctorSessionRouteStateOwners: vi.fn(() => routeStateOwnerState.owners),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "sessionRouteStateOwners"
+        ? routeStateOwnerState.owners
+        : actual.readPluginDoctorContracts(params),
   };
 });
 
@@ -274,7 +279,7 @@ describe("doctor transcript and heartbeat session repairs", () => {
   });
 
   it("declines repair when a JSONL record exceeds the streaming scanner cap", async () => {
-    // Independent bound from the streaming-scan regression (#110721).
+    // Independent bound from the streaming-scan regression.
     const maxChars = 256 * 1024;
     const transcriptPath = legacyMain(`${"x".repeat(maxChars + 1)}\n${heartbeatLine}`);
     const readFile = vi.spyOn(fs, "readFileSync");
@@ -297,29 +302,17 @@ describe("doctor transcript and heartbeat session repairs", () => {
   ] satisfies Array<[string, Partial<SessionEntry>, boolean]>)(
     "requires consent and ownership without human activity (%s)",
     async (_name, entry, prompts) => {
-      const warnings: string[] = [],
-        changes: string[] = [];
-      const storePath = path.join(tempHome, "unwritten-repair-store.json");
+      const store = { [mainKey]: { sessionId: "session", updatedAt: 1, ...entry } };
+      writeSessionStore({}, store);
       const confirmRuntimeRepair = vi.fn(async () => false);
-      await expect(
-        repairHeartbeatPoisonedMainSession({
-          mainKey,
-          mainEntry: { sessionId: "session", updatedAt: 1, ...entry },
-          isSessionKeyOccupied: () => false,
-          store: { kind: "legacy", path: storePath },
-          stateDir,
-          sessionPathOpts: { agentId: "main", sessionsDir: tempHome },
-          prompter: { confirmRuntimeRepair },
-          warnings,
-          changes,
-        }),
-      ).resolves.toBe(false);
-      expect(confirmRuntimeRepair).toHaveBeenCalledTimes(prompts ? 1 : 0);
+      await noteStateIntegrity({}, { confirmRuntimeRepair });
+      expect(
+        hasRepairPromptMessage(confirmRuntimeRepair, "Move heartbeat-owned main session"),
+      ).toBe(prompts);
       if (prompts) {
-        expect(warnings.join("\n")).toContain("(heartbeat metadata)");
+        expect(stateIntegrityText()).toContain("(heartbeat metadata)");
       }
-      expect(changes).toEqual([]);
-      expect(fs.existsSync(storePath)).toBe(false);
+      expect(readLegacy()).toEqual(store);
     },
   );
 });

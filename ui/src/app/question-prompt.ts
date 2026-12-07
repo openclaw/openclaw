@@ -1,18 +1,18 @@
 import type { QuestionRecord } from "@openclaw/gateway-client/browser";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   QuestionAnswers,
   QuestionRequestedEvent,
   QuestionResolvedEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
-import { GatewayRequestError, type GatewayEventFrame } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { GatewayEventFrame } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
   invalidateQuestionList,
-  publishQuestionClientResolution,
   registerQuestionClientOwner,
   requestQuestionGateway,
   unregisterQuestionClientOwner,
@@ -20,28 +20,15 @@ import {
   type QuestionClientResolutionOwner,
 } from "./question-prompt-client.ts";
 import { parseQuestion } from "./question-prompt-parse.ts";
-import {
-  clearSecretQuestionDrafts,
-  parseQuestionSubmissionResult,
-  prepareQuestionSecretStoreSubmission,
-} from "./question-prompt-secret-store.ts";
+import { clearSecretQuestionDrafts } from "./question-prompt-secret-store.ts";
 
 export type QuestionDraft = {
   selected: Set<string>;
   freeText: string;
 };
 
-type QuestionPromptStatus = QuestionRecord["status"] | "unavailable";
-
-export type QuestionPrompt = Pick<
-  QuestionRecord,
-  "id" | "questions" | "createdAtMs" | "expiresAtMs"
-> & {
-  agentId?: string;
-  sessionKey?: string;
-  runId?: string;
-  status: QuestionPromptStatus;
-  answers?: QuestionAnswers;
+export type QuestionPrompt = Omit<QuestionRecord, "status"> & {
+  status: QuestionRecord["status"] | "unavailable";
   submittedAnswers?: QuestionAnswers;
   answeredElsewhere: boolean;
   localResolutionConfirmed: boolean;
@@ -53,7 +40,7 @@ export type QuestionPrompt = Pick<
   revision: number;
 };
 
-type QuestionPromptState = QuestionClientResolutionOwner & {
+export type QuestionPromptState = QuestionClientResolutionOwner & {
   ownerClient: QuestionClient | null;
   prompts: Map<string, QuestionPrompt>;
   readonly snapshot: QuestionPrompt[];
@@ -66,20 +53,6 @@ type QuestionPromptState = QuestionClientResolutionOwner & {
 };
 
 const REFRESH_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
-
-function parseQuestionAnswers(value: unknown): QuestionAnswers | null {
-  if (!isRecord(value) || !isRecord(value.answers)) {
-    return null;
-  }
-  const answers: QuestionAnswers["answers"] = {};
-  for (const [questionId, answerValue] of Object.entries(value.answers)) {
-    if (!/^[a-z][a-z0-9_]*$/.test(questionId) || !isStringArray(answerValue)) {
-      return null;
-    }
-    answers[questionId] = [...answerValue];
-  }
-  return { answers };
-}
 
 function questionAnswersEqual(
   left: QuestionAnswers | undefined,
@@ -237,6 +210,7 @@ function applyQuestionResolution(
   resolved: QuestionResolvedEvent,
 ): void {
   prompt.status = resolved.status;
+  prompt.resolvedBy = resolved.resolvedBy;
   clearSecretQuestionDrafts(prompt.questions, prompt.drafts);
   prompt.answers = resolved.status === "answered" ? resolved.answers : undefined;
   const matchesSubmittedAnswer =
@@ -542,36 +516,12 @@ async function resolveQuestionPrompt(
     return;
   }
   prompt.submitting = true;
-  const submission = prepareQuestionSecretStoreSubmission(
-    id,
-    prompt.questions,
-    resolution,
-    prompt.secretStoreAllowedHostsDraft,
-  );
-  prompt.submittedAnswers = submission.submittedAnswers;
   prompt.error = null;
   prompt.revision = ++state.revision;
   state.onChange();
   try {
-    const result = await requestQuestionGateway(
-      client,
-      "question.resolve",
-      submission.requestParams,
-      prompt.expiresAtMs,
-    );
-    const resolved = parseQuestionSubmissionResult(result, parseQuestionAnswers);
-    if (!resolved || resolved.status !== (submission.submittedAnswers ? "answered" : "cancelled")) {
-      throw new Error("invalid question.resolve response");
-    }
-    if (state.client === client && state.clientGeneration === clientGeneration) {
-      const current = state.prompts.get(id);
-      if (current) {
-        current.localResolutionConfirmed = true;
-      }
-    }
-    // The committed RPC result owns every same-client projection even when
-    // fanout fails or its submitting pane unmounts before the response.
-    publishQuestionClientResolution(client, { ...resolved, id });
+    const { sendQuestionResolution } = await import("./question-prompt-submission.ts");
+    await sendQuestionResolution(state, client, clientGeneration, id, prompt, resolution);
   } catch (error) {
     if (state.client !== client || state.clientGeneration !== clientGeneration) {
       return;

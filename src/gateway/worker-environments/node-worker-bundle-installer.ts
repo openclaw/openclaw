@@ -1,6 +1,7 @@
 import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
+import { NODE_WORKER_BUNDLE_PREFETCH_VERSION } from "../../infra/node-runner-inventory.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import {
   parseNodeWorkerBundleInstallResult,
@@ -26,20 +27,22 @@ export type GatewayNodeWorkerBundleInstallObservation = {
   updatedAtMs: number;
 };
 
-export type GatewayNodeWorkerBundleInstall = (params: {
-  deviceId: string;
-  environmentId: string;
-  artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
-  prewarm: boolean;
-  reason: "provision" | "refresh";
-  signal?: AbortSignal;
-  assertCurrent?: () => void;
-  onProgress?: () => void;
-}) => Promise<NodeWorkerBundleInstallResult>;
+export type GatewayNodeWorkerBundleInstall = (
+  params: {
+    deviceId: string;
+    artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
+    signal?: AbortSignal;
+    assertCurrent?: () => void;
+    onProgress?: () => void;
+  } & (
+    | { reason: "prefetch"; environmentId?: never; prewarm?: never }
+    | { reason: "provision" | "refresh"; environmentId: string; prewarm: boolean }
+  ),
+) => Promise<NodeWorkerBundleInstallResult>;
 
 type ActiveInstall = {
   observation: GatewayNodeWorkerBundleInstallObservation;
-  environmentReferences: Map<string, number>;
+  environmentReferences: Map<string | undefined, number>;
   // Callers share one node download, so every joined caller hears its progress.
   progressListeners: Set<() => void>;
   lastProgressLogAtMs: number;
@@ -71,14 +74,12 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
   getTransport: () => NodeWorkerSupervisorTransport | undefined;
   transfer: NodeWorkerBundleTransferService;
   log: { info: (message: string) => void; warn: (message: string) => void };
-  now?: () => number;
   onObservationChange?: (nodeId: string, environmentIds: readonly string[]) => void;
 }) {
-  const now = options.now ?? Date.now;
   const active = new Map<string, ActiveInstall>();
   let version = 0;
   const publish = (entry: ActiveInstall, environmentIds = entry.observation.environmentIds) => {
-    entry.lastPublicationAtMs = now();
+    entry.lastPublicationAtMs = Date.now();
     try {
       options.onObservationChange?.(entry.observation.nodeId, environmentIds);
     } catch {
@@ -87,9 +88,9 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
     notifyListeners(entry.progressListeners, undefined);
   };
   const install: GatewayNodeWorkerBundleInstall = async (params) => {
-    let startedAtMs = now();
+    let startedAtMs = Date.now();
     const prefix = `worker runtime install: node=${params.deviceId} bundle=${params.artifact.bundleHash.slice(0, 12)}`;
-    const elapsedSeconds = () => Math.max(0, (now() - startedAtMs) / 1_000);
+    const elapsedSeconds = () => Math.max(0, (Date.now() - startedAtMs) / 1_000);
     try {
       params.signal?.throwIfAborted();
       const transport = options.getTransport();
@@ -103,6 +104,12 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       params.signal?.throwIfAborted();
       if (!node) {
         throw new Error("Device worker node is not connected with the installer dialect");
+      }
+      if (
+        params.reason === "prefetch" &&
+        node.workerHost.bundlePrefetch !== NODE_WORKER_BUNDLE_PREFETCH_VERSION
+      ) {
+        throw new Error("Device worker node does not support bundle prefetch");
       }
       const { artifact } = params;
       const isAuthorized = () => {
@@ -123,7 +130,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       const key = `${node.nodeId}:${artifact.bundleHash}`;
       let entry = active.get(key);
       if (!entry) {
-        startedAtMs = now();
+        startedAtMs = Date.now();
         entry = {
           observation: {
             nodeId: node.nodeId,
@@ -155,7 +162,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       if (environmentReferences === 0) {
         entry.observation = {
           ...entry.observation,
-          environmentIds: [...entry.environmentReferences.keys()],
+          environmentIds: [...entry.environmentReferences.keys()].filter((id) => id !== undefined),
         };
         version++;
         publish(entry);
@@ -172,14 +179,21 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           gatewayNamespace: options.gatewayNamespace,
           artifact,
           ...(bundlePrewarm ? { bundlePrewarm } : {}),
+          ...(params.reason === "prefetch" ? { prefetch: 1 } : {}),
           isAuthorized,
           signal: params.signal,
-          onProgress: (servedBytes) => {
-            const updatedAtMs = now();
+          onProgress: (servedBytes, { representation, totalBytes }) => {
+            if (representation === "manifest") {
+              return;
+            }
+            const updatedAtMs = Date.now();
             if (serve?.interrupted) {
               serve = undefined;
             } else if (serve && currentEntry.serve !== serve) {
               return;
+            }
+            if (totalBytes !== currentEntry.observation.totalBytes) {
+              serve = undefined;
             }
             serve ??= { startedAtMs: updatedAtMs, interrupted: false };
             const serveChanged = currentEntry.serve !== serve;
@@ -191,17 +205,22 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
               currentEntry.lastProgressLogAtMs = updatedAtMs;
             }
             const observation = currentEntry.observation;
-            const transferredBytes = Math.min(observation.totalBytes, servedBytes);
+            const transferredBytes = Math.min(totalBytes, servedBytes);
             // A retry or queued invoke can serve a fresh archive after its predecessor fails.
             // Progress belongs to that serve, not the maximum of all attempts.
             if (!serveChanged && transferredBytes <= observation.transferredBytes) {
               return;
             }
             const transferSeconds = Math.max(0, (updatedAtMs - serve.startedAtMs) / 1_000);
-            const phase =
-              transferredBytes === observation.totalBytes ? "installing" : "transferring";
+            const phase = transferredBytes === totalBytes ? "installing" : "transferring";
             const phaseChanged = phase !== observation.phase;
-            currentEntry.observation = { ...observation, transferredBytes, updatedAtMs, phase };
+            currentEntry.observation = {
+              ...observation,
+              totalBytes,
+              transferredBytes,
+              updatedAtMs,
+              phase,
+            };
             version++;
             if (phase === "installing" && (phaseChanged || serveChanged)) {
               options.log.info(
@@ -215,7 +234,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
                   ? `${megabytes(bytesPerSecond)} MB/s`
                   : `${(bytesPerSecond / 1_000).toFixed(1)} KB/s`;
               options.log.info(
-                `${prefix} ${megabytes(transferredBytes)}/${megabytes(observation.totalBytes)} MB (${Math.round((transferredBytes / observation.totalBytes) * 100)}%) ${rate}`,
+                `${prefix} ${megabytes(transferredBytes)}/${megabytes(totalBytes)} MB (${Math.round((transferredBytes / totalBytes) * 100)}%) ${rate}`,
               );
             }
             if (
@@ -226,15 +245,18 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
               publish(currentEntry);
             }
           },
-          onInterrupted: (servedBytes, reason) => {
+          onInterrupted: (servedBytes, reason, { representation, totalBytes }) => {
+            if (representation === "manifest") {
+              return;
+            }
             if (serve?.interrupted) {
               return;
             }
-            serve ??= { startedAtMs: now(), interrupted: false };
+            serve ??= { startedAtMs: Date.now(), interrupted: false };
             serve.interrupted = true;
             currentEntry.serve ??= serve;
             options.log.warn(
-              `${prefix} transfer interrupted at ${megabytes(Math.min(artifact.tarballBytes, servedBytes))}/${megabytes(artifact.tarballBytes)} MB: ${reason}`,
+              `${prefix} transfer interrupted at ${megabytes(Math.min(totalBytes, servedBytes))}/${megabytes(totalBytes)} MB: ${reason}`,
             );
           },
         });
@@ -293,7 +315,9 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           currentEntry.environmentReferences.size === 1 &&
           currentEntry.environmentReferences.get(params.environmentId) === 1
         ) {
-          options.log.info(`${prefix} installed in ${elapsedSeconds().toFixed(1)}s`);
+          options.log.info(
+            `${prefix} ${params.reason === "prefetch" ? "prefetched" : "installed"} in ${elapsedSeconds().toFixed(1)}s`,
+          );
         }
         return receipt;
       } finally {
@@ -308,14 +332,21 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           currentEntry.environmentReferences.delete(params.environmentId);
           currentEntry.observation = {
             ...currentEntry.observation,
-            environmentIds: [...currentEntry.environmentReferences.keys()],
+            environmentIds: [...currentEntry.environmentReferences.keys()].filter(
+              (id) => id !== undefined,
+            ),
           };
           if (currentEntry.environmentReferences.size === 0) {
             active.delete(key);
           }
           version++;
           // The released environment may have no node binding yet; name it so its projection clears.
-          publish(currentEntry, [...currentEntry.observation.environmentIds, params.environmentId]);
+          publish(
+            currentEntry,
+            params.environmentId === undefined
+              ? currentEntry.observation.environmentIds
+              : [...currentEntry.observation.environmentIds, params.environmentId],
+          );
         } else {
           currentEntry.environmentReferences.set(params.environmentId, remaining);
         }

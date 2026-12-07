@@ -3,15 +3,16 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -23,10 +24,7 @@ import {
 import { handleSendChat } from "./chat-send-submit.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
-import {
-  listStoredChatOutboxes,
-  updateStoredChatComposerQueueItems,
-} from "./composer-persistence.ts";
+import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
@@ -43,22 +41,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-function row(key: string, overrides?: Partial<GatewaySessionRow>): GatewaySessionRow {
-  return {
-    key,
-    kind: "direct",
-    updatedAt: null,
-    ...overrides,
-  };
-}
-
-function idleChatHistory(sessionKey = "agent:main") {
-  return {
-    messages: [],
-    sessionInfo: row(sessionKey, { hasActiveRun: false, status: "done" }),
-  };
-}
 
 describe("chat submission handoff", () => {
   it("keeps a setup-held original ahead of a steer through dispatch, custody, and persistence", async () => {
@@ -206,6 +188,29 @@ describe("chat submission handoff", () => {
     }
     return submission;
   }
+
+  it("starts normally when history confirms idle during the input yield", async () => {
+    const idle = idleChatHistory();
+    idle.sessionInfo.sessionId = "idle-session";
+    const history = createDeferred<typeof idle>();
+    const host = makeChatHost({
+      chatMessage: "Start the next task",
+      settings: { chatFollowUpMode: "steer" },
+      requestHandlers: {
+        "chat.startup": () => history.promise,
+        "chat.history": () => Promise.reject(new Error("Refresh unavailable")),
+        "chat.send": { status: "started", messageSeq: 1 },
+      },
+    });
+    const loading = loadChatHistory(host, { startup: true, deferBranches: true });
+    await submitAcrossBrowserInput(host, async () => {
+      history.resolve(idle);
+      await loading;
+      // A later failed refresh retains the accepted startup session.
+      await loadChatHistory(host, { deferBranches: true });
+    });
+    expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+  });
 
   it.each([
     { policy: "default", submitting: true },

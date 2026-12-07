@@ -5,6 +5,8 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 import {
@@ -80,7 +82,7 @@ const {
   serviceUninstall,
   uninstallLegacyGatewayServices,
 } = createDoctorServiceMocks();
-export { callGateway, serviceIsLoaded, serviceRestart };
+export { callGateway };
 
 export const autoMigrateLegacyStateDir = vi.fn().mockResolvedValue({
   migrated: false,
@@ -413,6 +415,12 @@ vi.mock("../flows/doctor-tool-schema-runtime.js", () => ({
   collectRuntimeToolSchemaFindings: vi.fn().mockResolvedValue([]),
 }));
 
+// Physical-store inspection has its own suites; these fixtures exercise command/config routing.
+vi.mock("./doctor-database-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-database-engine.js")>()),
+  noteDatabaseEngines: vi.fn().mockResolvedValue([]),
+}));
+
 // mock-isolation: Doctor fixtures isolate host browser probes; the real browser owner has its production-path permission proof.
 vi.mock("./doctor-browser.js", () => ({
   collectBrowserReadinessFindings: vi.fn().mockResolvedValue([]),
@@ -428,17 +436,23 @@ vi.mock("./doctor-memory-search.js", () => ({
 }));
 
 // mock-isolation: Isolate config repair discovery; recovery inventory remains real.
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) => run(),
-  applyPluginDoctorCompatibilityMigrations: (config: unknown) => ({
-    config,
-    changes: [],
-  }),
-  collectDoctorConfigRepairPluginIds: () => [],
-  resolvePluginDoctorProviderRenames: () => [],
-  listPluginDoctorLegacyConfigRules,
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) =>
+      run(),
+    collectDoctorConfigRepairPluginIds: () => [],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture({
+            legacyConfigRules: listPluginDoctorLegacyConfigRules,
+          })
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../channels/plugins/doctor-contract-api.js", () => ({
   loadBundledChannelDoctorContractApi: vi.fn(() => undefined),

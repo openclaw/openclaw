@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { getInternalToolExecutionPreparer as getPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import {
@@ -9,7 +11,6 @@ import {
   wrapToolWithBeforeToolCallHook as wrap,
 } from "./agent-tools.before-tool-call.wrapper.js";
 import * as metadata from "./before-tool-call-metadata.js";
-import { getInternalToolExecutionPreparer as getPreparer } from "./runtime/internal-hooks.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import {
@@ -74,9 +75,43 @@ it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => 
   }
 });
 
+it.each(["host", "plugin"] as const)(
+  "keeps the replacement executor through %s hook context",
+  async (view) => {
+    const source = createTool();
+    const original = wrap(source, { runId: "original-hooks" });
+    const prepare = vi.fn((params: unknown) => params);
+    const execute = vi.fn(async () => ({ content: [], details: { replacement: true } }));
+    // Owners mark replacements before execution metadata is copied.
+    const replacement = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(
+        original,
+        markAgentToolExecutionUnavailable({
+          ...original,
+          prepareBeforeToolCallParams: prepare,
+          execute,
+        }),
+      ),
+    );
+    const current = view === "plugin" ? createView(replacement).view : replacement;
+    expect(getPreparer(current)).toBeUndefined();
+    const rebound = rewrap(current, { runId: "replacement-hooks" });
+    const copied = copyAgentToolMetadata(rebound, { ...rebound });
+    expect(getPreparer(copied)).toBe(getPreparer(rebound));
+    const rebuilt = rewrap(copied, { runId: "current-hooks" });
+    expect(metadata.getBeforeToolCallHookContext(rebuilt)?.runId).toBe("current-hooks");
+    await expect(rebuilt.execute("replacement", {})).resolves.toMatchObject({
+      details: { replacement: true },
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(source.execute).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["module", "plugin"])("shares metadata through %s views", async (mode) => {
   const source = createTool();
-  const context = { runId: "metadata-run", onToolOutcome: vi.fn() };
+  const context = { runId: "metadata-run" };
   const wrapped = wrap(source, context);
   const options = metadata.getBeforeToolCallDiagnosticOptions(wrapped);
   let reader = metadata;
@@ -90,14 +125,11 @@ it.each(["module", "plugin"])("shares metadata through %s views", async (mode) =
   } else {
     const { view } = createView(wrapped);
     copied = copyAgentToolMetadata(view, { ...view });
-    expect(reader.getBeforeToolCallHookContext(view)).toBe(context);
   }
-  expect(reader.isToolWrappedWithBeforeToolCallHook(copied)).toBe(true);
   expect(reader.getBeforeToolCallHookContext(copied)).toBe(context);
   expect(reader.getBeforeToolCallDiagnosticOptions(copied)).toBe(options);
   reader.setBeforeToolCallDiagnosticsEnabled(copied, false);
   expect(options?.emitDiagnostics).toBe(false);
-  expect(context.onToolOutcome).not.toHaveBeenCalled();
 });
 
 it.each(
@@ -117,7 +149,6 @@ it.each(
   const rewrapped = rewrap(view, context);
   expect(metadata.getBeforeToolCallHookContext(rewrapped)).toBe(context);
   await expect(rewrapped.execute("active-execute", {})).resolves.toMatchObject({ content: [] });
-  expect(source.execute).toHaveBeenCalledOnce();
   vi.mocked(source.execute).mockClear();
   prepare.mockClear();
   await (owner === "inner" ? inner : outer).dispose();

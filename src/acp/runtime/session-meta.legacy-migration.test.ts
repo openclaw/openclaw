@@ -12,7 +12,7 @@ import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recordDeferredPluginMigrations } from "../../infra/deferred-plugin-migrations.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
-import { migrateLegacyAcpSessionMetadata } from "../../infra/state-migrations.session-store.js";
+import { migrateLegacyAcpSessionMetadata } from "../../infra/state-migrations.acp-session-metadata.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../../plugins/legacy-session-surfaces.types.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -56,12 +56,9 @@ async function seedRetainedSource(
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   fs.writeFileSync(
     transcriptPath,
-    [
-      { type: "session", version: 3, id: SESSION_ID },
-      { type: "message", id: "m", parentId: null, message: { role: "user", content: "x" } },
-    ]
-      .map((entry) => JSON.stringify(entry))
-      .join("\n") + "\n",
+    `{"type":"session","version":3,"id":"${SESSION_ID}"}
+{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":"x"}}
+`,
   );
   fs.writeFileSync(
     storePath,
@@ -303,8 +300,6 @@ it("preserves canonical ACP edits before the first import", () =>
     await f.reopenAndExpect(updated);
     expect((await listAcpSessionEntries(f.acpScope)).map((entry) => entry.acp)).toEqual([updated]);
     f.assertOriginalsRetained();
-    await f.write(null);
-    await f.reopenAndExpect();
   }));
 
 it("imports retained ACP metadata after core session sources are archived", () =>

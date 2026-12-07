@@ -1,8 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Compile } from "typebox/compile";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PluginsListResultSchema } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import {
+  PluginsCatalogBrowseResultSchema,
+  PluginsListResultSchema,
+} from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
+import { createRemotePluginCatalogFixture } from "../../plugins/catalog-discovery.test-support.js";
+import { resolveClawHubCatalogIconUrl } from "../../plugins/catalog-icon-registry.js";
 import { emptyInstalledPluginComponents } from "../../plugins/installed-plugin-components.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
@@ -10,18 +15,22 @@ import {
   withPluginRuntimeRegistryScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
-import type { RespondFn } from "./types.js";
+import { createPluginRecord } from "../../plugins/status.test-helpers.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 const { managementMocks, searchMock, catalogMocks, readers } = vi.hoisted(() => ({
-  managementMocks: { inspect: vi.fn(), list: vi.fn() },
+  managementMocks: { inspect: vi.fn(), list: vi.fn(), metadata: vi.fn() },
   searchMock: vi.fn(),
   catalogMocks: { browse: vi.fn(), categories: vi.fn(), overview: vi.fn(), detail: vi.fn() },
   readers: { installed: vi.fn(), catalog: vi.fn() },
 }));
 
-vi.mock("../../plugins/management-service.js", () => ({
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
   inspectManagedPlugin: (...args: unknown[]) => managementMocks.inspect(...args),
   listManagedPlugins: (...args: unknown[]) => managementMocks.list(...args),
+  resolveManagedPluginMetadata: (...args: unknown[]) => managementMocks.metadata(...args),
 }));
 
 vi.mock("../../plugins/catalog-search.js", () => ({
@@ -37,14 +46,19 @@ vi.mock("../../infra/clawhub-plugin-catalog.js", () => ({
 
 const { pluginsHandlers } = await import("./plugins.js");
 
-async function callHandler(method: string, params: Record<string, unknown>) {
+async function callHandler(
+  method: string,
+  params: Record<string, unknown>,
+  registry = createEmptyPluginRegistry(),
+  client: GatewayRequestHandlerOptions["client"] = null,
+) {
   const respond = vi.fn<RespondFn>();
   const handler = expectDefined(pluginsHandlers[method], method);
-  await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+  await withPluginRuntimeRegistryScope(registry, () =>
     handler({
       params,
       req: {} as never,
-      client: null as never,
+      client,
       isWebchatConnect: () => false,
       context: {
         getRuntimeConfig: () => ({}),
@@ -147,6 +161,35 @@ describe("plugin management Gateway handlers", () => {
     }
   });
 
+  it("projects only names without dropping uninstalled entries or changing their order", async () => {
+    inventory([
+      workboard,
+      uninstalledPlugin("second", "Another"),
+      uninstalledPlugin("third", "Workboard"),
+    ]);
+    expect((await callHandler("plugins.list", { projection: "names" })).response).toEqual({
+      plugins: [{ name: "Workboard" }, { name: "Another" }, { name: "Workboard" }],
+    });
+  });
+
+  it("keeps an astral plugin runtime error whole at the report cap", async () => {
+    const prefix = "a".repeat(1999);
+    inventory([{ ...workboard, id: "broken-plugin", state: "error" }]);
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({
+        id: "broken-plugin",
+        status: "error",
+        error: `${prefix}\u{1F600}tail`,
+      }),
+    );
+    const result = await callHandler("plugins.list", {}, registry);
+    expect(result.ok).toBe(true);
+    expect(result.response).toMatchObject({
+      plugins: [{ id: "broken-plugin", runtime: { state: "unloaded", error: prefix } }],
+    });
+  });
+
   it.each([
     {
       params: { source: "clawhub", packageName: "community/plugin", version: "1.2.3" },
@@ -236,6 +279,196 @@ describe("plugin management Gateway handlers", () => {
       results: [{ score, package: expected }],
     });
     expect(searchMock).toHaveBeenCalledWith({ query: query.query, limit: query.limit });
+  });
+
+  describe("archived app-connection reads", () => {
+    const archivedApp = { pluginId: "bridge", slug: "Mail_V2" };
+    const app = { slug: "mail", name: "Mail", iconUrl: "https://icons.example/mail.png" };
+    const connector = {
+      id: "bridge",
+      name: "Bridge",
+      packageName: "@vendor/bridge",
+      appId: "Mail_V2",
+    };
+    const detail = {
+      ...createRemotePluginCatalogFixture(),
+      packageName: connector.packageName,
+      runtimeId: connector.id,
+      isOfficial: true,
+      downloadability: { status: "unknown" },
+      iconUrl: "https://icons.example/bridge.png",
+    };
+    const absent = { items: [], archivedApp: { installed: false } };
+    const index = { plugins: [], installRecords: {}, diagnostics: [] };
+    const snapshot = { index, byPluginId: new Map(), diagnostics: [] };
+    beforeEach(() => {
+      managementMocks.metadata.mockReturnValue(snapshot);
+    });
+
+    const resultSchema = Compile(PluginsCatalogBrowseResultSchema);
+    async function lookup(scope = "operator.admin") {
+      const result = await callHandler("plugins.catalog.browse", { archivedApp }, undefined, {
+        connect: gatewayConnect([scope]),
+      });
+      expect(result.ok).toBe(true);
+      expect(resultSchema.Check(result.response)).toBe(true);
+      return result.response;
+    }
+
+    it.each([false, true])(
+      "uses the installed index even with a disabled sideload, missing view or broken manifest (broken=%s)",
+      async (broken) => {
+        managementMocks.metadata.mockReturnValue({
+          ...snapshot,
+          index: { ...index, plugins: [{ pluginId: "bridge", origin: "config", enabled: false }] },
+          byPluginId: broken ? new Map() : new Map([["bridge", { name: "Local Bridge" }]]),
+          diagnostics: broken
+            ? [{ pluginId: "bridge", level: "error", message: "unavailable" }]
+            : [],
+        });
+        expect(await lookup()).toEqual({
+          items: [],
+          archivedApp: { installed: true, ...(broken ? {} : { pluginName: "Local Bridge" }) },
+        });
+        expect(managementMocks.list).not.toHaveBeenCalled();
+        expect(catalogMocks.browse).not.toHaveBeenCalled();
+        expect(catalogMocks.overview).not.toHaveBeenCalled();
+      },
+    );
+
+    it("returns only the exact official connector and its registered icon keys to an admin", async () => {
+      managementMocks.metadata.mockReturnValue({
+        ...snapshot,
+        index: { ...index, plugins: [{ pluginId: "other", packageName: connector.packageName }] },
+      });
+      catalogMocks.browse.mockResolvedValue({
+        items: [],
+        connections: [{ app, connectors: [connector] }],
+      });
+      catalogMocks.detail.mockResolvedValue(detail);
+      expect(await lookup()).toEqual({
+        items: [],
+        archivedApp: {
+          installed: false,
+          pluginName: connector.name,
+          catalogId: pluginCatalogId({ id: "bridge", clawhubPackage: connector.packageName }),
+          packageName: connector.packageName,
+          iconUrl: app.iconUrl,
+          pluginIconUrl: detail.iconUrl,
+        },
+      });
+      expect(catalogMocks.browse).toHaveBeenCalledExactlyOnceWith({
+        signal: expect.any(AbortSignal),
+        query: "Mail_V2",
+        intent: "official",
+        limit: 1,
+      });
+      expect(catalogMocks.detail).toHaveBeenCalledExactlyOnceWith({
+        signal: expect.any(AbortSignal),
+        packageName: connector.packageName,
+      });
+      expect(resolveClawHubCatalogIconUrl(app.iconUrl)).toBe(app.iconUrl);
+      expect(resolveClawHubCatalogIconUrl(detail.iconUrl)).toBe(detail.iconUrl);
+    });
+
+    it.each(
+      [
+        [],
+        [{ app, connectors: [{ ...connector, id: "Bridge" }] }],
+        [{ app, connectors: [{ ...connector, appId: "mail_v2" }] }],
+        [{ app, connectors: [connector, { ...connector, packageName: "another" }] }],
+      ].map((connections) => ({ connections })),
+    )(
+      "ignores missing, unrelated or ambiguous connector identities: $connections",
+      async ({ connections }) => {
+        catalogMocks.browse.mockResolvedValue({ items: [detail], connections });
+        expect(await lookup()).toEqual(absent);
+        expect(catalogMocks.detail).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([{ isOfficial: false }, { runtimeId: undefined }, { runtimeId: "other" }])(
+      "cannot offer reinstall with mismatched detail: %j",
+      async (override) => {
+        const untrustedIcon = "https://icons.example/not-verified.png";
+        catalogMocks.browse.mockResolvedValue({
+          items: [detail],
+          connections: [{ app: { ...app, iconUrl: untrustedIcon }, connectors: [connector] }],
+        });
+        catalogMocks.detail.mockResolvedValue({ ...detail, ...override });
+        expect(await lookup()).toEqual(absent);
+        expect(resolveClawHubCatalogIconUrl(untrustedIcon)).toBeUndefined();
+      },
+    );
+
+    it("omits an unknown state and never sends inventory diagnostics to a reader", async () => {
+      managementMocks.metadata.mockImplementationOnce(() => {
+        throw new Error("local inventory failed");
+      });
+      expect(await lookup()).toEqual({ items: [] });
+      managementMocks.metadata.mockReturnValueOnce({
+        ...snapshot,
+        diagnostics: [{ level: "warn", configDisposition: "preserve", message: "private" }],
+      });
+      expect(await lookup()).toEqual({ items: [] });
+      managementMocks.metadata.mockReturnValueOnce({ ...snapshot, pluginIds: ["another-plugin"] });
+      expect(await lookup()).toEqual({ items: [] });
+      expect(catalogMocks.browse).not.toHaveBeenCalled();
+      catalogMocks.browse.mockResolvedValueOnce({
+        items: [],
+        connections: [{ app, connectors: [connector] }],
+        connectionsIncomplete: true,
+      });
+      expect(await lookup()).toEqual(absent);
+      expect(catalogMocks.detail).not.toHaveBeenCalled();
+      catalogMocks.browse.mockRejectedValueOnce(new Error("lookup failed"));
+      expect(await lookup()).toEqual(absent);
+      catalogMocks.browse.mockResolvedValue({
+        items: [],
+        connections: [{ app, connectors: [connector] }],
+      });
+      catalogMocks.detail.mockRejectedValueOnce(new Error("detail failed"));
+      expect(await lookup()).toEqual(absent);
+    });
+
+    it.each([
+      { scope: "operator.admin", readOnlyGateway: true, unavailable: false },
+      { scope: "operator.read", readOnlyGateway: false, unavailable: false },
+      { scope: "operator.admin", readOnlyGateway: false, unavailable: true },
+    ])(
+      "keeps identity but withholds reinstall: %j",
+      async ({ scope, readOnlyGateway, unavailable }) => {
+        vi.stubEnv("OPENCLAW_CONFIG_READONLY", readOnlyGateway ? "1" : undefined);
+        try {
+          catalogMocks.browse.mockResolvedValue({
+            items: [],
+            connections: [{ app, connectors: [connector] }],
+          });
+          catalogMocks.detail.mockResolvedValue(
+            unavailable ? { ...detail, downloadability: { status: "unavailable" } } : detail,
+          );
+          expect(await lookup(scope)).toEqual({
+            items: [],
+            archivedApp: {
+              installed: false,
+              pluginName: connector.name,
+              iconUrl: app.iconUrl,
+              pluginIconUrl: detail.iconUrl,
+            },
+          });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
+    it("rejects archived artwork in the request", async () => {
+      const result = await callHandler("plugins.catalog.browse", {
+        archivedApp: { ...archivedApp, iconUrl: app.iconUrl },
+      });
+      expect(result.error).toMatchObject({ code: "INVALID_REQUEST" });
+      expect(managementMocks.metadata).not.toHaveBeenCalled();
+    });
   });
 
   it("rejects search cursors before contacting ClawHub", async () => {
@@ -488,14 +721,7 @@ describe("plugin management Gateway handlers", () => {
   ])(
     "keeps local results private in $intent search with attribution $searchSource",
     async ({ intent, searchSource }) => {
-      const remote = {
-        packageName: "@alice/memory-plus",
-        displayName: "Memory Plus",
-        family: "code-plugin" as const,
-        isOfficial: false,
-        categories: ["memory"],
-        runtimeId: "memory-plus",
-      };
+      const remote = createRemotePluginCatalogFixture();
       catalogMocks.browse.mockResolvedValue({ items: [remote] });
       inventory([memoryBundle]);
 

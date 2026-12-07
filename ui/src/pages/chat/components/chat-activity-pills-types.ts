@@ -1,12 +1,13 @@
-import type { ProgressCard, SessionRunStatus } from "@openclaw/gateway-protocol";
+import type { ProgressCard } from "@openclaw/gateway-protocol";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
-import type { SessionGoal } from "../../../api/types.ts";
+import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
 import type { ChatGoalRecovery } from "../../../lib/chat/chat-types.ts";
 import type { SessionProgressCardRefreshState } from "../../../lib/session-progress-cards.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type { SubagentRoster } from "../chat-spawned-subagent.ts";
 import type { ChatSubagentActivity } from "../chat-subagent-wait.ts";
 import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";
 
@@ -23,16 +24,11 @@ export type ChatActivityPillsProps = {
     /** Confirmed direct execution, never queued/submitted/accepted Resume alone. */
     executionConfirmed: boolean;
     recovery?: ChatGoalRecovery;
-    /** Only an explicit user hide; completion, idle and approval do not set this. */
-    hidden?: boolean;
     onOpen: OpenActivity;
   };
   progress?: {
     card: ProgressCard;
-    showInChat: boolean;
-    sessionStatus?: SessionRunStatus;
-    startedAt?: number;
-    endedAt?: number;
+    pane: SubagentRoster & { selectedSession?: GatewaySessionRow; connected?: boolean };
     hasActiveRun: boolean;
     refresh?: SessionProgressCardRefreshState;
     onOpen: OpenActivity;

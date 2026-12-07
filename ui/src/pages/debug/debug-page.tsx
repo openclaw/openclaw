@@ -12,15 +12,17 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { highlightJsonHtml } from "../../components/markdown-code-blocks.ts";
 import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import {
   SettingsPage,
+  SettingsPageHeader,
   SettingsRow as Row,
   SettingsSection as Section,
   SettingsStatus as Status,
+  SettingsEmpty,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -32,6 +34,7 @@ import {
 } from "../../lib/gateway-diagnostics.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { formatEventPayload } from "../../lib/presenter.ts";
 import { projectGateway, projectGatewayEventLog } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -57,43 +60,6 @@ function CodeBlock(props: { title: string; value: unknown; format?: (value: unkn
       tabindex={0}
       html={content()}
     />
-  );
-}
-
-function SecurityRow(props: { status: DebugData["status"] }) {
-  const summary = () =>
-    // SAFETY: status.get publishes numeric security-audit counters in this field.
-    (props.status as { securityAudit?: { summary?: Record<string, number> } } | null)?.securityAudit
-      ?.summary;
-  const critical = () => summary()?.critical ?? 0;
-  const warn = () => summary()?.warn ?? 0;
-  const label = () => {
-    const info = summary()?.info ?? 0;
-    const text =
-      critical() > 0
-        ? t("debug.security.critical", { count: String(critical()) })
-        : warn() > 0
-          ? t("debug.security.warnings", { count: String(warn()) })
-          : t("debug.security.noCriticalIssues");
-    return text + (info > 0 ? ` · ${t("debug.security.info", { count: String(info) })}` : "");
-  };
-  return (
-    <Show when={summary()}>
-      <Row
-        title={t("debug.security.audit")}
-        description={
-          <>
-            {t("debug.security.runPrefix")} <span class="mono">openclaw security audit --deep</span>{" "}
-            {t("debug.security.runSuffix")}
-          </>
-        }
-        control={
-          <>
-            <Status kind={critical() > 0 ? "danger" : warn() > 0 ? "warn" : "ok"} label={label()} />
-          </>
-        }
-      />
-    </Show>
   );
 }
 
@@ -125,6 +91,7 @@ export function DebugPage() {
     liveError: string | null;
     callMethod: string;
     callParams: string;
+    callOutcomeMethod: string;
     callResult: string | null;
     callError: string | null;
   } = {
@@ -133,6 +100,7 @@ export function DebugPage() {
     liveError: null,
     callMethod: "",
     callParams: "{}",
+    callOutcomeMethod: "",
     callResult: null,
     callError: null,
   };
@@ -211,6 +179,13 @@ export function DebugPage() {
     if (!scope || diagnostics.pending) {
       return;
     }
+    if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
+      // These diagnostics need operator.read; show the Gateway's denial without the calls.
+      needsRefresh = false;
+      state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
+      publish();
+      return;
+    }
     live.cancel();
     needsRefresh = false;
     await diagnostics.run([scope.client, context.settingsAgentSelection.state.selectedId]);
@@ -218,7 +193,13 @@ export function DebugPage() {
 
   async function loadLiveDiagnostics() {
     const scope = lifecycle.capture();
-    if (!scope || diagnostics.pending || live.pending || document.visibilityState === "hidden") {
+    if (
+      !scope ||
+      diagnostics.pending ||
+      live.pending ||
+      document.visibilityState === "hidden" ||
+      !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)
+    ) {
       return;
     }
     await live.run(scope.client);
@@ -233,8 +214,8 @@ export function DebugPage() {
   }
   onSettled(() => {
     // Every connection transition aborts diagnostics and retires RPC results before reconnect.
-    const stopGateway = gateway.subscribe(() => {
-      const snapshot = gateway.read().snapshot;
+    const stopGateway = context.gateway.subscribe(() => {
+      const snapshot = context.gateway.snapshot;
       if (lifecycle.transition(snapshot)) {
         invalidate();
       }
@@ -277,11 +258,13 @@ export function DebugPage() {
       return;
     }
     const epoch = ++callEpoch;
+    const method = state.callMethod.trim();
+    state.callOutcomeMethod = method;
     state.callError = state.callResult = null;
     publish();
     try {
       const params: unknown = state.callParams.trim() ? JSON.parse(state.callParams) : {};
-      const result = await scope.client.request(state.callMethod.trim(), params);
+      const result = await scope.client.request(method, params);
       if (lifecycle.isCurrent(scope) && epoch === callEpoch) {
         state.callResult = JSON.stringify(result, null, 2);
       }
@@ -303,13 +286,18 @@ export function DebugPage() {
   function RefreshButton(props: { pending: boolean }) {
     return (
       <button
-        class="btn"
+        class="btn debug-refresh"
+        data-refresh-label={t("common.refresh")}
+        data-refreshing-label={t("common.refreshing")}
         disabled={gateway.read().snapshot.phase !== "connected" || props.pending}
         onClick={() => void loadDiagnostics()}
       >
-        {gateway.read().snapshot.phase === "connected" && props.pending
-          ? t("common.refreshing")
-          : t("common.refresh")}
+        <Show
+          when={gateway.read().snapshot.phase === "connected" && props.pending}
+          fallback={<span>{t("common.refresh")}</span>}
+        >
+          <span>{t("common.refreshing")}</span>
+        </Show>
       </button>
     );
   }
@@ -319,7 +307,22 @@ export function DebugPage() {
       <SettingsPage wide>
         <Section
           title={t("debug.snapshotsTitle")}
-          description={t("debug.snapshotsSubtitle")}
+          description={
+            <span class="debug-read-feedback">
+              <Errored
+                fallback={(error) => (
+                  <span role="alert">
+                    <Status kind="danger" label={t("common.failed")} /> {formatUiError(error())}
+                  </span>
+                )}
+              >
+                <Loading fallback={t("debug.snapshotsSubtitle")}>
+                  {readFeedback()}
+                  {t("debug.snapshotsSubtitle")}
+                </Loading>
+              </Errored>
+            </span>
+          }
           actions={
             <Loading on={diagnosticsRead.receipt()} fallback={<RefreshButton pending />}>
               <RefreshButton pending={isPending(diagnosticsRead.ready)} />
@@ -332,30 +335,17 @@ export function DebugPage() {
             }
           >
             <Row
+              info
               title={<Status kind="muted" label={t("common.offline")} />}
               description={t("debug.offlineSnapshots")}
             />
           </Show>
-          <Errored
-            fallback={(error) => (
-              <div class="settings-row" role="alert">
-                <div class="settings-row__text">
-                  <span class="settings-row__title">
-                    <Status kind="danger" label={t("common.failed")} />
-                  </span>
-                  <span class="settings-row__desc">{formatUiError(error())}</span>
-                </div>
-              </div>
-            )}
-          >
-            <Loading>{readFeedback()}</Loading>
-          </Errored>
-          <SecurityRow status={read("data").status} />
           <For each={["status", "health", "heartbeat"] as const}>
             {(key) => {
               const title = () => t(key === "heartbeat" ? "debug.lastHeartbeat" : `debug.${key}`);
               return (
                 <Row
+                  info
                   title={title()}
                   stacked
                   control={
@@ -375,6 +365,7 @@ export function DebugPage() {
             <button class="btn" onClick={() => requestDebugOverlayToggle()}>
               <Show when={!isNativeEmbedHost()} fallback={t("debug.overlay.open")}>
                 <ShortcutText
+                  fallback={t("debug.overlay.open")}
                   text={t("debug.overlay.openWithShortcut", { shortcut: "{shortcut}" })}
                   shortcut={() => (
                     <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.debugOverlay} inline />
@@ -401,6 +392,7 @@ export function DebugPage() {
         </Section>
         <Section title={t("debug.manualRpcTitle")} description={t("debug.manualRpcSubtitle")}>
           <Row
+            info
             title={t("debug.method")}
             control={
               <>
@@ -426,6 +418,7 @@ export function DebugPage() {
             }
           />
           <Row
+            info
             title={t("debug.paramsJson")}
             stacked
             control={
@@ -444,28 +437,42 @@ export function DebugPage() {
             }
           />
           <Row
+            info
             title={t("common.call")}
             control={
               <>
-                <button class="btn primary" onClick={() => void callDebugMethod()}>
+                <button
+                  class="btn primary"
+                  disabled={
+                    gateway.read().snapshot.phase !== "connected" || !read("callMethod").trim()
+                  }
+                  onClick={() => void callDebugMethod()}
+                >
                   {t("common.call")}
                 </button>
               </>
             }
           />
           <Show when={read("callError")}>
-            <div class="settings-row settings-row--stacked" role="alert">
+            <div class="settings-row settings-row--stacked" role="alert" data-settings-info>
+              <span class="settings-row__title mono">{read("callOutcomeMethod")}</span>
               <Status kind="danger" label={t("debug.callFailed")} />
-              <pre class="code-block" role="group" aria-label={t("debug.callFailed")} tabindex={0}>
+              <pre
+                class="code-block"
+                role="group"
+                aria-label={`${read("callOutcomeMethod")}: ${t("debug.callFailed")}`}
+                tabindex={0}
+              >
                 {read("callError")}
               </pre>
             </div>
           </Show>
           <Show when={read("callResult")}>
-            <div class="settings-row settings-row--stacked">
+            <div class="settings-row settings-row--stacked" data-settings-info>
+              <span class="settings-row__title mono">{read("callOutcomeMethod")}</span>
               <Status kind="ok" label={t("common.ok")} />
               <CodeBlock
-                title={`${read("callMethod")}: ${t("common.ok")}`}
+                title={`${read("callOutcomeMethod")}: ${t("common.ok")}`}
                 value={read("callResult") ?? ""}
                 format={String}
               />
@@ -473,17 +480,18 @@ export function DebugPage() {
           </Show>
         </Section>
         <Section title={t("debug.modelsTitle")} description={t("debug.modelsSubtitle")}>
-          <div class="settings-row settings-row--stacked">
+          <div class="settings-row settings-row--stacked" data-settings-info>
             <CodeBlock title={t("debug.modelsTitle")} value={read("data").models} />
           </div>
         </Section>
         <Section title={t("debug.eventLogTitle")} description={t("debug.eventLogSubtitle")}>
           <For
             each={events.read().entries}
-            fallback={<div class="settings-empty">{t("debug.noEvents")}</div>}
+            fallback={<SettingsEmpty message={t("debug.noEvents")} />}
           >
             {(event) => (
               <Row
+                info
                 title={event.event}
                 description={formatTimeMs(event.ts, undefined, "")}
                 stacked
@@ -506,13 +514,7 @@ export function DebugPage() {
 
   return (
     <openclaw-debug-page>
-      <ShellLayoutBoundary traits={{ toolbarHeader: true }}>
-        <section class="content-header">
-          <div>
-            <h1 class="page-title">{t("tabs.debug")}</h1>
-          </div>
-        </section>
-      </ShellLayoutBoundary>
+      <SettingsPageHeader title={t("tabs.debug")} />
       <SettingsWorkspace>
         <DebugPageView />
       </SettingsWorkspace>

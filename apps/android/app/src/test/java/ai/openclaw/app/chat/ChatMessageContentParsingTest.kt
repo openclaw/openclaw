@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayCanvasHostRoute
+import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.ui.chat.completedToolDisplayName
 import ai.openclaw.app.ui.chat.readBoundedWidgetDocument
 import kotlinx.coroutines.test.runTest
@@ -295,7 +296,7 @@ class ChatMessageContentParsingTest {
     val surfaces =
       ChatWidgetSurfaceUrls(
         node = null,
-        operator = GatewayCanvasHostRoute(url = fallbackSurface, tlsFingerprintSha256 = null),
+        operator = GatewayCanvasHostRoute(url = fallbackSurface, tls = null),
       )
 
     val resolved = ChatWidgetUrlResolver.resolvePreferred(surfaces, target, excluding = null)
@@ -312,10 +313,10 @@ class ChatMessageContentParsingTest {
       val oldPin = "aa".repeat(32)
       val newPin = "bb".repeat(32)
       val failedUrl = ChatWidgetUrlResolver.resolve(oldSurface, target)
-      val failedResource = ChatWidgetResource(url = requireNotNull(failedUrl), tlsFingerprintSha256 = oldPin, surfaceRole = ChatWidgetSurfaceRole.NODE)
+      val failedResource = ChatWidgetResource(url = requireNotNull(failedUrl), tls = GatewayTlsParams(oldPin), surfaceRole = ChatWidgetSurfaceRole.NODE)
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = oldPin),
+          node = GatewayCanvasHostRoute(url = oldSurface, tls = GatewayTlsParams(oldPin)),
           operator = null,
         )
 
@@ -327,7 +328,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = {
             current =
               ChatWidgetSurfaceUrls(
-                node = GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = newPin),
+                node = GatewayCanvasHostRoute(url = newSurface, tls = GatewayTlsParams(newPin)),
                 operator = null,
               )
             null
@@ -336,7 +337,7 @@ class ChatMessageContentParsingTest {
         )
 
       assertEquals(ChatWidgetUrlResolver.resolve(newSurface, target), resolved?.url)
-      assertEquals(newPin, resolved?.tlsFingerprintSha256)
+      assertEquals(GatewayTlsParams(newPin), resolved?.tls)
     }
 
   @Test
@@ -347,10 +348,10 @@ class ChatMessageContentParsingTest {
       val oldPin = "aa".repeat(32)
       val newPin = "bb".repeat(32)
       val url = requireNotNull(ChatWidgetUrlResolver.resolve(surface, target))
-      val failedResource = ChatWidgetResource(url = url, tlsFingerprintSha256 = oldPin, surfaceRole = ChatWidgetSurfaceRole.NODE)
+      val failedResource = ChatWidgetResource(url = url, tls = GatewayTlsParams(oldPin), surfaceRole = ChatWidgetSurfaceRole.NODE)
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = surface, tlsFingerprintSha256 = oldPin),
+          node = GatewayCanvasHostRoute(url = surface, tls = GatewayTlsParams(oldPin)),
           operator = null,
         )
 
@@ -362,7 +363,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = {
             current =
               ChatWidgetSurfaceUrls(
-                node = GatewayCanvasHostRoute(url = surface, tlsFingerprintSha256 = newPin),
+                node = GatewayCanvasHostRoute(url = surface, tls = GatewayTlsParams(newPin)),
                 operator = null,
               )
             null
@@ -371,7 +372,7 @@ class ChatMessageContentParsingTest {
         )
 
       assertEquals(url, resolved?.url)
-      assertEquals(newPin, resolved?.tlsFingerprintSha256)
+      assertEquals(GatewayTlsParams(newPin), resolved?.tls)
     }
 
   @Test
@@ -384,8 +385,8 @@ class ChatMessageContentParsingTest {
       var refreshCount = 0
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = null),
-          operator = GatewayCanvasHostRoute(url = fallbackSurface, tlsFingerprintSha256 = null),
+          node = GatewayCanvasHostRoute(url = oldSurface, tls = null),
+          operator = GatewayCanvasHostRoute(url = fallbackSurface, tls = null),
         )
       val initialNode = ChatWidgetUrlResolver.resolvePreferred(current, target, excluding = null)
 
@@ -396,7 +397,7 @@ class ChatMessageContentParsingTest {
           currentSurfaceUrls = { current },
           refreshNodeSurface = {
             refreshCount += 1
-            current = current.copy(node = GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = null))
+            current = current.copy(node = GatewayCanvasHostRoute(url = newSurface, tls = null))
             null
           },
           refreshOperatorSurface = { null },
@@ -429,14 +430,14 @@ class ChatMessageContentParsingTest {
       val failedResource =
         ChatWidgetResource(
           url = requireNotNull(ChatWidgetUrlResolver.resolve(oldSurface, target)),
-          tlsFingerprintSha256 = null,
+          tls = null,
           surfaceRole = ChatWidgetSurfaceRole.OPERATOR,
         )
       var operatorRefreshCount = 0
       var current =
         ChatWidgetSurfaceUrls(
           node = null,
-          operator = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = null),
+          operator = GatewayCanvasHostRoute(url = oldSurface, tls = null),
         )
 
       val resolved =
@@ -447,7 +448,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = { null },
           refreshOperatorSurface = {
             operatorRefreshCount += 1
-            GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = null).also {
+            GatewayCanvasHostRoute(url = newSurface, tls = null).also {
               current = current.copy(operator = it)
             }
           },
@@ -679,5 +680,158 @@ class ChatMessageContentParsingTest {
       ),
       parseChatMessageContents(message),
     )
+  }
+
+  @Test
+  fun inboundPhotoRequiresCanonicalReferenceAndBecomesLoadable() {
+    val source = "media://inbound/photo---af3c4068.jpg"
+    val pathSource = "media://inbound/path-photo.jpg"
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"content":"See attached.","__openclaw":{"media":[
+        {"url":"$source","kind":"image","contentType":"image/jpeg","fileName":"photo.jpg"},
+        {"path":"$pathSource","kind":"image","contentType":"image/png","fileName":"path-photo.jpg"},
+        {"url":"media://inbound/..","kind":"image","contentType":"image/png"},
+        {"url":"media://inbound/%2e%2e","kind":"image","contentType":"image/png"},
+        {"url":"https://example.com/photo.png","kind":"image","contentType":"image/png"},
+        {"url":"media://inbound/diagram.svg","kind":"image","contentType":"image/svg+xml"}
+      ]}}""",
+        ).jsonObject
+    val parsed = parseChatMessageContents(message)
+    assertEquals(
+      listOf(
+        ChatMessageContent(type = "text", text = "See attached."),
+        ChatMessageContent(type = "image", mimeType = "image/jpeg", fileName = "photo.jpg", url = source),
+        ChatMessageContent(type = "image", mimeType = "image/png", fileName = "path-photo.jpg", url = pathSource),
+      ),
+      parsed,
+    )
+    assertEquals(listOf(source, pathSource), parsed.drop(1).map { it.imageLoadKey() })
+  }
+
+  @Test
+  fun legacyAndCanonicalVoiceFactsDoNotDuplicateTheVoiceRow() {
+    // The legacy row won the overlap and dropped the canonical duration and size.
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":"hi","MediaPaths":["/tmp/voice.m4a"],"MediaTypes":["audio/mp4"],"__openclaw":{"media":[
+            {"url":"media://inbound/voice.m4a","contentType":"audio/mp4","kind":"audio","fileName":"voice.m4a","durationMs":76000,"sizeBytes":4096,"transcribed":true}
+          ]}}""",
+        ).jsonObject
+
+    assertEquals(
+      listOf(
+        ChatMessageContent(type = "text", text = "hi"),
+        ChatMessageContent(type = "audio", mimeType = "audio/mp4", fileName = "voice.m4a", sizeBytes = 4096, durationMs = 76_000, transcribed = true),
+      ),
+      parseChatMessageContents(message),
+    )
+  }
+
+  @Test
+  fun structuredVoiceContentRetainsCanonicalTranscriptionAndMetadata() {
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":[
+            {"type":"text","text":"📝 \"actual spoken words\""},
+            {"type":"audio","mimeType":"audio/mp4","fileName":"voice.m4a","url":"media://inbound/voice.m4a"}
+          ],"__openclaw":{"media":[
+            {"kind":"audio","contentType":"audio/mp4","fileName":"voice.m4a","durationMs":76000,"sizeBytes":4096,"transcribed":true}
+          ]}}""",
+        ).jsonObject
+
+    assertEquals(
+      listOf(
+        ChatMessageContent(type = "text", text = "📝 \"actual spoken words\""),
+        ChatMessageContent(
+          type = "audio",
+          mimeType = "audio/mp4",
+          fileName = "voice.m4a",
+          url = "media://inbound/voice.m4a",
+          sizeBytes = 4096,
+          durationMs = 76_000,
+          transcribed = true,
+        ),
+      ),
+      parseChatMessageContents(message),
+    )
+  }
+
+  @Test
+  fun legacyOnlyVoiceRowKeepsTranscribedIndexes() {
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":"hi","MediaPaths":["/tmp/photo.jpg","/tmp/voice.m4a"],"MediaTypes":["image/jpeg","audio/mp4"],"MediaTranscribedIndexes":[1]}""",
+        ).jsonObject
+
+    assertEquals(
+      listOf(
+        ChatMessageContent(type = "text", text = "hi"),
+        ChatMessageContent(type = "audio", mimeType = "audio/mp4", fileName = "voice.m4a", transcribed = true),
+      ),
+      parseChatMessageContents(message),
+    )
+  }
+
+  @Test
+  fun canonicalAudioKindWithoutAMimeTypeKeepsTheVoiceRow() {
+    // A bare `kind: "audio"` fact was discarded because contentType was absent.
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":"hi","__openclaw":{"media":[
+            {"kind":"audio","fileName":"voice.m4a","durationMs":76000},
+            {"kind":"audio","contentType":"image/jpeg","fileName":"not-audio.jpg"}
+          ]}}""",
+        ).jsonObject
+
+    assertEquals(
+      listOf(
+        ChatMessageContent(type = "text", text = "hi"),
+        ChatMessageContent(type = "audio", fileName = "voice.m4a", durationMs = 76_000),
+      ),
+      parseChatMessageContents(message),
+    )
+  }
+
+  @Test
+  fun bareCanonicalAudioFactIsNotDedupedAgainstTheTextPart() {
+    // The text part's null MIME/filename matched the bare audio fact and dropped it.
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":"hi","__openclaw":{"media":[{"kind":"audio","durationMs":76000}]}}""",
+        ).jsonObject
+
+    assertEquals(
+      listOf(
+        ChatMessageContent(type = "text", text = "hi"),
+        ChatMessageContent(type = "audio", durationMs = 76_000),
+      ),
+      parseChatMessageContents(message),
+    )
+  }
+
+  @Test
+  fun historyRefreshKeepsThePhotoAndVoiceNoteAfterTranscription() {
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":"See attached.\n📝 \"A synthetic voice note.\"","__openclaw":{"media":[
+          {"url":"media://inbound/photo.jpg","contentType":"image/jpeg","kind":"image","fileName":"photo.jpg"},
+          {"url":"media://inbound/voice.m4a","contentType":"audio/mp4","kind":"audio","fileName":"voice.m4a","durationMs":5000,"transcribed":true}
+        ]}}""",
+        ).jsonObject
+
+    val content = parseChatMessageContents(message)
+
+    assertEquals(listOf("text", "image", "audio"), content.map { it.type })
+    assertEquals("media://inbound/photo.jpg", content[1].url)
+    assertEquals("voice.m4a", content[2].fileName)
+    assertEquals(5_000L, content[2].durationMs)
   }
 }

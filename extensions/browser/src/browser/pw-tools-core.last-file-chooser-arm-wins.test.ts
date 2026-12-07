@@ -16,7 +16,7 @@ harness.installPwToolsCoreTestHooks();
 const mod = await import("./pw-tools-core.downloads.js");
 const interactions = await import("./pw-tools-core.interactions.actions.js");
 const { waitForViaPlaywright } = await import("./pw-tools-core.interactions.content.js");
-const target = { cdpUrl: "http://127.0.0.1:18792" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792" };
 const session = harness.getPwToolsCoreSessionMocks();
 
 describe("pw-tools-core", () => {
@@ -167,11 +167,12 @@ describe("pw-tools-core", () => {
     });
   });
   it("waits for selector, url, load state, and function", async () => {
+    const resultHandle = { dispose: vi.fn(async () => {}) };
     const waits = {
       selector: vi.fn(async () => {}),
       url: vi.fn(async () => {}),
       load: vi.fn(async () => {}),
-      predicate: vi.fn(async (_fn: unknown, _state: unknown, _options: unknown) => {}),
+      predicate: vi.fn(async (_fn: unknown, _state: unknown, _options: unknown) => resultHandle),
       delay: vi.fn(async () => {}),
     };
     const documentHandle = { dispose: vi.fn(async () => {}) };
@@ -204,11 +205,35 @@ describe("pw-tools-core", () => {
       delay: [[50]],
       selector: [["#main"]],
       visible: [[{ state: "visible", timeout: 1234 }]],
-      url: [["**/dash", { timeout: 1234 }]],
+      url: [[expect.any(Function), { timeout: 1234 }]],
       load: [["networkidle", { timeout: 1234 }]],
-      predicate: [[expect.any(Function), { document: documentHandle }, { timeout: 1234 }]],
+      predicate: [
+        [
+          expect.any(Function),
+          { document: documentHandle, source: expect.any(String) },
+          { timeout: 1234 },
+        ],
+      ],
     });
     expect(documentHandle.dispose).toHaveBeenCalledOnce();
+    expect(resultHandle.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("matches wait URLs with the plugin matcher in one pass over a long URL", async () => {
+    const waitForURL = vi.fn(async (_url: unknown, _options: unknown) => {});
+    harness.setPwToolsCoreCurrentPage({ waitForURL });
+
+    await waitForViaPlaywright({ ...target, url: "**/*callback*", timeoutMs: 1234 });
+
+    expect(waitForURL).toHaveBeenCalledWith(expect.any(Function), { timeout: 1234 });
+    const matches = waitForURL.mock.calls[0]?.[0] as (url: URL) => boolean;
+    expect(matches(new URL("https://example.com/oauth/callback?code=1"))).toBe(true);
+    expect(matches(new URL("https://example.com/callback/done"))).toBe(false);
+    // `**/*callback*` as a RegExp backtracks quadratically on this page-chosen URL.
+    const longUrl = new URL(`https://example.com/${"callback".repeat(50_000)}/`);
+    const started = Date.now();
+    expect(matches(longUrl)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   it("clamps passive wait deadlines without running an executable predicate", async () => {

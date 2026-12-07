@@ -9,6 +9,7 @@ import {
   registerTestEmbeddedRun as admitRun,
   testing as embeddedRunsTesting,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "../agents/harness/registry.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { MessageInjectionAcceptedUnconfirmedError } from "../auto-reply/reply/message-injection-authority.js";
 import {
@@ -16,6 +17,8 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import * as diagnosticActivity from "../logging/diagnostic-run-activity.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -23,10 +26,13 @@ import {
   retireSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as attemptRuntime from "./agent-harness-attempt-runtime.js";
 import {
   abortAgentHarnessRun as abortRun,
   abortAndDrainAgentHarnessRun as drainRun,
   AgentHarnessPreflightError,
+  AgentHarnessRuntimeUpdateRequiredError,
   agentHarnessStructuredInput,
   buildAgentHarnessUserInputAnswers as buildAnswers,
   classifyAgentHarnessTerminalOutcome as classifyOutcome,
@@ -43,10 +49,18 @@ import {
   type AgentHarnessSideQuestionParamsV2 as SideQuestionV2,
   type AgentHarnessSessionForkParams,
   type AgentHarnessV2,
+  type AgentHarnessV3,
+  type AgentHarnessAttemptParamsV3 as AttemptV3,
+  type EmbeddedRunAttemptParamsV3 as EmbeddedAttemptV3,
   type EmbeddedRunAttemptParams as EmbeddedAttempt,
   type EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
   type HarnessContextEngine,
 } from "./agent-harness-runtime.js";
+import type { OpenClawPluginApi } from "./plugin-entry.js";
+import {
+  runInHarnessToolAuthorityForTest,
+  withAdmittedSessionTurnForTest,
+} from "./plugin-test-runtime.js";
 
 type Handle = Parameters<typeof register>[1];
 type Cleanup = ReturnType<typeof register>;
@@ -61,6 +75,23 @@ const cleanupWith = (...actions: Array<() => void>) => ({
     }
   },
 });
+function rejectMarkedLegacyRegistration(legacy: AgentHarnessV2, native: AgentHarnessV3): void {
+  const markedRun = { ...native, runAttempt: legacy.runAttempt.bind(legacy) };
+  const markedClassify = { ...native, classify: legacy.classify?.bind(legacy) };
+  const markedFinalize = {
+    ...native,
+    finalizeSettledTurn: legacy.finalizeSettledTurn?.bind(legacy),
+  };
+  const markedLegacy = { ...legacy, attemptContractVersion: native.attemptContractVersion };
+  // @ts-expect-error A predeclared marker cannot admit a narrow legacy run callback.
+  registerAgentHarness(markedRun);
+  // @ts-expect-error A predeclared marker cannot admit a narrow legacy classifier.
+  registerAgentHarness(markedClassify);
+  // @ts-expect-error A predeclared marker cannot admit a narrow legacy finalizer.
+  registerAgentHarness(markedFinalize);
+  // @ts-expect-error V2 implementations cannot gain V3 behavior by adding its marker.
+  registerAgentHarness(markedLegacy);
+}
 const nativeHandle = (overrides: Partial<Handle> = {}): Handle => ({
   queueMessage: async () => {},
   isStreaming: () => true,
@@ -104,7 +135,7 @@ const question = (id: string, options: Partial<Question> = {}): Question => ({
   ...options,
 });
 const drained = { aborted: true, drained: true, forceCleared: false };
-const revoked = "Message injection authority is no longer current";
+const revoked = "The message input is no longer available. Start a new turn to retry.";
 const captureInjection = () => {
   let retained: (() => void) | undefined;
   const handle = nativeHandle({
@@ -126,6 +157,17 @@ const cancel = (sessionId: string, mode: CancelMode) =>
     : mode === "single"
       ? abortRun(sessionId)
       : abortRun(undefined, { mode });
+async function expectCancellation(
+  result: ReturnType<typeof cancel>,
+  mode: CancelMode,
+  aborted: boolean,
+) {
+  if (mode === "drain") {
+    await expect(result).resolves.toEqual({ ...drained, aborted });
+  } else {
+    expect(result).toBe(aborted);
+  }
+}
 async function cancellingRun(
   id: string,
   scope?: string,
@@ -159,32 +201,32 @@ async function cancellingRun(
   };
 }
 
-describe("classifyOutcome", () => {
-  function classify(overrides: Partial<Parameters<typeof classifyOutcome>[0]>) {
-    return classifyOutcome({
+it.each([
+  [{ assistantTexts: ["NO_REPLY"] }, undefined],
+  [{ assistantTexts: ["  ", "\n\t"] }, "empty"],
+  [{ reasoningText: "reasoning", planText: "plan" }, "planning-only"],
+  [{ reasoningText: "reasoning" }, "reasoning-only"],
+] satisfies Array<
+  [Partial<Parameters<typeof classifyOutcome>[0]>, ReturnType<typeof classifyOutcome>]
+>)("classifies %j as %s", (input, expected) => {
+  expect(
+    classifyOutcome({
       assistantTexts: [],
       reasoningText: "",
       planText: "",
       promptError: null,
       turnCompleted: true,
-      ...overrides,
-    });
-  }
-
-  it.each([
-    [{ assistantTexts: ["NO_REPLY"] }, undefined],
-    [{ assistantTexts: ["  ", "\n\t"] }, "empty"],
-    [{ reasoningText: "reasoning", planText: "plan" }, "planning-only"],
-    [{ reasoningText: "reasoning" }, "reasoning-only"],
-  ] satisfies Array<[Parameters<typeof classify>[0], ReturnType<typeof classify>]>)(
-    "classifies %j as %s",
-    (input, expected) => {
-      expect(classify(input)).toBe(expected);
-    },
-  );
+      ...input,
+    }),
+  ).toBe(expected);
 });
 
 describe("agent harness runtime SDK facade", () => {
+  it("keeps the published attempt runtime update error identical to the host error", () => {
+    const error = new attemptRuntime.AgentHarnessRuntimeUpdateRequiredError("Update required");
+    expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);
+  });
+
   it("preserves the published failure-retention opt-in on attempt operations", () => {
     expectTypeOf<
       NonNullable<Attempt["replyOperation"]>["retainFailureUntilComplete"]
@@ -200,14 +242,115 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<Omit<CompactParams, "onProgress">>().toMatchTypeOf<CompactParams>();
   });
 
-  it("exposes structured input through one frozen named runtime surface", () => {
-    const keys = ["compileForm", "compileQuestions", "compileUrl", "isRecord", "run", "snapshot"];
-    expect(Object.isFrozen(agentHarnessStructuredInput)).toBe(true);
-    expect(Object.keys(agentHarnessStructuredInput).toSorted()).toEqual(keys);
+  it("keeps V3 native omission separate from required host thinking", () => {
+    type Native = Extract<AttemptV3, { expectedSessionRuntimeOwnership: { auth: "native" } }>;
+    type Host = Exclude<AttemptV3, Native>;
+    expectTypeOf<Host>().toEqualTypeOf<AttemptV2>();
+    expectTypeOf<Native["thinkLevel"]>().toEqualTypeOf<AttemptV2["thinkLevel"] | undefined>();
+    expectTypeOf<EmbeddedAttemptV2>().toMatchTypeOf<EmbeddedAttemptV3>();
+    expectTypeOf<AgentHarnessV3>().toMatchTypeOf<
+      Parameters<OpenClawPluginApi["registerAgentHarness"]>[0]
+    >();
+    expectTypeOf<Parameters<AgentHarnessV3["runAttempt"]>[0]>().toEqualTypeOf<AttemptV3>();
+    expectTypeOf<
+      Parameters<NonNullable<AgentHarnessV3["classify"]>>[1]
+    >().toEqualTypeOf<AttemptV3>();
+    expectTypeOf<RequiresHost<AttemptV3>>().toEqualTypeOf<true>();
+    expectTypeOf(rejectMarkedLegacyRegistration).returns.toEqualTypeOf<void>();
+  });
+
+  it("preserves native payload and caller operation through admitted test authority", async () => {
+    await withOpenClawTestState({ label: "sdk-harness-authority" }, async (state) => {
+      const identity = {
+        sessionId: "sdk-native-authority",
+        sessionKey: "agent:main:sdk-native-authority",
+        agentId: "main",
+      };
+      const storePath = state.path("sessions.json");
+      await withAdmittedSessionTurnForTest({ ...identity, storePath }, async (operation) => {
+        const nativeOwnership = {
+          model: "native",
+          auth: "native",
+        } satisfies NonNullable<AttemptV3["expectedSessionRuntimeOwnership"]>;
+        const input = {
+          ...identity,
+          runId: "sdk-native-authority-run",
+          sessionFile: state.path("session.jsonl"),
+          workspaceDir: state.workspaceDir,
+          provider: "openai",
+          modelId: "gpt-5.4",
+          config: { session: { store: storePath } },
+          expectedSessionRuntimeOwnership: nativeOwnership,
+          replyOperation: operation,
+        };
+        expect(Object.hasOwn(input, "replyOperation")).toBe(true);
+        expect(input.replyOperation).toBe(operation);
+        expect(input).not.toHaveProperty("toolAuthorityFingerprint");
+        let invoked = false;
+        await runInHarnessToolAuthorityForTest(input, "sdk-native-fixture", async (prepared) => {
+          invoked = true;
+          expect(prepared).not.toBe(input);
+          expectTypeOf(prepared.expectedSessionRuntimeOwnership).toEqualTypeOf<
+            typeof nativeOwnership
+          >();
+          expect(prepared.expectedSessionRuntimeOwnership).toBe(nativeOwnership);
+          expect(prepared).not.toHaveProperty("thinkLevel");
+          expect(prepared).toHaveProperty("replyOperation", operation);
+          const fingerprint = expectDefined(
+            prepared.toolAuthorityFingerprint,
+            "admitted native fixture fingerprint",
+          );
+          expect(fingerprint).not.toBe("");
+          expect(input).toHaveProperty("toolAuthorityFingerprint", fingerprint);
+          expect(input.replyOperation).toBe(operation);
+        });
+        expect(invoked).toBe(true);
+        expect(Object.hasOwn(input, "replyOperation")).toBe(true);
+        expect(input.replyOperation).toBe(operation);
+        expect(input).not.toHaveProperty("toolAuthorityFingerprint");
+      });
+    });
+  });
+
+  it("contextually types inline V3 callbacks at canonical registration", () => {
+    withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () => {
+      registerAgentHarness({
+        id: "inline-v3-sdk-fixture",
+        label: "Inline V3 SDK fixture",
+        attemptContractVersion: 3,
+        supports: () => ({ supported: true }),
+        runAttempt: async (params) => {
+          expectTypeOf(params).toEqualTypeOf<AttemptV3>();
+          // @ts-expect-error The actual callback cannot accept arbitrary properties.
+          void params.unknownNativeAttemptField;
+          throw new Error("type-only V3 attempt");
+        },
+        classify: (_result, params) => {
+          expectTypeOf(params).toEqualTypeOf<AttemptV3>();
+          return undefined;
+        },
+        finalizeSettledTurn: async (params) => {
+          expectTypeOf(params).toEqualTypeOf<
+            Parameters<NonNullable<AgentHarnessV3["finalizeSettledTurn"]>>[0]
+          >();
+          // @ts-expect-error The finalizer cannot receive active host authority.
+          params.attempt.hostCapabilities.assertActive();
+          throw new Error("type-only V3 finalization");
+        },
+        runSideQuestion: async (params) => {
+          expectTypeOf(params).toEqualTypeOf<SideQuestionV2>();
+          return { text: "type-only V3 side question" };
+        },
+      });
+      expect(getRegisteredAgentHarness("inline-v3-sdk-fixture")?.harness).toHaveProperty(
+        "attemptContractVersion",
+        3,
+      );
+    });
   });
 
   it("keeps legacy harness implementations source-compatible while requiring capabilities in V2", () => {
-    const legacyHarness = {
+    expectTypeOf({
       id: "legacy-test",
       label: "Legacy test harness",
       supports: () => ({ supported: true as const, priority: 1 }),
@@ -215,10 +358,25 @@ describe("agent harness runtime SDK facade", () => {
         throw new Error("type-only legacy harness");
       },
       runSideQuestion: async (_params: SideQuestion) => ({ text: "legacy" }),
-    } satisfies AgentHarness;
-
-    expectTypeOf(legacyHarness).toMatchTypeOf<AgentHarness>();
+    } satisfies AgentHarness).toMatchTypeOf<AgentHarness>();
     expectTypeOf<AgentHarnessV2>().toMatchTypeOf<AgentHarness>();
+    type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
+    type LegacyRegistration = (AgentHarness | AgentHarnessV2) & { attemptContractVersion?: never };
+    expectTypeOf<RegistrationInput>().toEqualTypeOf<LegacyRegistration | AgentHarnessV3>();
+    expectTypeOf<AgentHarness>().toMatchTypeOf<RegistrationInput>();
+    expectTypeOf<AgentHarnessV2>().toMatchTypeOf<RegistrationInput>();
+    expectTypeOf<Pick<Attempt, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: Attempt["thinkLevel"];
+    }>();
+    expectTypeOf<Pick<AttemptV2, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: AttemptV2["thinkLevel"];
+    }>();
+    expectTypeOf<Pick<EmbeddedAttempt, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: EmbeddedAttempt["thinkLevel"];
+    }>();
+    expectTypeOf<Pick<EmbeddedAttemptV2, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: EmbeddedAttemptV2["thinkLevel"];
+    }>();
     expectTypeOf<Omit<AttemptV2, "onSettledTurn">>().toMatchTypeOf<AttemptV2>();
     expectTypeOf<WithoutHost<Attempt>>().toMatchTypeOf<
       Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0]["attempt"]
@@ -243,14 +401,13 @@ describe("agent harness runtime SDK facade", () => {
 
     // V1 injection remains supported inside a host-admitted harness attempt.
     const queueMessage = async (_text: string, _options?: QueueOptions) => {};
-    const legacyHandle = {
+    expectTypeOf({
       queueMessage,
       messageInjection: { isAvailable: () => true, queueMessage },
       isStreaming: () => true,
       isCompacting: () => false,
       abort: () => {},
-    } satisfies Handle;
-    expectTypeOf(legacyHandle).toMatchTypeOf<Handle>();
+    } satisfies Handle).toMatchTypeOf<Handle>();
     expectTypeOf<Extract<keyof Handle, symbol>>().toEqualTypeOf<never>();
     expectTypeOf<Parameters<typeof register>["length"]>().toEqualTypeOf<2 | 3 | 4 | 5>();
     expectTypeOf<ReturnType<typeof register>>().toEqualTypeOf<
@@ -282,6 +439,12 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<Dispatcher["version"]>().toEqualTypeOf<2>();
     expectTypeOf<Protected["assertCurrent"]>().toEqualTypeOf<() => void>();
     expectTypeOf<Omit<Protected, "assertCurrent">>().not.toMatchTypeOf<Protected>();
+  });
+
+  it("exposes structured input through one frozen named runtime surface", () => {
+    const keys = ["compileForm", "compileQuestions", "compileUrl", "isRecord", "run", "snapshot"];
+    expect(Object.isFrozen(agentHarnessStructuredInput)).toBe(true);
+    expect(Object.keys(agentHarnessStructuredInput).toSorted()).toEqual(keys);
   });
 });
 
@@ -421,15 +584,7 @@ describe("agent harness active-run SDK controls", () => {
     using run = await cancellingRun(sessionId, "/tmp/sdk-detached-cancel-replaced-store", {
       isAbortable,
     });
-    if (mode === "drain") {
-      await expect(drainRun({ sessionId })).resolves.toEqual({
-        aborted: false,
-        drained: true,
-        forceCleared: false,
-      });
-    } else {
-      expect(cancel(sessionId, mode)).toBe(false);
-    }
+    await expectCancellation(cancel(sessionId, mode), mode, false);
     expect(isAbortable).toHaveBeenCalledOnce();
     expect(run.abort).not.toHaveBeenCalled();
     expect(successorAbort).not.toHaveBeenCalled();
@@ -444,11 +599,7 @@ describe("agent harness active-run SDK controls", () => {
     expect(run.abort).not.toHaveBeenCalled();
     expect(operation.abortSignal.aborted).toBe(mode !== "compacting");
     operation.complete();
-    if (mode === "drain") {
-      await expect(result).resolves.toEqual(drained);
-    } else {
-      expect(result).toBe(mode !== "compacting");
-    }
+    await expectCancellation(result, mode, mode !== "compacting");
   });
 
   it.each(["single", "drain"] as const)("rejects ambiguous %s owners", async (mode) => {

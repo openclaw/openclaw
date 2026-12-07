@@ -7,14 +7,21 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
+import {
+  normalizeProviderConfigWithPlugin,
+  resolveProviderConfigApiKeyWithPlugin,
+} from "../plugins/provider-runtime.js";
+import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { isRecord } from "../utils.js";
+import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
   buildSourceModelFields,
-  isWritableProviderConfig,
+  findUnwritableProviderReason,
   mergeProviders,
   mergeWithExistingProviderSecrets,
   type ExistingProviderConfig,
@@ -24,9 +31,20 @@ import {
   normalizeProviderCatalogModelsForConfig,
 } from "./models-config.providers.catalog.js";
 import { resolveImplicitProviders } from "./models-config.providers.implicit.js";
-import { normalizeProviders } from "./models-config.providers.normalize.js";
+import { resolveProviderPluginLookupKey } from "./models-config.providers.policy.lookup.js";
+import type { SecretDefaults } from "./models-config.providers.secret-helpers.js";
+import {
+  normalizeConfiguredProviderApiKey,
+  normalizeHeaderValues,
+  normalizeResolvedEnvApiKey,
+  resolveApiKeyFromProfiles,
+  resolveMissingProviderApiKey,
+} from "./models-config.providers.secret-helpers.js";
 import type { ProviderConfig } from "./models-config.providers.secrets.js";
-import { enforceSourceManagedProviderSecrets } from "./models-config.providers.source-managed.js";
+import {
+  enforceSourceManagedProviderSecrets,
+  normalizeSourceProviderLookup,
+} from "./models-config.providers.source-managed.js";
 import {
   encodePluginModelCatalogRelativePath,
   filterGeneratedPluginModelCatalogProviders,
@@ -36,6 +54,148 @@ import {
 } from "./plugin-model-catalog.js";
 
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
+
+async function normalizeProviders(params: {
+  providers: ModelsConfig["providers"];
+  agentDir: string;
+  env?: NodeJS.ProcessEnv;
+  secretDefaults?: SecretDefaults;
+  sourceConfigForSecrets?: OpenClawConfig;
+  secretRefManagedProviders?: Set<string>;
+  manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+}): Promise<ModelsConfig["providers"]> {
+  const { providers } = params;
+  if (!providers) {
+    return providers;
+  }
+  const env = params.env ?? process.env;
+  const sourceProviders = normalizeSourceProviderLookup(
+    params.sourceConfigForSecrets?.models?.providers,
+  );
+  let authStore: Awaited<ReturnType<typeof ensureAuthProfileStoreAsync>> | undefined;
+  const resolveProfileApiKey = async (providerKey: string) => {
+    authStore ??= await ensureAuthProfileStoreAsync(params.agentDir, {
+      allowKeychainPrompt: false,
+    });
+    return resolveApiKeyFromProfiles({
+      provider: providerKey,
+      store: authStore,
+      env,
+    });
+  };
+  let mutated = false;
+  const next: Record<string, ProviderConfig> = {};
+
+  for (const [key, provider] of Object.entries(providers)) {
+    const normalizedKey = key.trim();
+    if (!normalizedKey) {
+      mutated = true;
+      continue;
+    }
+    if (normalizedKey !== key) {
+      mutated = true;
+    }
+    // Only authored fields inherit loader facts; plugin-discovered inputs keep their own syntax.
+    const sourceProvider = sourceProviders.get(normalizeProviderId(normalizedKey));
+    const source =
+      sourceProvider && params.sourceConfigForSecrets
+        ? {
+            config: params.sourceConfigForSecrets,
+            providerKey: sourceProvider.providerKey,
+          }
+        : undefined;
+    let normalizedProvider = provider;
+    const normalizedHeaders = normalizeHeaderValues({
+      headers: normalizedProvider.headers,
+      secretDefaults: params.secretDefaults,
+      source,
+    });
+    if (normalizedHeaders.mutated) {
+      normalizedProvider = { ...normalizedProvider, headers: normalizedHeaders.headers };
+    }
+    const sourceInput =
+      sourceProvider?.providerConfig.apiKey !== undefined
+        ? {
+            config: params.sourceConfigForSecrets,
+            path: `${appendConfigPathSegment("models.providers", sourceProvider.providerKey)}.apiKey`,
+            value: sourceProvider.providerConfig.apiKey,
+            defaults: params.sourceConfigForSecrets?.secrets?.defaults,
+          }
+        : undefined;
+    normalizedProvider = normalizeConfiguredProviderApiKey({
+      providerKey: normalizedKey,
+      sourceInput,
+      provider: normalizedProvider,
+      secretDefaults: params.secretDefaults,
+      secretRefManagedProviders: params.secretRefManagedProviders,
+    });
+
+    // Reverse-lookup: if apiKey looks like a resolved secret value (not an env
+    // var name), check whether it matches the canonical env var for this provider.
+    // This prevents resolveConfigEnvVars()-resolved secrets from being persisted
+    // to models.json as plaintext.
+    normalizedProvider = normalizeResolvedEnvApiKey({
+      providerKey: normalizedKey,
+      provider: normalizedProvider,
+      env,
+      secretRefManagedProviders: params.secretRefManagedProviders,
+    });
+
+    const needsProfileApiKey = normalizedProvider.models?.length && !normalizedProvider.apiKey;
+    const profileApiKey = needsProfileApiKey
+      ? await resolveProfileApiKey(normalizedKey)
+      : undefined;
+    const runtimeProviderKey = needsProfileApiKey
+      ? resolveProviderPluginLookupKey(normalizedKey).trim()
+      : undefined;
+    normalizedProvider = resolveMissingProviderApiKey({
+      providerKey: normalizedKey,
+      provider: normalizedProvider,
+      env,
+      profileApiKey,
+      secretRefManagedProviders: params.secretRefManagedProviders,
+      providerApiKeyResolver:
+        runtimeProviderKey !== undefined
+          ? (providerEnv) =>
+              resolveProviderConfigApiKeyWithPlugin({
+                provider: runtimeProviderKey,
+                ...(params.manifestRegistry ? { manifestRegistry: params.manifestRegistry } : {}),
+                context: { provider: normalizedKey, env: providerEnv },
+              })
+          : undefined,
+    });
+
+    normalizedProvider =
+      normalizeProviderConfigWithPlugin({
+        provider: resolveProviderPluginLookupKey(normalizedKey, normalizedProvider),
+        ...(params.manifestRegistry ? { manifestRegistry: params.manifestRegistry } : {}),
+        context: { provider: normalizedKey, providerConfig: normalizedProvider },
+      }) ?? normalizedProvider;
+
+    mutated ||= normalizedProvider !== provider;
+
+    const existing = next[normalizedKey];
+    if (existing) {
+      // Keep deterministic behavior if users accidentally define duplicate
+      // provider keys that only differ by surrounding whitespace.
+      mutated = true;
+      next[normalizedKey] = {
+        ...existing,
+        ...normalizedProvider,
+        models: normalizedProvider.models ?? existing.models,
+      };
+      continue;
+    }
+    next[normalizedKey] = normalizedProvider;
+  }
+
+  const normalizedProviders = mutated ? next : providers;
+  return enforceSourceManagedProviderSecrets({
+    providers: normalizedProviders,
+    sourceConfigForSecrets: params.sourceConfigForSecrets,
+    secretRefManagedProviders: params.secretRefManagedProviders,
+  });
+}
 
 export type PreparedModelsConfigContext = Readonly<{
   cfg: OpenClawConfig;
@@ -62,11 +222,15 @@ type ModelsJsonPlan =
   | {
       action: "skip" | "noop";
       pluginCatalogWrites?: Record<string, string>;
+      /** Registry rejection reasons for providers omitted from this plan. */
+      skippedProviders?: string[];
     }
   | {
       action: "write";
       contents: string;
       pluginCatalogWrites?: Record<string, string>;
+      /** Registry rejection reasons for providers omitted from this plan. */
+      skippedProviders?: string[];
     };
 
 /** Resolves providers for models.json. */
@@ -88,7 +252,7 @@ async function resolveProvidersForModelsJson(params: {
   const sourceModelFields = buildSourceModelFields(explicitProviders);
   // When models.mode is "replace" the user opts out of provider discovery, so
   // skip the (potentially slow) implicit-provider resolver entirely and return
-  // only the explicit providers. See openclaw#66957.
+  // only the explicit providers.
   if (cfg.models?.mode === "replace") {
     return mergeProviders({ implicit: {}, explicit: explicitProviders });
   }
@@ -153,15 +317,6 @@ function resolveProvidersForMode(params: {
     existingProviders: existing.providers as Record<string, ExistingProviderConfig>,
     secretRefManagedProviders: params.secretRefManagedProviders,
   });
-}
-
-function filterWritableProviders(
-  providers: Record<string, ProviderConfig>,
-): Record<string, ProviderConfig> {
-  const next = Object.fromEntries(
-    Object.entries(providers).filter(([, provider]) => isWritableProviderConfig(provider)),
-  );
-  return Object.keys(next).length === Object.keys(providers).length ? providers : next;
 }
 
 /** Plans root and plugin-owned model catalog writes for the current runtime. */
@@ -244,18 +399,21 @@ export async function planOpenClawModelsJson(params: {
   const finalizeProviders = (candidateProviders: Record<string, ProviderConfig>) => {
     const normalized =
       normalizeProviderCatalogModelsForConfig(candidateProviders) ?? candidateProviders;
-    return filterWritableProviders(
+    return (
       enforceSourceManagedProviderSecrets({
         providers: normalized,
         sourceConfigForSecrets: context.sourceConfigForSecrets,
         secretRefManagedProviders,
-      }) ?? normalized,
+      }) ?? normalized
     );
   };
   const explicitProviderIds = new Set(
     Object.keys(cfg.models?.providers ?? {}).map((providerId) => normalizeProviderId(providerId)),
   );
   const providersByOwner = finalizeProviders(mergedProviders);
+  // The model registry rejects a whole models.json for one invalid provider, so omit those.
+  const skippedProviders = new Set<string>();
+  const skippedRootProviderIds: string[] = [];
   const partitionMetadataSnapshot = context.pluginMetadataSnapshot;
   const splitRootProviders: Record<string, ProviderConfig> = {};
   const pluginProviders: Record<string, Record<string, ProviderConfig>> = {};
@@ -270,7 +428,21 @@ export async function planOpenClawModelsJson(params: {
       }) ??
       (explicitProviderIds.has(normalizedId)
         ? undefined
-        : discoveredProviderPluginIds.get(normalizedId));
+        : (discoveredProviderPluginIds.get(normalizedId) ??
+          // A generated CLI backend catalog stays with its plugin even when discovery skipped it.
+          resolvePluginModelCatalogOwnerPluginId({
+            providerId,
+            pluginMetadataSnapshot: partitionMetadataSnapshot,
+            includeCliBackends: true,
+          })));
+    const skipReason = findUnwritableProviderReason(providerId, provider);
+    if (skipReason) {
+      skippedProviders.add(skipReason);
+      if (!pluginId) {
+        skippedRootProviderIds.push(normalizedId);
+      }
+      continue;
+    }
     if (!pluginId) {
       splitRootProviders[providerId] = provider;
       continue;
@@ -291,6 +463,11 @@ export async function planOpenClawModelsJson(params: {
     providers: splitRootProviders,
     secretRefManagedProviders,
   });
+  // A skipped root entry replaces its stale file row, as a valid entry would. Entries only in
+  // the existing file are the user's data: a rewrite keeps them.
+  for (const providerId of skippedRootProviderIds) {
+    delete rootProviders[providerId];
+  }
   const nextContents = `${JSON.stringify(
     {
       providers: finalizeProviders(rootProviders),
@@ -300,12 +477,17 @@ export async function planOpenClawModelsJson(params: {
   )}\n`;
 
   if (params.existingRaw === nextContents && Object.keys(pluginCatalogWrites).length === 0) {
-    return { action: "noop", pluginCatalogWrites };
+    return {
+      action: "noop",
+      pluginCatalogWrites,
+      ...(skippedProviders.size > 0 ? { skippedProviders: [...skippedProviders] } : {}),
+    };
   }
 
   return {
     action: "write",
     contents: nextContents,
     pluginCatalogWrites,
+    skippedProviders: [...skippedProviders],
   };
 }

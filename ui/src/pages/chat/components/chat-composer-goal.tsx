@@ -1,74 +1,67 @@
-import type { JSX } from "@solidjs/web";
-import { For, Show, createSignal } from "solid-js";
-import type { SessionGoal } from "../../../api/types.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
-import { useScrollState } from "../../../components/solid/scroll-state.ts";
-import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
-import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
-import type { ChatGoalAction, ChatGoalRecovery } from "../../../lib/chat/chat-types.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { createInterval } from "../../../lib/reactive/timers.ts";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   formatGoalDetail,
   formatGoalElapsed,
   formatGoalStatusLabel,
   formatGoalUsage,
   goalElapsedMs,
-} from "../../../lib/session-goal.ts";
+} from "../../../../../src/shared/session-goal-display.js";
+import type { SessionGoal } from "../../../api/types.ts";
+import "../../../components/modal-dialog.tsx";
+import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
+import { Icon } from "../../../components/solid/icon.tsx";
+import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
+import type { ChatGoalActionHandler, ChatGoalRecovery } from "../../../lib/chat/chat-types.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 
-registerEnglishCatalog(registerChatGoalsEnglish);
-
-export function GoalIcon() {
-  return (
-    <StrokeIcon aria-hidden="true">
-      <path d="M12 13V2l8 4-8 4" />
-      <path d="M20.561 10.222a9 9 0 1 1-12.55-5.29" />
-      <path d="M8.002 9.997a5 5 0 1 0 8.9 2.02" />
-    </StrokeIcon>
-  );
-}
+registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 const goalStatusIcons = {
-  paused: "pause",
+  paused: "pauseFilled",
   blocked: "alertTriangle",
   usage_limited: "alertTriangle",
   budget_limited: "alertTriangle",
   complete: "check",
 } as const;
 
-// Keep the one-second clock local to its span; it must not invalidate the composer.
+// Keep the shared clock local to its span; it must not invalidate the composer.
 function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
-  // Resuming samples the current clock before the next interval tick.
-  const [now, setNow] = createSignal(() => (props.goal.status === "active" ? Date.now() : 0));
-  createInterval(
-    () => setNow(Date.now()),
-    () => (props.goal.status === "active" ? 1000 : undefined),
-  );
+  const now = () => (props.goal.status === "active" ? readVisibleTime(1_000) : 0);
   return <span class={props.class}>{formatGoalElapsed(goalElapsedMs(props.goal, now()))}</span>;
 }
 
 type ChatGoalProps = {
   goal?: SessionGoal;
+  sessionId?: string;
   expanded: boolean;
   canAct: boolean;
+  resumeBusy?: boolean;
   resumeRecovery?: ChatGoalRecovery;
   connected?: boolean;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalEdit?: (goal: SessionGoal) => void;
   onExpandedChange: (expanded: boolean) => void;
 };
 
 const goalActions = ["edit", "pause", "resume", "clear"] as const;
 const goalActionIcons = {
-  edit: "penLine",
-  pause: "pause",
-  resume: "play",
-  clear: "trash",
+  edit: "pencil",
+  pause: "pauseFilled",
+  resume: "playRounded",
+  clear: "trashSimple",
 } as const;
 
 type GoalPresentationProps = Pick<
   ChatGoalProps,
-  "canAct" | "resumeRecovery" | "connected" | "onGoalAction" | "onGoalEdit"
+  | "sessionId"
+  | "canAct"
+  | "resumeBusy"
+  | "resumeRecovery"
+  | "connected"
+  | "onGoalAction"
+  | "onGoalEdit"
 > & { goal: SessionGoal };
 
 /** Shared eligibility and callbacks; the parent supplies native write availability. */
@@ -82,9 +75,18 @@ export function ChatGoalActions(props: GoalPresentationProps) {
       : action === "pause"
         ? props.goal.status === "active"
         : action === "resume"
-          ? props.goal.status !== "active"
+          ? props.goal.status !== "active" || props.resumeBusy === false
           : true);
-  return (
+  const blockedResumeScope = createMemo(() =>
+    props.goal.status === "blocked" && visibleAction("resume") && !props.resumeBusy
+      ? JSON.stringify([props.sessionId, props.goal.id, props.goal.blockedAt])
+      : undefined,
+  );
+  const [confirmingResume, setConfirmingResume] = createSignal(() => {
+    blockedResumeScope();
+    return false;
+  });
+  const actionButtons = (
     <span class="agent-chat__goal-command-actions">
       <Show when={props.resumeRecovery && !props.resumeRecovery.pending}>
         <button
@@ -93,7 +95,7 @@ export function ChatGoalActions(props: GoalPresentationProps) {
           disabled={!props.connected}
           onClick={() => void props.resumeRecovery?.onCheck()}
         >
-          <Icon name="play" />
+          <Icon name="playRounded" />
           <span class="agent-chat__goal-action-label">{t("chat.goals.retryResume")}</span>
         </button>
       </Show>
@@ -101,14 +103,24 @@ export function ChatGoalActions(props: GoalPresentationProps) {
         {(action) => (
           <>
             {visibleAction(action) ? (
-              <openclaw-tooltip content={t(`chat.goals.${action}`)}>
+              <openclaw-tooltip
+                content={t(
+                  action === "resume" && props.resumeBusy
+                    ? "chat.goals.busy"
+                    : `chat.goals.${action}`,
+                )}
+              >
                 <button
                   class={["agent-chat__goal-action", `agent-chat__goal-${action}`]}
                   type="button"
                   aria-label={t(`chat.goals.${action}`)}
+                  disabled={action === "resume" && props.resumeBusy}
+                  style={{ opacity: action === "resume" && props.resumeBusy ? 0.5 : undefined }}
                   onClick={() => {
                     if (action === "edit") {
                       props.onGoalEdit?.(props.goal);
+                    } else if (action === "resume" && props.goal.status === "blocked") {
+                      setConfirmingResume(true);
                     } else {
                       props.onGoalAction?.(props.goal.id, action);
                     }
@@ -123,6 +135,86 @@ export function ChatGoalActions(props: GoalPresentationProps) {
         )}
       </For>
     </span>
+  );
+  return (
+    <>
+      {actionButtons}
+      <Show when={confirmingResume() && blockedResumeScope()} keyed>
+        {(scope) => (
+          <BlockedGoalResumeDialog
+            lastNote={props.goal.lastStatusNote}
+            onDismiss={() => setConfirmingResume(false)}
+            onRetry={(note) => {
+              if (scope === blockedResumeScope()) {
+                setConfirmingResume(false);
+                props.onGoalAction?.(props.goal.id, "resume", note);
+              }
+            }}
+          />
+        )}
+      </Show>
+    </>
+  );
+}
+
+function BlockedGoalResumeDialog(props: {
+  lastNote?: string;
+  onDismiss: () => void;
+  onRetry: (note: string | undefined) => void;
+}) {
+  let keepButton!: HTMLButtonElement;
+  let noteInput!: HTMLTextAreaElement;
+  const title = () => t("chat.goals.blockedResumeTitle");
+  const lastNote = () => props.lastNote?.trim();
+  const description = () =>
+    t(lastNote() ? "chat.goals.blockedResumeDescription" : "chat.goals.blockedResumeWithoutNote");
+  return (
+    <openclaw-modal-dialog
+      label={title()}
+      description={description()}
+      prop:initialFocus={() => keepButton}
+      onModal-cancel={() => props.onDismiss()}
+    >
+      <section class="oc-dialog">
+        <DialogHeader
+          title={title()}
+          description={description()}
+          onClose={() => props.onDismiss()}
+        />
+        <div class="oc-dialog__body">
+          <Show when={lastNote()}>
+            {(note) => (
+              <div class="field">
+                <span>{t("chat.goals.lastGoalNote")}</span>
+                <div class="agent-chat__goal-detail-note">{note()}</div>
+              </div>
+            )}
+          </Show>
+          <label class="field">
+            <span>{t("chat.goals.resumeContext")}</span>
+            <textarea ref={(element) => (noteInput = element)} rows={3} maxlength={2_000} />
+          </label>
+        </div>
+        <openclaw-modal-actions class="oc-dialog__footer">
+          <button
+            ref={(element) => (keepButton = element)}
+            class="btn"
+            type="button"
+            autofocus
+            onClick={() => props.onDismiss()}
+          >
+            {t("chat.goals.keepBlocked")}
+          </button>
+          <button
+            class="btn primary"
+            type="button"
+            onClick={() => props.onRetry(noteInput.value.trim() || undefined)}
+          >
+            {t("chat.goals.retryGoal")}
+          </button>
+        </openclaw-modal-actions>
+      </section>
+    </openclaw-modal-dialog>
   );
 }
 
@@ -193,7 +285,7 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
           {props.resumeRecovery?.pending ? (
             <span class="session-run-spinner" />
           ) : props.goal.status === "active" ? (
-            <GoalIcon />
+            <Icon name="target" />
           ) : (
             <Icon name={goalStatusIcons[props.goal.status]} />
           )}
@@ -214,7 +306,9 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
         <span class="agent-chat__goal-actions">
           <ChatGoalActions
             goal={props.goal}
+            sessionId={props.sessionId}
             canAct={props.canAct}
+            resumeBusy={props.resumeBusy}
             resumeRecovery={props.resumeRecovery}
             connected={props.connected}
             onGoalAction={props.onGoalAction}
@@ -255,8 +349,10 @@ export function ChatGoal(props: ChatGoalProps) {
     <Show when={props.goal !== undefined}>
       <GoalCard
         goal={props.goal!}
+        sessionId={props.sessionId}
         expanded={props.expanded}
         canAct={props.canAct}
+        resumeBusy={props.resumeBusy}
         resumeRecovery={props.resumeRecovery}
         connected={props.connected}
         onGoalAction={props.onGoalAction}
@@ -267,22 +363,16 @@ export function ChatGoal(props: ChatGoalProps) {
   );
 }
 
-export function renderChatGoalRecoverySolid(
-  recovery: ChatGoalRecovery | undefined,
-  connected: boolean,
-): JSX.Element {
-  if (!recovery) {
-    return null;
-  }
+export function ChatGoalRecoveryNotice(props: { recovery: ChatGoalRecovery; connected: boolean }) {
   return (
     <div class="chat-composer-neighbor-card chat-composer-neighbor-card--warn" role="status">
       <span class="chat-composer-neighbor-card__icon" aria-hidden="true">
         <Icon name="alertTriangle" />
       </span>
       <div class="chat-composer-neighbor-card__copy">
-        <ChatGoalRecoveryMessage recovery={recovery} />
+        <ChatGoalRecoveryMessage recovery={props.recovery} />
       </div>
-      <ChatGoalRecoveryAction recovery={recovery} connected={connected} />
+      <ChatGoalRecoveryAction recovery={props.recovery} connected={props.connected} />
     </div>
   );
 }
