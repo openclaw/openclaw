@@ -1,6 +1,7 @@
 import { Session } from "node:inspector/promises";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import { sumSampledHeapBytes } from "../../scripts/lib/heap-sampling.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
@@ -214,7 +215,7 @@ it.skipIf(process.env.OPENCLAW_BENCH_SESSION_UTILITY_ROUTE !== "1")(
           const wallMs = performance.now() - start;
           const usage = process.cpuUsage(cpu);
           const { profile } = await profiler.post("HeapProfiler.stopSampling");
-          const bytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+          const bytes = sumSampledHeapBytes(profile.head);
           expect(sessions.every(({ query }) => projection.describe(query))).toBe(true);
           if (trial >= 0) {
             console.log(
