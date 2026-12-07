@@ -78,19 +78,37 @@ export default defineSingleProviderPluginEntry({
       liveModelDiscovery: true,
     },
     resolveDynamicModel: (ctx) => {
-      const model = ctx.modelRegistry.find(PROVIDER_ID, ctx.modelId);
       const baseUrl = ctx.providerConfig?.baseUrl;
       if (
-        !model ||
-        model.api !== "openai-completions" ||
-        !isNativeMoonshotBaseUrl(model.baseUrl) ||
         !baseUrl ||
         !isNativeMoonshotBaseUrl(baseUrl) ||
-        (ctx.providerConfig?.api && ctx.providerConfig.api !== model.api)
+        (ctx.providerConfig?.api && ctx.providerConfig.api !== "openai-completions")
       ) {
         return undefined;
       }
-      return { ...model, baseUrl };
+      const model = ctx.modelRegistry.find(PROVIDER_ID, ctx.modelId);
+      if (model) {
+        return model.api === "openai-completions" && isNativeMoonshotBaseUrl(model.baseUrl)
+          ? { ...model, baseUrl }
+          : undefined;
+      }
+      if (
+        (baseUrl !== MOONSHOT_CN_BASE_URL && baseUrl !== `${MOONSHOT_CN_BASE_URL}/`) ||
+        ctx.config?.models?.mode === "replace"
+      ) {
+        return undefined;
+      }
+      // Cold CN preparation keeps known manifest models outside the runtime registry.
+      const definition = buildMoonshotProvider().models.find(({ id }) => id === ctx.modelId);
+      return definition
+        ? {
+            ...definition,
+            provider: PROVIDER_ID,
+            api: "openai-completions",
+            baseUrl,
+            input: definition.input.filter((type) => type === "text" || type === "image"),
+          }
+        : undefined;
     },
     normalizeResolvedModel: (ctx) =>
       ({
