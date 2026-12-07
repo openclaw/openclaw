@@ -89,9 +89,10 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace.
+Read only the sources named in the prompt. Daily notes include both
+`memory/YYYY-MM-DD.md` and the `memory/YYYY-MM-DD-slug.md` files saved by
+`/new` or `/reset`. Saved memories include `MEMORY.md` in the workspace and
+this agent’s LanceDB memories when selected.
 
 Save progress after each completed file. If the Gateway restarts while the
 import is running, continue with the original file selections and reload the
@@ -104,7 +105,11 @@ checkpoint before processing any files.
    completed paths. Skip the completed paths before reading them. Supply hashes
    from the authorized workspace when the tool cannot read it, such as in a sandbox.
    If a hash is unavailable, process the file normally and leave its progress unmarked.
-3. Read each remaining file with the host file tools and take durable
+   For LanceDB, call the same tool with `operation: "lancedb"`. It returns the
+   text and creation time of this agent’s pending rows. Use the returned
+   `lancedb:<id>` as the source citation. Follow every `nextOffset`, including
+   after a page of completed rows. Never open the database with file or shell tools.
+3. Read each remaining workspace file with the host file tools and take durable
    decisions, preferences, facts, commitments, and lessons. A daily note's
    date is the item's date unless the text gives another. From `DREAMS.md`,
    take only grounded facts as `agent_inference` citing the entry. Skip
@@ -113,10 +118,10 @@ checkpoint before processing any files.
 4. Use `knowledge_remember` to save a file's new source claims together when
    they fit in one call. Retain only the cited passages as the excerpt. Save
    `DREAMS.md` inferences with `knowledge_create_claim`, citing the entry.
-   After all saves for a hashed file succeed, or when it has nothing new to save, call
+   After finishing a hashed file or LanceDB row, including a source with no new facts, call
    `knowledge_memory_import_progress` with `operation: "complete"` and the
-   file's path and hash before moving on. If the turn stops before this call
+   source’s returned path and hash before moving on. If the turn stops before this call
    succeeds, the next run checks the file again and skips facts Knowledge
    already has.
 5. Report files read and skipped and items saved or already known. End with
-   `done` once every selected file is accounted for.
+   `done` once every selected file and row is accounted for.

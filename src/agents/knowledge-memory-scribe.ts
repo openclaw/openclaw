@@ -58,7 +58,10 @@ export class MemoryScribeWork {
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const unverified = states.length - processed - skipped;
-    const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
+    const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
+      ? "source"
+      : "file";
+    const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
     if (skipped === states.length) {
       return `Scribe status: done — Nothing new to import. Already imported: ${files(skipped)}.`;
     }

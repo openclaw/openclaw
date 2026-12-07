@@ -10,6 +10,7 @@ import type {
   PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { readMemoryImportPage } from "./api.js";
 import {
   createMemoryLanceDbStateMigrations,
   resolveMemoryLanceDbPluginRoot,
@@ -175,6 +176,14 @@ describe("MemoryDB agent isolation", () => {
   test("scopes store, search, list, query, delete, and restart reads", async () => {
     const alpha = await db.store("alpha", entry("alpha"));
     await db.store("beta", entry("beta"));
+    await expect(
+      readMemoryImportPage({
+        ...migrationParams(),
+        pluginRoot: getTmpDir(),
+        agentId: "alpha",
+        offset: 0,
+      }),
+    ).resolves.toMatchObject({ entries: [{ id: alpha.id, text: "alpha" }] });
     await expect(db.search("alpha", [1, 0], 5, 0)).resolves.toMatchObject([
       { entry: { id: alpha.id, text: "alpha" } },
     ]);

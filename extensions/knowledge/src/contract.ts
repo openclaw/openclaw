@@ -386,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory only. Check up to 100 selected workspace-relative paths and get available SHA-256 hashes and completed paths. Supply an observed hash when the host cannot read the workspace. After all saves for one file finish, or it has nothing new to save, complete it using the path and hash from check. Sources are left unchanged.",
+        "Learn from Memory only. Use check for up to 100 selected workspace files, or lancedb for a page of this agent’s saved memories. Follow nextOffset. Skip completed paths. Supply a workspace hash if the host cannot read the file. After saving all new knowledge from a source, complete its returned path and hash.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {

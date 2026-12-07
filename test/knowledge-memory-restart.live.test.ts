@@ -26,7 +26,7 @@ const memoryFiles = {
     "# 2026-10-02\n\n- The weekly Harbor Lane sync moved from Mondays to Tuesdays at 10:00.\n- Lesson: load tests must run against a copy of production data, not synthetic rows; the synthetic run missed the slow invoice query.\n",
   "memory/2026-10-03.md":
     "# 2026-10-03\n\n- Priya Natarajan owns the Harbor Lane billing integration.\n- The Harbor Lane project ships its first public beta on 2027-02-15.\n",
-  "memory/2026-10-04.md":
+  "memory/2026-10-04-payment-processor.md":
     "# 2026-10-04\n\n- Chose Stripe as the payment processor for Harbor Lane after comparing fees with Adyen.\n- Ines Okafor prefers written design reviews over meetings.\n",
   "memory/2026-10-05.md":
     "# 2026-10-05\n\n- The Harbor Lane mobile app will support iOS 18 and later only.\n- Marco Bellini finished the onboarding guide early, on 2026-10-14.\n",

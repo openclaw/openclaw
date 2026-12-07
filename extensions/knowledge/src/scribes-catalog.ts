@@ -252,8 +252,8 @@ const SLACK_DM_WORDS = {
   on: "included.",
 } as const;
 const MEMORY_WORDS: Record<MemorySource, string> = {
-  "memory-md": "MEMORY.md",
-  "daily-notes": "daily notes (memory/YYYY-MM-DD.md)",
+  "memory-md": "saved memories (MEMORY.md and this agent’s LanceDB memories)",
+  "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
   dreams: "the Dreaming diary (DREAMS.md)",
 };
 
@@ -310,7 +310,7 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [`Memory files: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+    return [`Memory sources: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
   }
   if ("sent" in options) {
     return [
@@ -365,7 +365,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Follow "Learn from Memory" in the "Scribe runs" section of the knowledge-ingest skill, for the Memory files in the settings. Use knowledge_memory_import_progress to check their current hashes in this run, even if a previous import is in this conversation. Save progress after each file. Report only work done since this request. Never change Memory files.',
+    'Follow "Learn from Memory" in the "Scribe runs" section of the knowledge-ingest skill, for the selected Memory sources. Check workspace files with knowledge_memory_import_progress. When LanceDB is selected, use its lancedb operation and follow nextOffset to the end. Skip completed sources, save progress after each new one, and leave the originals unchanged. Report only this run’s work.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };

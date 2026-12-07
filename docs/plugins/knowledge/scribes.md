@@ -31,7 +31,7 @@ which can be started again.
 | Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
 | Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
 | Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
-| Learn from Memory       | Once            | `MEMORY.md`, daily notes, and the Dreaming diary (`DREAMS.md`)                   | `knowledge-ingest`              |
+| Learn from Memory       | Once            | `MEMORY.md`, saved LanceDB memories, daily and reset notes, and `DREAMS.md`      | `knowledge-ingest`              |
 | Learn from Slack        | Once or ongoing | Starting 7 days, 30 days, or today; Slack user token; direct messages            | `knowledge-source-ingest`       |
 
 - **Knowledge Consolidation** files claims that
@@ -76,14 +76,18 @@ which can be started again.
   page, `Knowledge scribe checkpoint · Learn from Mail`, with each thread it
   triaged and its outcome, so a thread is read again only when it gets new
   mail. Defaults are the last 7 days, including threads you wrote in.
-- **Learn from Memory** brings `memory-core` notes into Knowledge once and
-  saves progress as each file finishes. After a Gateway restart,
+- **Learn from Memory** imports workspace notes and saved LanceDB memories into Knowledge once.
+  The **Daily notes** selection includes notes written by `/new` and `/reset`.
+  Selecting **MEMORY.md** also imports the current agent’s rows from the
+  [Memory (LanceDB) plugin](/plugins/memory-lancedb), which must be installed
+  and allowed. Tables that predate agent ownership need the plugin’s existing
+  Doctor migration. The scribe saves progress after each file or row. After a Gateway restart,
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. You can also
   start it again with the same files selected. In an OpenClaw model session, the
   reply reports what this run checked and processed, not earlier import counts.
-  Your original Memory files stay intact.
+  Your original files and LanceDB rows stay intact.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects

@@ -61,7 +61,9 @@ describe("scribes catalog", () => {
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory files: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain(
+      "- Memory sources: saved memories (MEMORY.md and this agent’s LanceDB memories) and the Dreaming diary (DREAMS.md).",
+    );
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).not.toMatch(/Run message|automations tool/);
   });
