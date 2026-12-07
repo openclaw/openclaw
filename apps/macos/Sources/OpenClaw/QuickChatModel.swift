@@ -499,6 +499,8 @@ final class QuickChatModel {
                 await store.storeSessionRoutingIdentity(identity)
             }
             _ = await modelControlsTask?.value
+        } else if self.needsConversationRefresh {
+            self.modelControlStatusMessage = String(localized: "Couldn't load model settings.")
         } else {
             await self.refreshFallbackIdentity(id: id)
         }
@@ -814,7 +816,9 @@ final class QuickChatModel {
 
     private func resolveAgents(_ result: AgentsListResult) -> AgentsResolution {
         let displays = result.agents.filter(\.isSelectableAgent).map(QuickChatAgentDisplay.init(summary:))
-        let selected = displays.first { $0.id == self.selectedAgentID }
+        let restoringDraft = self.offlineDraftOwner != nil && !self.text.isEmpty
+        let preferredID = restoringDraft ? self.agentDisplay.id : self.selectedAgentID
+        let selected = displays.first { $0.id == preferredID }
             ?? displays.first { $0.id == result.defaultid }
             ?? displays.first
 
@@ -1209,9 +1213,12 @@ extension QuickChatModel {
         self.isPresentationActive ? self.presentationID : nil
     }
 
+    private var needsConversationRefresh: Bool {
+        self.draft.address?.target != self.routingTarget
+    }
+
     var canUseModelControls: Bool {
-        if let owner = self.draft.address?.target, owner != self.routingTarget { return false }
-        return self.canUseControls && !self.isLoadingModelControls
+        !self.needsConversationRefresh && self.canUseControls && !self.isLoadingModelControls
     }
 
     var isSelectedThinkingLevelSupported: Bool {
@@ -1266,6 +1273,9 @@ extension QuickChatModel {
         guard delivery.isCurrent, let push = delivery.push else { return }
         guard self.isCurrentPresentation(presentationID), let target = self.routingTarget else { return }
         switch push {
+        case let .event(event) where event.event == "tick":
+            // Retry an unresolved recipient on the same connection while the bar stays open.
+            guard self.needsConversationRefresh, self.connectionGate == .available else { return }
         case let .event(event):
             guard event.event == "config.changed" || event.event == "chat.metadata.changed",
                   let metadata = OpenClawChatGatewayPayloadCodec.event(from: event),
@@ -1281,7 +1291,11 @@ extension QuickChatModel {
         await self.awaitControlPatchSettlement(for: target)
         guard !Task.isCancelled, delivery.isCurrent,
               self.isCurrentPresentation(presentationID), self.routingTarget == target else { return }
-        self.refreshModelControls(for: target)
+        if self.needsConversationRefresh {
+            await self.refreshForPresentation(id: presentationID)
+        } else {
+            self.refreshModelControls(for: target)
+        }
     }
 
     private func invalidateModelChoices() {
