@@ -17,6 +17,10 @@ import {
   normalizeMessage,
 } from "../../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
+import {
+  readToolApprovalReviewOutcome,
+  readToolApprovalReviews,
+} from "../../../lib/chat/tool-approval-reviews.ts";
 import { readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
 import {
   extractToolCardsCached,
@@ -256,6 +260,33 @@ export function collectActivityGroup(
 }
 
 export type ActivityGroupData = NonNullable<ReturnType<typeof collectActivityGroup>>;
+
+export function hasActivityMedia(entries: ActivityGroupData["entries"]) {
+  return entries.some(
+    ({ message }) =>
+      resolveMessageVisibleContent(message, normalizeMessage(message)) === "non-text",
+  );
+}
+
+export function collectRenderableActivityGroup(
+  groups: readonly MessageGroupData[],
+  options: NativeMessageGroupOptions,
+): ActivityGroupData | undefined {
+  const group = collectActivityGroup(groups, options);
+  if (
+    group &&
+    (group.cardGroups.length ||
+      group.visibleActivity.length ||
+      group.cards.some(
+        ({ details }) =>
+          readToolApprovalReviews(details).length || readToolApprovalReviewOutcome(details),
+      ) ||
+      hasActivityMedia(group.entries))
+  ) {
+    return group;
+  }
+  return undefined;
+}
 
 type ActivityEntry = { key: string } & (
   | { operation: ActivityOperationProps; activity?: never; message?: never }

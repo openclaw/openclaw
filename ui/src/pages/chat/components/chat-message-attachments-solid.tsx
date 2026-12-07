@@ -424,6 +424,7 @@ function AttachmentContent(
           }
           reason={model().resolved?.reason}
           onRetry={model().resolved?.onRetry}
+          retryTarget={model().imageAttachment ? attachment().label.trim() : undefined}
           onAllow={model().imageAttachment ? model().resolved?.onAllow : undefined}
           path={isLocalAssistantAttachmentSource(attachment().url) ? attachment().url : undefined}
         />

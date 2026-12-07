@@ -172,15 +172,17 @@ it.each([
   ["steer", true, false, true, false, false],
   ["steer", false, true, false, false, false],
   [undefined, false, false, false, true, false],
-  // A parent's ordinary reply-waiting send must still reach its busy child's current run.
+  // A parent's default send must still reach its busy child's current run.
   [undefined, false, false, false, true, true],
+  // A peer's default send (no timeoutSeconds) does not wait, so it joins the busy run too.
+  [undefined, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s",
   async (mode, alternateStore, hiddenRun, refreshedDisplay, ownChild, defaultTimeout) => {
     const runId = "hidden-sessions-send-steering-run";
     const sessionKey = ownChild
       ? "agent:leasing-ops:subagent:active-child"
-      : mode === "steer"
+      : mode === "steer" || defaultTimeout
         ? "agent:leasing-ops:dashboard:active-target"
         : "agent:leasing-ops:cron:monthly-utility:run:run-fast";
     const callerKey = ownChild ? "agent:leasing-ops:main" : requesterKey;

@@ -75,6 +75,7 @@ packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
+packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
@@ -82,6 +83,8 @@ packages/gateway-protocol/src/session-agent-status.ts
 packages/gateway-protocol/src/session-communication.ts
 packages/gateway-protocol/src/session-limits.ts
 packages/gateway-protocol/src/svg-image.ts
+packages/gateway-protocol/src/theme-builtin-branding.ts
+packages/gateway-protocol/src/theme-builtins.ts
 packages/gateway-protocol/src/theme-ids.ts
 packages/gateway-protocol/src/theme.ts
 packages/gateway-protocol/src/update-run-vocabulary.ts
@@ -189,6 +192,7 @@ packages/session-url-contract/src/session-key.ts
 packages/session-url-contract/src/share.ts
 packages/terminal-core/package.json
 packages/terminal-core/src/ansi-sequences.ts
+packages/terminal-core/src/ansi-strip.ts
 packages/terminal-core/src/ansi.ts
 packages/terminal-core/src/palette.ts
 packages/terminal-core/src/progress-line.ts

@@ -100,8 +100,15 @@ Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
 Unmarked crash recovery has no requester source captured by graceful shutdown.
-Without an exact recorded source, it records a visible refusal. It does not
+A running sub-agent uses the requester source its run record saved at spawn. Without
+an exact recorded source, recovery records a visible refusal. It does not
 reconstruct authority from the session owner or queued-input provenance.
+
+The restart-loop breaker (three unclean boots within five minutes) is the crash
+resume budget. While it is tripped, crashed runs are recorded as stopped and their
+sub-agent parents are woken once with an interrupted outcome; graceful shutdown
+markers still resume. A run that crashes the Gateway at longer intervals keeps
+resuming, as root sessions always have.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or
@@ -203,8 +210,8 @@ heartbeat observer works independently of the optional V8 flight recorder.
 | Running root session at graceful shutdown                         | Receives one resume input at the next startup                                                          |
 | Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                              |
 | Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
-| Running sub-agent at graceful shutdown                            | Resumes itself; its parent is woken once when the resumed run ends                                     |
-| Running sub-agent after a crash, or whose resume is refused       | Stops; its parent is woken once with an interrupted outcome                                            |
+| Running sub-agent at graceful shutdown or after a crash           | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Running sub-agent whose resume is refused or over budget          | Stops; its parent is woken once with an interrupted outcome                                            |
 | Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                           |
 | Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                 |
 | Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                   |
@@ -709,7 +716,8 @@ abort path. Its run record stays open. At startup the child resumes under its sa
 requester's current authority, and the resumed run takes over the record, so its parent
 receives one completion. A refused resume (for example, no saved requester source) or a
 failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
-child has no marker and is not resumed: it settles once as interrupted.
+child whose open record still names its orphaned run resumes the same way, under the
+requester source saved at spawn. A child with a pending stop request is not resumed.
 A child waiting in `sessions_yield` on a durable background command that survives the
 restart stays parked, and so does its requester: the command's exit resumes the child's
 paused task once, without a restart resume input.

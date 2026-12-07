@@ -251,27 +251,39 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             ]),
             agent,
           });
-          const resolveModelHeaders = async (entry: MediaUnderstandingModelConfig) => {
-            const headers = entry.request?.headers;
-            if (!headers || Object.values(headers).every((value) => typeof value === "string")) {
-              return headers;
-            }
+          const resolveModelRequest = async (entry: MediaUnderstandingModelConfig) => {
+            const request = entry.request;
             const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
-            if (index < 0) {
-              return headers;
+            if (!request || index < 0) {
+              return request;
+            }
+            const prefix = `tools.media.models[${index}].request`;
+            const allowedPaths = new Set(
+              Object.entries(request.headers ?? {})
+                .filter(([, value]) => typeof value !== "string")
+                .map(([key]) => appendConfigPathSegment(`${prefix}.headers`, key)),
+            );
+            if (
+              request.auth?.mode === "authorization-bearer" &&
+              typeof request.auth.token !== "string"
+            ) {
+              allowedPaths.add(`${prefix}.auth.token`);
+            }
+            if (allowedPaths.size === 0) {
+              return request;
             }
             const { resolveCommandConfigWithSecrets } =
               await import("../command-config-resolution.js");
-            const prefix = `tools.media.models[${index}].request.headers`;
             const { resolvedConfig } = await resolveCommandConfigWithSecrets({
               config: cfg,
               commandName: `infer ${capability}`,
-              targetIds: new Set(["tools.media.models[].request.headers.*"]),
-              allowedPaths: new Set(
-                Object.keys(headers).map((key) => appendConfigPathSegment(prefix, key)),
-              ),
+              targetIds: new Set([
+                "tools.media.models[].request.headers.*",
+                "tools.media.models[].request.auth.token",
+              ]),
+              allowedPaths,
             });
-            return resolvedConfig.tools?.media?.models?.[index]?.request?.headers ?? headers;
+            return resolvedConfig.tools?.media?.models?.[index]?.request ?? request;
           };
           const activeModel = requireProviderModelOverride(requestedModel);
           const modelOverride = activeModel
@@ -311,7 +323,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                           {
                             image: preparedImage,
                             cfg,
-                            resolveModelHeaders,
+                            resolveModelRequest,
                             agentId,
                             agentDir,
                             provider,
@@ -333,7 +345,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                           filePath: resolvedPath,
                           ...(isRemoteUrl ? { mediaUrl: resolvedPath } : {}),
                           cfg,
-                          resolveModelHeaders,
+                          resolveModelRequest,
                           agentId,
                           agentDir,
                           prompt,

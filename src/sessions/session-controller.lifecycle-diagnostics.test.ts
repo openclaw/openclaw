@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   areDiagnosticsEnabledForProcess as diagnosticsEnabled,
   setDiagnosticsEnabledForProcess as setDiagnostics,
@@ -20,6 +20,12 @@ import {
   beginSessionEffect as beginEffect,
   runSessionMutation as runMutation,
 } from "./session-controller.lifecycle.js";
+import {
+  claimSessionControllerTask,
+  holdSessionControllerSourceWithdrawal,
+  releaseSessionControllerClaim,
+  reserveSessionControllerSource,
+} from "./session-controller.mailbox.js";
 
 const traces = {
   first: { traceId: "1".repeat(32), spanId: "1".repeat(16) },
@@ -373,6 +379,59 @@ it("bounds holder, timer and warning state without inventing a holder", async ()
   later.release();
   await later.promise;
   expect((await records("slow")).at(-1)?.omittedObservations).toBeGreaterThan(0);
+});
+
+describe("source claim diagnostics", () => {
+  const reserveSource = () =>
+    reserveSessionControllerSource("agent:test:source-claim", { policy: { mode: "followup" } });
+  const statuses = async () =>
+    (await records("phase"))
+      .filter((record) => record.phase === "source-claim")
+      .map((record) => record.status);
+
+  beforeEach(() => {
+    setLoggerOverride({ level: "info", consoleLevel: "silent", file: logFile });
+  });
+
+  it.each([
+    ["after start", false],
+    ["during start", true],
+  ] as const)("logs a successful source claim released %s", async (_when, releaseDuringStart) => {
+    const input = reserveSource();
+    const claim = await claimSessionControllerTask(
+      input,
+      releaseDuringStart ? releaseSessionControllerClaim : () => {},
+    );
+    if (!releaseDuringStart) {
+      releaseSessionControllerClaim(claim);
+    }
+    await claim.settlement.promise;
+    expect(await statuses()).toEqual(["waiting", "selected"]);
+  });
+
+  it("logs one failure and rejects with the start error", async () => {
+    const input = reserveSource();
+    const error = new Error("source start failed");
+    await expect(
+      claimSessionControllerTask(input, () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    await input.settlement.promise;
+    expect(await statuses()).toEqual(["waiting", "selected", "failed"]);
+  });
+
+  it("logs one failure and rejects on cancellation before selection", async () => {
+    const input = reserveSource();
+    const withdrawal = holdSessionControllerSourceWithdrawal(input);
+    const start = vi.fn();
+    const error = new Error("source cancelled");
+    const pending = claimSessionControllerTask(input, start);
+    withdrawal.commit(error);
+    await expect(pending).rejects.toBe(error);
+    expect(start).not.toHaveBeenCalled();
+    expect(await statuses()).toEqual(["waiting", "failed"]);
+  });
 });
 
 it("gates and hashes phase events without consuming the slow-warning budget", async () => {

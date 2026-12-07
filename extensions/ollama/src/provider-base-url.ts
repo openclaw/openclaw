@@ -1,31 +1,20 @@
-import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
+import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  normalizeProviderId,
+  type ModelProviderConfig,
+} from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  OLLAMA_CLOUD_BASE_URL,
+  OLLAMA_CLOUD_PROVIDER_ID,
+  OLLAMA_DEFAULT_BASE_URL,
+} from "./defaults.js";
 
 export function resolveOllamaBaseUrlForRun(params: {
   modelBaseUrl?: string;
   providerBaseUrl?: string;
 }): string {
   return params.providerBaseUrl?.trim() || params.modelBaseUrl?.trim() || OLLAMA_DEFAULT_BASE_URL;
-}
-
-/** A model's own authored URL routes that model; the provider URL only outranks inherited defaults. */
-export function readProviderBaseUrlForModel(
-  provider: Partial<ModelProviderConfig> | undefined,
-  modelId: string,
-  fallback?: string,
-): string | undefined {
-  const providerBaseUrl = readProviderBaseUrl(provider);
-  const authored = provider?.models?.find(
-    (entry) => entry.id === modelId && entry.baseUrl?.trim(),
-  )?.baseUrl;
-  // A model URL that repeats the provider endpoint keeps the provider's managed service.
-  if (
-    authored &&
-    !(providerBaseUrl && resolveOllamaChatUrl(authored) === resolveOllamaChatUrl(providerBaseUrl))
-  ) {
-    return undefined;
-  }
-  return providerBaseUrl ?? fallback;
 }
 
 export function resolveOllamaChatUrl(baseUrl: string): string {
@@ -52,4 +41,39 @@ export function readProviderBaseUrl(
     return alternate.baseURL.trim();
   }
   return undefined;
+}
+
+export function resolveConfiguredOllamaProviderConfig(params: {
+  config?: OpenClawConfig;
+  providerId?: string;
+}) {
+  const providerId = params.providerId?.trim();
+  if (!providerId) {
+    return undefined;
+  }
+  const providers = params.config?.models?.providers;
+  return providers?.[providerId] ?? findNormalizedProviderValue(providers, providerId);
+}
+
+export function resolveOllamaProviderBaseUrlForRun(params: {
+  config?: OpenClawConfig;
+  providerId: string;
+  modelId: string;
+}): string | undefined {
+  const provider = resolveConfiguredOllamaProviderConfig(params);
+  const model = provider?.models?.find((entry) => entry.id === params.modelId);
+  const providerBaseUrl =
+    readProviderBaseUrl(provider) ??
+    (normalizeProviderId(params.providerId) === OLLAMA_CLOUD_PROVIDER_ID
+      ? OLLAMA_CLOUD_BASE_URL
+      : undefined);
+  // Authored overrides are already on the resolved model, unlike catalog defaults.
+  if (
+    model?.baseUrl?.trim() &&
+    (!providerBaseUrl ||
+      resolveOllamaChatUrl(model.baseUrl) !== resolveOllamaChatUrl(providerBaseUrl))
+  ) {
+    return undefined;
+  }
+  return providerBaseUrl;
 }
