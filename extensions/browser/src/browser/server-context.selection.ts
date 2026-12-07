@@ -131,7 +131,7 @@ export function createProfileSelectionOps({
     };
 
     const openWhenConfirmedEmpty = async (tabs: BrowserTab[]): Promise<void> => {
-      if (targetId !== undefined) {
+      if (targetId !== undefined || stickyTargetId) {
         return;
       }
       const eligibleCurrent = eligibleSessionTabs(tabs);
