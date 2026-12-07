@@ -595,7 +595,11 @@ export async function compactEmbeddedAgentSessionDirect(
             agentHarnessId: isPrimaryCandidate ? params.agentHarnessId : undefined,
             requestedRouteResolution: isPrimaryCandidate ? undefined : "resolved",
             authProfileId,
-            authProfileIdSource: preservesPrimaryAuth ? params.authProfileIdSource : undefined,
+            authProfileIdSource: configuredFallbackProfileId
+              ? "user"
+              : preservesPrimaryAuth
+                ? params.authProfileIdSource
+                : undefined,
             // The primary attempt retains its already prepared atomic plan. An
             // actual fallback may change runtime/auth class and must rebuild it.
             runtimeAuthPlan: isPrimaryCandidate ? params.runtimeAuthPlan : undefined,

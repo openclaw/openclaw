@@ -8,6 +8,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "../auth-profiles/runtime-snapshots.js";
+import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import {
   contextEngineCompactMock,
@@ -249,6 +250,15 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
       },
     },
   };
+  const runtimeAuthPlan = sameRoute
+    ? prepareAgentRuntimeAuth({
+        provider: "primary",
+        modelId: "model",
+        harnessId: "openclaw",
+        authProfileStore: { ...authStore, usageStats: {} },
+        env: {},
+      }).plan
+    : undefined;
   prepareSharedAuthStoreOwnershipForNative();
   setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
   onTestFinished(() => {
@@ -266,6 +276,7 @@ it.each([false, true])("compacts after cooldown (same route=%s)", async (sameRou
       agentDir,
       provider: "primary",
       model: "model",
+      runtimeAuthPlan,
       trigger: "budget",
       config: {
         agents: {
