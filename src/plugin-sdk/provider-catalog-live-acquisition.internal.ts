@@ -4,6 +4,7 @@ import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import { retainSafeHeadersForCrossOriginRedirect } from "../infra/net/redirect-headers.js";
+import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import {
   getProviderCatalogDiscoveryBudget,
   resolveProviderCatalogDiscoveryTimeoutMs,
@@ -43,6 +44,8 @@ export type FetchLiveProviderModelIdsParams = {
   timeoutMs?: number;
   auditContext?: string;
   policy?: SsrFPolicy;
+  dispatcherPolicy?: PinnedDispatcherPolicy;
+  allowPrivateNetwork?: boolean;
   lookupFn?: LookupFn;
   requireHttps?: boolean;
   readRows?: (body: unknown) => readonly unknown[];
@@ -289,6 +292,7 @@ async function fetchLiveProviderModelCatalogPage(
   },
 ): Promise<{ body: unknown; finalUrl: string; requestHeaders: Headers; rows: readonly unknown[] }> {
   const requestHeaders = buildHeaders(params, params.safeReplayHeaders);
+  const policy = params.policy ?? ssrfPolicyFromHttpBaseUrlAllowedHostname(params.endpoint);
   const { response, finalUrl, release } = await params.fetchGuard({
     url: params.url,
     init: {
@@ -296,7 +300,8 @@ async function fetchLiveProviderModelCatalogPage(
     },
     signal: params.signal,
     timeoutMs: params.timeoutMs,
-    policy: params.policy ?? ssrfPolicyFromHttpBaseUrlAllowedHostname(params.endpoint),
+    policy: params.allowPrivateNetwork ? { ...policy, allowPrivateNetwork: true } : policy,
+    ...(params.dispatcherPolicy ? { dispatcherPolicy: params.dispatcherPolicy } : {}),
     ...(params.lookupFn ? { lookupFn: params.lookupFn } : {}),
     ...(params.requireHttps !== undefined ? { requireHttps: params.requireHttps } : {}),
     auditContext: params.auditContext ?? `${params.providerId}-model-discovery`,

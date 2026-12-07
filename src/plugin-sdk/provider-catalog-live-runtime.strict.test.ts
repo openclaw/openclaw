@@ -298,6 +298,47 @@ describe("strict catalog acquisition", () => {
     }
   });
 
+  it("routes live catalog acquisition through the configured provider proxy", async () => {
+    const release = vi.fn(async () => {});
+    fetchGuard.mockImplementation(async ({ url }) => ({
+      response: Response.json({ data: [{ id: "known" }] }),
+      finalUrl: url,
+      release,
+    }));
+    await expect(
+      buildOpenAICompatibleProviderCatalog({
+        providerId: "demo",
+        buildProvider: () => ({ ...seed }),
+        discoveryMode: "strict",
+        ctx: {
+          config: {
+            models: {
+              providers: {
+                demo: {
+                  request: {
+                    proxy: { mode: "explicit-proxy", url: "http://127.0.0.1:8888" },
+                    allowPrivateNetwork: true,
+                  },
+                },
+              },
+            },
+          },
+          env: {},
+          resolveProviderApiKey: () => ({ apiKey: "fixture-key" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+        },
+      }),
+    ).resolves.toMatchObject({ provider: { models: seed.models } });
+    expect(fetchGuard).toHaveBeenCalledOnce();
+    expect(fetchGuard.mock.calls[0]![0]).toMatchObject({
+      dispatcherPolicy: { mode: "explicit-proxy", proxyUrl: "http://127.0.0.1:8888" },
+      policy: { allowPrivateNetwork: true },
+    });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it("preserves failure, caches authoritative empty until expiry and supports bypass", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(0);
