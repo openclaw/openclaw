@@ -99,6 +99,12 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
   /** Presentation retains committed facets until their owner publishes or the row is demoted. */
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
+  /** An exact recovery observation for a binding with no registry row. */
+  missingWorktree?: {
+    binding: NonNullable<SessionEntry["worktree"]>;
+    generation: Row["generation"];
+    observation: SessionWorktreeObservation;
+  };
   /** Durable search metadata survives archive demotion, until its owner invalidates it. */
   preparedAcpMeta?: SessionAcpMeta | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;

@@ -8,11 +8,6 @@ import {
 import type { NativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/schema/native-subagents.js";
 import { validateNativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/session-result-validators.js";
 import { captureAgentHarnessLifecycleHooks } from "../../agents/harness/registry-lifecycle.js";
-import {
-  reconcileSessionWorktreeAvailability,
-  sessionWorktreeAvailability,
-} from "../../agents/worktrees/session-lifecycle.js";
-import { hasSameSessionRowFactsOwner } from "../../config/sessions/session-row-facts-owner.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
@@ -94,12 +89,12 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         respond(true, { session: null });
         return undefined;
       }
-      const binding =
-        record.materialized.row.worktreeState === undefined && !record.privateSource
-          ? record.entry.worktree
-          : undefined;
-      if (binding || params.includeNativeSubagents) {
-        return { record, entry: record.entry, binding };
+      const recoverWorktree =
+        record.materialized.row.worktreeState === undefined &&
+        !record.privateSource &&
+        Boolean(record.entry.worktree);
+      if (recoverWorktree || params.includeNativeSubagents) {
+        return { record, entry: record.entry, recoverWorktree };
       }
       respond(true, { session: presentation.present(record, presentationOptions) });
       return undefined;
@@ -107,42 +102,14 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
     if (!selection) {
       return;
     }
-    const { record: selected, entry, binding } = selection;
-    const target = {
-      key: selected.key,
-      agentId: selected.agentId,
-      storePath: selected.storeTarget.storePath,
-    };
-    const worktreeState = binding
-      ? sessionWorktreeAvailability(
-          await reconcileSessionWorktreeAvailability(
-            undefined,
-            process.env,
-            () => {
-              signal?.throwIfAborted();
-              sessionMutationAuthorization?.assertCurrent();
-              const live = projection.capture(target)?.storedEntry;
-              if (
-                !projection.isCurrent(selected) ||
-                !live ||
-                !hasSameSessionRowFactsOwner(entry, live) ||
-                live.worktree?.branch !== binding.branch ||
-                live.worktree.repoRoot !== binding.repoRoot
-              ) {
-                throw new Error("Session changed while recovering its workspace");
-              }
-            },
-            {
-              sessionKey: selected.key,
-              binding,
-              createdAt: entry.createdAt,
-              updatedAt: entry.updatedAt,
-            },
-          ),
-          selected.key,
-        )
-      : undefined;
+    const { record: selected, entry, recoverWorktree } = selection;
     try {
+      if (recoverWorktree) {
+        await projection.recoverMissingWorktree(selected, () => {
+          signal?.throwIfAborted();
+          sessionMutationAuthorization?.assertCurrent();
+        });
+      }
       const readParams = {
         agentId: selected.agentId,
         sessionKey: selected.key,
@@ -235,17 +202,8 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             return;
           }
           assertCurrent();
-          const session = presentation.present(current, presentationOptions);
           respond(true, {
-            session:
-              session &&
-              worktreeState !== undefined &&
-              session.worktreeState === undefined &&
-              hasSameSessionRowFactsOwner(entry, current.entry) &&
-              current.entry.worktree?.branch === binding?.branch &&
-              current.entry.worktree?.repoRoot === binding?.repoRoot
-                ? { ...session, worktreeState }
-                : session,
+            session: presentation.present(current, presentationOptions),
             ...(nativeSubagents === undefined ? {} : { nativeSubagents }),
           });
         });
@@ -256,7 +214,12 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       respond(
         false,
         undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, "Unable to read native subagents"),
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          params.includeNativeSubagents
+            ? "Unable to read native subagents"
+            : "Unable to describe session",
+        ),
       );
     }
   },

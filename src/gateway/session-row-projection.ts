@@ -1,5 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  reconcileSessionWorktreeAvailability,
+  sessionWorktreeAvailability,
+} from "../agents/worktrees/session-lifecycle.js";
 import type { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
   isSessionStoreTopologyChange,
@@ -647,6 +652,50 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       disposed ? undefined : inOwnerContext(() => metadata.readPrepared(epoch)),
     readPreparedSpawnedBy,
     describe,
+    async recoverMissingWorktree(selected: records.MaterializedRow, assertRequest: () => void) {
+      const { entry } = selected;
+      const binding = entry.worktree;
+      if (!binding || selected.privateSource) {
+        return;
+      }
+      const id = records.identity(selected);
+      const currentRow = () => {
+        assertRequest();
+        const current = rows.get(id);
+        const live = current?.storedEntry;
+        if (
+          !current ||
+          !live ||
+          !records.isCurrentGeneration(selected, current) ||
+          !hasSameSessionRowFactsOwner(entry, live) ||
+          live.worktree?.branch !== binding.branch ||
+          live.worktree.repoRoot !== binding.repoRoot
+        ) {
+          throw new Error("Session changed while recovering its workspace");
+        }
+        return current;
+      };
+      if (currentRow().retainedDatabaseFacts?.worktree !== null) {
+        return;
+      }
+      const observation = await reconcileSessionWorktreeAvailability(undefined, env, currentRow, {
+        sessionKey: selected.key,
+        binding,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      });
+      const current = currentRow();
+      // Re-adopted checkouts publish through the registry. Retain observations with no record.
+      if (
+        !observation.record &&
+        current.retainedDatabaseFacts?.worktree === null &&
+        sessionWorktreeAvailability(observation, current.key)
+      ) {
+        current.missingWorktree = { binding, generation: current.generation, observation };
+        enqueue(current);
+        revisions.publishFacts(current);
+      }
+    },
     ...rowRelations.createSessionRowAncestorReads({
       state: () => ({ cfg, context: metadata.current }),
       referenced,

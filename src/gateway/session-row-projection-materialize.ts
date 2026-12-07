@@ -341,6 +341,15 @@ export function readResidentSessionRow(
   if (!databaseFacts) {
     throw new Error("Session rows require prepared database facts");
   }
+  const missing = row.missingWorktree;
+  const binding = row.entry.worktree;
+  const observedWorktree =
+    missing?.generation === row.generation &&
+    binding?.id === missing.binding.id &&
+    binding.branch === missing.binding.branch &&
+    binding.repoRoot === missing.binding.repoRoot
+      ? missing.observation
+      : undefined;
   let read: ReturnType<typeof readSessionRowInputs>;
   try {
     read = readSessionRowInputs({
@@ -353,7 +362,7 @@ export function readResidentSessionRow(
       runtimeResolution,
       preparedModelMetadata: readPreparedGatewayModelMetadata(cfg),
       preparedRepositoryWorkspace: databaseFacts.repositoryWorkspace,
-      preparedWorktree: databaseFacts.worktree,
+      preparedWorktree: databaseFacts.worktree ?? observedWorktree,
       configuredAgentIds: params.configuredAgentIds,
       store: prepared?.entries ?? {},
       storePath: row.storeTarget.storePath,
