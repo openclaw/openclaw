@@ -480,7 +480,7 @@ export function withPluginStatePublication(
   context: OpenClawStateWorkerContext,
   values: ReadonlyMap<string, string> | undefined,
   onCommitted?: (facts: unknown) => void,
-  scope?: PluginStatePublicationScope,
+  scope?: PluginStatePublicationScope | readonly PluginStatePublicationScope[],
   effect?: PluginStatePublicationEffect,
 ): SqliteWorkerAdmissionFactory {
   let submitted = values;
