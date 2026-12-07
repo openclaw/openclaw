@@ -42,12 +42,16 @@ export function captureLocalServiceOutput(
   healthHeaders: HeadersInit | undefined,
 ): void {
   let truncated = false;
+  const healthPort = URL.parse(diagnostics.healthUrl)?.port ?? "";
+  const args = service.args ?? [];
   const values = [
     ...Object.values(service.env ?? {}),
     ...Object.entries(process.env).flatMap(([key, value]) =>
       value && isSensitiveFieldKey(key) ? [value] : [],
     ),
-    ...(service.args ?? []),
+    ...args.filter(
+      (arg, index) => !(healthPort && args[index - 1] === "--port" && arg === healthPort),
+    ),
     ...collectRequestHeaderSecretValues(healthHeaders ?? {}),
   ];
   const secretValues = [

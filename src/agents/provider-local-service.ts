@@ -58,6 +58,22 @@ const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
 
+// Metadata header names from openai@7.65.0 and @anthropic-ai/sdk@0.137.0.
+const SDK_METADATA_HEADER_NAMES = [
+  "x-stainless-arch",
+  "x-stainless-custom-poll-interval",
+  "x-stainless-helper",
+  "x-stainless-helper-method",
+  "x-stainless-lang",
+  "x-stainless-os",
+  "x-stainless-package-version",
+  "x-stainless-poll-helper",
+  "x-stainless-retry-count",
+  "x-stainless-runtime",
+  "x-stainless-runtime-version",
+  "x-stainless-timeout",
+];
+
 const MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL = Symbol.for("openclaw.modelProviderLocalService");
 
 type ModelWithProviderLocalService = {
@@ -108,18 +124,35 @@ export async function ensureModelProviderLocalService(
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
-  return await ensureProviderLocalService(
+  const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
+  const service = getModelProviderLocalService(model);
+  const diagnosticHeaders = service ? new Headers(headers) : undefined;
+  if (diagnosticHeaders) {
+    // Provider plugin headers outside model.headers can be excluded as SDK metadata.
+    // Keyless custom sessions' models.json-only headers can be excluded as SDK metadata.
+    const configuredNames = new Set(
+      Object.keys(model.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    for (const name of SDK_METADATA_HEADER_NAMES) {
+      if (!configuredNames.has(name)) {
+        diagnosticHeaders.delete(name);
+      }
+    }
+  }
+
+  return await ensureProviderLocalServiceWithDiagnostics(
     attachProviderAuthAuthority(
       {
         providerId: model.provider,
         baseUrl: model.baseUrl,
-        headers: buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders),
-        service: getModelProviderLocalService(model),
+        headers,
+        service,
         reconcile: getModelProviderLocalServiceReconciler(model),
       },
       getProviderAuthAuthority(model),
     ),
     signal,
+    diagnosticHeaders,
   );
 }
 
@@ -127,7 +160,15 @@ export async function ensureProviderLocalService(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
-  const lease = await acquireProviderLocalService(target, signal);
+  return await ensureProviderLocalServiceWithDiagnostics(target, signal);
+}
+
+async function ensureProviderLocalServiceWithDiagnostics(
+  target: ProviderLocalServiceTarget,
+  signal?: AbortSignal | null,
+  diagnosticHeaders?: Headers,
+): Promise<ProviderLocalServiceLease | undefined> {
+  const lease = await acquireProviderLocalService(target, signal, diagnosticHeaders);
   if (!lease || !target.reconcile) {
     return lease;
   }
@@ -145,6 +186,7 @@ export async function ensureProviderLocalService(
 async function acquireProviderLocalService(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
+  diagnosticHeaders?: Headers,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const service = target.service;
   if (!service) {
@@ -159,6 +201,7 @@ async function acquireProviderLocalService(
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
   const healthHeaders = buildHealthProbeHeaders(target.headers);
+  const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
   let current = services.get(key);
@@ -204,7 +247,7 @@ async function acquireProviderLocalService(
     if (owned) {
       owned.issuedLeases += 1;
     }
-    return createLocalServiceLease(release, owned ? managed.diagnostics : undefined, healthHeaders);
+    return createLocalServiceLease(release, owned ? managed.diagnostics : undefined, outputHeaders);
   };
 
   try {
@@ -239,6 +282,7 @@ async function acquireProviderLocalService(
           service,
           healthUrl,
           healthHeaders,
+          outputHeaders,
           managed,
           assertAuthCurrent,
         };
@@ -405,6 +449,7 @@ async function startAndWaitForLocalService(params: {
   service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
   healthHeaders: HeadersInit | undefined;
+  outputHeaders: Headers | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;
   assertAuthCurrent?: () => void;
@@ -457,7 +502,7 @@ async function startAndWaitForLocalService(params: {
   diagnostics.pid = child.pid;
   diagnostics.waitForExit = (waitSignal) => once(child, "exit", { signal: waitSignal });
   child.stdout?.resume();
-  captureLocalServiceOutput(child, diagnostics, service, healthHeaders);
+  captureLocalServiceOutput(child, diagnostics, service, params.outputHeaders);
   child.unref();
   child.once("exit", (code, signalLocal) => {
     const exit = { code, signal: signalLocal };
