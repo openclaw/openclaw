@@ -146,15 +146,22 @@ export function prepareLiveModelSwitchAfterRun(params: {
   };
 }
 
+function hasDifferentLiveSessionModelRef(
+  current: { provider: string; model: string },
+  next: LiveSessionModelSelection,
+): boolean {
+  return (
+    (current.provider !== next.provider || current.model !== next.model) &&
+    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next)
+  );
+}
+
 function hasDifferentPersistedLiveSessionModelSelection(
   current: LiveSessionModelSelection,
   next: LiveSessionModelSelection,
 ): boolean {
-  const modelSelectionDiffers =
-    (current.provider !== next.provider || current.model !== next.model) &&
-    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next);
   return (
-    modelSelectionDiffers ||
+    hasDifferentLiveSessionModelRef(current, next) ||
     normalizeOptionalString(current.agentRuntimeOverride) !== next.agentRuntimeOverride ||
     normalizeOptionalString(current.authProfileId) !== next.authProfileId ||
     (normalizeOptionalString(current.authProfileId) ? current.authProfileIdSource : undefined) !==
@@ -230,11 +237,8 @@ function hasDifferentLiveSessionModelSelection(params: {
   next: LiveSessionModelSelection;
 }): boolean {
   const { current, next } = params;
-  const modelSelectionDiffers =
-    (current.provider !== next.provider || current.model !== next.model) &&
-    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next);
   return (
-    modelSelectionDiffers ||
+    hasDifferentLiveSessionModelRef(current, next) ||
     hasDifferentLiveSessionRuntime({
       cfg: params.cfg,
       agentId: params.agentId,
