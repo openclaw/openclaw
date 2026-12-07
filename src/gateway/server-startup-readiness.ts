@@ -36,7 +36,7 @@ export async function logGatewayReady(
   const { waitForAgentPreparation, ...once } = params;
   if (waitForAgentPreparation && readiness.agentDatabases?.length) {
     void Promise.all(
-      readiness.agentDatabases.map(({ agentId }) => waitForAgentPreparation(agentId)),
+      readiness.agentDatabases.map(async ({ agentId }) => await waitForAgentPreparation(agentId)),
     ).then(
       () => logGatewayReady(once, updateCanary),
       () => {},
