@@ -196,26 +196,25 @@ function sendSecretEgressRequest(
           }
           return;
         }
-        // Write completion also progresses when an injected TLS response misses drain.
-        void (async () => {
-          try {
-            for await (const chunk of upstreamResponse) {
-              await new Promise<void>((resolve, reject) => {
-                forward.response.write(chunk, (error) => {
-                  if (error) {
-                    reject(error);
-                  } else {
-                    resolve();
-                  }
-                });
-              });
-            }
-            forward.response.end();
-          } catch {
-            upstreamResponse.destroy();
-            forward.response.destroy();
+        // Only pause for backpressure; write completion does not depend on drain.
+        upstreamResponse.on("data", (chunk: Buffer) => {
+          let paused = false;
+          if (
+            !forward.response.write(chunk, (error) => {
+              if (error) {
+                upstreamResponse.destroy();
+                forward.response.destroy();
+              } else if (paused) {
+                upstreamResponse.resume();
+              }
+            })
+          ) {
+            paused = true;
+            upstreamResponse.pause();
           }
-        })();
+        });
+        upstreamResponse.once("end", () => forward.response.end());
+        upstreamResponse.resume();
       },
     ),
   );
