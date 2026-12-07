@@ -339,7 +339,8 @@ that is cut short.
    hand can have a tool filter that leaves one out), or a call says the
    account is not connected, stop with
    `Scribe status: failed — the Notion connection <name> is not connected or does not offer notion-get-self, notion-search and notion-fetch`.
-   Call `notion-get-self` and note `workspace.id`. If the connection does not
+   Call `notion-get-self` and note `workspace.id` and the ID of the signed-in
+   Notion user it returns. If the connection does not
    offer `notion-get-tool-access`, skip the rest of this step: the plan is
    then checked by step 3 alone, from the search notices and the script.
    Otherwise call `notion-get-tool-access` with `{"tool_names": ["search"]}`.
@@ -355,8 +356,8 @@ that is cut short.
    `Knowledge scribe checkpoint · Learn from Notion · <name>`. So two
    connections never share a checkpoint. Its first lines are
    `Start: YYYY-MM-DD` (the start date the prompt set when the page was
-   created), `Connection: <name>`, `Workspace: <workspace id>` and
-   `Coverage: edited` or `Coverage: created`; then, once known,
+   created), `Connection: <name>`, `Workspace: <workspace id>`,
+   `User: <user id>` and `Coverage: edited` or `Coverage: created`; then, once known,
    `Edited through: <time>`, `Capped days: <dates>` and, for `created` pages
    only, `Followed from: <date> · not reported` or
    `Followed from: <date> · reported <n> days` (step 3 explains both). Then
@@ -371,7 +372,7 @@ that is cut short.
    next run fetches the page again. Lines record outcomes only: never write resume notes, plans or
    instructions for a later run on the page. Create the page with
    `knowledge_save_page` (type `note`) on the first run, writing the prompt's
-   start date, the connection, the workspace and the coverage.
+   start date, the connection, the workspace, the user and the coverage.
    - Before creating it, make sure no other connection already follows this
      workspace in this store: `knowledge_grep` for notes whose title starts
      `Knowledge scribe checkpoint · Learn from Notion` and read their first
@@ -383,6 +384,11 @@ that is cut short.
      `Scribe status: failed — the Notion connection <name> is signed in to another workspace than this scribe started with`.
      A connection belongs to one workspace for the life of its scribe; this
      is what keeps one workspace from being read into another's checkpoint.
+   - `User` names another Notion user than step 1 found: stop with
+     `Scribe status: failed — the Notion connection <name> is signed in as another Notion user than this scribe started with`.
+     Every listing filters by the signed-in user, so another user's
+     `Edited through` and `Followed from` would skip their pages. A
+     checkpoint without a `User` line gets one now.
    - `Coverage` differs from the settings: write the new one and remove
      `Edited through`, `Capped days` and `Followed from`. The listing then
      starts from `Start` again; pages already in Knowledge come back

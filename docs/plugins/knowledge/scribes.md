@@ -310,18 +310,18 @@ listing may only have been unshared, so it is never treated as deleted. Signed
 file, cover, and icon links are removed before anything is saved, and the saved
 document keeps the page's stable Notion link.
 
-The checkpoint page records the connection and the workspace the scribe started
-with (the first run reads the workspace from the connection; you never enter an
-ID), the coverage, the edit time read through (`Edited through`), days listed
+The checkpoint page records the connection, the workspace and the Notion user
+the scribe started with (the first run reads them from the connection; you never
+enter an ID), the coverage, the edit time read through (`Edited through`), days listed
 only in part (`Capped days`), for **Pages you created** the date from which
 pages are still followed when that is less than 90 days (`Followed from`), and
 recent pages with their outcome. A page that fails three times is left until it
 changes again, and that run reports `needs attention`. After each later change
 it is read once more.
 
-A scribe stays with one workspace. If its connection is later signed in to
-another workspace, runs stop and say so. Either sign the original workspace in
-again, or, to follow the new one: turn the scribe off (**Remove automation…**),
+A scribe stays with one workspace and one Notion user. If its connection is
+later signed in to another workspace, or as another person, runs stop and say
+so. Either sign the original account in again, or, to follow the new one: turn the scribe off (**Remove automation…**),
 ask the agent to withdraw the checkpoint page (see
 [Corrections](/plugins/knowledge/corrections)), then start the scribe again.
 
