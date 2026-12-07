@@ -38,6 +38,7 @@ final class ControlUINativeGatewayAuthHandler: NSObject, WKScriptMessageHandlerW
     private let accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission?
     weak var webView: WKWebView?
     var document = IOSDeviceSettingsDocument()
+    var onNativeSignInSupport: (() -> Void)?
 
     init(
         url: URL,
@@ -56,6 +57,12 @@ final class ControlUINativeGatewayAuthHandler: NSObject, WKScriptMessageHandlerW
         didReceive message: WKScriptMessage,
         replyHandler: @escaping @MainActor (Any?, String?) -> Void)
     {
+        // A current Dashboard announces the WebKit signer at startup. Released pages prove support with a challenge.
+        if message.body as? String == "ready", self.isAvailable(for: message) {
+            self.onNativeSignInSupport?()
+            replyHandler(true, nil)
+            return
+        }
         guard self.isAvailable(for: message),
               let provider = self.provider, provider.isCurrent(),
               let request = Request(message.body)
@@ -63,6 +70,7 @@ final class ControlUINativeGatewayAuthHandler: NSObject, WKScriptMessageHandlerW
             replyHandler(nil, "Native gateway authentication is unavailable for this document.")
             return
         }
+        self.onNativeSignInSupport?()
         let documentID = self.document.id
         Task { @MainActor [weak self] in
             do {

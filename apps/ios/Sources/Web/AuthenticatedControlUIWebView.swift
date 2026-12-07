@@ -360,33 +360,49 @@ enum AuthenticatedControlUIWebViewNavigationDecision: Equatable {
 @MainActor
 @Observable
 final class DashboardEmbedCompatibility {
+    enum LoadError: Equatable {
+        case http(Int)
+        case navigation
+    }
+
     private var documentID: UUID?
     private var receivedStatus = false
+    private var supportsNativeSignIn = false
     private var hasEmbedMarker = false
     private var deadlineReached = false
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
     @ObservationIgnored private weak var loadedWebView: WKWebView?
-    /// A Gateway HTTP error that replaced the document; the host shows a native page with Reload.
-    private(set) var httpErrorStatus: Int?
+    fileprivate(set) var loadError: LoadError?
 
     var needsGatewayUpgrade: Bool {
         self.deadlineReached && !(self.receivedStatus && self.hasEmbedMarker)
     }
 
-    func didReceiveHTTPError(statusCode: Int) {
-        self.httpErrorStatus = statusCode
+    var needsNativeSignInUpgrade: Bool {
+        self.deadlineReached && !self.supportsNativeSignIn
+    }
+
+    func didFailAccessNavigation(_ error: (any Error)? = nil) {
+        // A failed provisional navigation can leave a usable, committed page on screen.
+        guard self.documentID == nil, self.loadError == nil, (error as? URLError)?.code != .cancelled else { return }
+        self.loadError = .navigation
     }
 
     func reload() {
-        self.httpErrorStatus = nil
+        self.loadError = nil
     }
 
-    func beginDocument() -> UUID {
+    func beginDocument(nativeAuth: ControlUINativeGatewayAuthHandler) -> UUID {
         self.cancelChecks()
         let id = UUID()
         self.documentID = id
         self.receivedStatus = false
+        self.supportsNativeSignIn = false
+        nativeAuth.onNativeSignInSupport = { [weak self] in
+            guard let self, self.documentID == id else { return }
+            self.supportsNativeSignIn = true
+        }
         self.hasEmbedMarker = false
         self.deadlineReached = false
         return id
@@ -585,7 +601,12 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     static func embedScript(url: URL, isPad: Bool = UIDevice.current.userInterfaceIdiom == .pad) -> String? {
         let formFactor = isPad ? "pad" : "phone"
         return IOSDeviceSettingsBridge.originGatedScript(
-            "window.__OPENCLAW_NATIVE_EMBED__ = { platform: 'ios', formFactor: '\(formFactor)' };", url: url)
+            """
+            window.__OPENCLAW_NATIVE_EMBED__ = { platform: 'ios', formFactor: '\(formFactor)' };
+            window.addEventListener('openclaw:native-gateway-auth-ready', () => {
+              window.webkit.messageHandlers.OpenClawNativeGatewayAuth.postMessage('ready').catch(() => {});
+            }, { once: true });
+            """, url: url)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -598,7 +619,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard self.activeNavigation === navigation else { return }
         // WebKit retains the previous committed page when a provisional navigation fails.
-        self.compatibilityDocumentID = self.embedCompatibility?.beginDocument()
+        self.compatibilityDocumentID = self.embedCompatibility?.beginDocument(nativeAuth: self.nativeAuth)
         self.deviceSettingsBridge?.didCommitDocument(in: webView)
         self.nativeAuth.document.commitNavigation()
     }
@@ -608,22 +629,30 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.embedCompatibility?.didFinishLoading(documentID: compatibilityDocumentID, in: webView)
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError _: any Error) {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         guard self.activeNavigation === navigation else { return }
-        self.retireEmbedCompatibility()
-        self.deviceSettingsBridge?.retireDocument(in: webView)
-        self.nativeAuth.document.retire()
+        self.retireFailedDocument(in: webView, error: error)
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError _: any Error) {
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: any Error)
+    {
         guard self.activeNavigation === navigation else { return }
+        if self.accessCookie != nil { self.embedCompatibility?.didFailAccessNavigation(error) }
         self.deviceSettingsBridge?.didFailProvisionalNavigation(in: webView)
         self.nativeAuth.document.failProvisionalNavigation()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         self.activeNavigation = nil
+        self.retireFailedDocument(in: webView)
+    }
+
+    private func retireFailedDocument(in webView: WKWebView, error: (any Error)? = nil) {
         self.retireEmbedCompatibility()
+        if self.accessCookie != nil { self.embedCompatibility?.didFailAccessNavigation(error) }
         self.deviceSettingsBridge?.retireDocument(in: webView)
         self.nativeAuth.document.retire()
     }
@@ -712,7 +741,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
             return
         }
         decisionHandler(.cancel)
-        embedCompatibility.didReceiveHTTPError(statusCode: httpErrorStatus)
+        embedCompatibility.loadError = .http(httpErrorStatus)
     }
 
     /// Gateway errors such as a disabled Control UI or assets still being prepared arrive as

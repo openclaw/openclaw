@@ -148,6 +148,7 @@
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.f0f94be02e746f83","source":"Accessories"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.325fd2c9cfdb95c2","source":"Advanced"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.c0220288e78324ae","source":"Clear cache?"},
+    {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.6a3c641cfd1e257e","source":"Open Gateway settings"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.49e10e1db017a3f0","source":"Permissions"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.aa0a122ae54b2612","source":"Settings"},
     {"path":"apps/ios/Sources/Settings/SettingsHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.f1e75cbc9b25ef30","source":"Storage"},
