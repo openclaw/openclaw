@@ -136,7 +136,6 @@ type ExecutePreparedReplyAgentRunInput = Omit<
     getActiveSessionEntry: () => SessionEntry | undefined;
     onCompactionNoticePayload: (payload: ReplyPayload) => void;
     preflightCompactionApplied: boolean;
-    recoveryMemoryFlushAttempted?: boolean;
     setRunFollowupTurn: (runner: FinalizeReplyAgentRunInput["runFollowupTurn"]) => void;
     shouldEmitToolOutput: () => boolean;
     shouldEmitToolResult: () => boolean;
@@ -260,6 +259,8 @@ async function executePreparedReplyAgentRunWithCompletion(
         if (!hookResult?.handled) {
           return hookResult;
         }
+        await followupRun.userTurnTranscriptRecorder?.persistHandledReply?.();
+        activeSessionEntry = getActiveSessionEntry();
         const hookReply = hookResult.reply ?? {};
         const hookFinalDeliveryText = buildRecoverablePendingFinalDeliveryText([hookReply]);
         const normalizedHookReplies = normalizePendingFinalDeliveryPayloads([hookReply]);

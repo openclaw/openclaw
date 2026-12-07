@@ -500,10 +500,7 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
 const TRANSITIVE_IMPORTER_OWNERS =
   /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
 
-const REPLY_COMPACTION_PROOFS = [
-  "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
-  "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
-];
+const REPLY_COMPACTION_PROOF = "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts";
 
 // Cross-boundary proofs the bounded import walk can miss. Exact test paths opt
 // in even when a proof is normally PR-exempt.
@@ -519,21 +516,18 @@ const BEHAVIOR_DEPENDENCIES = [
   {
     // Request-time compaction affects both reply fallback and persisted usage.
     owners: [
-      /^src\/agents\/(?:compaction|embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
+      /^src\/agents\/(?:embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
       /^packages\/agent-core\/src\/harness\/compaction\/[^/.]+\.ts$/u,
     ],
     tests: [
-      ...REPLY_COMPACTION_PROOFS,
+      REPLY_COMPACTION_PROOF,
       "src/cron/session-context-accounting.gateway.integration.test.ts",
     ],
   },
   {
     // Reply maintenance orchestration can change without changing context accounting.
-    owners: [
-      /^src\/agents\/agent-hooks\/compaction-safeguard\.ts$/u,
-      /^src\/auto-reply\/reply\/agent-runner-(?:memory(?:-runtime)?|run)\.ts$/u,
-    ],
-    tests: REPLY_COMPACTION_PROOFS,
+    owners: [/^src\/auto-reply\/reply\/agent-runner-(?:memory(?:-runtime)?|run)\.ts$/u],
+    tests: [REPLY_COMPACTION_PROOF],
   },
   {
     // Registration and control determine which descendant a native Stop can reach.

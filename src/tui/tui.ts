@@ -812,10 +812,21 @@ async function runTuiUnlocked(
     ownsConnection: (generation) => generation === connectionGeneration && !exitRequested,
   });
 
-  const updateHeader = () => {
-    const sessionLabel = formatSessionKey(
-      sessionRestore.provisionalSessionKey ?? state.currentSessionKey,
-    );
+  let visibleEditorKey: string | undefined;
+  const updateHeaderAndEditor = () => {
+    const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
+    const nextKey = editorKey(state.currentAgentId, displayedSession);
+    if (visibleEditorKey && visibleEditorKey !== nextKey) {
+      submitBurst.flush();
+      // /new parks the original editor before creation so later input cannot enter its undo stack.
+      if (!sessionEditors.has(visibleEditorKey)) {
+        sessionEditors.set(visibleEditorKey, editor);
+      }
+      showEditor(sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme));
+      sessionEditors.delete(nextKey);
+    }
+    visibleEditorKey = nextKey;
+    const sessionLabel = formatSessionKey(displayedSession);
     const agentLabel = formatAgentLabel(state.currentAgentId);
     const title = opts.title ?? "openclaw tui";
     const text = `${title} - ${client.connection.url} - agent ${agentLabel} - session ${sessionLabel}`;
@@ -991,7 +1002,7 @@ async function runTuiUnlocked(
         setConsoleSubsystemFilter(["__openclaw_tui_quiet__"]);
         tui.start();
         tui.setFocus(editor);
-        updateHeader();
+        updateHeaderAndEditor();
         updateFooter();
         tui.requestRender(true);
       }
@@ -1128,28 +1139,17 @@ async function runTuiUnlocked(
     initialSessionInput,
     initialSessionAgentId,
     resolveSessionSelection,
-    updateHeader,
+    updateHeader: updateHeaderAndEditor,
     updateFooter,
     updateAutocompleteProvider,
     setActivityStatus,
     invalidateRunOwnership: () => invalidateSessionRunOwnership(),
     clearLocalRunIds: localRunIds.clear,
     rememberSessionKey: sessionMemory.remember,
-    switchEditor: (next): void => {
-      // Flush Enter against its original chat before changing the send target.
-      submitBurst.flush();
-      const outgoing = editorKey(currentAgentId, currentSessionKey);
-      // /new parks the original editor before creation so later input cannot enter its undo stack.
-      if (!sessionEditors.has(outgoing)) {
-        sessionEditors.set(outgoing, editor);
-      }
-      const nextKey = editorKey(next.agentId, next.key);
-      showEditor(sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme));
-      sessionEditors.delete(nextKey);
-    },
+    flushEditorSubmit: () => submitBurst.flush(),
     onSessionSelection: () => {
       sessionRestore.supersede();
-      updateHeader();
+      updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
     },
@@ -1551,7 +1551,7 @@ async function runTuiUnlocked(
         refreshAgents,
         () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
         () => {
-          updateHeader();
+          updateHeaderAndEditor();
           updateFooter();
           updateAutocompleteProvider();
           return refreshQuestions();
@@ -1685,7 +1685,7 @@ async function runTuiUnlocked(
       await sessionRestore.preview();
     }
     if (!exitRequested) {
-      updateHeader();
+      updateHeaderAndEditor();
       setConnectionStatus(isLocalMode ? "starting local runtime" : "connecting");
       updateFooter();
       tui.start();

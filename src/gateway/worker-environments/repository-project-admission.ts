@@ -22,6 +22,7 @@ import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-sta
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { gitHubPublicApi } from "../github-public-api.js";
 import { assertRepositoryDispatchAdmission } from "../repository-dispatch.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import {
   resolveEnvironmentRecipe,
   type EnvironmentRecipe,
@@ -51,6 +52,13 @@ const PINNED_REPOSITORY_QUERY = `query PinnedRepository($repositoryId: ID!, $com
     }
   }
 }`;
+/** Admitted public content only; credentials and caller lifetime are never retained. */
+export type RepositorySourceFacts = {
+  metadata: { repositoryId: string; defaultBranch: unknown; private: boolean };
+  tree: string;
+  setupRecipe?: string;
+  recipe?: EnvironmentRecipe;
+};
 type AdmissionRequest = {
   namespace: string;
   getConfig: () => OpenClawConfig;
@@ -58,6 +66,7 @@ type AdmissionRequest = {
   signal?: AbortSignal;
   readNativeCredential?: GitHubCredentialReader;
   retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+  retainedSources?: { scope: string; entries: Map<string, RepositorySourceFacts> };
   knownRecipe?: (
     project: RepositoryWorkerProjectSnapshot,
   ) => { setupRecipe?: string; recipe?: EnvironmentRecipe } | undefined;
@@ -93,6 +102,16 @@ function sourceChanged(): never {
 
 /** Admit source before capacity selection; credentials remain with this Gateway owner. */
 export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequest) {
+  let githubReads = 0;
+  let sourceReused = false;
+  using diagnostics = startSlowRequestDiagnostics<string>(
+    log,
+    "slow repository source admission",
+    "worker.repositorySourceAdmission",
+    "sourceResolution",
+    () => ({ githubReads, sourceReused }),
+    ["agentLifecycleSqlite", "githubHttp"],
+  );
   const expected = params.expected && readRepositoryWorkerProjectSnapshot(params.expected);
   const request = expected
     ? {
@@ -109,6 +128,7 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
   if (!url || (request.baseCommit !== undefined && !GitObject.test(request.baseCommit))) {
     throw new Error("Repository preparation requires a GitHub URL and a valid pinned commit");
   }
+  diagnostics?.mark("agentLifecycleSqlite");
   const agent =
     expected?.source.owner.agent ??
     (await captureAgentLifecycleBinding(params.getConfig, request.agentId));
@@ -124,8 +144,13 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     }
   };
   const assertAgentPrepared = async () => {
-    if (!(await matchesAgentLifecycleBindingAsync(getConfig, agent))) {
-      sourceChanged();
+    const finished = diagnostics?.observeSpan("agentLifecycleSqlite");
+    try {
+      if (!(await matchesAgentLifecycleBindingAsync(getConfig, agent))) {
+        sourceChanged();
+      }
+    } finally {
+      finished?.();
     }
   };
   const assertCaller = () => {
@@ -167,6 +192,7 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     assertAgent();
     return identity;
   };
+  diagnostics?.mark("credentialAdmission");
   await assertAgentPrepared();
   assertAdmission();
   let identity = await prepareIdentity(assertCaller);
@@ -179,6 +205,24 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     assertAgent();
     identity.assertSelected();
   };
+  const retainedKey = (baseCommit: string) =>
+    stableStringify([
+      params.namespace,
+      params.retainedSources?.scope,
+      agent,
+      url,
+      baseCommit,
+      identity.cacheScope,
+    ]);
+  const requestedCommit =
+    request.baseCommit ?? (request.ref && GitObject.test(request.ref) ? request.ref : undefined);
+  const retained = requestedCommit
+    ? params.retainedSources?.entries.get(retainedKey(requestedCommit))
+    : undefined;
+  if (retained) {
+    assertCurrent();
+    sourceReused = true;
+  }
   const endpoint = `${gitHubPublicApi.GITHUB_API_BASE_URL}/repos${repositoryPath}`;
   // A GitHub blip must not discard a provisioned machine, but these reads prove current
   // access: each attempt rechecks its owner, and exhausted attempts still fail closed.
@@ -191,17 +235,24 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
   ): Promise<unknown> =>
     retryAsync(
       async () => {
+        githubReads++;
         assertOwner();
-        const response = await gitHubPublicApi.fetchGitHubApi(
-          graphql ? gitHubPublicApi.GITHUB_GRAPHQL_URL : endpoint + suffix,
-          fetch,
-          readIdentity.token,
-          async () => sourceChanged(),
-          readIdentity,
-          undefined,
-          signal,
-          graphql,
-        );
+        const finished = diagnostics?.observeSpan("githubHttp");
+        const response = await gitHubPublicApi
+          .fetchGitHubApi(
+            graphql ? gitHubPublicApi.GITHUB_GRAPHQL_URL : endpoint + suffix,
+            fetch,
+            readIdentity.token,
+            async () => sourceChanged(),
+            readIdentity,
+            undefined,
+            signal,
+            graphql,
+          )
+          .catch((error: unknown) => {
+            finished?.();
+            throw error;
+          });
         let value: unknown;
         try {
           assertOwner();
@@ -216,6 +267,7 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
               : await gitHubPublicApi.readGitHubJsonResponse(response, METADATA_MAX_BYTES);
         } finally {
           await gitHubPublicApi.discardResponse(response);
+          finished?.();
         }
         await readIdentity.revalidate();
         assertOwner();
@@ -294,17 +346,21 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     objectSha(commit.tree);
     return { metadata, commit };
   };
-  const pinnedRepository = expected
-    ? await readPinnedRepository(
-        expected.source.repositoryId,
-        expected.baseCommit,
-        identity,
-        assertAdmission,
-        params.signal,
-      )
-    : undefined;
+  diagnostics?.mark("repositoryLookup");
+  const pinnedRepository =
+    expected && !retained
+      ? await readPinnedRepository(
+          expected.source.repositoryId,
+          expected.baseCommit,
+          identity,
+          assertAdmission,
+          params.signal,
+        )
+      : undefined;
   const metadata =
-    pinnedRepository?.metadata ?? (await readRepository(identity, assertAdmission, params.signal));
+    retained?.metadata ??
+    pinnedRepository?.metadata ??
+    (await readRepository(identity, assertAdmission, params.signal));
   const repositoryId = metadata.repositoryId;
   if (expected && repositoryId !== expected.source.repositoryId) {
     sourceChanged();
@@ -322,7 +378,9 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     throw new Error("GitHub repository has no valid source reference; select a branch or commit.");
   }
   const pinned = request.baseCommit ?? (GitObject.test(requestedRef) ? requestedRef : undefined);
+  diagnostics?.mark("commitLookup");
   const commit =
+    (retained ? { sha: requestedCommit, tree: { sha: retained.tree } } : undefined) ??
     pinnedRepository?.commit ??
     (await read(
       pinned ? `/git/commits/${pinned}` : `/commits/${encodeURIComponent(requestedRef)}?per_page=1`,
@@ -397,7 +455,8 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     }
     return entries[0];
   };
-  const knownRecipe = params.knownRecipe?.(project);
+  diagnostics?.mark("recipeAdmission");
+  const knownRecipe = retained ?? params.knownRecipe?.(project);
   assertAdmission();
   if (knownRecipe?.recipe && knownRecipe.recipe.identity !== knownRecipe.setupRecipe) {
     sourceChanged();
@@ -466,11 +525,23 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
   }
   // A name can be deleted and recreated while immutable objects are being read.
   // Confirm the repository instance again before advertising reusable capacity.
-  const confirmed = await readRepository(identity, assertAdmission, params.signal);
+  diagnostics?.mark("repositoryConfirmation");
+  const confirmed = retained
+    ? metadata
+    : await readRepository(identity, assertAdmission, params.signal);
   if (confirmed.private !== metadata.private || confirmed.repositoryId !== repositoryId) {
     sourceChanged();
   }
   assertAdmission();
+  // Private/enterprise access can change without rotating the credential. Keep
+  // its access verification live; previously admitted public content needs no poll.
+  if (params.retainedSources && !retained && !requiresGitPack) {
+    const entries = params.retainedSources.entries;
+    entries.set(retainedKey(baseCommit), { metadata, tree, setupRecipe, recipe });
+    if (entries.size > 128) {
+      entries.delete(entries.keys().next().value!);
+    }
+  }
   const revalidate = async (signal?: AbortSignal) => {
     const assertSource = () => {
       signal?.throwIfAborted();

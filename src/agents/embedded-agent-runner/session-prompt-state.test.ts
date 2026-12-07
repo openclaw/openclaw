@@ -3,6 +3,7 @@ import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
@@ -15,9 +16,12 @@ import { log } from "./logger.js";
 import { buildAttemptSystemPrompt } from "./run/attempt-system-prompt.js";
 import {
   clearEmbeddedSessionPromptStates,
+  buildSystemPromptRouteKey,
+  parseSystemPromptRouteKey,
   beginSessionSystemPrompt,
   prepareEmbeddedSessionActiveProjectKeys,
   prepareSessionSystemPrompt,
+  prepareSessionPublicationToolListing,
   prepareSessionToolSurface,
   persistSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
@@ -271,6 +275,46 @@ describe("system prompt series", () => {
     expect(unchanged.systemPrompt).toBe(first.systemPrompt);
     expect(unchanged.update).toBeUndefined();
   });
+
+  it.each([false, true])(
+    "restores a saved route without its obsolete runtime policy (%s)",
+    async (legacyPolicy) => {
+      const route = {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        api: "anthropic-messages",
+        baseUrl: "https://api.anthropic.com",
+        personalProfile: "person-a",
+        harness: "openclaw",
+        surface: "direct",
+      };
+      const storedRoute = JSON.stringify([
+        route.provider,
+        route.model,
+        route.api,
+        route.baseUrl,
+        legacyPolicy,
+        route.personalProfile,
+        route.harness,
+        route.surface,
+      ]);
+      const entries: SessionEntry[] = [];
+      const first = project(base, [], storedRoute);
+      await persist(entries);
+      fixture.reload();
+
+      const currentRoute = buildSystemPromptRouteKey(route);
+      expect(parseSystemPromptRouteKey(storedRoute)).toMatchObject(route);
+      expect(parseSystemPromptRouteKey(currentRoute)).toMatchObject(route);
+      const next = project(changed, entries, currentRoute);
+      expect(next).toMatchObject({
+        restart: false,
+        seriesStatus: "pinned",
+        systemPrompt: first.systemPrompt,
+      });
+      expect(next.update?.content).toContain("## Changed\nNew.");
+    },
+  );
 
   it("keeps withheld continuation workspace files instead of announcing them removed", async () => {
     const render = async (contextFiles: EmbeddedContextFile[]) =>
@@ -646,6 +690,81 @@ describe("session tool surface", () => {
     },
   );
 
+  it.each(["warm", "restored", "legacy"] as const)(
+    "keeps the publication definition and pinned tools through discovery refresh (%s)",
+    async (mode) => {
+      const entries: SessionEntry[] = [];
+      const first = tool("github_publish", "Original publication actions");
+      bindAgentToolListingScope(first, "original-capabilities");
+      const listing = (current: AnyAgentTool, refresh = false) =>
+        prepareSessionPublicationToolListing({
+          state: fixture.state,
+          routeKey,
+          toolPolicy: "policy-a",
+          getEntries: () => entries,
+          tools: [current],
+          refresh,
+        });
+      const initial = definitions(surface(mode === "legacy" ? [first] : listing(first), entries));
+      await persist(entries);
+      if (mode !== "warm") {
+        fixture.reload();
+        surface([first], entries);
+      }
+      const series = fixture.state.toolSurface!;
+      const pinned = series.tools;
+      const current = tool("github_publish", "Discovered publication actions", {
+        type: "object",
+        properties: { discovered: { type: "boolean" } },
+      });
+      bindAgentToolListingScope(current, "discovered-capabilities");
+      const refreshed = listing(current, true);
+      expect(definitions(refreshed)).toEqual(initial);
+      expect(refreshed[0]!.execute).toBe(current.execute);
+      expect((fixture.state.pendingToolSurface ?? fixture.state.toolSurface)?.tools).toBe(pinned);
+      expect(series.tools).toBe(pinned);
+      expect(definitions(surface(refreshed, entries))).toEqual(initial);
+      await persist(entries);
+      expect(fixture.state.toolSurface?.tools).toBe(pinned);
+      fixture.reload();
+      expect(definitions(surface(listing(current, true), entries))).toEqual(initial);
+    },
+  );
+
+  it.each([false, true])(
+    "re-pins changed requester definitions without mutating the prior series (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const alice = tool("whoami", "Alice's account");
+      const bob = tool("whoami", "Bob's account");
+      const listing = (requesterMcpListingKey: string | undefined, tools: AnyAgentTool[]) =>
+        prepareSessionToolSurface({
+          state: fixture.state,
+          routeKey,
+          toolPolicy: "policy-a",
+          entries,
+          tools,
+          requesterMcpListingKey,
+        });
+      listing("alice", [alice]);
+      await persist(entries);
+      if (restored) {
+        fixture.reload();
+      }
+      listing(undefined, [alice]);
+      const previous = fixture.state.toolSurface!;
+      const changed = listing("bob", [bob]);
+      expect(definitions(changed)).toEqual(definitions([bob]));
+      expect(changed[0]!.execute).toBe(bob.execute);
+      expect(fixture.state.pendingToolSurface).not.toBe(previous);
+      expect(previous.tools).toEqual(definitions([alice]));
+      expect(fixture.prepare("Base.", entries).restart).toBe(false);
+      await persist(entries);
+      fixture.reload();
+      expect(definitions(listing(undefined, [bob]))).toEqual(definitions([bob]));
+    },
+  );
+
   it("shares published descriptors across sessions without sharing changed or mutable definitions", () => {
     const parameters = publishRuntimeToolInputSchema({ type: "object", properties: {} }).schema;
     const pin = (name: string, description: string, schema = parameters) => {
@@ -766,42 +885,29 @@ describe("session tool surface", () => {
     expect(JSON.stringify((await read.execute("x", {})).content)).toContain("read ran");
   });
 
-  it("admits new tools but serves pinned definitions on a surface that still filters per turn", async () => {
+  it("keeps pinned definitions when a later turn builds more tools", async () => {
     const entries: SessionEntry[] = [];
     surface([tool("read")]);
     await persist(entries);
     const info = vi.spyOn(log, "info").mockImplementation(() => {});
-    const admit = (tools: AnyAgentTool[]) =>
+    const later = (tools: AnyAgentTool[]) =>
       prepareSessionToolSurface({
         state: fixture.state,
         routeKey,
         toolPolicy: "policy-a",
         entries,
         tools,
-        admitNewTools: true,
         sessionId: "filtering-session",
       });
     const changedRead = tool("read", "read v2", { type: "object", properties: {} });
-    const replyTurn = admit([changedRead, tool("message")]);
-    expect(names(replyTurn)).toEqual(["message", "read"]);
-    // The changed build is served the pinned bytes, and the drift is reported once.
-    expect(definitions(replyTurn)[1]).toEqual(definitions([tool("read")])[0]);
-    admit([changedRead, tool("message")]);
+    const replyTurn = later([changedRead, tool("message")]);
+    expect(names(replyTurn)).toEqual(["read"]);
+    expect(definitions(replyTurn)[0]).toEqual(definitions([tool("read")])[0]);
+    later([changedRead, tool("message")]);
     expect(info.mock.calls.map(([line]) => line)).toEqual([
       "[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=read fields=description,parameters.properties.read sessionId=filtering-session",
     ]);
     info.mockRestore();
-    const pinnedComputer = definitions(admit([changedRead, tool("message"), createComputerTool()]));
-    const nodeComputer = createComputerTool({
-      pairedNodeComputerUse: { actions: ["screenshot", "list_windows"] },
-    });
-    // Computer capabilities stay out of the definition on filtering surfaces too.
-    expect(definitions(admit([changedRead, tool("message"), nodeComputer]))).toEqual(
-      pinnedComputer,
-    );
-    await persist(entries);
-    // A later turn that builds fewer tools keeps the admitted ones listed.
-    expect(names(admit([changedRead]))).toEqual(["computer", "message", "read"]);
   });
 
   it("starts a pin when neither the session state nor the checkpoint has one", async () => {

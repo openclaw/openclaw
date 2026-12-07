@@ -2,9 +2,11 @@ import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import type { MediaUnderstandingModelConfig } from "../../config/types.tools.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
@@ -249,6 +251,28 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             ]),
             agent,
           });
+          const resolveModelHeaders = async (entry: MediaUnderstandingModelConfig) => {
+            const headers = entry.request?.headers;
+            if (!headers || Object.values(headers).every((value) => typeof value === "string")) {
+              return headers;
+            }
+            const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
+            if (index < 0) {
+              return headers;
+            }
+            const { resolveCommandConfigWithSecrets } =
+              await import("../command-config-resolution.js");
+            const prefix = `tools.media.models[${index}].request.headers`;
+            const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+              config: cfg,
+              commandName: `infer ${capability}`,
+              targetIds: new Set(["tools.media.models[].request.headers.*"]),
+              allowedPaths: new Set(
+                Object.keys(headers).map((key) => appendConfigPathSegment(prefix, key)),
+              ),
+            });
+            return resolvedConfig.tools?.media?.models?.[index]?.request?.headers ?? headers;
+          };
           const activeModel = requireProviderModelOverride(requestedModel);
           const prompt = normalizeOptionalString(promptInput);
           const outputs = await Promise.all(
@@ -280,6 +304,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                           {
                             image: preparedImage,
                             cfg,
+                            resolveModelHeaders,
                             agentId,
                             agentDir,
                             provider,
@@ -301,6 +326,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                           filePath: resolvedPath,
                           ...(isRemoteUrl ? { mediaUrl: resolvedPath } : {}),
                           cfg,
+                          resolveModelHeaders,
                           agentId,
                           agentDir,
                           prompt,

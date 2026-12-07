@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -16,6 +17,7 @@ import {
 import { prepareControlUiSettings } from "../../scripts/lib/prepare-control-ui-settings.mts";
 import { extractControlUiStartupAssetPaths as extractStartupAssets } from "../../ui/config/control-ui-startup-assets.ts";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
+import { listenLoopback, respondJson } from "../helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { installDistArtifactScripts } from "./dist-artifact-fixture.js";
@@ -1159,6 +1161,7 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
       base,
       write,
       commit,
+      run,
       runComparison,
       readIdentities,
       readIdentityEvents,
@@ -1253,6 +1256,9 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
       const pins = ["darwin-arm64", "darwin-x64"].map((target) => {
         const name = `@openclaw/fs-safe-${target}`;
         const version = nativeManifest.optionalDependencies[name];
+        if (!version) {
+          throw new Error(`Missing native archive pin: ${name}`);
+        }
         return { name, version, file: `${target}-${version}-${digest}.tgz` };
       });
       const lock = fs.readFileSync(repo.at("pnpm-lock.yaml"), "utf8");
@@ -1264,6 +1270,40 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
         .join("\n");
       expect(lock).toContain("\npackages:\n");
       repo.write("pnpm-lock.yaml", lock.replace("\npackages:\n", `\npackages:\n${nativePins}\n`));
+      // Populate pnpm's metadata cache, not the native archive cache. The comparison stays offline.
+      const registryEnv: NodeJS.ProcessEnv = {
+        PNPM_CONFIG_CACHE_DIR: path.join(repo.temporaryRoot, "pnpm-cache"),
+      };
+      {
+        await using registry = createServer((req, res) => {
+          const pin = pins.find(({ name }) => `/${name}` === decodeURIComponent(req.url ?? ""));
+          if (!pin) {
+            res.writeHead(404).end();
+            return;
+          }
+          const { name, version } = pin;
+          const dist = { integrity, tarball: registryEnv.PNPM_CONFIG_REGISTRY + "/" + pin.file };
+          respondJson(res, {
+            name,
+            "dist-tags": { latest: version },
+            time: { [version]: "2020-01-01T00:00:00.000Z" },
+            versions: { [version]: { name, version, dist } },
+          });
+        });
+        registryEnv.PNPM_CONFIG_REGISTRY = await listenLoopback(registry);
+        const seeded = await repo.run(
+          "pnpm",
+          ["install", "--frozen-lockfile", "--ignore-scripts", "--config.offline=false"],
+          {
+            ...createNestedGitEnv(),
+            ...registryEnv,
+          },
+        );
+        expect(seeded, seeded.stdout + seeded.stderr).toMatchObject({
+          error: undefined,
+          status: 0,
+        });
+      }
       repo.write(".gitignore", "node_modules\ndist/\n.artifacts/\n");
       const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
       repo.write(
@@ -1289,7 +1329,7 @@ if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version
       repo.write("package.json", JSON.stringify({ ...manifest, version: "1.0.2" }));
       await repo.commit("candidate prepares pinned native archives");
       expect(fs.existsSync(repo.at(".artifacts"))).toBe(false);
-      const { output } = await repo.runComparison(base, 0);
+      const { output } = await repo.runComparison(base, 0, registryEnv);
       expect(output).not.toContain("absolute budgets without a differential comparison");
       expect(repo.readIdentityEvents()).toMatchObject([
         { phase: "prepare", packageVersion: "1.0.2" },

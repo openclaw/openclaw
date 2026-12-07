@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntrySummariesInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
@@ -181,9 +183,9 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             }
           };
           const tools = restartToolNames(body);
-          // A warm summary reuses the turn's own prompt and history and appends the checkpoint
-          // instruction; the cold summarizer sends the same instruction with its own prompt.
-          if (JSON.stringify(body).includes("Create a structured context checkpoint summary")) {
+          // Warm and cold checkpoint requests both carry the session's own prompt and history and
+          // end with the one checkpoint instruction.
+          if (input.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
             const match = /RESTART_CASE_(\d+)_(\w+)/.exec(input);
             const name = CASES.find((candidate) => candidate === match?.[2]);
             assert(name, `Unexpected synthetic summary input: ${input}`);
@@ -191,7 +193,10 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             expect(Number.isFinite(cycle)).toBe(true);
             summaries.push({ cycle, name, ordinal: requestOrdinal });
             text(
-              `## Goal\nContinue ${marker(cycle, name)}.\n## Progress\nCheck current state and finish the pending work.\n## Next Steps\nRead the current session inventory and finish.`,
+              checkpointText({
+                Goal: `Continue ${marker(cycle, name)}.`,
+                Next: "- Read the current session inventory and finish.",
+              }),
             );
             return;
           }
@@ -740,7 +745,7 @@ it.skipIf(process.platform === "win32")(
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
         elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
-        expectSettled(staleKey, staleRun);
+        await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
 
         provider.prepare();

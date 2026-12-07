@@ -389,6 +389,7 @@ internal fun WearTranscript.terminalFor(runId: String): WearReplyTerminal? =
   } ?: when (runId) {
     completedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Final)
     abortedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Aborted)
+    failedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Error)
     else -> null
   }
 

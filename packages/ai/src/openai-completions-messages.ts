@@ -23,7 +23,6 @@ import {
 } from "./providers/tool-result-text.js";
 import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
 import {
-  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
   type PreparedSystemPrompt,
@@ -124,7 +123,9 @@ export function convertMessages(
         role: compat.supportsDeveloperRole ? "developer" : "user",
         content: sanitizeSurrogates(runtimeContextContentToText(msg.content)),
       });
-      options.cacheOptOutIndexes?.add(params.length - 1);
+      if (msg.cacheCheckpoint === false) {
+        options.cacheOptOutIndexes?.add(params.length - 1);
+      }
     } else if (msg.role === "user") {
       let userParam: ChatCompletionMessageParam;
       if (typeof msg.content === "string") {
@@ -157,7 +158,7 @@ export function convertMessages(
         }
         userParam = { role: "user", content } as ChatCompletionMessageParam;
       }
-      if (hasRuntimeContextMarker(msg) || msg.cacheCheckpoint === false) {
+      if (msg.cacheCheckpoint === false) {
         options.cacheOptOutIndexes?.add(params.length);
       }
       params.push(userParam);

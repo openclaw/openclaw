@@ -375,6 +375,8 @@ export type ReplyPayloadMetadata = {
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    /** Absolute Retry-After observed at the terminal provider failure. */
+    rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };
   /** The warning owner observed this tool failure; presentation text is not evidence. */
