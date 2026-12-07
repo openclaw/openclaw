@@ -28,10 +28,10 @@ export class AcpTranslatorAgentEvents {
     private readonly sessionUpdates: AcpTranslatorSessionUpdates,
     private readonly pendingPrompts: Map<string, AcpPendingPrompt>,
     private readonly approvalRelays: Map<string, AcpPendingApprovalRelay>,
-    private readonly findPendingBySessionKey: (
+    private readonly findPendingPromptsBySessionKey: (
       sessionKey: string,
       runId?: string,
-    ) => AcpPendingPrompt | undefined,
+    ) => AcpPendingPrompt[],
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -59,11 +59,35 @@ export class AcpTranslatorAgentEvents {
     if (stream !== "tool" && (stream !== "item" || data.kind !== "preamble")) {
       return;
     }
-    const pending = this.findPendingBySessionKey(sessionKey, runId);
-    if (!pending) {
+    const pendingList = this.findPendingPromptsBySessionKey(sessionKey, runId);
+    const [firstPending] = pendingList;
+    if (!firstPending) {
       return;
     }
+    if (pendingList.length === 1) {
+      await this.handleAgentEventForPending(firstPending, payload, stream, runId, data);
+      return;
+    }
+    const results = await Promise.allSettled(
+      pendingList.map((pending) =>
+        this.handleAgentEventForPending(pending, payload, stream, runId, data),
+      ),
+    );
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (rejected) {
+      throw rejected.reason;
+    }
+  }
 
+  private async handleAgentEventForPending(
+    pending: AcpPendingPrompt,
+    payload: Record<string, unknown>,
+    stream: string,
+    runId: string | undefined,
+    data: Record<string, unknown>,
+  ): Promise<void> {
     let update: SessionUpdate;
     if (stream === "item") {
       const text = typeof data.progressText === "string" ? data.progressText.trimEnd() : "";
@@ -266,16 +290,36 @@ export class AcpTranslatorAgentEvents {
     void this.runApprovalRelay(relay, correlatedApprovalEvent);
   }
 
+  private selectUniqueApprovalOwner(matches: AcpPendingPrompt[]): AcpPendingPrompt | undefined {
+    const [firstMatch] = matches;
+    if (!firstMatch) {
+      return undefined;
+    }
+    if (matches.length === 1) {
+      return firstMatch;
+    }
+    const sharedRunId = firstMatch.replyRunId ?? firstMatch.idempotencyKey;
+    if (matches.some((pending) => (pending.replyRunId ?? pending.idempotencyKey) !== sharedRunId)) {
+      return undefined;
+    }
+    const primaryOwners = matches.filter(
+      (pending) => !pending.replyRunId && pending.idempotencyKey === sharedRunId,
+    );
+    return primaryOwners.length === 1 ? primaryOwners[0] : undefined;
+  }
+
   private findPendingForApproval(params: {
     sessionKey: string;
     runId?: string;
     approvalEvent: GatewayExecApprovalEvent;
   }): AcpPendingPrompt | undefined {
     if (params.runId) {
-      return this.findPendingBySessionKey(params.sessionKey, params.runId);
+      return this.selectUniqueApprovalOwner(
+        this.findPendingPromptsBySessionKey(params.sessionKey, params.runId),
+      );
     }
     const { runId, toolCallId } = params.approvalEvent;
-    let match: AcpPendingPrompt | undefined;
+    const matches: AcpPendingPrompt[] = [];
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
@@ -285,12 +329,9 @@ export class AcpTranslatorAgentEvents {
       ) {
         continue;
       }
-      if (match) {
-        return undefined;
-      }
-      match = pending;
+      matches.push(pending);
     }
-    return match;
+    return this.selectUniqueApprovalOwner(matches);
   }
 
   private async runApprovalRelay(

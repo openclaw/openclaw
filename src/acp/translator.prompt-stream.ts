@@ -97,7 +97,7 @@ export class AcpTranslatorPromptStream {
       sessionUpdates,
       this.pendingPrompts,
       this.approvalRelays,
-      (sessionKey, runId) => this.findPendingBySessionKey(sessionKey, runId),
+      (sessionKey, runId) => this.findPendingPromptsBySessionKey(sessionKey, runId),
       log,
     );
     this.disconnects = new AcpTranslatorDisconnects(
@@ -212,109 +212,25 @@ export class AcpTranslatorPromptStream {
         return;
       }
 
-      const pending = this.findPendingBySessionKey(sessionKey, runId);
-      if (!pending) {
+      const pendingList = this.findPendingPromptsBySessionKey(sessionKey, runId);
+      const [firstPending] = pendingList;
+      if (!firstPending) {
         return;
       }
-
-      if (runId && (state === "delta" || state === "final")) {
-        void pending.confirmAcceptance?.();
-      }
-      const messageData = payload.message;
-      if (isRecord(messageData) && (state === "delta" || state === "final")) {
-        // Consume the terminal snapshot before settling the append-only ACP stream.
-        const content = messageData.content as GatewayChatContentBlock[] | undefined;
-        const sessionId = pending.sessionId;
-        if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
-          return;
-        }
-
-        for (const [blockType, field, sentField, kind] of [
-          ["thinking", "thinking", "sentThought", "agent_thought_chunk"],
-          ["text", "text", "sentText", "agent_message_chunk"],
-        ] as const) {
-          const fullText = content
-            ?.filter((block) => block?.type === blockType)
-            .map((block) => block[field] ?? "")
-            .join("\n")
-            .trimEnd();
-          if (!fullText) {
-            continue;
-          }
-          let sent = pending[sentField] ?? "";
-          if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
-            let boundary = pending.textLengthBeforeTool;
-            if (boundary instanceof Promise) {
-              const recovered = await boundary;
-              if (typeof recovered === "string") {
-                // Only retire narration that the editor actually received from this snapshot.
-                const count = Math.min(recovered.length, sent.length);
-                boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
-              } else {
-                boundary = recovered;
-              }
-              if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
-                return;
-              }
-            }
-            // Native live text includes narration and a paragraph break; the final may be answer-only.
-            if (boundary !== undefined && boundary <= sent.length) {
-              sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
-            }
-          }
-          if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
-            continue;
-          }
-          pending[sentField] = fullText;
-          await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
-          if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
-            return;
-          }
-        }
-
-        if (
-          this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
-          state === "delta"
-        ) {
-          return;
-        }
-      }
-
-      const atTokenLimit = isTokenLimit(payload.stopReason);
-      if (state === "final") {
-        if (payload.message === undefined) {
-          const steerTargetRunId = this.readSteerTargetRunId(payload, runId);
-          if (steerTargetRunId) {
-            await this.handoffSteeredPrompt(pending, steerTargetRunId);
-            return;
-          }
-          // Queued follow-up finals leave the reply text to the transcript.
-          const recovered = await this.emitCommittedReplyRemainder(pending);
-          if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
-            return;
-          }
-          if (!pending.replyRunId && recovered.steerTargetRunId) {
-            await this.handoffSteeredPrompt(pending, recovered.steerTargetRunId);
-            return;
-          }
-        }
-        const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
-        await this.finishPrompt(pending.sessionId, pending, stopReason);
+      if (pendingList.length === 1) {
+        await this.handleChatEventForPending(firstPending, payload, state, runId);
         return;
       }
-      const interruption =
-        typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
-      if (state === "aborted") {
-        await this.finishPrompt(pending.sessionId, pending, "cancelled", { interruption });
-        return;
-      }
-      if (state === "error") {
-        const stopReason: StopReason = atTokenLimit
-          ? "max_tokens"
-          : payload.errorKind === "refusal"
-            ? "refusal"
-            : "end_turn";
-        await this.finishPrompt(pending.sessionId, pending, stopReason, { interruption });
+      const results = await Promise.allSettled(
+        pendingList.map((pending) =>
+          this.handleChatEventForPending(pending, payload, state, runId),
+        ),
+      );
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) {
+        throw rejected.reason;
       }
       return;
     }
@@ -324,6 +240,113 @@ export class AcpTranslatorPromptStream {
     }
     if (evt.event === "agent") {
       await this.agentEvents.handleAgentEvent(evt);
+    }
+  }
+
+  private async handleChatEventForPending(
+    pending: AcpPendingPrompt,
+    payload: Record<string, unknown>,
+    state: string,
+    runId: string | undefined,
+  ): Promise<void> {
+    if (runId && (state === "delta" || state === "final")) {
+      void pending.confirmAcceptance?.();
+    }
+    const messageData = payload.message;
+    if (isRecord(messageData) && (state === "delta" || state === "final")) {
+      // Consume the terminal snapshot before settling the append-only ACP stream.
+      const content = messageData.content as GatewayChatContentBlock[] | undefined;
+      const sessionId = pending.sessionId;
+      if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+        return;
+      }
+
+      for (const [blockType, field, sentField, kind] of [
+        ["thinking", "thinking", "sentThought", "agent_thought_chunk"],
+        ["text", "text", "sentText", "agent_message_chunk"],
+      ] as const) {
+        const fullText = content
+          ?.filter((block) => block?.type === blockType)
+          .map((block) => block[field] ?? "")
+          .join("\n")
+          .trimEnd();
+        if (!fullText) {
+          continue;
+        }
+        let sent = pending[sentField] ?? "";
+        if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
+          let boundary = pending.textLengthBeforeTool;
+          if (boundary instanceof Promise) {
+            const recovered = await boundary;
+            if (typeof recovered === "string") {
+              // Only retire narration that the editor actually received from this snapshot.
+              const count = Math.min(recovered.length, sent.length);
+              boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
+            } else {
+              boundary = recovered;
+            }
+            if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+              return;
+            }
+          }
+          // Native live text includes narration and a paragraph break; the final may be answer-only.
+          if (boundary !== undefined && boundary <= sent.length) {
+            sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+          }
+        }
+        if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
+          continue;
+        }
+        pending[sentField] = fullText;
+        await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
+        if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
+      }
+
+      if (
+        this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
+        state === "delta"
+      ) {
+        return;
+      }
+    }
+
+    const atTokenLimit = isTokenLimit(payload.stopReason);
+    if (state === "final") {
+      if (payload.message === undefined) {
+        const steerTargetRunId = this.readSteerTargetRunId(payload, runId);
+        if (steerTargetRunId) {
+          await this.handoffSteeredPrompt(pending, steerTargetRunId);
+          return;
+        }
+        // Queued follow-up finals leave the reply text to the transcript.
+        const recovered = await this.emitCommittedReplyRemainder(pending);
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
+        if (!pending.replyRunId && recovered.steerTargetRunId) {
+          await this.handoffSteeredPrompt(pending, recovered.steerTargetRunId);
+          return;
+        }
+      }
+      const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
+      await this.finishPrompt(pending.sessionId, pending, stopReason);
+      return;
+    }
+    const interruption =
+      typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
+    if (state === "aborted") {
+      await this.finishPrompt(pending.sessionId, pending, "cancelled", { interruption });
+      return;
+    }
+    if (state === "error") {
+      const stopReason: StopReason = atTokenLimit
+        ? "max_tokens"
+        : payload.errorKind === "refusal"
+          ? "refusal"
+          : "end_turn";
+      await this.finishPrompt(pending.sessionId, pending, stopReason, { interruption });
     }
   }
 
@@ -868,10 +891,8 @@ export class AcpTranslatorPromptStream {
     return this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
   }
 
-  private findPendingBySessionKey(
-    sessionKey: string,
-    runId?: string,
-  ): AcpPendingPrompt | undefined {
+  private findPendingPromptsBySessionKey(sessionKey: string, runId?: string): AcpPendingPrompt[] {
+    const matches: AcpPendingPrompt[] = [];
     for (const pending of this.pendingPrompts.values()) {
       if (pending.sessionKey !== sessionKey) {
         continue;
@@ -879,15 +900,15 @@ export class AcpTranslatorPromptStream {
       if (runId && this.activeReplyRunId(pending) !== runId) {
         continue;
       }
-      return pending;
+      matches.push(pending);
+      if (!runId) {
+        return matches;
+      }
     }
     if (runId) {
       for (const pending of this.pendingPrompts.values()) {
-        if (this.activeReplyRunId(pending) !== runId) {
+        if (pending.sessionKey === sessionKey || this.activeReplyRunId(pending) !== runId) {
           continue;
-        }
-        if (pending.sessionKey === sessionKey) {
-          return pending;
         }
         this.log(`session key reconciled: ${pending.sessionKey} -> ${sessionKey}`);
         pending.sessionKey = sessionKey;
@@ -895,10 +916,10 @@ export class AcpTranslatorPromptStream {
         if (session?.activeRunId === pending.idempotencyKey) {
           session.sessionKey = sessionKey;
         }
-        return pending;
+        matches.push(pending);
       }
     }
-    return undefined;
+    return matches;
   }
 
   private async rejectPendingPrompt(

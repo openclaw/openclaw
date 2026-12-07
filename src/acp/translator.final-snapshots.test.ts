@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { expectOversizedPromptRejected } from "./translator.bridge-test-helpers.js";
 import {
   createChatEvent,
@@ -110,13 +110,16 @@ describe("acp final chat snapshots", () => {
 });
 
 describe("acp steered follow-up handoff", () => {
-  const textChunks = (sessionUpdate: { mock: { calls: unknown[][] } }) =>
+  const textChunks = (sessionUpdate: { mock: { calls: unknown[][] } }, sessionId?: string) =>
     sessionUpdate.mock.calls.flatMap(([notification]) => {
-      const update = (
-        notification as {
-          update?: { sessionUpdate?: string; content?: { type?: string; text?: string } };
-        }
-      )?.update;
+      const record = notification as {
+        sessionId?: string;
+        update?: { sessionUpdate?: string; content?: { type?: string; text?: string } };
+      };
+      if (sessionId && record?.sessionId !== sessionId) {
+        return [];
+      }
+      const update = record?.update;
       return update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text"
         ? [update.content.text ?? ""]
         : [];
@@ -462,6 +465,223 @@ describe("acp steered follow-up handoff", () => {
       ["chat.abort", { sessionKey: DEFAULT_SESSION_KEY, runId: "run-a" }],
     ]);
     expect(h.sessionStore.getSession("session-1")?.activeRunId).toBeNull();
+  });
+
+  it.each(["final-event", "send-ack"] as const)(
+    "delivers consuming-run deltas, tools, and final completion to every matching shared-key ACP prompt via %s",
+    async (source) => {
+      let primaryRunId = "";
+      let steeredPromptCount = 0;
+      const scenario = createPromptScenario({
+        sessions: ["session-1", "session-2", "session-3"],
+        sessionKey: "agent:main:shared",
+        send: (params) => {
+          steeredPromptCount += 1;
+          const isSteeredSendAck = source === "send-ack" && steeredPromptCount === 3;
+          return {
+            runId: params?.idempotencyKey,
+            status: isSteeredSendAck ? "ok" : "started",
+            ...(isSteeredSendAck ? { steerTargetRunId: primaryRunId } : {}),
+          };
+        },
+        request: (method, params) =>
+          method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+      });
+
+      const primary = await scenario.active("session-1", "first prompt");
+      primaryRunId = primary.runId;
+      await scenario.chat(primaryRunId, {
+        state: "delta",
+        message: { content: [{ type: "text", text: "Part 1" }] },
+      });
+
+      const unrelated = await scenario.active("session-3", "independent prompt");
+      const steered = await scenario.active("session-2", "steered follow-up");
+      if (source === "final-event") {
+        await scenario.chat(steered.runId, {
+          state: "final",
+          steerTargetRunId: primaryRunId,
+        });
+      } else {
+        await vi.waitFor(() => {
+          expect(
+            scenario.request.mock.calls.some(
+              ([method, params]) => method === "agent.wait" && params?.runId === primaryRunId,
+            ),
+          ).toBe(true);
+        });
+      }
+      expect(primary.settlement).not.toHaveBeenCalled();
+      expect(steered.settlement).not.toHaveBeenCalled();
+      expect(unrelated.settlement).not.toHaveBeenCalled();
+
+      await scenario.event("agent", {
+        runId: primaryRunId,
+        stream: "tool",
+        data: {
+          phase: "start",
+          name: "read_file",
+          toolCallId: "tool-shared-1",
+          args: { path: "notes.txt" },
+        },
+      });
+      await scenario.event("agent", {
+        runId: primaryRunId,
+        stream: "tool",
+        data: {
+          phase: "result",
+          name: "read_file",
+          toolCallId: "tool-shared-1",
+          result: { ok: true },
+        },
+      });
+      await scenario.chat(primaryRunId, {
+        state: "delta",
+        deltaText: " part 2",
+      });
+      expect(primary.settlement).not.toHaveBeenCalled();
+      expect(steered.settlement).not.toHaveBeenCalled();
+      expect(textChunks(scenario.sessionUpdate, "session-1")).toEqual(["Part 1", " part 2"]);
+      expect(textChunks(scenario.sessionUpdate, "session-2")).toEqual(["Part 1 part 2"]);
+      expect(textChunks(scenario.sessionUpdate, "session-3")).toEqual([]);
+
+      await scenario.chat(primaryRunId, {
+        state: "final",
+        message: { content: [{ type: "text", text: "Part 1 part 2!" }] },
+      });
+      await expect(primary.result).resolves.toEqual({ stopReason: "end_turn" });
+      await expect(steered.result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(scenario.sessionUpdate, "session-1")).toEqual(["Part 1", " part 2", "!"]);
+      expect(textChunks(scenario.sessionUpdate, "session-2")).toEqual(["Part 1 part 2", "!"]);
+      const toolSessions = scenario.sessionUpdate.mock.calls
+        .filter(([payload]) => payload.update.sessionUpdate === "tool_call")
+        .map(([payload]) => payload.sessionId);
+      expect(toolSessions).toEqual(["session-1", "session-2"]);
+      expect(scenario.sessionStore.getSession("session-1")?.activeRunId).toBeNull();
+      expect(scenario.sessionStore.getSession("session-2")?.activeRunId).toBeNull();
+
+      // Unrelated session on the same Gateway key stays isolated and settles only on its own run.
+      expect(unrelated.settlement).not.toHaveBeenCalled();
+      expect(scenario.sessionStore.getSession("session-3")?.activeRunId).toBe(unrelated.runId);
+      await scenario.chat(unrelated.runId, {
+        state: "final",
+        message: { content: [{ type: "text", text: "Unrelated reply" }] },
+      });
+      await expect(unrelated.result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(scenario.sessionUpdate, "session-3")).toEqual(["Unrelated reply"]);
+    },
+  );
+
+  it("settles every matching shared-key ACP prompt when the consuming run aborts", async () => {
+    const scenario = createPromptScenario({
+      sessions: ["session-1", "session-2"],
+      sessionKey: "agent:main:shared",
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) =>
+        method === "agent.wait" ? { runId: params?.runId, status: "timeout" } : {},
+    });
+    const primary = await scenario.active("session-1", "first prompt");
+    const steered = await scenario.active("session-2", "steered follow-up");
+    await scenario.chat(steered.runId, {
+      state: "final",
+      steerTargetRunId: primary.runId,
+    });
+
+    await scenario.chat(primary.runId, {
+      state: "aborted",
+      errorMessage: "stopped by user",
+    });
+    await expect(primary.result).resolves.toEqual({ stopReason: "cancelled" });
+    await expect(steered.result).resolves.toEqual({ stopReason: "cancelled" });
+    expect(textChunks(scenario.sessionUpdate, "session-1")).toEqual([
+      "[OpenClaw interruption] stopped by user",
+    ]);
+    expect(textChunks(scenario.sessionUpdate, "session-2")).toEqual([
+      "[OpenClaw interruption] stopped by user",
+    ]);
+  });
+
+  it("routes shared-run exec approvals to the unique primary owner and fails closed without one", async () => {
+    const requestPermission = vi.fn(async (_request: unknown) => ({
+      outcome: { outcome: "selected", optionId: "allow-once" },
+    }));
+    const scenario = createPromptScenario({
+      sessions: ["session-1", "session-2", "session-3"],
+      sessionKey: "agent:main:shared",
+      requestPermission,
+      send: (params) => ({ runId: params?.idempotencyKey, status: "started" }),
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          return { runId: params?.runId, status: "timeout" };
+        }
+        if (method === "exec.approval.get") {
+          return { allowedDecisions: ["allow-once", "deny"] };
+        }
+        return {};
+      },
+    });
+    const primary = await scenario.active("session-1", "primary run");
+    const steered = await scenario.active("session-2", "steered into primary");
+    await scenario.chat(steered.runId, {
+      state: "final",
+      steerTargetRunId: primary.runId,
+    });
+
+    await scenario.event("exec.approval.requested", {
+      id: "approval-shared-primary",
+      request: {
+        sessionKey: "agent:main:shared",
+        runId: primary.runId,
+        toolCallId: "tool-exec-1",
+        command: "echo ok",
+      },
+    });
+    await vi.waitFor(() => {
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+    });
+    expect(requestPermission.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "tool-exec-1" },
+    });
+
+    await scenario.chat(primary.runId, {
+      state: "final",
+      message: { content: [{ type: "text", text: "Done" }] },
+    });
+    await expect(primary.result).resolves.toEqual({ stopReason: "end_turn" });
+    await expect(steered.result).resolves.toEqual({ stopReason: "end_turn" });
+
+    // Two steered prompts sharing an external run with no primary owner fail closed.
+    const steeredFirst = await scenario.active("session-2", "external steer 1");
+    const steeredSecond = await scenario.active("session-3", "external steer 2");
+    await scenario.chat(steeredFirst.runId, {
+      state: "final",
+      steerTargetRunId: "run-external",
+    });
+    await scenario.chat(steeredSecond.runId, {
+      state: "final",
+      steerTargetRunId: "run-external",
+    });
+    await scenario.event("exec.approval.requested", {
+      id: "approval-shared-ambiguous",
+      request: {
+        sessionKey: "agent:main:shared",
+        runId: "run-external",
+        toolCallId: "tool-exec-2",
+        command: "echo ambiguous",
+      },
+    });
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+
+    await scenario.chat("run-external", {
+      state: "final",
+      message: { content: [{ type: "text", text: "External done" }] },
+    });
+    await expect(steeredFirst.result).resolves.toEqual({ stopReason: "end_turn" });
+    await expect(steeredSecond.result).resolves.toEqual({ stopReason: "end_turn" });
   });
 });
 
