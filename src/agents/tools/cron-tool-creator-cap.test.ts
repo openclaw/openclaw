@@ -9,7 +9,10 @@ import {
 import type { CronPayloadPatch } from "../../cron/types.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "./common.js";
-import { resolveCodexPresentedCronToolName } from "./cron-runtime-tool-names.js";
+import {
+  codexPresentedCronToolName,
+  resolveCodexPresentedCronToolName,
+} from "./cron-runtime-tool-names.js";
 import {
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
@@ -317,6 +320,39 @@ describe("cron tool creator cap", () => {
     expect(cronCreateRequiresCreatorAuthority(job, creator)).toBe(false);
     capCronJobToolsAllowOnCreate(job, creator);
     expect(job.payload.toolsAllow).toEqual(["exec", "farmio__orders_query"]);
+  });
+
+  it("preserves a captured literal mcp__ name in the preliminary authority check", () => {
+    // A server literally named "mcp__farmio" yields a canonical tool whose
+    // spelling already starts with mcp__. Folding it away would wrongly report
+    // missing authority and reject a save that was already covered.
+    const creator: CronCreatorToolAllowlistEntry[] = [{ name: "mcp__farmio__orders_query" }];
+    const job = {
+      trigger: { script: "return { fire: false }" },
+      payload: {
+        kind: "systemEvent" as const,
+        text: "wake",
+        toolsAllow: ["mcp__farmio__orders_query"],
+      },
+    };
+    expect(cronCreateRequiresCreatorAuthority(job, creator)).toBe(false);
+    capCronJobToolsAllowOnCreate(job, creator);
+    expect(job.payload.toolsAllow).toEqual(["mcp__farmio__orders_query"]);
+  });
+
+  it("resolves a sanitized digit-leading Codex MCP name from the captured identity", () => {
+    const canonical = "mcp-12306__tool-2024-query";
+    const presented = "mcp__12306__2024_query";
+    expect(codexPresentedCronToolName(canonical)).toBe(presented);
+
+    const creator: CronCreatorToolAllowlistEntry[] = [{ name: canonical }];
+    const job = {
+      trigger: { script: "return { fire: false }" },
+      payload: { kind: "systemEvent" as const, text: "wake", toolsAllow: [presented] },
+    };
+    expect(cronCreateRequiresCreatorAuthority(job, creator)).toBe(false);
+    capCronJobToolsAllowOnCreate(job, creator);
+    expect(job.payload.toolsAllow).toEqual([canonical]);
   });
 
   it("does not grant a canonical tool the creator turn did not capture", () => {

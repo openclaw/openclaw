@@ -15,7 +15,10 @@ import {
   normalizeToolList,
   normalizeToolPolicyName,
 } from "../tool-policy.js";
-import { resolveCodexPresentedCronToolName } from "./cron-runtime-tool-names.js";
+import {
+  codexPresentedCronToolName,
+  resolveCodexPresentedCronToolName,
+} from "./cron-runtime-tool-names.js";
 import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./cron-tool.types.js";
 
 type NormalizedCronCreatorTool = Exclude<CronCreatorToolAllowlistEntry, string>;
@@ -276,14 +279,30 @@ function explicitFiniteToolsNeedResolution(
   if (!Array.isArray(toolsAllow)) {
     return false;
   }
-  const creatorNames = new Set(
-    normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []).flatMap((tool) =>
-      tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
-    ),
-  );
+  const creatorTools = normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []);
+  const covered = (name: string): boolean => {
+    // Literal spelling first: a captured canonical MCP name may itself start
+    // with "mcp__" (server literally named "mcp__farmio"), so folding it away
+    // would report missing authority for a grant that already exists.
+    if (creatorTools.some((tool) => tool.name === name || tool.aliasName === name)) {
+      return true;
+    }
+    const folded = resolveCodexPresentedCronToolName(name);
+    if (creatorTools.some((tool) => tool.name === folded || tool.aliasName === folded)) {
+      return true;
+    }
+    // A digit-leading configured MCP tool is captured under a provider-safe
+    // canonical name (mcp-<server>__tool-<tool>). Codex presents it with its
+    // own sanitizer, so derive that spelling from each captured identity.
+    return creatorTools.some(
+      (tool) =>
+        codexPresentedCronToolName(tool.name) === name ||
+        (tool.aliasName !== undefined && codexPresentedCronToolName(tool.aliasName) === name),
+    );
+  };
   return expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => !creatorNames.has(resolveCodexPresentedCronToolName(name)));
+  ).some((name) => !covered(name));
 }
 
 /** Resolve the requested selection before deciding which creator authority is needed. */
@@ -395,8 +414,17 @@ function capCronJobToolsAllow(params: {
       // nothing, so an existing grant keeps its current meaning and nothing is
       // granted unless the creator turn actually captured that canonical tool.
       const literal = matchRequestedName(entry);
-      const tools =
-        literal.length > 0 ? literal : matchRequestedName(resolveCodexPresentedCronToolName(entry));
+      let tools = literal.length > 0 ? literal : matchRequestedName(resolveCodexPresentedCronToolName(entry));
+      if (tools.length === 0) {
+        // Derive each captured tool's Codex-presented spelling from its own
+        // canonical identity, so a sanitized MCP name resolves to exactly the
+        // captured tool and cannot fold into an unrelated grant.
+        tools = creatorToolsAllow.filter(
+          (tool) =>
+            codexPresentedCronToolName(tool.name) === entry ||
+            (tool.aliasName !== undefined && codexPresentedCronToolName(tool.aliasName) === entry),
+        );
+      }
       if (tools.length === 0) {
         throw new Error(
           `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
