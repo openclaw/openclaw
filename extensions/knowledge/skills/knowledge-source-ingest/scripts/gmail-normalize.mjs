@@ -125,7 +125,14 @@ function fullHtmlAlternative(part, alternative = false) {
     return root && inline.includes(root) ? fullHtmlAlternative(root, alternative) : "";
   }
   if (part.mimeType === "multipart/signed") {
-    return parts.length === 2 && inline.includes(parts[0])
+    const signature = parts[1]?.mimeType;
+    return parts.length === 2 &&
+      [
+        "application/pgp-signature",
+        "application/pkcs7-signature",
+        "application/x-pkcs7-signature",
+      ].includes(signature) &&
+      inline.includes(parts[0])
       ? fullHtmlAlternative(parts[0], alternative)
       : "";
   }

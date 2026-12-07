@@ -168,6 +168,14 @@ it.each([
     expected: undefined,
   },
   {
+    name: "signed wrapper without signature data",
+    messageText: undefined,
+    html: "<p>Body without the second part</p>",
+    signed: true,
+    badSignature: true,
+    expected: undefined,
+  },
+  {
     name: "preview only",
     messageText: undefined,
     html: "<style>p { color: red }</style>",
@@ -186,6 +194,7 @@ it.each([
     htmlOnly,
     namedInline,
     extraSignedPart,
+    badSignature,
   }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
@@ -256,7 +265,9 @@ it.each([
                 mimeType: "multipart/signed",
                 parts: [
                   payload,
-                  { mimeType: "application/pgp-signature" },
+                  badSignature
+                    ? undecodable.payload.parts[0]
+                    : { mimeType: "application/pgp-signature" },
                   ...(extraSignedPart
                     ? [{ mimeType: "text/plain", body: { data: b64("Extra body section") } }]
                     : []),
