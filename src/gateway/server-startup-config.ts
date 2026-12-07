@@ -501,15 +501,16 @@ export function createRuntimeSecretsActivator(params: {
           () =>
             prepareRuntimeSecretsSnapshot({
               config: sourceConfig,
-              inspectChannelContracts: activationParams.reason === "restart-check",
               allowUnavailableSecretOwners,
               ...(activationParams.env ? { env: activationParams.env } : {}),
               includeAuthStoreRefs: activationParams.includeAuthStoreRefs,
               forceColdRefKeys: activationParams.forceColdRefKeys,
-              ...(startupManifestRegistry ? { manifestRegistry: startupManifestRegistry } : {}),
-              ...(params.pluginMetadataSnapshot
-                ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
-                : {}),
+              ...(activationParams.reason === "restart-check"
+                ? { inspectChannelContracts: true }
+                : {
+                    manifestRegistry: startupManifestRegistry,
+                    pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+                  }),
               ...(loadAuthStore ? { loadAuthStore } : {}),
             }),
           {

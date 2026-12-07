@@ -38,7 +38,7 @@ export async function collectConfigAssignments(params: {
     agentId: params.agentId,
   });
 
-  collectChannelConfigAssignments({ ...params, defaults });
+  await collectChannelConfigAssignments({ ...params, defaults });
 
   collectPluginConfigAssignments({
     config: params.config,
