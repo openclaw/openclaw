@@ -57,7 +57,11 @@ struct QuickChatModelTests {
         #expect(model.text == "hello")
     }
 
-    @Test func `reopened draft reuses idempotency key after transport failure`() async {
+    @Test(arguments: [(false, false), (true, true), (true, false)])
+    func `reopened draft reuses its key only in the original conversation`(
+        sentToRecent: Bool, retryInRecent: Bool) async throws
+    {
+        let recent = QuickChatSessionTargetOverride(key: "agent:main:recent", displayName: "Recent")
         var keys: [String] = []
         let model = self.makeModel(sendHandler: { _, _, _, _, idempotencyKey, _ in
             keys.append(idempotencyKey)
@@ -65,14 +69,16 @@ struct QuickChatModelTests {
             return "started"
         })
         await self.prepare(model)
+        if sentToRecent { model.selectSessionOverride(recent) }
         model.text = "hello"
 
         #expect(await !(model.send()))
         model.endPresentation()
         await self.prepare(model)
+        if retryInRecent { model.selectSessionOverride(recent) }
         #expect(await model.send())
-        #expect(keys.count == 2)
-        #expect(keys[0] == keys[1])
+        try #require(keys.count == 2)
+        #expect((keys[0] == keys[1]) == (sentToRecent == retryInRecent))
     }
 
     @Test func `no-op reasoning selection preserves idempotent retry`() async {
