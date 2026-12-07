@@ -24,7 +24,10 @@ import {
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import {
+  scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
+} from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
@@ -212,7 +215,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const { operation, sessionPaths, throwIfCancelled } = params;
   const selectedPaths = sessionPaths.filter((path) => path !== undefined);
   // Exact sub-quarter/day-crossing requests share one bounded replay allowance.
-  const replayBudget = { remainingBytes: 16 * 1024 * 1024, deadline: performance.now() + 5_000 };
+  const replayBudget = { remainingBytes: USAGE_REPLAY_BYTES, deadline: performance.now() + 5_000 };
   // Keep retained cache payloads and decoded JSON within one allowance. SQL readers
   // omit individual blobs above 1 MiB and metadata above 64 KiB before materialization.
   // Reserve compact numeric checkpoints before bodies can exhaust the allowance.
