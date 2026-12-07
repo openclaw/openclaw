@@ -1,3 +1,4 @@
+import { sessionSharingEntriesEqual } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { recordSessionRowSelectionReset } from "../infra/gateway-work-metrics.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
@@ -20,6 +21,7 @@ export function createSessionRowProjectionRevisions(
   byKey: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
   let sharing: object | undefined;
+  let disclosure: object | undefined;
   let selection: object | undefined;
   let taskPublication: object | undefined;
   let changeScope: string | undefined;
@@ -37,12 +39,21 @@ export function createSessionRowProjectionRevisions(
       selection = undefined;
     }
   };
+  // Recall re-authorizes against membership, visibility and selection facts only. Transcript
+  // previews, model facts and other row publications never change who may read a session, so
+  // they must not reset the revision that recall compares; every caller that does change one of
+  // those inputs calls this explicitly.
+  const invalidateDisclosure = () => {
+    disclosure = undefined;
+  };
   const publishSelection = (row?: Row, removed = false, factsChanged = true) => {
     if (!row || removed) {
       taskPublication = undefined;
     }
     if (!row) {
       invalidate(true);
+      // A wholesale selection reset drops every authorization input recall compares against.
+      invalidateDisclosure();
       recordSessionRowSelectionReset();
     }
     const change: SelectionChange = row
@@ -131,6 +142,8 @@ export function createSessionRowProjectionRevisions(
       factsListeners.clear();
     },
     sharing: () => (sharing ??= {}),
+    disclosure: () => (disclosure ??= {}),
+    invalidateDisclosure,
     selection: () => (selection ??= {}),
     taskPublication: () => (taskPublication ??= {}),
     invalidate,
@@ -152,6 +165,7 @@ export function createSessionRowProjectionRevisions(
       }
       if (boardChanged) {
         invalidate(true);
+        invalidateDisclosure();
       }
       publishFacts(row);
       if (boardChanged && !isIncognitoSessionKey(row.key)) {
@@ -159,14 +173,13 @@ export function createSessionRowProjectionRevisions(
       }
     },
     replace(previous: Row | undefined, row: Row) {
-      if (
+      const entryRetired =
         !previous ||
-        !row.sharingEntry ||
         previous.generation !== row.generation ||
         previous.entry?.sessionId !== row.entry?.sessionId ||
         previous.entry?.lifecycleRevision !== row.entry?.lifecycleRevision ||
-        previous.parents !== row.parents
-      ) {
+        previous.parents !== row.parents;
+      if (entryRetired || !row.sharingEntry) {
         taskPublication = undefined;
       }
       const changed =
@@ -180,6 +193,15 @@ export function createSessionRowProjectionRevisions(
           selectionRow(previous)?.selectionFactsRevision !==
             selectionRow(row)?.selectionFactsRevision);
       invalidate(factsChanged);
+      // Selection facts include `updatedAt`, so every turn would reset recall here. Fence on the
+      // fields recall authorizes against only: access entry, identity and lineage.
+      if (
+        changed &&
+        (entryRetired ||
+          !sessionSharingEntriesEqual(previous?.sharingEntry, row.sharingEntry, "session-access"))
+      ) {
+        invalidateDisclosure();
+      }
       publishFacts(row);
       if (changed) {
         publishSelection(row, false, factsChanged);
