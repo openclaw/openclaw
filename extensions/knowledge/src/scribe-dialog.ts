@@ -456,7 +456,7 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       "checkbox",
       "scribe-memory-daily",
       t("knowledge.scribeDialog.memory.daily"),
-      t("knowledge.scribeDialog.memory.dailyHint"),
+      t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
       true,

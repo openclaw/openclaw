@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 
 const MemoryImportPath = Type.String({
-  pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$",
+  pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
 });
 const MemoryImportFile = Type.Object(
   { path: MemoryImportPath, sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) },

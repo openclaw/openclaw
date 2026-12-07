@@ -19,6 +19,14 @@ import {
 
 const tempDirs = useTestTempDirs();
 
+it("accepts reset-note filenames for checks and checkpoints", () => {
+  const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };
+  const schema = contract.operations.memory_import_progress;
+  expect(Check(schema.input, { operation: "check", files: [file] })).toBe(true);
+  expect(Check(schema.input, { operation: "complete", file })).toBe(true);
+  expect(Check(schema.output, { completed: [file.path] })).toBe(true);
+});
+
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
