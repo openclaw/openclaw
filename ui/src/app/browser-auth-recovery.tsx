@@ -169,19 +169,28 @@ export function startBrowserAuthRecovery(
         // This canonical endpoint never redirects. Manual mode exposes an edge
         // redirect without following it or forwarding Gateway credentials to it.
         const probeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
-        const probe = () =>
-          fetchWithControlUiAuth(
-            probeUrl.href,
-            {
-              method: "HEAD",
-              credentials: "same-origin",
-              cache: "no-store",
-              redirect: "manual",
-              signal: probeSignal(),
-            },
-            authCandidates,
-            isCurrent,
-          );
+        const probe = async () => {
+          const signal = probeSignal();
+          const init = {
+            method: "HEAD",
+            credentials: "same-origin",
+            cache: "no-store",
+            redirect: "manual",
+            signal,
+          } satisfies RequestInit;
+          try {
+            return await fetchWithControlUiAuth(probeUrl.href, init, authCandidates, isCurrent);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!isCurrent()) {
+              throw error;
+            }
+            // Credential-bearing requests reject redirects before fetch can
+            // expose an opaque redirect. Classify the proxy with no Gateway
+            // credential, while retaining its ambient cookie or Basic login.
+            return fetch(probeUrl.href, init);
+          }
+        };
         let response = await probe();
         if (!isCurrent()) {
           return;

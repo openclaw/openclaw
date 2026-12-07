@@ -151,6 +151,39 @@ describe("browser sign-in recovery", () => {
     expect(transports).toEqual(["dedicated", "ordinary", "dedicated", "ordinary"]);
   });
 
+  it("recovers a proxy redirect without disclosing a Gateway credential", async () => {
+    getAuth = () => ({ settings: { token: "secret" } });
+    const probes: Array<{ credential: boolean; redirect: RequestRedirect | undefined }> = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      const credential =
+        headers.has("Authorization") || headers.has("X-OpenClaw-Gateway-Authorization");
+      if (init.method === "HEAD") {
+        probes.push({ credential, redirect: init.redirect });
+      }
+      if (credential && init.redirect === "error") {
+        throw new TypeError("Redirect blocked");
+      }
+      if (!credential && init.method === "HEAD" && init.redirect === "manual") {
+        return redirectResponse();
+      }
+      throw new TypeError("Unexpected credential-bearing redirect");
+    });
+    await expect(
+      fetchControlUiResource("/nested/resource", {
+        headers: { Authorization: "Bearer secret" },
+      }),
+    ).rejects.toThrow("Redirect blocked");
+    await finishRenewal();
+    await getRenderedModalDialog(document.body);
+    expect(probes).toEqual([
+      { credential: true, redirect: "error" },
+      { credential: false, redirect: "manual" },
+      { credential: true, redirect: "error" },
+      { credential: false, redirect: "manual" },
+    ]);
+  });
+
   it.each([true, false])(
     "requires a verified transport receipt before a Basic-protected write (ack=%s)",
     async (ack) => {

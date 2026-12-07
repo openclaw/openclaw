@@ -297,7 +297,8 @@ the transport again.
 
 Requests carrying the dedicated Gateway credential do not follow redirects.
 Use the final Gateway-owned HTTP route; a proxy sign-in redirect must not send
-the Gateway credential to its destination.
+the Gateway credential to its destination. If that redirect blocks a request,
+the browser sign-in recovery flow checks the proxy without a Gateway credential.
 
 This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
 limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
