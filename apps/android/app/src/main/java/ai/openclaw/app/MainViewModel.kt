@@ -777,7 +777,7 @@ class MainViewModel internal constructor(
 
   fun setTalkExternalControlEnabled(value: Boolean) {
     prefs.setTalkExternalControlEnabled(value)
-    if (!value) nodeApp.externalTalkControl.cancelPendingStart()
+    if (!value) nodeApp.externalTalkControl.onControlDisabled()
   }
 
   /** Auth replacement retires the old gateway identity, including every retained composer owner. */
@@ -1017,8 +1017,7 @@ class MainViewModel internal constructor(
     }
   }
 
-  /** Called by the chat screen to take over a pending external Talk start; false when none is due. */
-  fun consumePendingExternalTalkStart(): Boolean = nodeApp.externalTalkControl.takePendingStart()
+  internal val externalTalkControl get() = nodeApp.externalTalkControl
 
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
   fun handleAssistantLaunch(request: AssistantLaunchRequest) {

@@ -1,11 +1,13 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.ExternalTalkAction
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.TalkLaunchCommand
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import android.Manifest
@@ -22,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -94,6 +97,27 @@ class ChatRealtimeTalkTest {
   }
 
   @Test
+  fun microphoneGrantAfterAnExternalStopDoesNotStartTalk() {
+    app.prefs.setTalkExternalControlEnabled(true)
+    val control = app.externalTalkControl
+    assertEquals(ExternalTalkAction.Start, control.handle(TalkLaunchCommand.Start))
+    val start = checkNotNull(control.claimPendingStart())
+    requestMicrophone(start)
+    composeRule.waitForIdle()
+
+    // The user hangs up from another app while Android's microphone prompt is still showing.
+    assertEquals(ExternalTalkAction.Stop, control.handle(TalkLaunchCommand.Stop))
+
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
+    composeRule.waitForIdle()
+    ShadowLooper.idleMainLooper()
+
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    assertNull(control.claimPendingStart())
+  }
+
+  @Test
   fun canceledMicrophonePromptLeavesTalkOffWithoutOfferingSettings() {
     requestMicrophone()
     deliverMicrophoneResult(null)
@@ -103,7 +127,7 @@ class ChatRealtimeTalkTest {
     assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
   }
 
-  private fun requestMicrophone() {
+  private fun requestMicrophone(externalRequest: Long? = null) {
     val activity = composeRule.activity
     shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
     val model = MainViewModel(app, prefs, SavedStateHandle())
@@ -114,9 +138,9 @@ class ChatRealtimeTalkTest {
       requester.activate(activity)
       model.attachRuntimeUi(activity, requester)
     }
-    var startTalk: () -> Unit = {}
+    var startTalk: (Long?) -> Unit = {}
     composeRule.setContent { startTalk = rememberChatRealtimeTalkLauncher(model) }
-    composeRule.runOnIdle { startTalk() }
+    composeRule.runOnIdle { startTalk(externalRequest) }
   }
 
   private fun deliverMicrophoneResult(grant: Int?) {

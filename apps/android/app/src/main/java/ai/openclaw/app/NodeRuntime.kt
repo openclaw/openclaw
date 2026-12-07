@@ -3782,6 +3782,22 @@ class NodeRuntime internal constructor(
 
   internal fun acknowledgeTalkModeFailure(notice: TalkFailureNotice): Unit = talkMode.acknowledgeFailure(notice)
 
+  /** Capture the same epoch used by dictation and PTT, so revocation never stops a later session. */
+  internal fun startExternallyControlledTalk(): Long? =
+    synchronized(voiceCaptureOwnershipLock) {
+      if (localMicOwner != null || isTalkRunningOrStarting()) return@synchronized null
+      setTalkModeEnabled(true)
+      voiceCaptureOwnershipEpoch.get().takeIf { _voiceCaptureMode.value == VoiceCaptureMode.TalkMode }
+    }
+
+  internal fun stopExternallyControlledTalk(epoch: Long) {
+    synchronized(voiceCaptureOwnershipLock) {
+      if (voiceCaptureOwnershipEpoch.get() == epoch && _voiceCaptureMode.value == VoiceCaptureMode.TalkMode) {
+        setTalkModeEnabled(false)
+      }
+    }
+  }
+
   fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off)
 
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)

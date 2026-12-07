@@ -22,13 +22,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 
 internal enum class ChatRealtimeTalkLaunch {
@@ -67,7 +72,7 @@ internal fun resolveChatRealtimeTalkLaunch(
   }
 
 @Composable
-internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> Unit {
+internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): (Long?) -> Unit {
   val context = LocalContext.current
   val talkSetupReadiness by viewModel.talkSetupReadiness.collectAsState()
   val currentTalkSetup by rememberUpdatedState(talkSetupReadiness.launch)
@@ -96,26 +101,72 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
     )
   }
   val scope = rememberCoroutineScope()
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val control = viewModel.externalTalkControl
+  var awaitingPermission by rememberSaveable { mutableStateOf(false) }
+  var externalRequest by rememberSaveable { mutableStateOf<Long?>(null) }
+
+  fun start(id: Long?) {
+    if (id == null) {
+      viewModel.setTalkModeEnabled(true)
+    } else {
+      control.activatePendingStart(id, foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+  }
+
   val requestMicPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+      if (!awaitingPermission) return@rememberLauncherForActivityResult
+      val id = externalRequest
+      awaitingPermission = false
+      externalRequest = null
       // An empty result is a canceled prompt. Only an explicit denial can offer Settings.
       when (result[Manifest.permission.RECORD_AUDIO]) {
-        true -> if (currentTalkSetup.requiresSetup) showSetupMessage() else viewModel.setTalkModeEnabled(true)
-        false -> scope.launch { viewModel.showSettingsForPermanentDenials(result) }
-        null -> Unit
+        true -> {
+          if (currentTalkSetup.requiresSetup) {
+            id?.let { control.cancelPendingStart(it) }
+            showSetupMessage()
+          } else {
+            start(id)
+          }
+        }
+
+        false -> {
+          id?.let { control.cancelPendingStart(it) }
+          scope.launch { viewModel.showSettingsForPermanentDenials(result) }
+        }
+
+        null -> {
+          id?.let { control.cancelPendingStart(it) }
+        }
       }
     }
 
-  return {
+  return { id ->
     when (
       resolveChatRealtimeTalkLaunch(
         hasMicPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
         requiresSetup = talkSetupReadiness.launch.requiresSetup,
       )
     ) {
-      ChatRealtimeTalkLaunch.RequestPermission -> requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-      ChatRealtimeTalkLaunch.ShowSetupMessage -> showSetupMessage()
-      ChatRealtimeTalkLaunch.StartTalk -> viewModel.setTalkModeEnabled(true)
+      ChatRealtimeTalkLaunch.RequestPermission -> {
+        if (awaitingPermission) {
+          id?.let { control.cancelPendingStart(it) }
+        } else {
+          awaitingPermission = true
+          externalRequest = id
+          requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        }
+      }
+
+      ChatRealtimeTalkLaunch.ShowSetupMessage -> {
+        id?.let { control.cancelPendingStart(it) }
+        showSetupMessage()
+      }
+
+      ChatRealtimeTalkLaunch.StartTalk -> {
+        start(id)
+      }
     }
   }
 }

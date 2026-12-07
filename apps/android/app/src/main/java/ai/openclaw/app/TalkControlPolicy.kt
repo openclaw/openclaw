@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.util.Log
 import android.widget.Toast
+import androidx.annotation.MainThread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -68,8 +69,8 @@ internal fun decideExternalTalkAction(
       TalkLaunchCommand.Toggle -> !talkActiveOrPending && !isWithinExternalTalkToggleGuard(lastExternalStartAtMs, nowMs)
     }
   if (!wantsStart) return ExternalTalkAction.Stop
-  if (talkActiveOrPending) return ExternalTalkAction.AlreadyActive
   if (deviceLocked) return ExternalTalkAction.RejectedLocked
+  if (talkActiveOrPending) return ExternalTalkAction.AlreadyActive
   return ExternalTalkAction.Start
 }
 
@@ -81,7 +82,7 @@ internal fun isWithinExternalTalkToggleGuard(
 internal fun isExternalTalkStartFresh(
   requestedAtMs: Long,
   nowMs: Long,
-): Boolean = nowMs - requestedAtMs <= EXTERNAL_TALK_START_MAX_WAIT_MS
+): Boolean = nowMs - requestedAtMs in 0..EXTERNAL_TALK_START_MAX_WAIT_MS
 
 /**
  * Whether the chat screen may take over a pending external Talk start now. After a cold start the chat
@@ -106,12 +107,18 @@ internal class ExternalTalkControl(
   private val controlEnabled: () -> Boolean,
   private val deviceLocked: () -> Boolean,
   private val talkActive: () -> Boolean,
+  private val startExternalTalk: () -> Long?,
+  private val stopExternalTalk: (Long) -> Unit,
+  private val scheduleExpiry: (() -> Unit) -> Unit,
   private val stopTalk: () -> Unit,
   private val showDisabledHint: () -> Unit,
   private val log: (String) -> Unit,
   private val nowMs: () -> Long,
 ) {
   private val pendingStartMutable = MutableStateFlow(false)
+  private var nextId = 0L
+  private var pendingId: Long? = null
+  private var externalSession: Long? = null
   private var lastStartAtMs: Long? = null
   private var lastDisabledHintAtMs: Long? = null
 
@@ -119,11 +126,12 @@ internal class ExternalTalkControl(
   val pendingStart: StateFlow<Boolean> = pendingStartMutable
 
   /** Applies one external request and returns what was decided, so the caller can bring OpenClaw to the front. */
+  @MainThread
   fun handle(command: TalkLaunchCommand): ExternalTalkAction {
     val now = nowMs()
     dropStalePendingStart(now)
     val active = talkActive()
-    val pending = pendingStartMutable.value
+    val pending = pendingId != null
     val action =
       decideExternalTalkAction(
         command = command,
@@ -136,17 +144,18 @@ internal class ExternalTalkControl(
     when (action) {
       ExternalTalkAction.Start -> {
         lastStartAtMs = now
+        val id = ++nextId
+        pendingId = id
         pendingStartMutable.value = true
+        scheduleExpiry { cancelPendingStart(id) }
       }
 
       ExternalTalkAction.Stop -> {
-        pendingStartMutable.value = false
+        cancelPendingStart()
+        externalSession = null
         // Same path as the in-app hang-up button. Only called while Talk is on or starting, so a
         // stop from another app never ends dictation or another microphone mode.
         if (active) stopTalk()
-        // This request ended the external start, so the next toggle may start again right away.
-        // When there was nothing to stop, the start may still sit in the microphone prompt: keep
-        // the guard, or that next toggle would start Talk a second time.
         if (active || pending) lastStartAtMs = null
       }
 
@@ -157,7 +166,7 @@ internal class ExternalTalkControl(
       ExternalTalkAction.RejectedDisabled -> {
         log("Ignored external Talk control: Allow other apps to control Talk is off")
         val lastHintAtMs = lastDisabledHintAtMs
-        if (lastHintAtMs == null || now - lastHintAtMs !in 0..EXTERNAL_TALK_DISABLED_HINT_INTERVAL_MS) {
+        if (command != TalkLaunchCommand.Stop && (lastHintAtMs == null || now - lastHintAtMs !in 0..EXTERNAL_TALK_DISABLED_HINT_INTERVAL_MS)) {
           lastDisabledHintAtMs = now
           showDisabledHint()
         }
@@ -170,38 +179,62 @@ internal class ExternalTalkControl(
     return action
   }
 
-  /**
-   * Called by the chat screen to take over a pending external start. Returns false when there is
-   * none or when it waited too long: the chat screen is not composed during onboarding or gateway
-   * setup, and the microphone must not come on long after the external button press.
-   */
-  fun takePendingStart(): Boolean {
-    if (!pendingStartMutable.value) return false
+  /** Claim delivery once, but retain the ID across the microphone permission dialog. */
+  @MainThread
+  fun claimPendingStart(): Long? {
+    dropStalePendingStart(nowMs())
+    if (!pendingStartMutable.value) return null
+    if (!controlEnabled() || deviceLocked()) {
+      cancelPendingStart()
+      return null
+    }
     pendingStartMutable.value = false
-    val requestedAtMs = lastStartAtMs ?: return false
-    if (!isExternalTalkStartFresh(requestedAtMs = requestedAtMs, nowMs = nowMs())) return false
-    // Checked again right before the microphone comes on: the setting may have been turned off, or
-    // the phone locked, while the start waited for the Gateway.
-    if (!controlEnabled()) return false
-    if (deviceLocked()) {
-      log("Ignored external Talk start: device is locked")
+    return pendingId
+  }
+
+  @MainThread
+  fun activatePendingStart(
+    id: Long,
+    foreground: Boolean,
+  ): Boolean {
+    dropStalePendingStart(nowMs())
+    if (pendingId != id || pendingStartMutable.value) return false
+    if (!foreground || !controlEnabled() || deviceLocked() || talkActive()) {
+      cancelPendingStart()
       return false
     }
-    return true
+    pendingId = null
+    externalSession = startExternalTalk()
+    if (externalSession == null) {
+      log("Dropped external Talk start: microphone unavailable or capture ownership changed")
+      lastStartAtMs = null
+    }
+    return externalSession != null
   }
 
-  /** Drops a waiting start, for example when the user turns the setting off. */
+  @MainThread
+  fun cancelPendingStart(id: Long) {
+    if (pendingId == id) cancelPendingStart()
+  }
+
+  @MainThread
   fun cancelPendingStart() {
+    if (pendingId != null) lastStartAtMs = null
+    pendingId = null
     pendingStartMutable.value = false
   }
 
-  // A start nobody took over (the chat screen never appeared) must not make later requests look
-  // like "already active" forever.
+  @MainThread
+  fun onControlDisabled() {
+    cancelPendingStart()
+    lastStartAtMs = null
+    externalSession?.let(stopExternalTalk)
+    externalSession = null
+  }
+
   private fun dropStalePendingStart(now: Long) {
-    val requestedAtMs = lastStartAtMs
-    if (pendingStartMutable.value && (requestedAtMs == null || !isExternalTalkStartFresh(requestedAtMs, now))) {
-      pendingStartMutable.value = false
-    }
+    val acceptedAt = lastStartAtMs ?: return
+    if (pendingId != null && !isExternalTalkStartFresh(acceptedAt, now)) cancelPendingStart()
   }
 }
 
@@ -224,8 +257,8 @@ internal fun showExternalTalkControlDisabledHint(context: Context) {
   Toast
     .makeText(
       context.applicationContext,
-      nativeString("Another app tried to control Talk. To allow this, turn on Settings → Voice → Allow other apps to control Talk."),
-      Toast.LENGTH_LONG,
+      nativeString("Settings → Voice: turn on “Allow other apps to control Talk”."),
+      Toast.LENGTH_SHORT,
     ).show()
 }
 
@@ -234,6 +267,6 @@ internal fun showExternalTalkControlDisabledHint(context: Context) {
  * before Talk would start, because an Activity started from a locked phone waits behind the lock screen.
  */
 internal fun isDeviceLockedForExternalTalk(context: Context): Boolean {
-  val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return false
+  val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return true
   return keyguard.isKeyguardLocked || keyguard.isDeviceLocked
 }

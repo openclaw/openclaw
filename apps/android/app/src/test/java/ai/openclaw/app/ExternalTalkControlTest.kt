@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,6 +11,9 @@ class ExternalTalkControlTest {
   private var locked = false
   private var talkActive = false
   private var now = 100_000L
+  private var micBusy = false
+  private var epoch = 0L
+  private val expirations = mutableListOf<() -> Unit>()
   private var stops = 0
   private var hints = 0
   private val logs = mutableListOf<String>()
@@ -19,6 +23,21 @@ class ExternalTalkControlTest {
       controlEnabled = { enabled },
       deviceLocked = { locked },
       talkActive = { talkActive },
+      startExternalTalk = {
+        if (micBusy) {
+          null
+        } else {
+          talkActive = true
+          ++epoch
+        }
+      },
+      stopExternalTalk = { id ->
+        if (epoch == id) {
+          stops++
+          talkActive = false
+        }
+      },
+      scheduleExpiry = { expirations.add(it) },
       stopTalk = {
         stops += 1
         talkActive = false
@@ -30,8 +49,7 @@ class ExternalTalkControlTest {
 
   /** The chat screen takes the pending start over and Talk comes up. */
   private fun chatScreenStartsTalk() {
-    assertTrue(control.takePendingStart())
-    talkActive = true
+    assertTrue(control.activatePendingStart(checkNotNull(control.claimPendingStart()), foreground = true))
   }
 
   @Test
@@ -39,9 +57,9 @@ class ExternalTalkControlTest {
     assertEquals(ExternalTalkAction.Start, control.handle(TalkLaunchCommand.Start))
     assertTrue(control.pendingStart.value)
 
-    assertTrue(control.takePendingStart())
+    checkNotNull(control.claimPendingStart())
     assertFalse(control.pendingStart.value)
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
   }
 
   @Test
@@ -63,7 +81,7 @@ class ExternalTalkControlTest {
     assertEquals(ExternalTalkAction.Stop, control.handle(TalkLaunchCommand.Stop))
 
     assertFalse(control.pendingStart.value)
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
     // Talk never ran, so there is nothing to hang up.
     assertEquals(0, stops)
   }
@@ -104,20 +122,65 @@ class ExternalTalkControlTest {
   }
 
   @Test
-  fun toggleNeverStartsASecondTimeWhileTheFirstStartIsStillInFlight() {
-    assertEquals(ExternalTalkAction.Start, control.handle(TalkLaunchCommand.Toggle))
-    // The chat screen took the start over, but Talk is not up yet (microphone prompt is showing).
-    assertTrue(control.takePendingStart())
+  fun permissionGrantAfterStopCannotStartTalkOrConsumeANewerRequest() {
+    control.handle(TalkLaunchCommand.Start)
+    val dismissed = checkNotNull(control.claimPendingStart())
+    control.handle(TalkLaunchCommand.Stop)
+    control.handle(TalkLaunchCommand.Toggle)
+    val current = checkNotNull(control.claimPendingStart())
 
-    now += 2_000
-    assertEquals(ExternalTalkAction.Stop, control.handle(TalkLaunchCommand.Toggle))
-    now += 2_000
-    assertEquals(ExternalTalkAction.Stop, control.handle(TalkLaunchCommand.Toggle))
+    assertFalse(control.activatePendingStart(dismissed, foreground = true))
+    assertFalse(talkActive)
+    expirations.first().invoke()
+    assertTrue(control.activatePendingStart(current, foreground = true))
+  }
+
+  @Test
+  fun unclaimedRequestExpiresWithoutAnotherCommand() {
+    control.handle(TalkLaunchCommand.Start)
+    now += EXTERNAL_TALK_START_MAX_WAIT_MS + 1
+    expirations.single().invoke()
     assertFalse(control.pendingStart.value)
-    assertEquals(0, stops)
+  }
 
-    now = 100_000L + EXTERNAL_TALK_TOGGLE_GUARD_MS + 1
+  @Test
+  fun permissionGrantRechecksForegroundAgeSettingAndLock() {
+    for (reason in listOf("background", "timeout", "disabled", "locked")) {
+      locked = false
+      enabled = true
+      control.handle(TalkLaunchCommand.Start)
+      val id = checkNotNull(control.claimPendingStart())
+      when (reason) {
+        "timeout" -> now += EXTERNAL_TALK_START_MAX_WAIT_MS + 1
+        "disabled" -> enabled = false
+        "locked" -> locked = true
+      }
+      assertFalse(control.activatePendingStart(id, foreground = reason != "background"))
+      assertFalse(talkActive)
+    }
+  }
+
+  @Test
+  fun busyMicrophoneDropsAndLogsExternalStart() {
+    control.handle(TalkLaunchCommand.Start)
+    micBusy = true
+    assertFalse(control.activatePendingStart(checkNotNull(control.claimPendingStart()), foreground = true))
+    assertTrue(logs.single().contains("microphone"))
     assertEquals(ExternalTalkAction.Start, control.handle(TalkLaunchCommand.Toggle))
+  }
+
+  @Test
+  fun disablingControlStopsOnlyTheExternallyStartedSession() {
+    control.handle(TalkLaunchCommand.Start)
+    chatScreenStartsTalk()
+    control.onControlDisabled()
+    assertEquals(1, stops)
+    control.handle(TalkLaunchCommand.Toggle)
+    chatScreenStartsTalk()
+    epoch++ // User ended the external session and started another manually.
+    control.onControlDisabled()
+    assertEquals(1, stops)
+    assertTrue(talkActive)
   }
 
   @Test
@@ -138,25 +201,25 @@ class ExternalTalkControlTest {
     // The chat screen never appeared (onboarding, gateway setup).
     now += EXTERNAL_TALK_START_MAX_WAIT_MS + 1
     assertEquals(ExternalTalkAction.Start, control.handle(TalkLaunchCommand.Start))
-    assertTrue(control.takePendingStart())
+    checkNotNull(control.claimPendingStart())
   }
 
   @Test
   fun pendingStartIsOnlyTakenWhileFreshAllowedAndUnlocked() {
     control.handle(TalkLaunchCommand.Start)
     now += EXTERNAL_TALK_START_MAX_WAIT_MS + 1
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
     assertFalse(control.pendingStart.value)
 
     control.handle(TalkLaunchCommand.Start)
     enabled = false
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
 
     enabled = true
     now += EXTERNAL_TALK_START_MAX_WAIT_MS + 1
     control.handle(TalkLaunchCommand.Start)
     locked = true
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
     assertFalse(control.pendingStart.value)
   }
 
@@ -167,7 +230,7 @@ class ExternalTalkControlTest {
     control.cancelPendingStart()
 
     assertFalse(control.pendingStart.value)
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
   }
 
   @Test
@@ -186,7 +249,7 @@ class ExternalTalkControlTest {
 
     now += EXTERNAL_TALK_DISABLED_HINT_INTERVAL_MS + 1
     assertEquals(ExternalTalkAction.RejectedDisabled, control.handle(TalkLaunchCommand.Stop))
-    assertEquals(2, hints)
+    assertEquals(1, hints)
   }
 
   @Test
@@ -204,6 +267,6 @@ class ExternalTalkControlTest {
 
     // Dropped, not queued: unlocking later starts nothing.
     locked = false
-    assertFalse(control.takePendingStart())
+    assertNull(control.claimPendingStart())
   }
 }

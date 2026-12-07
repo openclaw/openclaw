@@ -115,6 +115,7 @@ class MainActivity : AppCompatActivity() {
   }
 
   override fun onStop() {
+    (application as NodeApp).externalTalkControl.cancelPendingStart()
     // Top-resumed ownership normally clears first; this also covers abnormal lifecycle ordering.
     permissionRequester.deactivate(this)
     foreground = false

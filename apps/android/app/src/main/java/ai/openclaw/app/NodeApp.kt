@@ -9,6 +9,8 @@ import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearRealtimeChannelRegistry
 import android.app.Application
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import android.os.StrictMode
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,9 @@ class NodeApp : Application() {
       controlEnabled = { prefs.talkExternalControlEnabled.value },
       deviceLocked = { isDeviceLockedForExternalTalk(this) },
       talkActive = { peekRuntime()?.isTalkRunningOrStarting() == true },
+      startExternalTalk = { peekRuntime()?.startExternallyControlledTalk() },
+      stopExternalTalk = { epoch -> peekRuntime()?.stopExternallyControlledTalk(epoch) },
+      scheduleExpiry = { expire -> Handler(Looper.getMainLooper()).postDelayed({ expire() }, EXTERNAL_TALK_START_MAX_WAIT_MS + 1) },
       stopTalk = { peekRuntime()?.setTalkModeEnabled(false) },
       showDisabledHint = { showExternalTalkControlDisabledHint(this) },
       log = ::logExternalTalkControl,
