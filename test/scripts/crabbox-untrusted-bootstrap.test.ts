@@ -250,6 +250,9 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
       expect(result.stderr).toContain("Preserve existing work; do not reset or rebase");
       expect(result.stderr).toContain(`set package.json packageManager to ${f.spec}`);
       expect(result.stderr).toContain("regenerate pnpm-lock.yaml");
+      expect(result.stderr).toContain(
+        "pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts",
+      );
       expect(result.stderr).toContain("Limit the recovery change to those two files");
       expect(result.stderr).toContain("commit and push it when authorized");
       expect(result.stderr).toContain("stop the old untrusted lease");

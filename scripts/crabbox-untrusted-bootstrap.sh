@@ -123,6 +123,7 @@ if (!approvedPins.includes(pkg?.packageManager)) {
   console.error("refusing untrusted run: packageManager pin differs from trusted main or approved history");
   console.error("Preserve existing work; do not reset or rebase to recover from this error.");
   console.error(`When authorized, set package.json packageManager to ${approvedPins[0]} and regenerate pnpm-lock.yaml with that toolchain.`);
+  console.error("In the approved secretless environment, run: pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts");
   console.error("Limit the recovery change to those two files, and commit and push it when authorized.");
   console.error("Then stop the old untrusted lease and retry on a fresh lease bound to the full new head SHA.");
   process.exit(1);
