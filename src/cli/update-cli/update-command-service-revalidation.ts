@@ -318,10 +318,10 @@ export async function assertManagedGatewayArtifactPublication(params: {
       const nextAction = "Stop that Gateway, retry the update, then start it again.";
       throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
         nextAction,
-        failureFacts: [message, nextAction].map((message) => ({
+        failureFacts: [message, nextAction].map((detail) => ({
           check: "shared-install-gateway",
           code: "runtime-artifact-publication",
-          message,
+          message: detail,
         })),
       });
     }
