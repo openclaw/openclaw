@@ -4,6 +4,8 @@
 // --tls adds a pinned self-signed TLS hop (requires openssl); neither mode models DNS or loss.
 // --workspace <fixed checkout> uses the same read-only workspace for all samples; default is empty.
 // --fs-counts records JS filesystem calls in a separate instrumented pass (not kernel syscalls).
+// --node-preconnect compares direct dialing with node relay preparation (run with --expose-gc).
+// --launch-lead-ms 286 models the measured anchor-to-worker gap in both arms (not worker prestart).
 // Five interleaved fresh processes per bundle after priming. Add --profile for a separate CPU pass.
 // Accept lower median/p95 entry-to-admission and CPU, preserving the admission request bytes.
 import assert from "node:assert/strict";
@@ -15,6 +17,7 @@ import https from "node:https";
 import net from "node:net";
 import { loadavg } from "node:os";
 import path from "node:path";
+import { setTimeout as delayLaunch } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { WebSocketServer } from "ws";
@@ -24,9 +27,22 @@ import {
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { projectAgentToolDefinition } from "../../src/agents/prepared-tool-definition.js";
+import {
+  GATEWAY_PER_MESSAGE_DEFLATE,
+  installGatewayDeflateCodec,
+} from "../../src/gateway/server/ws-compression.js";
+import { openNodeWorkerGatewayProxy } from "../../src/node-host/node-worker-gateway-proxy.js";
 import { createWorkerPlacementTools } from "../../src/worker/worker-placement-tools.js";
 
 const args = process.argv.slice(2);
+const nodePreconnect = args.includes("--node-preconnect");
+assert(!nodePreconnect || globalThis.gc, "Run node relay measurements with --expose-gc");
+const leadIndex = args.indexOf("--launch-lead-ms");
+const launchLeadMs = leadIndex < 0 ? 0 : Number(args[leadIndex + 1]);
+assert(Number.isFinite(launchLeadMs) && launchLeadMs >= 0);
+if (leadIndex >= 0) {
+  args.splice(leadIndex, 2);
+}
 const tls = args.includes("--tls");
 const rttIndex = args.indexOf("--rtt-ms");
 const rttMs = rttIndex < 0 ? 0 : Number(args[rttIndex + 1]);
@@ -44,7 +60,7 @@ if (workspaceIndex >= 0) {
   args.splice(workspaceIndex, 2);
 }
 const [output, ...entries] = args
-  .filter((arg) => arg !== "--profile" && arg !== "--fs-counts" && arg !== "--tls")
+  .filter((arg) => !["--profile", "--fs-counts", "--tls", "--node-preconnect"].includes(arg))
   .map((arg) => path.resolve(arg));
 assert(output && entries.length, "Pass an output directory and built worker entrypoints");
 await mkdir(output, { recursive: true });
@@ -76,16 +92,25 @@ const tlsOptions = tls
   : undefined;
 const rows: Record<string, number | string | boolean | number[]>[] = [];
 let admissionBytes: string | undefined;
+let helloBytes: string | undefined;
+const variants = entries.flatMap((entry) =>
+  (nodePreconnect ? [false, true] : [false]).map((preconnect) => ({ entry, preconnect })),
+);
 for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
-  for (const entry of sample % 2 === 0 ? entries.toReversed() : entries) {
-    const label = String(entries.indexOf(entry));
+  for (const variant of sample % 2 === 0 ? variants.toReversed() : variants) {
+    const { entry, preconnect } = variant;
+    const label = String(variants.indexOf(variant));
     const root = path.join(output, `${label}-${sample}`);
     const workspaceDir = workspace ?? root;
     await mkdir(root, { recursive: true });
     const httpsServer = tlsOptions ? https.createServer(tlsOptions) : undefined;
     const gateway = httpsServer
-      ? new WebSocketServer({ server: httpsServer })
-      : new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      ? new WebSocketServer({ server: httpsServer, perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE })
+      : new WebSocketServer({
+          host: "127.0.0.1",
+          port: 0,
+          perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
+        });
     if (httpsServer) {
       httpsServer.listen(0, "127.0.0.1");
     }
@@ -163,7 +188,7 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     const descriptor = {
       version: 4,
       connectionEndpoint: {
-        kind: "websocket",
+        kind: "websocket" as const,
         url: `${tls ? "wss" : "ws"}://127.0.0.1:${port}${WORKER_PUBLIC_INGRESS_PATH}`,
         ...(tlsOptions
           ? { tlsFingerprint: new X509Certificate(tlsOptions.cert).fingerprint256 }
@@ -207,7 +232,10 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
     const preAdmissionRequests: string[] = [];
     let helloAt = 0;
     let admitAt = 0;
-    gateway.on("connection", (socket) =>
+    let connections = 0;
+    gateway.on("connection", (socket) => {
+      connections++;
+      assert(installGatewayDeflateCodec(socket), "Both paths must negotiate Gateway compression");
       socket.on("message", (data) => {
         const frame = JSON.parse(rawDataToString(data));
         if (!admitAt) {
@@ -215,6 +243,9 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
         }
         let payload;
         if (frame.method === "connect") {
+          const normalized = JSON.stringify(frame.params);
+          helloBytes ??= normalized;
+          assert.equal(normalized, helloBytes, "Relay must preserve worker authentication bytes");
           helloAt = performance.timeOrigin + performance.now();
           payload = {
             type: "worker-hello-ok",
@@ -267,12 +298,26 @@ for (let sample = -1; sample < (profile ? 1 : 5); sample++) {
           payload = { ackedSeq: frame.params.seq };
         }
         socket.send(JSON.stringify({ type: "res", id: frame.id, ok: true, payload }));
-      }),
-    );
+      });
+    });
     const metrics = path.join(root, "metrics.json");
     const probe = `import {writeFileSync} from 'node:fs';
 const entry=performance.timeOrigin+performance.now();
 process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify({entry,...process.resourceUsage()})));`;
+    // Exclude collection of the harness's TypeScript/compiler imports from node relay work.
+    if (nodePreconnect) {
+      globalThis.gc?.();
+    }
+    const parentCpu = process.cpuUsage();
+    const launchAt = performance.timeOrigin + performance.now();
+    const relay = preconnect
+      ? await openNodeWorkerGatewayProxy(descriptor.connectionEndpoint, {})
+      : undefined;
+    if (launchLeadMs > 0) {
+      await delayLaunch(
+        Math.max(0, launchLeadMs - (performance.timeOrigin + performance.now() - launchAt)),
+      );
+    }
     const child: ChildProcessWithoutNullStreams = spawn(
       process.execPath,
       [
@@ -309,25 +354,37 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       stderr += data;
     });
     try {
-      child.stdin.end(JSON.stringify(descriptor));
+      child.stdin.end(
+        JSON.stringify(relay ? { ...descriptor, connectionEndpoint: relay.endpoint } : descriptor),
+      );
       const [code] = await once(child, "close");
       assert.equal(code, 0, stderr);
       assert.match(stdout, /"status":"completed"/);
       assert(admitAt > helloAt);
       assert.deepEqual(preAdmissionRequests, ["connect", "worker.turn.admit"]);
+      assert.equal(connections, 1, "Preconnection must replace the worker's upstream dial");
       await writeFile(path.join(root, "stderr.log"), stderr);
       const usage = JSON.parse(await readFile(metrics, "utf8"));
+      const parentUsage = process.cpuUsage(parentCpu);
+      const parentCpuMs = (parentUsage.user + parentUsage.system) / 1000;
       const row = {
         label,
         sample,
         rttMs,
         tls,
+        preconnect,
+        launchLeadMs,
+        connections,
         preAdmissionRequests: preAdmissionRequests.length,
         load: loadavg(),
         entryToHelloMs: helloAt - usage.entry,
         helloToAdmitMs: admitAt - helloAt,
         entryToAdmitMs: admitAt - usage.entry,
+        launchToAdmitMs: admitAt - launchAt,
         cpuMs: (usage.userCPUTime + usage.systemCPUTime) / 1000,
+        parentCpuMs,
+        totalCpuMs: parentCpuMs + (usage.userCPUTime + usage.systemCPUTime) / 1000,
+        parentRssKiB: process.memoryUsage().rss / 1024,
         maxRssKiB: usage.maxRSS,
         ...(countFs
           ? { fsCounts: JSON.parse(await readFile(path.join(root, "fs-counts.json"), "utf8")) }
@@ -339,6 +396,7 @@ process.once('exit',()=>writeFileSync(${JSON.stringify(metrics)},JSON.stringify(
       }
     } finally {
       child.kill();
+      relay?.close();
       for (const timer of timers) {
         clearTimeout(timer);
       }

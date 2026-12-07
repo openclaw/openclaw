@@ -1090,6 +1090,7 @@ const configs: UserConfig[] = [
         "infra/fs-safe-copy.worker",
         "infra/sqlite-readonly-location.worker",
         "plugins/plugin-generation-preparation.worker",
+        "process/supervisor/service-child-group-anchor",
         "state/openclaw-state-read.worker",
         // Hosts the state reader and must load fs-safe the same way.
         "infra/shared-worker-host.worker",
