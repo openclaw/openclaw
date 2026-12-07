@@ -199,7 +199,7 @@ function retainConflictingLegacyCliProviders(
       }
     }
   }
-  for (const { path, agentId, groups } of routeGroups(cfg.agents, migrate)) {
+  for (const { path, agentId, groups } of routeGroups(cfg, migrate)) {
     for (const refs of groups) {
       for (const ref of refs) {
         const migrated = migrate(ref);
@@ -250,6 +250,42 @@ function selectionRefs(owner: unknown): string[] {
 
 const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
 
+function collectChannelOverrideRefs(value: unknown, refs: string[]): void {
+  if (typeof value === "string") {
+    refs.push(value);
+    return;
+  }
+  if (!isRecord(value)) {
+    return;
+  }
+  for (const child of Object.values(value)) {
+    collectChannelOverrideRefs(child, refs);
+  }
+}
+
+/** Non-agent turn overrides whose migrated CLI refs need default-scope runtime pins. */
+function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
+  const refs: string[] = [];
+  const channels = isRecord(cfg.channels) ? cfg.channels : undefined;
+  if (channels && isRecord(channels.modelByChannel)) {
+    collectChannelOverrideRefs(channels.modelByChannel, refs);
+  }
+  const hooks = isRecord(cfg.hooks) ? cfg.hooks : undefined;
+  if (hooks) {
+    if (Array.isArray(hooks.mappings)) {
+      for (const mapping of hooks.mappings) {
+        if (isRecord(mapping) && typeof mapping.model === "string") {
+          refs.push(mapping.model);
+        }
+      }
+    }
+    if (isRecord(hooks.gmail) && typeof hooks.gmail.model === "string") {
+      refs.push(hooks.gmail.model);
+    }
+  }
+  return refs;
+}
+
 /**
  * Refs whose runtime one migration pin decides. Migration pins a CLI ref's runtime on the
  * canonical ref in its scope's model map. That pin reaches every selection the scope runs,
@@ -259,14 +295,20 @@ const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
  * legacy entries alone are a sign-in seed, so both still migrate.
  */
 function* routeGroups(
-  agents: unknown,
+  cfg: OpenClawConfig,
   migrate: LegacyRuntimeRefMigrator,
 ): Generator<{ path: string; agentId?: string; groups: string[][] }> {
+  const agents = cfg.agents;
   const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
   const selections = (agent: Record<string, unknown> | undefined) =>
     SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent));
   const inherited = selections(defaults);
-  const inheritedLegacy = inherited.flat().filter((ref) => migrate(ref));
+  const external = externalTurnModelRefs(cfg);
+  const externalLegacy = external.filter((ref) => migrate(ref));
+  const inheritedLegacy = [...inherited.flat(), ...external].filter((ref) => migrate(ref));
+  if (external.length) {
+    yield { path: "channels/hooks", groups: [external] };
+  }
   for (const [path, agent, agentId] of agentScopes(agents)) {
     const isDefaults = agent === defaults;
     const effective = selections(agent).flatMap((refs, index) =>
@@ -279,7 +321,7 @@ function* routeGroups(
       path,
       agentId,
       groups: [
-        isDefaults ? effective : [...effective, ...inheritedLegacy],
+        isDefaults ? [...effective, ...externalLegacy] : [...effective, ...inheritedLegacy],
         Object.keys(isRecord(agent.models) ? agent.models : {}).filter(
           (ref) => migrate(ref) || direct.has(canonicalModelRef(ref)),
         ),
@@ -454,6 +496,19 @@ export function normalizeLegacyRuntimeModelRefs(
   for (const [path, agent] of agentScopes(next.agents)) {
     migrateRuntimeAgent(agent, path, changes, migrate);
   }
+  const externalPins: SelectedRuntimeRef[] = [];
+  for (const ref of externalTurnModelRefs(next)) {
+    const migrated = migrate(ref);
+    if (
+      migrated &&
+      ["codex-cli", "claude-cli", "google-gemini-cli"].includes(migrated.legacyProvider)
+    ) {
+      externalPins.push({
+        ref: splitTrailingAuthProfile(migrated.ref).model,
+        runtime: migrated.runtime,
+      });
+    }
+  }
   const rewritten = rewriteModelRefs(next, "config", changes, (ref) => {
     const migrated = migrate(ref);
     return migrated &&
@@ -461,6 +516,18 @@ export function normalizeLegacyRuntimeModelRefs(
       ? migrated.ref
       : null;
   }).value as OpenClawConfigWithLegacyRoster; // SAFETY: The ref rewriter preserves config containers and value types.
+  if (externalPins.length) {
+    const agents = isRecord(rewritten.agents) ? rewritten.agents : {};
+    const defaults = isRecord(agents.defaults) ? agents.defaults : {};
+    if (ensureSelectedModelRuntimePolicies(defaults, externalPins)) {
+      agents.defaults = defaults;
+      rewritten.agents = agents as OpenClawConfig["agents"];
+      const runtimes = [...new Set(externalPins.map((pin) => pin.runtime))].join(", ");
+      changes.push(
+        `Selected ${runtimes} runtime for agents.defaults.models entries migrated from channel or hook overrides.`,
+      );
+    }
+  }
   copyConfigResolutionFactsThroughRewrite(cfg, rewritten);
   return inheritLegacyDefaultAgentId(cfg, rewritten);
 }
