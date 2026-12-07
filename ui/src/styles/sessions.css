@@ -76,8 +76,14 @@
   display: contents;
 }
 
-.sessions-controls .sessions-transcript-search__trigger {
+/* In-field triggers stack above the search input they sit inside. */
+.sessions-controls .sessions-transcript-search__trigger,
+.sessions-controls .sessions-filter-popover__trigger {
+  position: relative;
   z-index: 1;
+}
+
+.sessions-controls .sessions-transcript-search__trigger {
   width: 28px;
   height: 28px;
   margin-inline-start: -36px;
