@@ -1,12 +1,7 @@
 import fs from "node:fs/promises";
 import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
-import {
-  WebAPIRateLimitedError,
-  LogLevel,
-  type ConversationsHistoryResponse,
-  type WebClientOptions,
-} from "@slack/web-api";
+import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -1208,7 +1203,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
   function dmHistoryFixture(
     config: ResolvedSlackAccount["config"],
-    messages: NonNullable<ConversationsHistoryResponse["messages"]>,
+    messages: Array<Pick<SlackMessageEvent, "text" | "blocks" | "ts" | "user" | "bot_id">>,
   ) {
     const { storePath } = storeFixture.makeTmpStorePath();
     const history = vi.fn().mockResolvedValue({ messages });
