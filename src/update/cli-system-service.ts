@@ -79,14 +79,15 @@ async function findListenerPort(mainPid: string): Promise<string | undefined> {
  */
 async function restartUntilListening(
   unitName: string,
-  remaining: () => number,
+  budgetMs: number,
 ): Promise<{ port: string } | { failure: string }> {
+  const deadline = Date.now() + Math.min(budgetMs, TRIAL_BUDGET_MS);
+  const systemctl = (args: string[]) =>
+    execSystemctl(["--system", ...args], process.env, Math.max(1_000, deadline - Date.now())).catch(
+      (error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }),
+    );
   // systemctl waits for the stop/start job; RestartUnit alone only queues it.
-  const restarted = await execSystemctl(
-    ["--system", "restart", unitName],
-    process.env,
-    remaining(),
-  ).catch((error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }));
+  const restarted = await systemctl(["restart", unitName]);
   if (restarted.code !== 0) {
     return {
       failure: restarted.stderr.trim() || restarted.stdout.trim() || "systemctl restart failed",
@@ -94,17 +95,10 @@ async function restartUntilListening(
   }
   const show = async () =>
     parseKeyValueOutput(
-      (
-        await execSystemctl(
-          ["--system", "show", unitName, "--property=ActiveState,MainPID,NRestarts"],
-          process.env,
-          remaining(),
-        )
-      ).stdout,
+      (await systemctl(["show", unitName, "--property=ActiveState,MainPID,NRestarts"])).stdout,
       "=",
     );
   const started = await show();
-  const deadline = Date.now() + Math.min(remaining(), TRIAL_BUDGET_MS);
   for (;;) {
     const unit = await show();
     if (
@@ -120,7 +114,7 @@ async function restartUntilListening(
     }
     if (Date.now() >= deadline) {
       return {
-        failure: `${unitName} did not listen within ${Math.round(TRIAL_BUDGET_MS / 60_000)} minutes.`,
+        failure: `${unitName} did not listen within ${Math.ceil(Math.min(budgetMs, TRIAL_BUDGET_MS) / 60_000)} minutes.`,
       };
     }
     await sleep(1_000);
@@ -306,7 +300,7 @@ export async function updateSystemServicePackage(
         ? undefined
         : async (activeRoot) => {
             const startedAt = Date.now();
-            const started = await restartUntilListening(unit.unitName, remaining);
+            const started = await restartUntilListening(unit.unitName, deadline - Date.now());
             listening = "port" in started ? started.port : undefined;
             return {
               name: "service-start",
@@ -331,7 +325,8 @@ export async function updateSystemServicePackage(
         `openclaw ${target.version} did not start: ${start.stderrTail} The previous package could not be verified as restored; ${unit.unitName} needs manual recovery. Check: ${checks}`,
       );
     }
-    const restored = await restartUntilListening(unit.unitName, remaining);
+    // Recovery gets its own budget: the forward deadline may already have run out.
+    const restored = await restartUntilListening(unit.unitName, TRIAL_BUDGET_MS);
     throw new Error(
       `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} is listening on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
     );
@@ -373,7 +368,7 @@ export async function updateSystemServicePackage(
     : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
   if (!unchanged && opts.restart !== false) {
     if (alreadyCurrent) {
-      const started = await restartUntilListening(unit.unitName, remaining);
+      const started = await restartUntilListening(unit.unitName, deadline - Date.now());
       if ("failure" in started) {
         throw new Error(`${unit.unitName} did not start: ${started.failure} Check: ${checks}`);
       }
