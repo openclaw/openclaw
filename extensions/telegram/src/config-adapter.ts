@@ -28,7 +28,7 @@ export function resolveTelegramConfigAccessorAccount(params: {
   return { config: mergeTelegramAccountConfig(params.cfg, accountId) };
 }
 
-export const telegramConfigAdapter = createScopedChannelConfigAdapter<
+const scopedTelegramConfigAdapter = createScopedChannelConfigAdapter<
   ResolvedTelegramAccount,
   TelegramConfigAccessorAccount
 >({
@@ -44,3 +44,11 @@ export const telegramConfigAdapter = createScopedChannelConfigAdapter<
     formatAllowFromLowercase({ allowFrom, stripPrefixRe: /^(telegram|tg):/i }),
   resolveDefaultTo: (account) => account.config.defaultTo,
 });
+
+export const telegramConfigAdapter = {
+  ...scopedTelegramConfigAdapter,
+  async listOpenInboundRoutes(cfg: OpenClawConfig) {
+    const { listTelegramOpenInboundRoutes } = await import("./open-inbound-routes.js");
+    return listTelegramOpenInboundRoutes(cfg);
+  },
+};

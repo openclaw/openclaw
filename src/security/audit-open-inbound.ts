@@ -1,10 +1,11 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
+import { AgentSelectionRequiredError, listAgentIds } from "../agents/agent-scope-config.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import {
   resolveChannelDmPolicy,
   type ChannelDmAllowFromMode,
 } from "../channels/plugins/dm-access.js";
+import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { listRouteBindings } from "../config/bindings.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -59,11 +60,32 @@ export function listConfiguredOpenInboundPolicyPaths(
 }
 
 /** Project open account policies through runtime routing, without reading stored sessions. */
-export function listConfiguredOpenInboundAgentRoutes(
+export async function listConfiguredOpenInboundAgentRoutes(
   cfg: OpenClawConfig,
   channels: readonly PluginPackageChannel[] = [],
-): Map<string, Set<string>> {
+  plugins: readonly AnyChannelPlugin[] = [],
+): Promise<Map<string, Set<string>>> {
   const byAgent = new Map<string, Set<string>>();
+  if (listAgentIds(cfg).length === 0) {
+    return byAgent;
+  }
+  const recordRoute = (route: { agentId: string; sessionKey: string }, paths: string[]) => {
+    if (
+      resolvePreparedSandboxRuntimeStatus({
+        cfg,
+        agentId: route.agentId,
+        sessionKey: route.sessionKey,
+        preparedSessionEntry: null,
+      }).sandboxed
+    ) {
+      return;
+    }
+    const agentPaths = byAgent.get(route.agentId) ?? new Set<string>();
+    for (const path of paths) {
+      agentPaths.add(path);
+    }
+    byAgent.set(route.agentId, agentPaths);
+  };
   const bindings = listRouteBindings(cfg);
   const usedIds = new Set(
     bindings.flatMap(({ match }) => [match.peer?.id, match.guildId, match.teamId]),
@@ -82,11 +104,18 @@ export function listConfiguredOpenInboundAgentRoutes(
     ) {
       continue;
     }
+    const plugin = plugins.find((candidate) => candidate.id === channel);
+    if (plugin?.config.listOpenInboundRoutes) {
+      for (const route of await plugin.config.listOpenInboundRoutes(cfg)) {
+        recordRoute(route, [route.policyPath]);
+      }
+      continue;
+    }
     const accounts = asNullableRecord(section.accounts);
-    const accountEntries =
-      accounts && Object.keys(accounts).length > 0
-        ? Object.entries(accounts)
-        : ([[DEFAULT_ACCOUNT_ID, {}]] as const);
+    const accountEntries = (
+      plugin?.config.listAccountIds(cfg) ??
+      (accounts && Object.keys(accounts).length > 0 ? Object.keys(accounts) : [DEFAULT_ACCOUNT_ID])
+    ).map((accountId) => [accountId, asNullableRecord(accounts?.[accountId])] as const);
     for (const [accountId, account] of accountEntries) {
       const effective = mergeAccountConfig({
         channelConfig: section,
@@ -97,8 +126,18 @@ export function listConfiguredOpenInboundAgentRoutes(
         continue;
       }
       const prefix = `channels.${channel}`;
+      // Nested conversation policies require their channel owner's projection;
+      // flattening them onto unrelated generic probes is not reachability evidence.
       const paths = listConfiguredOpenInboundPolicyPaths(
-        { channels: { [channel]: effective } },
+        {
+          channels: {
+            [channel]: {
+              dmPolicy: effective.dmPolicy,
+              dm: effective.dm,
+              groupPolicy: effective.groupPolicy,
+            },
+          },
+        },
         channels,
       );
       if (paths.length === 0) {
@@ -140,25 +179,14 @@ export function listConfiguredOpenInboundAgentRoutes(
         }
         try {
           const route = resolveAgentRoute({ cfg, channel, accountId, ...probe });
-          if (
-            resolvePreparedSandboxRuntimeStatus({
-              cfg,
-              agentId: route.agentId,
-              sessionKey: route.sessionKey,
-              preparedSessionEntry: null,
-            }).sandboxed
-          ) {
-            continue;
-          }
-          const agentPaths = byAgent.get(route.agentId) ?? new Set<string>();
-          for (const policyPath of openPaths) {
-            agentPaths.add(
-              accounts
+          recordRoute(
+            route,
+            openPaths.map((policyPath) =>
+              accounts?.[accountId]
                 ? `${prefix}.accounts.${accountId}${policyPath.slice(prefix.length)}`
                 : policyPath,
-            );
-          }
-          byAgent.set(route.agentId, agentPaths);
+            ),
+          );
         } catch (error) {
           if (!(error instanceof AgentSelectionRequiredError)) {
             throw error;

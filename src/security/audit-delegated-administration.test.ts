@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
+import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { collectSecurityAuditFindings } from "./audit.test-support.js";
+import {
+  getActivePluginRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+} from "../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../test-utils/channel-plugins.js";
+import { collectSecurityAuditFindings as collectFindings } from "./audit.test-support.js";
+
+const { telegramSetupPlugin } = await loadBundledPluginFacade<{
+  telegramSetupPlugin: AnyChannelPlugin;
+}>({
+  pluginId: "telegram",
+  artifactBasename: "setup-plugin-api.js",
+});
+function collectSecurityAuditFindings(config: OpenClawConfig) {
+  return collectFindings(config, { plugins: [telegramSetupPlugin] });
+}
 
 const checkId = "tools.openclaw.auto_approve_changes";
 
@@ -148,6 +166,7 @@ describe("delegated administration audit", () => {
           telegram: {
             dmPolicy: "open",
             allowFrom: ["*"],
+            groupPolicy: "disabled",
             accounts: { private: { dmPolicy: "allowlist" }, public: {} },
           },
         },
@@ -159,7 +178,162 @@ describe("delegated administration audit", () => {
       })
     ).filter((finding) => finding.checkId === checkId);
     expect(findings.map((finding) => finding.severity)).toEqual(["warn", "critical", "warn"]);
-    expect(findings[1]?.detail).toContain("channels.telegram.accounts.public.dmPolicy");
+    expect(findings[1]?.detail).toContain("channels.telegram.dmPolicy");
+  });
+
+  it("includes an implicit default account alongside a disabled named account", async () => {
+    const findings = (
+      await collectSecurityAuditFindings({
+        tools: { openclaw: { autoApproveChanges: true } },
+        channels: {
+          telegram: {
+            botToken: "123456:synthetic-test-token",
+            dmPolicy: "open",
+            allowFrom: ["*"],
+            accounts: { fusion: { enabled: false } },
+          },
+        },
+      })
+    ).filter((finding) => finding.checkId === checkId);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe("critical");
+  });
+
+  it.each([
+    {
+      name: "only the configured open group",
+      group: {
+        groupPolicy: "open" as const,
+      },
+      binding: "-100123",
+    },
+    {
+      name: "only the configured open topic",
+      group: {
+        groupPolicy: "disabled" as const,
+        topics: { "42": { groupPolicy: "open" as const, agentId: "public" } },
+      },
+    },
+    {
+      name: "inherited open policy with a topic-agent override",
+      group: {
+        groupPolicy: "open" as const,
+        topics: { "42": { agentId: "public" } },
+      },
+      privateSeverity: "critical",
+    },
+    {
+      name: "closed topic overrides an open group",
+      group: {
+        groupPolicy: "open" as const,
+        topics: { "42": { groupPolicy: "disabled" as const, agentId: "public" } },
+      },
+      publicSeverity: "warn",
+      privateSeverity: "critical",
+    },
+  ])("attributes $name", async ({ group, binding, publicSeverity, privateSeverity }) => {
+    const findings = (
+      await collectSecurityAuditFindings({
+        tools: { openclaw: { autoApproveChanges: true } },
+        agents: { entries: { private: {}, public: {} } },
+        channels: {
+          telegram: {
+            groupPolicy: "disabled",
+            groups: { "-100123": group },
+          },
+        },
+        bindings: [
+          ...(binding
+            ? [
+                {
+                  agentId: "public",
+                  match: { channel: "telegram", peer: { kind: "group" as const, id: binding } },
+                },
+              ]
+            : []),
+          { agentId: "private", match: { channel: "telegram" } },
+        ],
+      })
+    ).filter((finding) => finding.checkId === checkId);
+    expect(findings.map((finding) => finding.severity)).toEqual([
+      privateSeverity ?? "warn",
+      publicSeverity ?? "critical",
+    ]);
+  });
+
+  it("uses the channel projection through non-deep plugin discovery", async () => {
+    const previousRegistry = getActivePluginRegistry();
+    setActivePluginRegistry(createTestRegistry([]));
+    try {
+      const findings = (
+        await collectFindings(
+          {
+            tools: { openclaw: { autoApproveChanges: true } },
+            channels: {
+              telegram: {
+                botToken: "123456:synthetic-test-token",
+                dmPolicy: "open",
+                allowFrom: ["*"],
+                accounts: { fusion: { enabled: false } },
+              },
+            },
+          },
+          { plugins: undefined },
+        )
+      ).filter((finding) => finding.checkId === checkId);
+      expect(findings.map((finding) => finding.severity)).toEqual(["critical"]);
+    } finally {
+      if (previousRegistry) {
+        setActivePluginRegistry(previousRegistry);
+      } else {
+        resetPluginRuntimeStateForTest();
+      }
+    }
+  });
+
+  it("does not assign a wildcard group's open policy to an exact closed group", async () => {
+    const findings = (
+      await collectSecurityAuditFindings({
+        tools: { openclaw: { autoApproveChanges: true } },
+        agents: { entries: { private: {}, public: {} } },
+        channels: {
+          telegram: {
+            groupPolicy: "disabled",
+            groups: {
+              "*": { groupPolicy: "open" },
+              "-100123": { groupPolicy: "disabled" },
+            },
+          },
+        },
+        bindings: [
+          {
+            agentId: "private",
+            match: { channel: "telegram", peer: { kind: "group", id: "-100123" } },
+          },
+          { agentId: "public", match: { channel: "telegram" } },
+        ],
+      })
+    ).filter((finding) => finding.checkId === checkId);
+    expect(findings.map((finding) => finding.severity)).toEqual(["warn", "critical"]);
+  });
+
+  it("uses the topic agent's final session for sandbox containment", async () => {
+    const findings = (
+      await collectSecurityAuditFindings({
+        tools: { openclaw: { autoApproveChanges: true } },
+        agents: { entries: { private: {}, public: { sandbox: { mode: "non-main" } } } },
+        channels: {
+          telegram: {
+            groupPolicy: "disabled",
+            groups: {
+              "-100123": { topics: { "42": { groupPolicy: "open", agentId: "public" } } },
+            },
+          },
+        },
+        bindings: [{ agentId: "private", match: { channel: "telegram" } }],
+      })
+    ).filter((finding) => finding.checkId === checkId);
+    expect(findings.map((finding) => finding.severity)).toEqual(["warn", "warn"]);
   });
 
   it("does not escalate an unsandboxed main grant for sandboxed open groups", async () => {

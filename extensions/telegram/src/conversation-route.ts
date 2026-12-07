@@ -60,7 +60,8 @@ type ResolveTelegramConversationRouteParams = {
   topicAgentId?: string | null;
 };
 
-function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
+/** Configured routing only: shared by live ingress and read-only exposure audits. */
+export function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
   const resolvedThreadId = params.threadSpec.id;
   const conversationId = buildTelegramConversationId({
     chatId: params.chatId,

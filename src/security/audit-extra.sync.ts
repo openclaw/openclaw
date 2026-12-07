@@ -39,7 +39,6 @@ import {
   resolveNodePairingCommandAllowlist,
 } from "../gateway/node-command-policy.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
-import type { PluginPackageChannel } from "../plugins/manifest.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
@@ -48,10 +47,7 @@ import {
   assertDelegatedChangesAutoApproved,
   DelegatedChangeApprovalRequiredError,
 } from "../system-agent/delegated-change-policy.js";
-import {
-  listConfiguredOpenInboundAgentRoutes,
-  listConfiguredOpenInboundPolicyPaths,
-} from "./audit-open-inbound.js";
+import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
 
@@ -860,7 +856,7 @@ export function collectMinimalProfileOverrideFindings(cfg: OpenClawConfig): Secu
 
 export function collectDelegatedAdministrationFindings(
   cfg: OpenClawConfig,
-  channelMetadata: readonly PluginPackageChannel[] = [],
+  openRoutes: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const agentIds = listAgentIds(cfg);
@@ -868,7 +864,6 @@ export function collectDelegatedAdministrationFindings(
     return findings;
   }
   const approvals = loadExecApprovals();
-  const openRoutes = listConfiguredOpenInboundAgentRoutes(cfg, channelMetadata);
   for (const agentId of agentIds) {
     const agent = resolveAgentConfig(cfg, agentId);
     const sandboxMode = resolveSandboxConfigForAgent(cfg, agentId).mode;
