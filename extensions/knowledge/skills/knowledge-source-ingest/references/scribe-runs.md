@@ -434,7 +434,9 @@ that is cut short.
    - A notice that says no results matched is what Notion adds to every
      window without pages. It is not a stop.
    - Problem `temporary`: wait (`retry_after_seconds` when given, otherwise
-     a few seconds) and search that window again, up to twice. Problem
+     a few seconds) and search that window again, up to twice. If it is
+     still `temporary`, stop with
+     `Scribe status: failed — Notion could not be read`. Problem
      `bad-result` or `notion-error`: search the window it names once more and
      save it again. If the problem is still there, stop with
      `Scribe status: failed — Notion could not be read`.
@@ -465,7 +467,9 @@ that is cut short.
    line is settled and has the same `edited` time is done: leave it. A page
    settled earlier in this run stays settled for steps 8 and 10 even after its
    line was removed. Work through the others in order, steps 5 to 8 for one
-   page before the next. A scheduled run's message sets how many pages it
+   page before the next: never fetch the next page, or several pages at
+   once, before this page's line is written, so a run that is stopped
+   leaves its progress on the checkpoint. A scheduled run's message sets how many pages it
    ingests and the most it fetches; without one, work through every
    candidate. Every `notion-fetch` call counts toward the most it fetches,
    retries included. Once the run has ingested that many pages (an

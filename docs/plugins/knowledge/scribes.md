@@ -316,7 +316,8 @@ ID), the coverage, the edit time read through (`Edited through`), days listed
 only in part (`Capped days`), for **Pages you created** the date from which
 pages are still followed when that is less than 90 days (`Followed from`), and
 recent pages with their outcome. A page that fails three times is left until it
-changes again, and that run reports `needs attention`.
+changes again, and that run reports `needs attention`. After each later change
+it is read once more.
 
 A scribe stays with one workspace. If its connection is later signed in to
 another workspace, runs stop and say so. Either sign the original workspace in
