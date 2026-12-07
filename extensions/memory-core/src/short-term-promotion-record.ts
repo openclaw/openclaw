@@ -292,7 +292,16 @@ export async function recordShortTermRecalls(params: {
         sessionKind: "unknown" as const,
         observedAt: nowMs,
       };
-      const provenance = mergeRecallProvenance(existing?.provenance, sourceProvenance);
+      // A daily-file-only claim takes the file's current class; older releases
+      // could store it as untrusted. Claims first seen in a session stay merged.
+      const provenance =
+        signalType === "daily" &&
+        existing &&
+        existing.recallCount + existing.groundedCount === 0 &&
+        !isShortTermSessionCorpusPath(existing.path) &&
+        !isShortTermSessionCorpusPath(normalizedPath)
+          ? sourceProvenance
+          : mergeRecallProvenance(existing?.provenance, sourceProvenance);
       const projectKey = mergeProjectKeyLists(existing?.projectKey, result.projectKey);
       const unchangedRepeatedSignal =
         (Boolean(params.dedupeByQueryPerDay) || signalType === "daily") &&

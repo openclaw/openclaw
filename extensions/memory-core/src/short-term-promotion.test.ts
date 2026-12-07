@@ -691,6 +691,31 @@ describe("short-term promotion", () => {
     expect(entry?.lastRecalledAt).toBe("2026-04-05T10:00:00.000Z");
   });
 
+  for (const [firstPath, expected] of [
+    ["memory/2026-04-03.md", "agent"],
+    ["memory/.dreams/session-corpus/2026-04-03.txt", "untrusted"],
+  ] as const) {
+    it(`reclassifies a daily-only claim first seen in ${firstPath} from the daily file`, async (workspaceDir) => {
+      const record = (day: string, filePath: string, originClass: "agent" | "untrusted") =>
+        recordMemoryRecalls(
+          workspaceDir,
+          `__dreaming_daily__:${day}`,
+          [
+            {
+              ...recallHit(filePath, 1, 1, 0.62, "Rotate the backup keys monthly."),
+              provenance: { originClass, sessionKind: "unknown", observedAt: Date.parse(day) },
+            },
+          ],
+          { signalType: "daily", dedupeByQueryPerDay: true, dayBucket: day },
+        );
+      await record("2026-04-03", firstPath, "untrusted");
+      await record("2026-04-04", "memory/2026-04-04.md", "agent");
+
+      const [entry] = Object.values(await readRecallStoreEntries(workspaceDir));
+      expect(entry?.provenance?.originClass).toBe(expected);
+    });
+  }
+
   it("merges a repeated claim across days without faking query diversity", async (workspaceDir) => {
     const queryDays = ["2026-04-01", "2026-04-02", "2026-04-03"];
     let candidateKey;
