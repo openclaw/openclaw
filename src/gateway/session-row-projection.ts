@@ -20,7 +20,6 @@ import {
   createSessionRowProjectionArchive,
   isColdArchivedSessionRow as isCold,
 } from "./session-row-projection-archive.js";
-import { createSessionRowProjectionBackfill } from "./session-row-projection-backfill.js";
 import { createSessionRowProjectionCatalog } from "./session-row-projection-catalog.js";
 import { createSessionRowProjectionContext } from "./session-row-projection-context.js";
 import { createSessionRowGenerationMutations } from "./session-row-projection-generation.js";
@@ -39,6 +38,7 @@ import {
 } from "./session-row-projection-topology.js";
 import { createSessionRowProjectionTranscriptUpdates } from "./session-row-projection-transcript.js";
 import * as rowScope from "./session-row-scope.js";
+import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
 
 /** Committed publications own invalidation; each admitted physical store is hydrated once. */
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
@@ -129,12 +129,48 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     prepareRegistry: () => registryRead.prepare(),
     invalidateChildren: childRows.invalidate,
   });
-  const backfill = createSessionRowProjectionBackfill({
-    ready: ensureMaterialized,
-    read: (id) => rows.get(id),
-    current: isCurrent,
-    publish: (row, fields) => revisions.publishTranscript(row, fields, cfg, metadata.current),
-  });
+  /** The page's exact facts read owns transcript fields; publish them with the row. */
+  function publishTranscriptFacts(
+    row: records.MaterializedRow,
+    facts: records.RetainedSessionRowDatabaseFacts | undefined,
+  ) {
+    if (facts?.transcriptPreview === undefined) {
+      return;
+    }
+    const { selectedModel, cfg: source } = row.materialized.source;
+    revisions.publishTranscript(
+      row,
+      {
+        ...presentSessionRowTranscriptFields(
+          {
+            ...row.storeTarget,
+            agentId: row.agentId,
+            storeAgentId: row.storeTarget.agentId,
+            sessionKey: row.key,
+            sessionId: row.entry.sessionId,
+            sessionEntry: row.entry,
+            model: selectedModel && {
+              selectedProvider: selectedModel.provider,
+              selectedModel: selectedModel.model,
+              config: source,
+            },
+          },
+          {
+            hasMessages: facts.transcriptHasMessages,
+            lastMessagePreview: facts.transcriptPreview,
+            lastAssistantMessage:
+              facts.transcriptAssistantMessage === "unknown"
+                ? (row.lastAssistantMessage ?? null)
+                : facts.transcriptAssistantMessage,
+            terminalModel: facts.transcriptTerminalModel ?? null,
+          },
+        ),
+        fallbackTitle: facts.fallbackTitle,
+      },
+      cfg,
+      metadata.current,
+    );
+  }
   const archive = createSessionRowProjectionArchive({
     rows,
     indexes,
@@ -144,10 +180,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     config: () => cfg,
     context: () => metadata.current,
     referenced,
-    invalidateTranscript: backfill.remove,
     release(id) {
       transcriptUpdates.remove(id);
-      backfill.remove(id);
       dirty.delete(id);
     },
     invalidateFacts(row) {
@@ -178,7 +212,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       }
     }
     dirty.delete(id);
-    backfill.remove(id);
   }
   function put(row: records.Row) {
     const previous = rows.get(records.identity(row));
@@ -366,9 +399,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         scope,
         stores,
         publish: (row) => {
-          if (change.scope === "transcript" || change.factsInvalidated === true) {
-            backfill.remove(records.identity(row));
-          }
           revisions.withChangeScope(change.scope, () => markStoredRow(row, change, prepared));
         },
       });
@@ -435,7 +465,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       ...metadata.materializedRevisions,
     });
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
-      backfill.prepare(row, databaseFacts);
+      publishTranscriptFacts(row, databaseFacts);
     }
     return true;
   }
@@ -474,7 +504,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     acquireEntry,
     materialize,
-    forgetBackfill: backfill.remove,
     retainArchived: (row) => archive.describe(row),
   });
   const transcriptUpdates = createSessionRowProjectionTranscriptUpdates({
@@ -493,7 +522,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       // Certified transcript facts refresh summaries and previews without replacing the row.
       if (retained && records.ready(row) && !dirty.has(id) && row.facts) {
         row.facts.refreshActivitySummary(cfg, retained);
-        backfill.prepare(row, retained);
+        publishTranscriptFacts(row, retained);
         revisions.publishFacts(row);
         return;
       }
@@ -558,7 +587,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     membership.dispose();
     placementFacts.dispose();
     transcriptUpdates.dispose();
-    backfill.dispose();
     for (const unsubscribe of stop) {
       unsubscribe();
     }
@@ -600,7 +628,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     throw error;
   });
   void ensureMaterialized().catch(() => {});
-  backfill.start();
   const { needsExactMembershipPreparation, prepareMembershipFacts, ...membershipRead } =
     rowMembership.createSessionRowMembershipReadAccess({
       membership,
