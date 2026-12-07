@@ -7,6 +7,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
+import { resolveSessionStoreKey } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const log = createSubsystemLogger("gateway/session-background-turn");
@@ -21,7 +22,11 @@ export type BackgroundTurn = {
  * The session's running turn that can move to the background: one using a skill its author
  * declared a workflow. Instruction and reference skills never qualify.
  */
-export function findBackgroundableTurn(sessionKey: string): BackgroundTurn | undefined {
+export function findBackgroundableTurn(
+  cfg: OpenClawConfig,
+  requestedKey: string,
+): BackgroundTurn | undefined {
+  const sessionKey = resolveSessionStoreKey({ cfg, sessionKey: requestedKey });
   for (const runId of listLiveAgentRunIds()) {
     if (getAgentRunContext(runId)?.sessionKey !== sessionKey) {
       continue;

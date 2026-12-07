@@ -138,6 +138,9 @@ export async function prepareHistoryStream(
       for (const event of events ?? []) {
         tools?.handleAgentEvent(state, event, "history");
         const { stream, data } = event;
+        if (stream === "skill" && data.kind === "workflow" && event.sessionKey) {
+          state.workflowSkillRun = { runId, sessionKey: event.sessionKey };
+        }
         if (
           stream === "tool" &&
           data.phase === "start" &&

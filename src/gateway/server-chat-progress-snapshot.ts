@@ -291,6 +291,7 @@ export function updateChatRunProgressSnapshot(
   }
   const isUsage = event.stream === "usage";
   const isNotice = event.stream === "notice" && phase === "warning";
+  const isWorkflowSkill = event.stream === "skill" && data.kind === "workflow";
   const guardianTargetItemId =
     typeof data.targetItemId === "string" ? data.targetItemId.trim() : "";
   const isGuardian = event.stream === "codex_app_server.guardian";
@@ -321,7 +322,8 @@ export function updateChatRunProgressSnapshot(
     isFinishing ||
     isCompaction ||
     isAssistant ||
-    isNotice;
+    isNotice ||
+    isWorkflowSkill;
   if (
     !isSummaryProgress &&
     (mode === "summary" || (!isStartupStatus && !isStandaloneGuardian && !resolvesStrictReview))

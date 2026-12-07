@@ -259,7 +259,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     );
     const following =
       followed?.messages.length &&
-      selectedSession?.parentSessionKey &&
+      selectedSession?.movedTurn &&
+      selectedSession.parentSessionKey &&
       areUiSessionKeysEquivalent(selectedSession.parentSessionKey, followed.sessionKey)
         ? followed
         : undefined;

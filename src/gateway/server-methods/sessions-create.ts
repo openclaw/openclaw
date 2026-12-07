@@ -282,7 +282,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           "backgroundActiveTurn requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
         );
       }
-      backgroundTurn = findBackgroundableTurn(parentSessionKey);
+      backgroundTurn = findBackgroundableTurn(cfg, parentSessionKey);
       if (!backgroundTurn) {
         return respondError(
           respond,

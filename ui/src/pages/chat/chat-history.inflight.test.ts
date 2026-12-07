@@ -162,6 +162,20 @@ it("restores cleared activity alongside an owned run's current text", async () =
   });
 });
 
+it("keeps a workflow skill's move offer through a reload", async () => {
+  const chatRunState = createChatRunState();
+  chatRunState.recordProgressEvent("run-live", {
+    ...event(1, "skill", { kind: "workflow" }),
+    sessionKey: "main",
+  });
+  chatRunState.recordProgressEvent("run-live", toolEvent("call-reconnected"));
+  const run = projectInFlightRunSnapshot({ chatRunState, runId: "run-live" });
+  const state = createState({ ...activeHistory("run-live"), inFlightRun: run });
+  state.chatRunId = "run-live";
+  await loadWithTools(state);
+  expect(state.workflowSkillRun).toEqual({ runId: "run-live", sessionKey: "main" });
+});
+
 const SWATCH_RUN = "run-live";
 const SWATCH_OPENING = "Amber marks the first swatch.";
 const SWATCH_SUFFIX = " The tool returned amber.";

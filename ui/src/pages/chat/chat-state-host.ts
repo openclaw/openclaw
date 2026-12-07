@@ -117,7 +117,6 @@ export type ChatPageHost = ChatHost &
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
     observerDigest: SessionObserverDigest | null;
-    workflowSkillRun: { runId: string; sessionKey: string } | null;
     followedTurn: {
       sessionKey: string;
       messages: unknown[];

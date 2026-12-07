@@ -397,7 +397,10 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!state || !client || !parent) {
       return;
     }
-    const running = isSessionRunStateActive(parent) && (parent.snoozedUntil ?? 0) > Date.now();
+    const running =
+      selectedChatSessionRow(state)?.movedTurn === true &&
+      isSessionRunStateActive(parent) &&
+      (parent.snoozedUntil ?? 0) > Date.now();
     if (this.followed) {
       this.followed.read();
       if (!running) {

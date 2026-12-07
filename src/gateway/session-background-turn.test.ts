@@ -44,11 +44,11 @@ describe("findBackgroundableTurn", () => {
       skillFile("concise-replies", ""),
     );
 
-    expect(findBackgroundableTurn("agent:main:dashboard:a")).toEqual({
+    expect(findBackgroundableTurn({}, "dashboard:a")).toEqual({
       runId: "run-workflow",
       skillName: "stock-check",
       sessionKey: "agent:main:dashboard:a",
     });
-    expect(findBackgroundableTurn("agent:main:dashboard:b")).toBeUndefined();
+    expect(findBackgroundableTurn({}, "agent:main:dashboard:b")).toBeUndefined();
   });
 });
