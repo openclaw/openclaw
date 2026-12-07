@@ -343,6 +343,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         return;
       }
     }
+    const pendingRetry = this.pendingRetryReplyTarget;
+    if (
+      pendingRetry &&
+      this.history.olderError?.retryMessage &&
+      this.state &&
+      areUiSessionKeysEquivalent(this.state.sessionKey, pendingRetry.sessionKey) &&
+      (this.state.currentSessionId ?? null) === pendingRetry.sessionId
+    ) {
+      this.pendingRetryReplyTarget = undefined;
+      void this.openReplyMessage(pendingRetry.messageId);
+      return;
+    }
+    this.pendingRetryReplyTarget = undefined;
     void this.loadOlderMessages();
   };
 

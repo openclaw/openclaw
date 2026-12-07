@@ -99,8 +99,17 @@ export async function revealOriginalMessage(
         return;
       }
       if (!loaded && state.chatHistoryPagination.hasMore) {
-        waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
+        waitingForHistoryRetry = Boolean(
+          (!route || transcript) && pane.history.olderError?.retryMessage,
+        );
         if (waitingForHistoryRetry) {
+          if (!route) {
+            pane.pendingRetryReplyTarget = {
+              messageId,
+              sessionKey: state.sessionKey,
+              sessionId: state.currentSessionId ?? null,
+            };
+          }
           // The inline retry lives at the start of the retained history, not at the tail.
           pane.transcript.scrollToOffset(0);
         } else if (route && !state.lastError) {

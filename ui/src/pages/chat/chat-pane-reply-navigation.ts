@@ -11,6 +11,9 @@ registerChatMessageMetadataEnglish();
 export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   routeMessageId?: string = undefined;
   revealedMessage: { sessionId: string; keys: ReadonlySet<string> } | undefined = undefined;
+  pendingRetryReplyTarget:
+    | { messageId: string; sessionKey: string; sessionId: string | null }
+    | undefined = undefined;
   private activeReplyNavigation: symbol | null = null;
   replyNavigationSessionKey: string | null = null;
   replyNavigationId: string | null = null;
@@ -85,6 +88,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyMessages.clear();
     this.replyMessageSource = undefined;
     this.revealedMessage = undefined;
+    this.pendingRetryReplyTarget = undefined;
   }
 
   protected resetReplyNavigation(): void {
@@ -100,6 +104,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     }
     const { sessionKey, currentSessionId } = state;
     const navigation = Symbol("message-navigation");
+    this.pendingRetryReplyTarget = undefined;
     this.activeReplyNavigation = navigation;
     this.replyNavigationSessionKey = sessionKey;
     this.replyNavigationId = messageId;

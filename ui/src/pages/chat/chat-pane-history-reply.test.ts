@@ -2,6 +2,7 @@
 
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createTestChatPane, nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
@@ -117,4 +118,30 @@ it("abandons reply navigation when the pane switches sessions", async () => {
   expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   expect(revealMessage).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledOnce();
+});
+
+it("resumes inline Replying to navigation when Retry earlier messages succeeds after a retryable history error", async () => {
+  const target = {
+    ...nativeHistoryMessage(1, "Original travel-budget message"),
+    __openclaw: { id: sourceId, seq: 1 },
+  };
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "temporarily unavailable" }),
+    )
+    .mockResolvedValueOnce(page([target, nativeHistoryMessage(2)], 4));
+  const { pane } = fixture(request, 4);
+  vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
+  const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
+  const scrollToOffset = vi.spyOn(pane.transcript, "scrollToOffset");
+
+  await pane.openReplyMessage(sourceId);
+  expect(pane.history.olderError?.retryMessage).toBeTruthy();
+  expect(scrollToOffset).toHaveBeenCalledWith(0);
+  expect(revealMessage).not.toHaveBeenCalled();
+
+  // Clicking "Retry earlier messages" invokes showEarlier()
+  (pane as unknown as { showEarlier: () => void }).showEarlier();
+  await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
 });
