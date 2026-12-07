@@ -2,6 +2,8 @@ import type { CodexCursorPage, JsonObject, JsonValue } from "./protocol-json.js"
 
 export type CodexMcpServerStatus = {
   name: string;
+  environmentId?: string | null;
+  toolsError?: string | null;
   pluginId?: string | null;
   /** Present only after the configured server completed MCP initialization. */
   serverInfo?: {

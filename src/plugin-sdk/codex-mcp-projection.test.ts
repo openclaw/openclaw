@@ -5,7 +5,13 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { createCronScheduledToolProjection } from "../agents/exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import {
+  capCronJobToolsAllowOnCreate,
+  cronCreateRequiresCreatorAuthority,
+  resolveCronCreatorExecToolTarget,
+} from "../agents/tools/cron-tool-creator-cap.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import * as projection from "./codex-mcp-projection.js";
 
@@ -62,16 +68,48 @@ describe("codex MCP projection", () => {
     expect(captureRef.value).toEqual({ version: 1, source: "final-executable-surface" });
   });
 
-  it("captures the canonical authority implied by Codex native code mode", async () => {
-    const tools: Array<string | { name: string; pluginId?: string }> = [];
-    const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
+  it.each([false, true])(
+    "saves native shell aliases without losing Gateway pins (alias=%s)",
+    async (gatewayAlias) => {
+      const tools: Array<string | { name: string; pluginId?: string }> = [];
+      const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
+      const exec = {
+        name: "exec",
+        label: "Shell",
+        description: "Run a command",
+        parameters: Type.Object({}),
+        execute: async () => ({ content: [], details: {} }),
+      } satisfies AnyAgentTool;
+      const surface = gatewayAlias
+        ? [
+            createCronScheduledToolProjection(exec, () => {}, "exec", {
+              kind: "exec",
+              name: "gateway_exec",
+              description: "Gateway shell",
+              followupText: "Use gateway_process for follow-up.",
+              ask: "always",
+            }),
+          ]
+        : [];
+      await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, surface, {
+        nativeToolSurfaceEnabled: true,
+      });
 
-    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, [], {
-      nativeToolSurfaceEnabled: true,
-    });
-
-    expect(tools).toEqual([{ name: "read" }, { name: "exec", execOrigin: "native" }]);
-  });
+      const job = {
+        payload: {
+          kind: "agentTurn",
+          toolsAllow: gatewayAlias ? ["exec_command", "gateway_exec"] : ["exec_command"],
+        },
+      };
+      expect(cronCreateRequiresCreatorAuthority(job, tools)).toBe(false);
+      capCronJobToolsAllowOnCreate(job, tools);
+      expect(job.payload.toolsAllow).toEqual(["exec"]);
+      expect(resolveCronCreatorExecToolTarget(tools)).toEqual(
+        gatewayAlias ? { host: "gateway", ask: "always" } : undefined,
+      );
+      expect(tools).toContainEqual({ name: "read" });
+    },
+  );
 
   it("captures apply_patch and process only when the bridged tool surface carries them", async () => {
     const tools: Array<string | { name: string; pluginId?: string }> = [];
@@ -106,5 +144,13 @@ describe("codex MCP projection", () => {
     });
 
     expect(tools).toEqual([]);
+    expect(() =>
+      capCronJobToolsAllowOnCreate(
+        {
+          payload: { kind: "agentTurn", toolsAllow: ["exec_command"] },
+        },
+        tools,
+      ),
+    ).toThrow('"exec_command" cannot be carried');
   });
 });

@@ -110,8 +110,8 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
       if (existing !== undefined) {
         // Merge duplicate grants of one canonical tool: alias names stay matchable,
         // and the restrict-only target survives only when every grantor pins it.
-        if (aliasName && !existing.aliasName) {
-          existing.aliasName = aliasName;
+        if (aliasName) {
+          existing.aliasNames = [...new Set([...(existing.aliasNames ?? []), aliasName])];
         }
         if (existing.execTarget && !projection?.execTarget) {
           delete existing.execTarget;
@@ -130,7 +130,7 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
         name,
         ...(pluginId ? { pluginId } : {}),
         ...(meta?.ownerUnverified ? { ownerUnverified: true } : {}),
-        ...(aliasName && aliasName !== name ? { aliasName } : {}),
+        ...(aliasName && aliasName !== name ? { aliasNames: [aliasName] } : {}),
         ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
         ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
       });
@@ -185,8 +185,9 @@ function normalizeCronCreatorToolsAllow(
     seen.add(name);
     const pluginId =
       typeof tool.pluginId === "string" ? normalizeToolPolicyName(tool.pluginId) : undefined;
-    const aliasName =
-      typeof tool.aliasName === "string" ? normalizeToolPolicyName(tool.aliasName) : undefined;
+    const aliasNames = (tool.aliasNames ?? [])
+      .map((alias) => alias.trim())
+      .filter((alias) => alias && alias !== name);
     const execOrigin: NormalizedCronCreatorTool["execOrigin"] =
       tool.execOrigin === "openclaw" || tool.execOrigin === "native" ? tool.execOrigin : undefined;
     const execTarget: NormalizedCronCreatorTool["execTarget"] =
@@ -200,7 +201,7 @@ function normalizeCronCreatorToolsAllow(
       name,
       ...(pluginId ? { pluginId } : {}),
       ...(tool.ownerUnverified ? { ownerUnverified: true } : {}),
-      ...(aliasName && aliasName !== name ? { aliasName } : {}),
+      ...(aliasNames.length > 0 ? { aliasNames } : {}),
       ...(execOrigin ? { execOrigin } : {}),
       ...(execTarget ? { execTarget } : {}),
     });
@@ -277,7 +278,7 @@ function explicitFiniteToolsNeedResolution(
   }
   const creatorNames = new Set(
     normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []).flatMap((tool) =>
-      tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
+      [tool.name].concat(normalizeToolList(tool.aliasNames)),
     ),
   );
   return expandToolGroups(
@@ -353,7 +354,10 @@ function capCronJobToolsAllow(params: {
   const creatorToolsAllow = normalizeCronCreatorToolsAllow(params.creatorToolAllowlist);
   const requestedRaw = writesToolsAllow ? params.payload.toolsAllow : params.defaultToolsAllow;
   const requestedToolsAllow = Array.isArray(requestedRaw)
-    ? normalizeToolList(requestedRaw.filter((entry): entry is string => typeof entry === "string"))
+    ? requestedRaw
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter(Boolean)
     : ["*"];
   if (requestedToolsAllow.includes("*")) {
     // A default agent turn gets what its owner conversation gets, like operator jobs.
@@ -384,10 +388,17 @@ function capCronJobToolsAllow(params: {
       const matches = createToolPolicyMatcher(
         expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
       );
-      const tools = creatorToolsAllow.filter(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
-      );
-      if (tools.length === 0) {
+      const canonical = creatorToolsAllow.filter((tool) => matches(tool.name));
+      const exactAliases = creatorToolsAllow.filter((tool) => tool.aliasNames?.includes(entry));
+      const aliases =
+        exactAliases.length > 0
+          ? exactAliases
+          : creatorToolsAllow.filter((tool) => tool.aliasNames?.some(matches));
+      const tools = Array.from(new Set(canonical.concat(aliases)));
+      const ambiguousAlias =
+        !/[*?]/.test(entry) &&
+        (exactAliases.length > 0 ? tools.length > 1 : canonical.length === 0 && aliases.length > 1);
+      if (tools.length === 0 || ambiguousAlias) {
         throw new Error(
           `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
         );

@@ -99,6 +99,10 @@ export function readCodexThreadToolResultMaxBytes(client: CodexAppServerClient, 
   return clients.get(client)?.get(threadId)?.toolResultMaxBytes;
 }
 
+export function readCodexThreadConfig(client: CodexAppServerClient, threadId: string) {
+  return clients.get(client)?.get(threadId)?.thread.config;
+}
+
 export function recordCodexTurnForkSettings(
   client: CodexAppServerClient,
   params: CodexTurnStartParams,

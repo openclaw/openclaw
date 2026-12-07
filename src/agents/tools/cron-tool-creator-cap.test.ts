@@ -58,6 +58,30 @@ const agentPayload = { kind: "agentTurn" as const, message: "work" };
 const wakePayload = { kind: "systemEvent" as const, text: "wake" };
 
 describe("cron tool creator cap", () => {
+  it("keeps case-distinct native selectors narrow and refuses ambiguous spellings", () => {
+    const tools = [
+      { name: "first", aliasNames: ["mcp__farm__Read"] },
+      { name: "second", aliasNames: ["mcp__farm__read"] },
+    ];
+    for (const [selector, name] of [
+      ["mcp__farm__Read", "first"],
+      ["mcp__farm__read", "second"],
+    ]) {
+      const job = { payload: { kind: "agentTurn", toolsAllow: [selector] } };
+      expect(cronCreateRequiresCreatorAuthority(job, tools)).toBe(false);
+      capCronJobToolsAllowOnCreate(job, tools);
+      expect(job.payload.toolsAllow).toEqual([name]);
+    }
+    expect(() =>
+      capCronJobToolsAllowOnCreate(
+        {
+          payload: { kind: "agentTurn", toolsAllow: ["MCP__FARM__READ"] },
+        },
+        tools,
+      ),
+    ).toThrow("cannot be carried");
+  });
+
   it("distinguishes explicit stream creates from kindless stream update fields", () => {
     const malformedCreate = {
       schedule: { kind: "every", everyMs: 60_000, command: ["node", "events.mjs"] },
@@ -175,7 +199,7 @@ describe("cron tool creator cap", () => {
 
   const native = { name: "exec", execOrigin: "native" } as const;
   const direct = { name: "exec", execOrigin: "openclaw" } as const;
-  const aliased = { ...direct, aliasName: "gateway_exec" };
+  const aliased = { ...direct, aliasNames: ["gateway_exec"] };
   const pin = { host: "gateway", ask: "always" } as const;
   const makeAlias = (ask?: "always") => gatewayExecAlias(testTool("exec"), ask);
   const read = { name: "read" };

@@ -649,6 +649,49 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     await finish();
   });
 
+  it.each([false, true])(
+    "joins only unambiguous native MCP registrations (ambiguous=%s)",
+    async (ambiguous) => {
+      const params = createMcpAuthorityParams(true);
+      params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "approve" };
+      admitLocalOperatorCronAuthority(params);
+      mcpMocks.useRealStaticMcp = true;
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "mcpServerStatus/list"
+          ? {
+              data: [
+                { name: "fake", environmentId: null, tools: { show: { name: "show" } } },
+                ...(ambiguous
+                  ? [{ name: "fake", environmentId: "remote", tools: { show: { name: "show" } } }]
+                  : []),
+              ],
+              nextCursor: null,
+            }
+          : undefined,
+      );
+      const run = runCodexAppServerAttempt(params);
+      await harness.waitForMethod("turn/start");
+      try {
+        const authority = await mcpMocks.authorityResolvers[0]!();
+        const captured = authority.tools.find(
+          (tool) => typeof tool !== "string" && tool.name === "fake__show",
+        );
+        if (ambiguous) {
+          expect(captured).toMatchObject({ name: "fake__show" });
+          expect(captured).not.toHaveProperty("aliasNames");
+        } else {
+          expect(captured).toMatchObject({ name: "fake__show", aliasNames: ["mcp__fake__show"] });
+        }
+        expect(authority.tools).not.toContainEqual(
+          expect.objectContaining({ name: "mcp__fake__show" }),
+        );
+      } finally {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        await run;
+      }
+    },
+  );
+
   it("rematerializes after one cron operation aborts pending materialization", async () => {
     const params = createMcpAuthorityParams(true);
     admitLocalOperatorCronAuthority(params);

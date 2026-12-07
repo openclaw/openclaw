@@ -9,6 +9,8 @@ import {
   isInvalidCodexImagePayloadError,
 } from "./attempt-results.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
+import { readCodexThreadConfig } from "./client-fork-settings.js";
+import { resolveCodexMcpToolNaming } from "./mcp-tool-names.js";
 import { emitCodexAppServerEvent, runCodexAgentEndHook } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
@@ -51,7 +53,24 @@ export async function startCodexAttemptTurn(
   } = connection;
   const { state, turnIdRef } = turnRuntime;
   const { waitForActiveNativeTurnCompletion } = notifications;
-  const { codexModelCallDiagnostics, startCodexTurn, buildLlmOutputEvent } = requestRuntime;
+  const {
+    codexModelCallDiagnostics,
+    startCodexTurn: dispatchCodexTurn,
+    buildLlmOutputEvent,
+  } = requestRuntime;
+  const startCodexTurn = () => {
+    context.attemptTools.scheduledCreatorAuthoritySourceRef.current = {
+      client: resourceState.client,
+      threadId: resourceState.thread.threadId,
+      policyContext: resourceState.thread.pluginAppPolicyContext,
+      configCwd: connection.effectiveCwd,
+      mcpToolNaming: resolveCodexMcpToolNaming(
+        readCodexThreadConfig(resourceState.client, resourceState.thread.threadId) ?? {},
+        resourceState.thread.preparedEffectiveConfig,
+      ),
+    };
+    return dispatchCodexTurn();
+  };
   let started: CodexStartedTurn | undefined;
   // From this point, failure may include an accepted native write. Never return
   // the warm claim idle merely because active-turn setup did not complete.
@@ -216,15 +235,6 @@ export async function startCodexAttemptTurn(
   }
   if (!started) {
     throw new Error("codex app-server turn/start failed without an error");
-  }
-  const authoritySourceRef = context.attemptTools.scheduledAppAuthoritySourceRef;
-  if (resourceState.thread.pluginAppPolicyContext) {
-    authoritySourceRef.current = {
-      client: resourceState.client,
-      threadId: resourceState.thread.threadId,
-      policyContext: resourceState.thread.pluginAppPolicyContext,
-      configCwd: connection.effectiveCwd,
-    };
   }
   turnIdRef.current = started.turn.turn.id;
   return started;

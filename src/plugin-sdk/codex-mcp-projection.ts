@@ -83,7 +83,7 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
 ) {
   const { captureFinalEffectiveCronCreatorToolAllowlist: capture } =
     await import("../agents/tools/cron-tool.js");
-  return capture(
+  capture(
     target,
     captureRef,
     tools.filter(isAgentToolExecutionAvailable),
@@ -94,6 +94,12 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
         : undefined,
     },
   );
+  if (options.nativeToolSurfaceEnabled) {
+    const exec = target.find((entry) => typeof entry !== "string" && entry.name === "exec");
+    if (exec && typeof exec !== "string") {
+      exec.aliasNames = [...new Set([...(exec.aliasNames ?? []), "exec_command"])];
+    }
+  }
 }
 
 /** Harness-owned form authority without Gateway dispatch internals. */

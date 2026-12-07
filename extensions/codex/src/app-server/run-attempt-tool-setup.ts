@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   captureFinalCodexCronCreatorToolAllowlist,
+  classifyAgentToolSource,
   formatMcpCodexApprovalRemedy,
   materializeStaticMcpToolsForHarnessRun,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
@@ -32,6 +33,8 @@ import {
 } from "./dynamic-tools.js";
 import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
+import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
+import { resolveCodexMcpToolNames, type resolveCodexMcpToolNaming } from "./mcp-tool-names.js";
 import type { NativePendingChild } from "./native-subagent-monitor-types.js";
 import {
   hasCodexNativeToolCatalog,
@@ -159,12 +162,19 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   };
   const computerContextEpoch: CodexComputerContextEpoch = { value: 0 };
   const runCleanups: Array<(reason: string) => Promise<void>> = [];
-  const cronCreatorToolAllowlist: Array<string | { name: string; pluginId?: string }> = [];
+  const cronCreatorToolAllowlist: Parameters<typeof captureFinalCodexCronCreatorToolAllowlist>[0] =
+    [];
   const cronCreatorToolAllowlistCaptureRef: {
     value?: { version: 1; source: "final-executable-surface" };
   } = {};
-  const scheduledAppAuthoritySourceRef: {
-    current?: Omit<Parameters<typeof captureScheduledCodexAppAuthority>[0], "auth">;
+  const scheduledCreatorAuthoritySourceRef: {
+    current?: Omit<
+      Parameters<typeof captureScheduledCodexAppAuthority>[0],
+      "auth" | "policyContext"
+    > & {
+      policyContext?: Parameters<typeof captureScheduledCodexAppAuthority>[0]["policyContext"];
+      mcpToolNaming: ReturnType<typeof resolveCodexMcpToolNaming>;
+    };
   } = {};
   const preparedChatgptAuth =
     connection.startupPreparedAuth?.kind === "profile" &&
@@ -666,12 +676,13 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         if (codexAppAuthorityUnavailableReason) {
           throw new Error(codexAppAuthorityUnavailableReason);
         }
-        const appSource = scheduledAppAuthoritySourceRef.current;
+        const appSource = scheduledCreatorAuthoritySourceRef.current;
         const runtimeAuthority =
           canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth
-            ? appSource
+            ? appSource?.policyContext
               ? await captureScheduledCodexAppAuthority({
                   ...appSource,
+                  policyContext: appSource.policyContext,
                   auth: scheduledCodexAppAuth,
                   signal: options?.signal,
                 })
@@ -726,6 +737,57 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             [...toolBridge.availableTools, ...configuredTools],
             { nativeToolSurfaceEnabled },
           );
+          const nativeMcpTools = nativeToolSurfaceEnabled
+            ? configuredTools.flatMap((tool) => {
+                const mcp = classifyAgentToolSource(tool).mcp;
+                return mcp?.operation === "tool" && !mcp.node ? [{ tool, mcp }] : [];
+              })
+            : [];
+          if (appSource && nativeMcpTools.length > 0) {
+            const statuses = await listCodexMcpServerStatuses(
+              (cursor) =>
+                appSource.client.request(
+                  "mcpServerStatus/list",
+                  {
+                    threadId: appSource.threadId,
+                    detail: "toolsAndAuthOnly",
+                    limit: 100,
+                    ...(cursor ? { cursor } : {}),
+                  },
+                  { signal: options?.signal },
+                ),
+              {
+                repeatedCursor: "Codex MCP inventory repeated its pagination cursor",
+                pageLimit: "Codex MCP inventory exceeded the bounded page limit",
+              },
+            );
+            const names = resolveCodexMcpToolNames(statuses, appSource.mcpToolNaming);
+            for (const { tool, mcp } of nativeMcpTools) {
+              const registrations = statuses.filter(
+                (status) =>
+                  status.name === mcp.serverName && Object.hasOwn(status.tools, mcp.toolName),
+              );
+              if (registrations.length !== 1) {
+                continue;
+              }
+              const matches = names.filter(
+                (name) => name.serverName === mcp.serverName && name.toolName === mcp.toolName,
+              );
+              const match = matches.length === 1 ? matches[0] : undefined;
+              if (!match || (match.environmentId !== null && match.environmentId !== "local")) {
+                continue;
+              }
+              const canonicalName = tool.name.toLowerCase();
+              const captured = authorityTools.find(
+                (entry) => typeof entry !== "string" && entry.name === canonicalName,
+              );
+              if (captured && typeof captured !== "string") {
+                captured.aliasNames = [
+                  ...new Set([...(captured.aliasNames ?? []), match.aliasName]),
+                ];
+              }
+            }
+          }
           if (!captureRef.value) {
             throw new Error("cron creator authority snapshot did not produce provenance");
           }
@@ -748,7 +810,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       configuredMcpOwnershipVersion:
         configuredMcpSurface === "scheduled" ? (1 as const) : undefined,
       captureCronCreatorToolAllowlist,
-      scheduledAppAuthoritySourceRef,
+      scheduledCreatorAuthoritySourceRef,
       dynamicToolParams,
       compactionPlanState,
       computerContextEpoch,

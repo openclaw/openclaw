@@ -74,6 +74,10 @@ stored list. If a requested name, group, or pattern matches no captured tool, ag
 jobs and agent tool-cap edits fail with that entry in the error instead of saving a partial
 list. This includes Codex app tools that the creator runtime cannot carry. Use a supported
 tool name and runtime, or explicitly remove the unavailable entry.
+For Codex creators, supported native shell and configured MCP selectors are
+translated to the captured OpenClaw tool names before saving. This includes
+`exec_command` and MCP names changed by native name sanitization. Unknown or
+ambiguous selectors remain refused; aliases never add a tool to the creator’s grant.
 `automations edit --clear-tools` restores `*`. Existing jobs that predate an
 explicit tool policy retain their current behavior until their tool policy is explicitly
 edited or the job is recreated. Agent-created script payloads, condition triggers, and jobs
