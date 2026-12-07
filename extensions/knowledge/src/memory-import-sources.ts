@@ -10,14 +10,18 @@ import {
   LanceDbImportPage,
   type CheckedMemorySource,
 } from "./memory-import-progress-contract.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
 /** Match the operator's source selection before reading a file or recording its checkpoint.
  * Earlier file-only Scribes carry the string "memory" instead of source selections. */
+export function hasMemorySourceSelection(
+  scope: unknown,
+): scope is { kind: "memory"; sources: string[] } {
+  return isRecord(scope) && scope.kind === "memory" && Array.isArray(scope.sources);
+}
+
 export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly string[]) {
-  const sources =
-    isRecord(scope) && scope.kind === "memory" && Array.isArray(scope.sources)
-      ? scope.sources
-      : undefined;
+  const sources = hasMemorySourceSelection(scope) ? scope.sources : undefined;
   for (const sourcePath of paths) {
     const source = sourcePath.startsWith("memory/")
       ? "daily-notes"
@@ -71,6 +75,7 @@ export async function resolveMemoryImportFile(
   file: { path: string; sha256?: string },
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
+  excerpt?: string,
 ) {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (!workspace || tool.sandboxed || tool.sandbox) {
@@ -97,8 +102,21 @@ export async function resolveMemoryImportFile(
     throw new Error(`Could not read Memory import file: ${file.path}`);
   }
   const hash = createHash("sha256");
+  const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
+  let tail: Buffer = Buffer.alloc(0);
+  let matched = !needle;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
+    if (needle && !matched) {
+      const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
+      matched = window.includes(needle);
+      tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+    }
+  }
+  if (!matched) {
+    throw new Error(
+      `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
+    );
   }
   return { path: file.path, sha256: hash.digest("hex") };
 }
@@ -108,6 +126,7 @@ export async function listLanceDbImportSources(
   tool: OpenClawPluginToolContext,
   cursor?: string,
   signal?: AbortSignal,
+  idFilter?: string,
 ): Promise<{
   files: CheckedMemorySource[];
   nextCursor?: string;
@@ -118,7 +137,7 @@ export async function listLanceDbImportSources(
     return { files: [], lanceDbStatus: "unavailable" };
   }
   try {
-    const page: unknown = await read(cursor, signal);
+    const page: unknown = await read(cursor, signal, idFilter);
     if (Check(LanceDbImportPage, page)) {
       return {
         files: page.entries.map(({ id, text, createdAt }) => ({
@@ -136,4 +155,85 @@ export async function listLanceDbImportSources(
     signal?.throwIfAborted();
   }
   return { files: [], lanceDbStatus: "failed" };
+}
+
+/** Validate evidence against the selected source before submitting it to the vault writer. */
+export async function verifyMemoryImportSource(
+  tool: OpenClawPluginToolContext,
+  file: { path: string; sha256?: string },
+  excerpt: string | undefined,
+  signal?: AbortSignal,
+) {
+  if (
+    excerpt !== undefined &&
+    (!excerpt.trim() || Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES)
+  ) {
+    throw new Error("Provide a nonempty verbatim excerpt within the Knowledge excerpt limit.");
+  }
+  let hash: string | undefined;
+  if (file.path.startsWith("lancedb:")) {
+    const page = await listLanceDbImportSources(
+      tool,
+      undefined,
+      signal,
+      file.path.slice("lancedb:".length),
+    );
+    const row = page.files.find((entry) => entry.path === file.path);
+    if (!row || (excerpt !== undefined && !row.text?.includes(excerpt))) {
+      throw new Error(
+        "The LanceDB row is unavailable or its text does not contain the excerpt. Check the row again.",
+      );
+    }
+    hash = row.sha256;
+  } else if (tool.sandbox) {
+    // The quote stays on stdin. Keep at most its trailing bytes between source lines.
+    const result = await tool.sandbox.run({
+      argv: [
+        "sh",
+        "-c",
+        `set -eu
+[ -f "$1" ] && [ ! -L "$1" ] || exit 1
+case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
+sha256sum < "$1"
+[ "$2" = hash ] || LC_ALL=C awk '
+  FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
+  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
+    tail = substr(window, length(window) - length(quote) + 2) }
+  END { exit !found }' - "$1"`,
+        "memory-import",
+        file.path,
+        excerpt === undefined ? "hash" : "quote",
+      ],
+      input: excerpt,
+      signal,
+    });
+    if (result.code !== 0) {
+      throw new Error(
+        `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
+      );
+    }
+    hash = result.stdout.trim().split(/\s+/, 1)[0];
+  } else {
+    if ((!tool.workspaceDir && !tool.fsPolicy?.root) || tool.sandboxed) {
+      if (
+        file.sha256 &&
+        createHash("sha256")
+          .update(excerpt ?? "")
+          .digest("hex") !== file.sha256
+      ) {
+        throw new Error(
+          "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
+        );
+      }
+      return;
+    }
+    const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
+    if (!found) {
+      throw new Error(`The selected file no longer exists: ${file.path}`);
+    }
+    hash = found.sha256;
+  }
+  if (file.sha256 !== undefined && file.sha256 !== hash) {
+    throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
+  }
 }

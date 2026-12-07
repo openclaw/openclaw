@@ -386,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory only. Use check for up to 100 selected workspace paths, including MEMORY.md for Saved memories. Supply a hash if the host cannot read the file. Skip completed paths. Use lancedb for a page of this agent’s saved memories. Each pending row contains its source text. Save its new facts with knowledge_remember, then complete its returned path and hash, just like a file. Finish the page before passing nextCursor as cursor. Report a failed or unavailable LanceDB read.",
+        'Learn from Memory only. Use check for selected workspace files (up to 100) and lancedb for the current agent’s saved rows. Skip completed paths. For each pending source use complete with file {path,sha256} and result {excerpt,items:[{kind,text}]}. Quote the source verbatim. The call saves all submitted facts before checkpointing that source. Include facts already known for duplicate detection. Use save for earlier batches without advancing the checkpoint. If a source has no durable facts, complete with result {noDurableFacts:"specific reason"}. Follow nextAction and any nextCursor. Legacy file-only sessions and the Dreaming diary keep their separate save and completion calls.',
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {

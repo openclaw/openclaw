@@ -82,7 +82,9 @@ which can be started again.
   [Memory (LanceDB) plugin](/plugins/memory-lancedb), which must be installed
   and allowed. Tables that predate agent ownership need the plugin’s existing
   Doctor migration. If LanceDB is unavailable, the scribe can still import the
-  workspace files. It saves progress after each file or row. After a Gateway restart,
+  workspace files. The scribe saves facts cited from each file or row before
+  marking it complete. If a source contains no durable facts, the scribe records
+  that outcome explicitly. After a Gateway restart,
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. The progress

@@ -4,7 +4,7 @@ import { resolveLocalTablePath } from "./lancedb-custody.js";
 import { hasAgentScopeColumn, quoteLanceSqlString } from "./lancedb-schema.js";
 
 type MemoryStatsRequest = {
-  page?: { cursor?: string };
+  page?: { cursor?: string; idFilter?: string };
   dbPath: string;
   storageOptions?: Record<string, string>;
   tableName: string;
@@ -13,11 +13,20 @@ type MemoryStatsRequest = {
 
 // Four full-size stored memories fit the feature tool's 256 KiB JSON response even with escaped text.
 const importPageSize = 4;
-async function readPage(table: Table, predicate: string, cursor?: string) {
+async function readPage(
+  table: Table,
+  predicate: string,
+  { cursor, idFilter }: NonNullable<MemoryStatsRequest["page"]>,
+) {
+  const boundaryId = idFilter ?? cursor;
   // A deletion behind the cursor cannot shift the next unread row past this page.
   const rows = await table
     .query()
-    .where(cursor ? `(${predicate}) AND id > ${quoteLanceSqlString(cursor)}` : predicate)
+    .where(
+      boundaryId === undefined
+        ? predicate
+        : `(${predicate}) AND id ${idFilter !== undefined ? "=" : ">"} ${quoteLanceSqlString(boundaryId)}`,
+    )
     .select(["id", "text", "createdAt"])
     .orderBy({ columnName: "id", ascending: true })
     .limit(importPageSize + 1)
@@ -58,7 +67,7 @@ export async function runMemoryStatsReader(
         } else if (!input.page) {
           result.count = await table.countRows(input.predicate);
         } else {
-          result.page = await readPage(table, input.predicate, input.page.cursor);
+          result.page = await readPage(table, input.predicate, input.page);
         }
       }
     }

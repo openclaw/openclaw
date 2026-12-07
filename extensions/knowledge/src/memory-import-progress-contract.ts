@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { RememberInput } from "./remember-contract.js";
 
 const datedBasename = "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md";
 export const datedMemoryNote = new RegExp(`^${datedBasename}$`);
@@ -9,6 +10,11 @@ const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const source = Type.Union([MemoryImportPath, Type.String({ pattern: `^lancedb:${uuid}$` })]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const cursor = Type.String({ pattern: `^${uuid}$` });
+const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
+const reviewed = Type.Object(
+  { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
+  { additionalProperties: false },
+);
 const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
@@ -37,6 +43,18 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Literal("complete"),
       file: Type.Object({ path: source, sha256: hash }, { additionalProperties: false }),
+      result: Type.Optional(Type.Union([learning, reviewed])),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      operation: Type.Literal("save"),
+      file: Type.Object(
+        { path: source, sha256: Type.Optional(hash) },
+        { additionalProperties: false },
+      ),
+      result: learning,
     },
     { additionalProperties: false },
   ),
@@ -55,6 +73,10 @@ export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: 100 })),
   completed: Type.Array(source, { maxItems: 100 }),
   nextAction: Type.Optional(Type.String()),
+  saved: Type.Optional(Type.Integer({ minimum: 0 })),
+  alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
+  noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
+  unchanged: Type.Optional(Type.Literal(true)),
   nextCursor: Type.Optional(cursor),
   lanceDbStatus: Type.Optional(Type.Union([Type.Literal("unavailable"), Type.Literal("failed")])),
 });

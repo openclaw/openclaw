@@ -24,6 +24,7 @@ export async function readLanceDbImportPage(
   agentId: string,
   cursor?: string,
   signal?: AbortSignal,
+  idFilter?: string,
 ): Promise<unknown> {
   const id = "memory-lancedb";
   const stateDir = resolveStateDir();
@@ -68,6 +69,7 @@ export async function readLanceDbImportPage(
             config,
             agentId,
             cursor,
+            idFilter,
             signal,
             stateDir,
             pluginRoot: plugin.rootDir,

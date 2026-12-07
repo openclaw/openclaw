@@ -1,8 +1,8 @@
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
 import { contract } from "./contract.js";
+import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
@@ -35,15 +35,17 @@ const feature = defineFeaturePlugin({
         !mode && order !== "desc" && input.since ? input : undefined,
     },
   },
-  isToolAvailable(operation, { toolBindings }) {
+  isToolAvailable(operation, { toolBindings, memoryFlush }) {
     switch (operation) {
       case "plan_conversations":
       case "finish_conversation":
         return toolBindings?.knowledge_scribe === "conversations";
       case "memory_import_progress": {
         const scribe = toolBindings?.knowledge_scribe;
-        return scribe === "memory" || (isRecord(scribe) && scribe.kind === "memory");
+        return scribe === "memory" || hasMemorySourceSelection(scribe);
       }
+      case "remember":
+        return Boolean(memoryFlush) || !hasMemorySourceSelection(toolBindings?.knowledge_scribe);
       default:
         return true;
     }

@@ -6,6 +6,8 @@ type ImportProgress = {
   completed: readonly string[];
   nextCursor?: string;
   lanceDbStatus?: "unavailable" | "failed";
+  noDurableFacts?: string;
+  unchanged?: true;
 };
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
@@ -19,7 +21,7 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" }
+    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private workspaceChecked = false;
   private lanceDbChecked = false;
@@ -67,7 +69,11 @@ export class MemoryScribeWork {
         checked.sha256 &&
         checked.sha256 === completedFile.sha256
       ) {
-        checked.state = "processed";
+        checked.state = progress.unchanged
+          ? "skipped"
+          : progress.noDurableFacts
+            ? "reviewed"
+            : "processed";
       }
     } else if (progress.files) {
       if (pageCursor === undefined) {
@@ -96,7 +102,10 @@ export class MemoryScribeWork {
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
-        if (previous?.state === "processed" && previous.sha256 === sha256) {
+        if (
+          (previous?.state === "processed" || previous?.state === "reviewed") &&
+          previous.sha256 === sha256
+        ) {
           continue;
         }
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
@@ -116,9 +125,11 @@ export class MemoryScribeWork {
       const read = path.startsWith("lancedb:")
         ? `Use the saved text returned for ${JSON.stringify(path)}.`
         : `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const save = path === "DREAMS.md" ? "knowledge_create_claim" : "knowledge_remember";
-      const complete = { operation: "complete", file: { path, sha256: file.sha256 } };
-      return `${read} Save new durable items from this source with ${save}. Once its items are saved or already known, call knowledge_memory_import_progress with ${JSON.stringify(complete)}.`;
+      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      if (path === "DREAMS.md") {
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
+      }
+      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (missing === "memory/") {
@@ -173,7 +184,8 @@ export class MemoryScribeWork {
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
-    const unverified = states.length - processed - skipped;
+    const reviewed = states.filter(({ state }) => state === "reviewed").length;
+    const unverified = states.length - processed - skipped - reviewed;
     const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
       ? "source"
       : "file";
@@ -214,6 +226,7 @@ export class MemoryScribeWork {
     } else {
       counts = [
         processed ? `Processed ${files(processed)}.` : undefined,
+        reviewed ? `Reviewed ${files(reviewed)} with no durable facts reported.` : undefined,
         skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
         unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
       ]

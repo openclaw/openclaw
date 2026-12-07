@@ -94,43 +94,33 @@ Read only the sources named in the prompt. Daily notes include both
 `/new` or `/reset`. Saved memories include `MEMORY.md` in the workspace and
 this agent’s LanceDB memories when selected.
 
-Save progress after each completed file. If the Gateway restarts while the
-import is running, continue with the original file selections and reload the
-checkpoint before processing any files.
+Start from the selected sources on every run, including after a restart. A
+completed path with the same hash is already covered. Leave all originals intact.
 
-1. List only the files selected in the current settings. Never write, move,
-   or delete Memory files, or run Memory commands.
-2. Call `knowledge_memory_import_progress` with `operation: "check"` and the
-   selected paths, in groups of up to 100. Check `MEMORY.md` or `DREAMS.md`
-   whenever selected, even if the file is missing. If listing the selected daily
-   notes found none, check an empty list. The tool returns available hashes and
-   completed paths. Skip the completed paths before reading them. Supply hashes
-   from the authorized workspace when the tool cannot read it, such as in a sandbox.
-   If a hash is unavailable, process the file normally and leave its progress unmarked.
-3. Read each remaining workspace file with the host file tools and take durable
-   decisions, preferences, facts, commitments, and lessons. A daily note's
-   date is the item's date unless the text gives another. From `DREAMS.md`,
-   take only grounded facts as `agent_inference` citing the entry. Skip
-   reflections. Use `knowledge_grep` before saving to skip what Knowledge
-   already says. Reconcile changed facts with `knowledge-correct`.
-4. Use `knowledge_remember` to save a file's new source claims together when
-   they fit in one call. Retain only the cited passages as the excerpt. Save
-   `DREAMS.md` inferences with `knowledge_create_claim`, citing the entry.
-   After finishing a hashed file, including a file with no new facts, call
-   `knowledge_memory_import_progress` with `operation: "complete"` and the
-   source’s returned path and hash before moving on. If the turn stops before this call
-   succeeds, the next run checks the file again and skips facts Knowledge
-   already has.
-5. For **Saved memories**, call `knowledge_memory_import_progress` with
-   `operation: "lancedb"` after finishing the workspace files. Each pending row
-   contains its source text and creation time. Use `knowledge_remember` for its
-   new facts, citing the returned `lancedb:<id>`. Complete that row with its
-   returned path and hash, including when all its facts are already known.
-   Finish the page before passing `nextCursor` as `cursor`. Continue even if
-   a page contains only completed rows. If the tool reports a `lanceDbStatus`,
-   say which memories it could not read. Never open the database with file or shell tools.
-6. Follow any `nextAction` returned by the progress tool. A file listing or hash
-   does not contain the note’s text. Read the exact pending path before saving
-   its facts and completing it.
-7. Report files and rows processed or skipped and items saved or already known. End with
-   `done` once every selected file and row is accounted for.
+1. List the selected daily notes in `memory/`, including dated reset notes.
+   Call `knowledge_memory_import_progress` with `operation: "check"` for the
+   selected paths, up to 100 at a time. Include `MEMORY.md` or `DREAMS.md` if
+   selected even when missing. Check an empty list for an empty daily directory.
+   A sandbox can supply hashes from its authorized workspace.
+2. Read each pending workspace file with `read`. For **Saved memories**, also
+   call `knowledge_memory_import_progress` with `operation: "lancedb"`. A
+   pending row already contains the current agent’s source text. A daily note’s
+   date or a row’s creation time dates its facts unless the text says otherwise.
+   Never open the database with file or shell tools.
+3. Finish one source at a time. Call `knowledge_memory_import_progress` with
+   `operation: "complete"`, the returned `file: {path, sha256}`, and
+   `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
+   the excerpt. Give each supported decision, preference, fact, commitment or
+   lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
+   citation, then records completion. For a large source, use `operation: "save"`
+   for earlier batches and `"complete"` for the last. If a hash is unavailable,
+   `"save"` retains the facts without a checkpoint. Only for a source that
+   contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
+4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
+   cite the diary entry, then complete its path and hash. A legacy file-only
+   import that exposes `knowledge_remember` uses it for workspace claims and
+   retains its original path-and-hash completion call.
+5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`
+   as `cursor`, including after a page of completed rows. If a source cannot be
+   read, finish any other available sources and identify the gap. End with
+   `done` only when all selected files and rows are accounted for.

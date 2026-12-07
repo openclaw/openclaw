@@ -19,7 +19,7 @@ export type MemoryStatsSource = {
 export async function readMemoryTable(
   source: MemoryStatsSource,
   agentId: string,
-  page?: { cursor?: string; signal?: AbortSignal },
+  page?: { cursor?: string; idFilter?: string; signal?: AbortSignal },
 ) {
   const operation = page ? "import" : "statistics";
   const moduleUrl = resolveRuntimeWorkerUrl(memoryStatsRuntimeEntrypoint);
@@ -29,7 +29,7 @@ export async function readMemoryTable(
       input: JSON.stringify({
         dbPath: source.dbPath,
         storageOptions: source.storageOptions,
-        page: page ? { cursor: page.cursor } : undefined,
+        page: page ? { cursor: page.cursor, idFilter: page.idFilter } : undefined,
         tableName: MEMORY_TABLE_NAME,
         predicate: memoryAgentPredicate(agentId),
       }),

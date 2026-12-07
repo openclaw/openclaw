@@ -23,19 +23,25 @@ import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
   assertMemoryImportPathsSelected,
+  hasMemorySourceSelection,
   listDailyMemoryPaths,
   listLanceDbImportSources,
   resolveMemoryImportFile,
+  verifyMemoryImportSource,
 } from "./memory-import-sources.js";
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
 import { locatePluginFiles } from "./plugin-files.js";
-import { deriveMemoryFlushRequestId, rememberRequest } from "./publication-request-id.js";
+import {
+  deriveMemoryFlushRequestId,
+  publicationRequestId,
+  rememberRequest,
+} from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import type { StorageOperations } from "./storage-host.js";
-import { scopeKey } from "./storage-types.js";
+import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import { parsePolicy } from "./stores-config.js";
@@ -367,15 +373,22 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
+        const selection = tool.toolBindings?.knowledge_scribe;
+        const finishing =
+          input.operation === "complete" || input.operation === "save" ? input : undefined;
+        const decision = finishing?.result;
+        const learning = decision && "items" in decision ? decision : undefined;
+        const reviewReason =
+          decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const requestedPaths =
           input.operation === "check" ? input.files.map((file) => file.path) : undefined;
         assertMemoryImportPathsSelected(
-          tool.toolBindings?.knowledge_scribe,
-          requestedPaths ?? (input.operation === "complete" ? [input.file.path] : ["lancedb:"]),
+          selection,
+          requestedPaths ?? (finishing ? [finishing.file.path] : ["lancedb:"]),
         );
         const result = await withStore(
           context,
-          input.operation === "complete" ? "progress" : "read",
+          learning ? "write" : finishing ? "progress" : "read",
           async (runtime, access) => {
             const page =
               input.operation === "lancedb"
@@ -384,6 +397,22 @@ export function createKnowledgeService(
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
+            if (finishing && decision) {
+              if (
+                !hasMemorySourceSelection(selection) ||
+                (learning && finishing.file.path === "DREAMS.md")
+              ) {
+                throw new Error(
+                  "Use the existing file-only or Dreaming diary workflow for this source.",
+                );
+              }
+              await verifyMemoryImportSource(
+                tool,
+                finishing.file,
+                learning?.excerpt,
+                context.signal,
+              );
+            }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
@@ -391,9 +420,50 @@ export function createKnowledgeService(
               );
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
-              if (input.operation === "complete") {
-                await progress.register(key(input.file.path), input.file.sha256);
-                return { completed: [input.file.path] };
+              if (finishing) {
+                const { path, sha256 } = finishing.file;
+                const sourceKey = key(path);
+                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                  return { completed: [path], unchanged: true as const };
+                }
+                if (
+                  !learning &&
+                  !reviewReason &&
+                  path !== "DREAMS.md" &&
+                  hasMemorySourceSelection(selection)
+                ) {
+                  throw new Error(
+                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
+                  );
+                }
+                let counts;
+                if (learning) {
+                  const requestId = publicationRequestId(
+                    canonical(["memory-import", sourceKey, sha256, learning]),
+                  );
+                  const saved = await runtime.client.call("remember", access, {
+                    value: { ...learning, attribution: path, requestId },
+                  });
+                  if (
+                    saved.items.length !== learning.items.length ||
+                    (saved.receipt && saved.receipt.state !== "published")
+                  ) {
+                    throw new Error(
+                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                    );
+                  }
+                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
+                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                }
+                if (finishing.operation === "save") {
+                  return { completed: [], ...counts };
+                }
+                await progress.register(sourceKey, finishing.file.sha256);
+                return {
+                  completed: [path],
+                  ...counts,
+                  ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
+                };
               }
               const files = page?.files ?? [];
               if (input.operation === "check") {

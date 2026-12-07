@@ -99,13 +99,18 @@ export function resolveOpenClawPluginToolInputs(params: {
     !options?.sandbox?.enabled
       ? {
           ...options?.toolBindings,
-          knowledge_memory_import_lancedb: async (cursor?: string, signal?: AbortSignal) => {
+          knowledge_memory_import_lancedb: async (
+            cursor?: string,
+            signal?: AbortSignal,
+            idFilter?: string,
+          ) => {
             const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
             return readLanceDbImportPage(
               resolvedConfig ?? options?.config ?? {},
               audience.agentId,
               cursor,
               signal,
+              idFilter,
             );
           },
         }
