@@ -145,6 +145,8 @@ const flatHtml = (html) =>
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 
+const isReadableBody = (text) => text.trim() && !text.includes("\uFFFD") && !text.includes("\0");
+
 // After a decode failure, only an explicit alternative covering the entire body
 // can replace it. Do not infer coverage across mixed body sections or wrappers.
 function fullHtmlAlternative(payload) {
@@ -176,7 +178,7 @@ function fullHtmlAlternative(payload) {
     }
     try {
       const text = fromHtml(decode(part.body.data, charsetOf(part)));
-      if (text.trim() && !text.includes("\uFFFD")) {
+      if (isReadableBody(text)) {
         return text;
       }
     } catch (error) {
@@ -197,7 +199,7 @@ function bodyOf(message) {
     if (plain.trim()) {
       return plain;
     }
-    if (supplied.trim() && !supplied.includes("\uFFFD")) {
+    if (isReadableBody(supplied)) {
       return supplied;
     }
     const html = partText(payload, "text/html");
@@ -211,7 +213,7 @@ function bodyOf(message) {
     if (!(error instanceof MimeBodyDecodeError)) {
       throw error;
     }
-    if (supplied.trim() && !supplied.includes("\uFFFD")) {
+    if (isReadableBody(supplied)) {
       return supplied;
     }
     const html = fullHtmlAlternative(payload);

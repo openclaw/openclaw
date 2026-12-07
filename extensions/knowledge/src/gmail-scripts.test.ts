@@ -127,6 +127,12 @@ it.each([
     expected: "Readable HTML",
   },
   {
+    name: "skip supplied text containing embedded NULs",
+    supplied: "H\0i\0",
+    payload: alternative(badPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
     name: "reject preview and unreadable supplied text",
     supplied: "Total: ��",
     payload: alternative(badPlain, htmlPart("<style>ignored</style>")),
