@@ -653,3 +653,38 @@ it("still fails a graceful stop at the deadline when sibling tasks keep completi
   }
   expect(failedAfterMs).toBe(10_000);
 });
+
+it("enforces the 10s cleanup deadline after stop delivery even while an async sibling remains active", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const retiring = carrier("sqlite-store:agent");
+  const sibling = carrier("sqlite-store:shared-state");
+  await Promise.all([retiring.started, sibling.started]);
+
+  const activeWork = (retiring.endpoint as unknown as { host: { activeWork: Int32Array } }).host
+    .activeWork;
+  // Simulate an async sibling (such as transcript search awaiting a host filter) holding activeWork[0] > 0.
+  Atomics.add(activeWork, 0, 1);
+  Atomics.add(activeWork, 1, 1);
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    retiring.endpoint.retiring("idle_timeout");
+    void retiring.endpoint.stop();
+    // Simulate worker entering stopEndpoint (sending receipt) while the final stopped reply is withheld.
+    retiring.endpoint.markStopDelivered();
+    vi.advanceTimersByTime(9_999);
+    expect(retiring.endpoint.stopDeadlineAt).toBeDefined();
+    vi.advanceTimersByTime(1);
+    expect(retiring.endpoint.stopDeadlineAt).toBeUndefined();
+    expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:other")).toBe(false);
+  } finally {
+    Atomics.sub(activeWork, 0, 1);
+    Atomics.add(activeWork, 1, 1);
+    vi.useRealTimers();
+  }
+  const [, siblingOutcome] = await Promise.all([retiring.exited, sibling.exited]);
+  expect(siblingOutcome.code).not.toBe(0);
+  expect(siblingOutcome.error?.message).toMatch(
+    /^Shared worker host failed: sqlite-store endpoint did not stop/,
+  );
+});

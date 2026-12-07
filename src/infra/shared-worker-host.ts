@@ -162,7 +162,7 @@ class SharedWorkerHost {
   readonly worker: RetainedNativeWorker;
   readonly control: MessagePort;
   readonly endpoints = new Map<number, HostedWorkerEndpoint>();
-  /** Shared [activeWorkCount, workGeneration] counters updated atomically by the worker isolate. */
+  /** Shared [activeWorkCount, workSequence] counters updated atomically by the worker isolate. */
   private readonly activeWork = new Int32Array(new SharedArrayBuffer(8));
   failure?: Error;
   private physicalStop?: RetainedOperation<void>;
@@ -278,12 +278,12 @@ class SharedWorkerHost {
     this.control.postMessage(request, transferList);
   }
 
-  currentWork(): { generation: number; active: boolean } {
+  currentWork(): { sequence: number; active: boolean } {
     const active = Atomics.load(this.activeWork, 0) > 0;
-    return { generation: this.workGeneration(), active };
+    return { sequence: this.workSequence(), active };
   }
 
-  workGeneration(): number {
+  workSequence(): number {
     return Atomics.load(this.activeWork, 1);
   }
 
@@ -310,7 +310,7 @@ class SharedWorkerHost {
       return false;
     }
     // The same work that held the thread when the stop was requested is still running.
-    if (Atomics.load(this.activeWork, 0) > 0 && this.workGeneration() === requested.generation) {
+    if (Atomics.load(this.activeWork, 0) > 0 && this.workSequence() === requested.sequence) {
       return true;
     }
     // It ended: allow one last full deadline for the acknowledgement, never more for progress alone.
@@ -334,6 +334,8 @@ class SharedWorkerHost {
     }
     if (reply.type === "started") {
       endpoint.markStarted();
+    } else if (reply.type === "stopping") {
+      endpoint.markStopDelivered();
     } else if (reply.type === "stopped") {
       if (this.endpoints.size > 1 || this.failure) {
         endpoint.finish(0);
@@ -393,10 +395,11 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   private logicalStop = false;
   private physicalStop = false;
   private shutdownStop = false;
+  private stopDelivered = false;
   private stopDeadline?: NodeJS.Timeout;
   private stopRecoveryDeadlineAt?: number;
   stopDeadlineAt?: number;
-  stopRequestWork?: { generation: number; active: boolean };
+  stopRequestWork?: { sequence: number; active: boolean };
   finalStopDeadline = false;
 
   constructor(
@@ -468,12 +471,28 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   }
 
   canDeferLogicalStop(): boolean {
-    return this.logicalStop && !this.physicalStop && !this.shutdownStop && !this.awaitingHostJoin;
+    return (
+      this.logicalStop &&
+      !this.physicalStop &&
+      !this.shutdownStop &&
+      !this.awaitingHostJoin &&
+      !this.stopDelivered
+    );
   }
 
   markStarted(): void {
     this.started = true;
     this.emit("started");
+  }
+
+  markStopDelivered(): void {
+    if (this.executionStopped || this.stopDelivered) {
+      return;
+    }
+    this.stopDelivered = true;
+    if (this.stopDeadlineAt !== undefined) {
+      this.armStopDeadline();
+    }
   }
 
   service(): void {
@@ -495,6 +514,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     }
     if (!this.stopRequested && !this.executionStopped) {
       this.stopRequested = true;
+      this.stopDelivered = false;
       this.stopRequestWork = this.host.currentWork();
       this.finalStopDeadline = false;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
@@ -546,6 +566,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     this.stopDeadline = undefined;
     this.stopDeadlineAt = undefined;
     this.stopRecoveryDeadlineAt = undefined;
+    this.stopDelivered = false;
     this.stopRequestWork = undefined;
     this.finalStopDeadline = false;
   }

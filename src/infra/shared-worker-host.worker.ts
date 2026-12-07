@@ -44,6 +44,15 @@ const activeWork =
     ? workerData.activeWork
     : undefined;
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof Reflect.get(value, "then") === "function"
+  );
+}
+
 function trackActiveWork<T>(run: () => T): T {
   if (!activeWork) {
     return run();
@@ -61,12 +70,8 @@ function trackActiveWork<T>(run: () => T): T {
   };
   try {
     const result = run();
-    if (
-      (typeof result === "object" || typeof result === "function") &&
-      result !== null &&
-      "then" in result &&
-      typeof (result as PromiseLike<unknown>).then === "function"
-    ) {
+    if (isPromiseLike(result)) {
+      // SAFETY: Promise.resolve preserves the resolved/rejected outcome of PromiseLike T.
       return Promise.resolve(result).finally(release) as T;
     }
     release();
@@ -100,6 +105,7 @@ async function startEndpoint(request: Extract<SharedWorkerHostRequest, { type: "
 }
 
 async function stopEndpoint(id: number) {
+  reply({ type: "stopping", id });
   const endpoint = endpoints.get(id);
   endpoints.delete(id);
   try {
