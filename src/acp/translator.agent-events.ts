@@ -1,8 +1,9 @@
 import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { isApprovalStaleError } from "../infra/approval-errors.js";
+import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -35,9 +36,8 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(evt: EventFrame): Promise<void> {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  async handleAgentEvent(payload: unknown): Promise<void> {
+    if (!isRecord(payload)) {
       return;
     }
     const stream = payload.stream as string | undefined;
@@ -65,12 +65,12 @@ export class AcpTranslatorAgentEvents {
       return;
     }
     if (pendingList.length === 1) {
-      await this.handleAgentEventForPending(firstPending, payload, stream, runId, data);
+      await this.handleAgentEventForPending(firstPending, payload, stream, runId, data, sessionKey);
       return;
     }
     const results = await Promise.allSettled(
       pendingList.map((pending) =>
-        this.handleAgentEventForPending(pending, payload, stream, runId, data),
+        this.handleAgentEventForPending(pending, payload, stream, runId, data, sessionKey),
       ),
     );
     const rejected = results.find(
@@ -81,12 +81,28 @@ export class AcpTranslatorAgentEvents {
     }
   }
 
+  async handleRecoveredToolEvent(pending: AcpPendingPrompt, payload: unknown): Promise<void> {
+    if (!isRecord(payload)) {
+      return;
+    }
+    const stream = typeof payload.stream === "string" ? payload.stream : undefined;
+    const runId = typeof payload.runId === "string" ? payload.runId : undefined;
+    const data = isRecord(payload.data) ? payload.data : undefined;
+    const sessionKey = typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;
+    if (stream !== "tool" || !data || !sessionKey) {
+      return;
+    }
+    await this.handleAgentEventForPending(pending, payload, stream, runId, data, sessionKey, true);
+  }
+
   private async handleAgentEventForPending(
     pending: AcpPendingPrompt,
     payload: Record<string, unknown>,
     stream: string,
     runId: string | undefined,
     data: Record<string, unknown>,
+    sessionKey: string,
+    skipRecoveryWait = false,
   ): Promise<void> {
     let update: SessionUpdate;
     if (stream === "item") {
@@ -166,6 +182,25 @@ export class AcpTranslatorAgentEvents {
       if (!toolCallId) {
         return;
       }
+      // A replacement socket can deliver an update before history restores its start.
+      if (
+        !skipRecoveryWait &&
+        (phase === "result" || phase === "update") &&
+        pending.recoverToolResults &&
+        !pending.toolCalls?.has(toolCallId)
+      ) {
+        await pending.recoverToolResults;
+        if (!this.findPendingPromptsBySessionKey(sessionKey, runId).includes(pending)) {
+          return;
+        }
+      }
+      if ((phase === "start" || phase === "result") && typeof payload.seq === "number") {
+        const seen = (pending.toolEventSeq ??= new Map());
+        if (payload.seq <= (seen.get(toolCallId) ?? 0)) {
+          return;
+        }
+        seen.set(toolCallId, payload.seq);
+      }
 
       if (phase === "start") {
         pending.preamblePreview = undefined;
@@ -227,9 +262,8 @@ export class AcpTranslatorAgentEvents {
     });
   }
 
-  handleExecApprovalRequestEvent(evt: EventFrame): void {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  handleExecApprovalRequest(payload: unknown): void {
+    if (!isRecord(payload)) {
       return;
     }
     const approvalEvent = parseGatewayExecApprovalRequestEventPayload(payload);
@@ -341,7 +375,19 @@ export class AcpTranslatorAgentEvents {
     let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
-      const details = await this.getGatewayApprovalDetails(relay.approvalId);
+      let details: GatewayExecApprovalDetails | undefined;
+      try {
+        details = await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
+          id: relay.approvalId,
+        });
+      } catch (err) {
+        if (isApprovalStaleError(err)) {
+          // The request settled after delivery. Do not ask the editor or send another decision.
+          resolved = true;
+          return;
+        }
+        this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
+      }
       if (!this.isApprovalRelayActive(relay)) {
         resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
@@ -393,22 +439,26 @@ export class AcpTranslatorAgentEvents {
     relay.state = "completed";
   }
 
-  async replayApprovalDecisionsOnReconnect(): Promise<void> {
+  async recoverApprovalsOnReconnect(): Promise<void> {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
     }
-  }
-
-  private async getGatewayApprovalDetails(
-    approvalId: string,
-  ): Promise<GatewayExecApprovalDetails | null> {
+    if (!this.pendingPrompts.size) {
+      return;
+    }
     try {
-      return await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
-        id: approvalId,
-      });
+      const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      for (const approval of pending) {
+        // A snapshot can contain older requests from the same session. Only recover a bound run.
+        if (
+          normalizeOptionalString(approval.request.runId) &&
+          !this.approvalRelays.has(approval.id)
+        ) {
+          this.handleExecApprovalRequest(approval);
+        }
+      }
     } catch (err) {
-      this.log(`approval relay hydrate failed for ${approvalId}: ${String(err)}`);
-      return null;
+      this.log(`approval recovery failed: ${String(err)}`);
     }
   }
 

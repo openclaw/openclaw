@@ -2,7 +2,11 @@
 // queued followups, Stop, recovery compaction and cross-session delivery. Scenarios drive
 // public RPCs and assert what the model received, which runs executed, the persisted
 // transcript and pending inputs. Only the model is scripted.
+import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
+import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../../src/shared/assistant-error-format.js";
+import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../helpers/promise.js";
 import {
   deliveries,
@@ -329,6 +333,51 @@ describe("session input lifecycle", () => {
       expect(history.pendingInputs).toMatchObject({ total: 0 });
     },
   );
+  it(
+    "fails an over-window turn once when its one compaction commits nothing",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session();
+      // Two long answers. The next request is priced from the last reported usage, so each
+      // answer reports its request's size, as a provider does; the third request then
+      // exceeds the 128k-token window while the second stays under the threshold.
+      for (const n of [1, 2]) {
+        gateway.model.script(async (request, response) => {
+          const inputTokens = Math.ceil(JSON.stringify(request).length / 4);
+          writeOpenAiResponsesText(response, {
+            // Varied text: a repeated run would stop as degenerate output.
+            text: `Long answer ${n} ${randomBytes(225_000).toString("hex")}`,
+            messageId: `long-answer-${n}`,
+            responseId: `long-answer-${n}`,
+            usage: { input_tokens: inputTokens, output_tokens: 1, total_tokens: inputTokens + 1 },
+          });
+        });
+        const earlier = await session.send(`Long question ${n}`);
+        expect(await session.wait(earlier.runId)).toMatchObject({ status: "ok" });
+      }
+      const agentRequests = session.requests().length;
+      const summaryRequests = gateway.model.summaryRequests;
+      gateway.model.onSummary(async (_request, response) =>
+        replyText(response, "Not a checkpoint."),
+      );
+      const run = await session.send("This question no longer fits.");
+
+      // The user gets the clear overflow error once.
+      expect(await session.wait(run.runId)).toMatchObject({
+        status: "error",
+        error: CONTEXT_OVERFLOW_ERROR_MESSAGE,
+      });
+      expect(session.chatStates(run.runId).filter((state) => state === "error")).toHaveLength(1);
+      // One compaction: two cold checkpoint attempts, each with its one regeneration. The
+      // turn is never sent or retried.
+      expect(gateway.model.summaryRequests - summaryRequests).toBe(4);
+      expect(session.requests()).toHaveLength(agentRequests);
+      expect(session.compaction(run.runId)).toEqual([
+        expect.objectContaining({ phase: "start" }),
+        expect.objectContaining({ phase: "end", completed: false }),
+      ]);
+    },
+  );
   // Last: when this contract breaks, the downgraded correction later runs as its own
   // turn, which would otherwise surface as unscripted requests in unrelated scenarios.
   it(
@@ -347,7 +396,7 @@ describe("session input lifecycle", () => {
       gateway.model.onSummary(async (_request, response) => {
         summaryHeld.resolve();
         await releaseSummary.promise;
-        replyText(response, "## Decisions\n- Earlier questions were answered.");
+        replyText(response, checkpointText({ Done: "- Earlier questions were answered." }));
       });
       const correctionText = "Correction sent during compaction.";
       const work = workUntilSeen(correctionText, "Answer after compaction.");

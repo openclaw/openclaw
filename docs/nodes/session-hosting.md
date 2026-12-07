@@ -55,8 +55,9 @@ publishes the artifact atomically, and prewarms it when supported by the executi
 The artifact contains its complete JavaScript dependency closure; the node does
 not install packages or execute lifecycle scripts. Runtime chunks are sealed and
 verified with the artifact, and cold workers complete admission before loading
-the turn runtime. Installation belongs to the session request and receives its
-cancellation signal.
+the turn runtime. Bootstrap and first-turn code use grouped chunks to reduce module
+loading, while optional runtimes stay lazy. Installation belongs to the session
+request and receives its cancellation signal.
 
 If the node reaches the Gateway through an HTTP or HTTPS forward proxy, native worker processes use the node’s route for their Gateway WebSocket. Proxy credentials stay on the node host. The node verifies the Gateway certificate or configured fingerprint before sending the worker upgrade. This does not proxy worker tools or change networking inside container-isolated workers.
 

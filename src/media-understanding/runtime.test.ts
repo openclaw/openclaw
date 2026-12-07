@@ -288,7 +288,7 @@ describe("media-understanding runtime", () => {
     expect(requireRunCapabilityRequest()).toMatchObject({
       capability: "image",
       cfg,
-      request: { prompt: "Count visible buttons" },
+      request: { prompt: "Count visible buttons", timeoutMs: 90_000 },
       ctx: {
         media: [{ url: "https://example.com/photo.png", contentType: "image/png" }],
       },
@@ -299,7 +299,6 @@ describe("media-understanding runtime", () => {
       providerRegistry,
       config: {
         prompt: "Count visible buttons",
-        timeoutSeconds: 90,
       },
       activeModel: undefined,
     });
@@ -428,6 +427,40 @@ describe("media-understanding runtime", () => {
       }),
     );
   });
+
+  it.each([
+    [90, 45, undefined, 90_000],
+    [undefined, 90, undefined, 90_000],
+    [10, 20, 1_234, 1_234],
+    [undefined, undefined, undefined, 60_000],
+  ])(
+    "honors pinned image timeout precedence (%s, %s, %s)",
+    async (entry, image, request, expected) => {
+      await describeImageFileWithModel({
+        ...IMAGE_MODEL_DEFAULTS,
+        filePath: "/tmp/photo.png",
+        timeoutMs: request,
+        cfg: {
+          tools: {
+            media: {
+              image: { timeoutSeconds: image },
+              models: [
+                {
+                  provider: "zai",
+                  model: "glm-4.6v",
+                  capabilities: ["image"],
+                  timeoutSeconds: entry,
+                },
+              ],
+            },
+          },
+        },
+      });
+      expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
 
   it("caps explicit image description timeouts before fetch and provider execution", async () => {
     mocks.normalizeMediaAttachments.mockReturnValue([

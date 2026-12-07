@@ -27,6 +27,138 @@ const leaseTimeout = `Get "https://coordinator.example/v1/leases/${LEASE_ID}?pro
 const transportFailure = { ...absentResult, stderr: leaseTimeout };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+const claimChanged = `lease ${LEASE_ID} claim changed; retry`;
+const claimRefusal = commandResult({ code: 2, stderr: `${claimChanged}\n` });
+const runSetup = (signal?: AbortSignal) =>
+  runCrabboxCommand({
+    binary: "crabbox",
+    action: "node enrollment setup",
+    args: ["run", "--id", LEASE_ID, "--keep=true", "--script-stdin"],
+    input: "prepare-workspace",
+    timeoutMs: 5_000,
+    signal,
+  });
+
+it.skipIf(process.platform === "win32")(
+  "retries a native claim refusal and delivers the original script once",
+  async () => {
+    const directory = tempDirs.make("crabbox-claim-retry-");
+    const binary = path.join(directory, "crabbox");
+    const calls = path.join(directory, "calls");
+    const executions = path.join(directory, "executions");
+    writeFileSync(
+      binary,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const retry = fs.existsSync(${JSON.stringify(calls)});
+fs.appendFileSync(${JSON.stringify(calls)}, "run\\n");
+if (!retry) {
+  process.stderr.write(${JSON.stringify(`run admission attempt run_test\nrecording run run_test\n${claimChanged}\n`)});
+  process.exit(2);
+}
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", chunk => { input += chunk; });
+process.stdin.on("end", () => {
+  fs.appendFileSync(${JSON.stringify(executions)}, input + "\\n");
+  process.stdout.write("enrolled\\n");
+});
+`,
+      { mode: 0o700 },
+    );
+    mockSleep(async () => {});
+    const result = await runCrabboxCommand({
+      binary,
+      action: "node enrollment setup",
+      args: ["run", "--id", LEASE_ID, "--keep=true", "--script-stdin"],
+      input: "prepare-workspace",
+      timeoutMs: 10_000,
+    });
+    expect(crabboxCommandOutput("node enrollment setup", result)).toBe("enrolled\n");
+    expect(readFileSync(calls, "utf8")).toBe("run\nrun\n");
+    expect(readFileSync(executions, "utf8")).toBe("prepare-workspace\n");
+  },
+);
+
+it.each([
+  ["other exit-2 error", { stderr: `lease ${LEASE_ID} has no local claim\n` }, "run"],
+  ["wrong lease", { stderr: "lease cbx_other claim changed; retry\n" }, "run"],
+  ["partial message", { stderr: `warning: ${claimChanged}\n` }, "run"],
+  ["extra suffix", { stderr: `${claimChanged} later\n` }, "run"],
+  ["remote script error", { stderr: `${claimChanged}\nremote command exited 2\n` }, "run"],
+  ["script stdout", { stdout: "script started\n" }, "run"],
+  ["different exit code", { code: 1 }, "run"],
+  ["timeout", { termination: "timeout" }, "run"],
+  ["other command", {}, "stop"],
+] satisfies [string, Partial<SpawnResult>, string][])(
+  "does not retry claim-like output: %s",
+  async (_name, overrides, command) => {
+    const failure = { ...claimRefusal, ...overrides };
+    const runCommand = vi.spyOn(processRunner, "runCrabboxProcess").mockResolvedValue(failure);
+    const result = await runCrabboxCommand({
+      binary: "crabbox",
+      action: "setup",
+      args: [command, "--id", LEASE_ID],
+      timeoutMs: 5_000,
+    });
+    expect(result).toBe(failure);
+    expect(() => crabboxCommandOutput("setup", result)).toThrow();
+    expect(runCommand).toHaveBeenCalledOnce();
+  },
+);
+
+it("bounds claim retries to three attempts within the original command deadline", async () => {
+  let elapsedMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const backoffs: number[] = [];
+  mockSleep(async (ms) => {
+    backoffs.push(ms);
+    elapsedMs += ms;
+  });
+  const timeouts: number[] = [];
+  vi.spyOn(processRunner, "runCrabboxProcess").mockImplementation(async (_argv, options) => {
+    timeouts.push(options.timeoutMs);
+    elapsedMs += 1_000;
+    return claimRefusal;
+  });
+  const result = await runSetup();
+  expect(result).toBe(claimRefusal);
+  expect(timeouts).toEqual([5_000, 3_850, 2_700]);
+  expect(backoffs).toEqual([150, 150]);
+});
+
+it.each(["before backoff", "after backoff"])(
+  "does not retry a claim refusal when the command deadline expires %s",
+  async (when) => {
+    let elapsedMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+    const runCommand = vi.spyOn(processRunner, "runCrabboxProcess").mockImplementation(async () => {
+      elapsedMs = when === "before backoff" ? 5_000 : 4_000;
+      return claimRefusal;
+    });
+    mockSleep(async () => {
+      elapsedMs = 5_001;
+    });
+    expect(await runSetup()).toBe(claimRefusal);
+    expect(runCommand).toHaveBeenCalledOnce();
+  },
+);
+
+it("aborts claim retry backoff without starting another native run", async () => {
+  const controller = new AbortController();
+  const reason = new Error("cancelled during claim retry");
+  const runCommand = vi.spyOn(processRunner, "runCrabboxProcess").mockResolvedValue(claimRefusal);
+  vi.spyOn(timers, "setTimeout").mockImplementation(async (_milliseconds, value, options) => {
+    expect(options?.signal).toBe(controller.signal);
+    controller.abort(reason);
+    return value;
+  });
+  syncBuiltinESMExports();
+  await expect(runSetup(controller.signal)).rejects.toBe(reason);
+  expect(runCommand).toHaveBeenCalledOnce();
+});
+
 it.skipIf(process.platform === "win32").each([
   { runCode: 7, recoveryCode: 0, exitCode: 0, expectedCode: 0 },
   { runCode: 7, recoveryCode: 0, exitCode: 17, expectedCode: 17 },

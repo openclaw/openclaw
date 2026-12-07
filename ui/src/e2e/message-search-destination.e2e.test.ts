@@ -135,6 +135,80 @@ suite.define(() => {
     }
     expect(await gw.getRequests("chat.send")).toHaveLength(0);
   });
+  it("reveals the selected search result after Retry Earlier loads the older page", async () => {
+    const context = await suite.newBrowserContext({
+      viewport,
+      colorScheme: "light",
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    const older = scenario.methodResponses["chat.history"].cases[0]!.response;
+    const match = { cursor: tail.olderCursor };
+    const gw = await installMockGateway(page, {
+      ...scenario,
+      methodResponses: {
+        ...scenario.methodResponses,
+        "chat.history": {
+          cases: [
+            {
+              match,
+              response: {
+                __mockError: {
+                  code: "UNAVAILABLE",
+                  message: "Earlier history is temporarily unavailable.",
+                },
+              },
+            },
+            { response: tail },
+          ],
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    const selected = earlier[1]!;
+    await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
+    const pane = page.locator(".chat-pane-cache__pane--active");
+    const target = pane.locator('[data-entry-id="budget-decision-17"]');
+    const retry = pane.getByRole("button", { name: "Retry earlier messages", exact: true });
+    await retry.waitFor();
+    expect(await target.count()).toBe(0);
+    await retry.getByText("Couldn’t load earlier messages. Try again.").waitFor();
+    await expect
+      .poll(() =>
+        retry.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          const thread = button.closest(".chat-thread")!.getBoundingClientRect();
+          return box.top >= thread.top && box.bottom <= thread.bottom;
+        }),
+      )
+      .toBe(true);
+    expect(await pane.getByText("The original message is unavailable.").count()).toBe(0);
+    const failedAttempts = await gw.deferNext("chat.history", match);
+    expect(failedAttempts).toBeGreaterThan(0);
+
+    await retry.click({ timeout: 5_000 });
+    await gw.waitForRequest("chat.history", { match, after: failedAttempts });
+    await gw.resolveDeferred("chat.history", older, { match });
+    await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
+    expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
+    const revealed = pane.locator('[data-entry-id="budget-decision-17"].chat-bubble--reply-target');
+    await revealed.getByText(selected.content, { exact: true }).waitFor({ timeout: 5_000 });
+    await expect
+      .poll(() =>
+        target.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const thread = element.closest(".chat-thread")!.getBoundingClientRect();
+          return box.top >= thread.top && box.bottom <= thread.bottom;
+        }),
+      )
+      .toBe(true);
+    await expect
+      .poll(() => {
+        const url = new URL(page.url());
+        return [url.searchParams.get("message"), url.searchParams.get("transcript"), url.hash];
+      })
+      .toEqual([null, null, ""]);
+  });
   it("preserves the opener and locates the chosen message in a real new tab", async () => {
     const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
     const dashboardScenario = { ...scenario, sessions: [{ ...row, boardFace: "dashboard" }] };

@@ -673,6 +673,8 @@ On the Gateway host, a Claude CLI fork can receive up to eight saved requester i
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
 
+With `tools.fs.workspaceOnly: true`, OpenClaw confines image paths discovered in prompt text to the agent workspace. Managed attachments remain available. The same configured policy applies to image hydration during an active CLI turn. The CLI's own filesystem capabilities follow its separate permission policy.
+
 ## Inputs and outputs
 
 - `output: "text"` (default) treats stdout as the final response.

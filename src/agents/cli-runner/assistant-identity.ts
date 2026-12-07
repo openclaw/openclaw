@@ -5,6 +5,11 @@ export function cliAssistantItemId(runId: string): string {
   return `cli-assistant:${runId}`;
 }
 
+/** Runner and command fallback share the same accounting row on replay. */
+export function cliUsageItemId(runId: string): string {
+  return `cli-usage:${runId}`;
+}
+
 /** Completed native answers retain the same key for deduplication and transcript retries. */
 export function cliInterimAssistantItemId(
   runId: string,

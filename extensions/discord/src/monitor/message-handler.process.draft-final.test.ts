@@ -106,6 +106,15 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it("quotes the triggering message once for a queued first-mode answer", async () => {
+    await runDraft({ replyToMode: "first", message: { id: "1001", channelId: "c1" } });
+    expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+      source: "implicit",
+      replyToId: "1001",
+      mode: "first",
+    });
+  });
+
   it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
     await runDraft({
       ...createDirectMessageContextOverrides(),

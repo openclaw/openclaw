@@ -73,7 +73,9 @@ Gateway workspace preflight has a ten-minute budget covering both Git enumeratio
 
 Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. Once dispatch records its destination, the Gateway durably queues your prompt before acknowledging it. The turn waits for active placement. You can keep typing and use **Stop** to cancel the queued turn while the device starts. Provider-reported allocation, boot, repository preparation, enrollment, runtime startup, and snapshot saving appear in the conversation when observed.
 
-If setup fails, **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+Queued input also waits while a prepared device is claimed or refreshed. If setup fails, the turn reports that setup error. **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+
+Once a dedicated cloud device is active, turn admission reuses the provider confirmation recorded during provisioning or reconciliation. New turns don't wait for another provider inspection or an ongoing maintenance inspection. After a Gateway restart, admission needs a new confirmation. If that inspection times out, check provider connectivity, then retry your message. Background reconciliation still detects lost leases and stops their execution authority.
 
 Session lifecycle admission refreshes its maintenance inventory once if another session's worker placement changes during preparation. A change to the admitting session's placement, or another inventory change during the retry, still rejects admission. This requires only a Gateway update and changes no stored data or worker protocol.
 
@@ -206,7 +208,7 @@ Codex `remote-exec` sessions and the Control UI **Publish PR** action use the Ga
 
 ### Resolve conflicts and queued follow-ups
 
-Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules.
+Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
 
 Recovery of an already accepted result preserves its accepted workspace baseline while inspecting local conflicts. A later worker deletion of a previously synchronized Gateway file still applies after recovery; staging another Gateway file does not retroactively include it in that accepted result.
 
@@ -359,7 +361,9 @@ With default mirrored durability, workspace state has a wider loss window. A com
 
 For repository-only sessions, the Gateway retains complete base/current file manifests, changed file contents, and bounded worker Git delta packs in immutable checkpoints. The packs exclude the pinned base and its ancestors: the Gateway does not keep a full copy of upstream Git history or unchanged base files. Replacement workers therefore need the pinned upstream commit to be fetchable or already present in the node's verified seed cache. An explicit Gateway move needs that commit available to its project clone. A moved or deleted remote branch does not change the pinned commit, but losing access to that commit can prevent restoration.
 
-The initial repository checkpoint is accepted before activation, including when adopting a prepared worker, so eligible setup output survives a lost machine before the first turn. Checkpoint capture verifies the uploaded files at the transfer boundary, then checks the remote workspace and Git HEAD before accepting the staged result. It does not rescan the remote workspace between upload and staging.
+Exact-commit snapshot forks for repository-only sessions reuse a prepared recovery checkpoint and publication pair when the first-claim scan matches its prepared manifest. The pair is keyed by the provider snapshot, pinned commit, and source/prepared manifests. It survives the capture source's teardown and retires through provider maintenance after the snapshot and its allocation holds end. Each session imports independent immutable refs before activation. Older snapshots or missing pairs use normal capture once; changed commits keep the normal startup path.
+
+The initial repository checkpoint is accepted before activation, including when adopting a prepared worker, so eligible setup output survives a lost machine before the first turn. Recovery and publication uploads overlap while the workspace is quiesced. Each upload retains its own transfer and cleanup owner. Checkpoint capture verifies the uploaded files at the transfer boundary, then checks the remote workspace and Git HEAD before accepting the staged result. It does not rescan the remote workspace between upload and staging. Gateway phase timings report their combined wait as `repositoryCheckpointUploads`; the Gateway log records each upload's elapsed time.
 
 After the first repository checkpoint, node transfers use the last accepted manifest as their baseline. The Gateway reuses unchanged checkpoint blobs while retaining the original pinned source in recovery metadata. An unchanged file manifest reuses the accepted checkpoint only when its publication snapshot and Git lineage also match; empty commits and changed publication bytes still create a new checkpoint. Stale or missing accepted parents are rejected.
 

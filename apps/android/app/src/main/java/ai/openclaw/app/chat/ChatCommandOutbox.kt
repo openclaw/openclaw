@@ -73,7 +73,10 @@ enum class ChatOutboxStatus(
    */
   Accepted("accepted"),
   Failed("failed"),
+  Stopped("stopped"),
   ;
+
+  internal val isPending: Boolean get() = this != Failed && this != Stopped
 
   internal companion object {
     // Schema bumps migrate explicitly, so unknown values should not occur; park anything

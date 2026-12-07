@@ -59,7 +59,7 @@ function applyCronStreamOperatorSource(params: {
 
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
-  "defaultAgentId" | "cronConfig" | "configuredChannels"
+  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
 > & { nowMs: number };
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
@@ -86,7 +86,7 @@ export function planCronJobMutation(
 ): CronJobMutationPlan {
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
-  const { nowMs: now, defaultAgentId, cronConfig, configuredChannels } = snapshot;
+  const { nowMs: now, defaultAgentId, cronConfig, configuredChannels, userTimezone } = snapshot;
   if (mutation.kind === "remove") {
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
@@ -208,6 +208,7 @@ export function planCronJobMutation(
           scheduleChanged: !isDeepStrictEqual(previousJob.schedule, nextJob.schedule),
           explicitTriggerState: mutation.input.state,
           isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+          userTimezone,
         });
       } else {
         if (next.jobs.some((job) => job.id === mutation.input.id)) {
@@ -219,6 +220,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            userTimezone,
             createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
@@ -352,6 +354,7 @@ export function planCronJobMutation(
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+        userTimezone,
       });
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;

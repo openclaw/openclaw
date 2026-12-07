@@ -149,10 +149,11 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       senderId: spec.sender,
       to: scenario.sourceRecipient,
     };
-    using steering =
-      spec.mode === "steer" && !spec.denied
-        ? await observeProofSteeringAdmission(scenario.targetPrompt)
-        : undefined;
+    // A denied steer falls back to its own queued turn under the sender's policy.
+    const steered = spec.mode === "steer" && !spec.denied;
+    using steering = steered
+      ? await observeProofSteeringAdmission(scenario.targetPrompt)
+      : undefined;
     let incumbent: Promise<unknown> | undefined;
     let source: ReturnType<typeof runProofIngress> | undefined;
     let changedQueuedPolicy = false;
@@ -204,14 +205,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       expect(sourceResult).toMatchObject({
         payloads: [expect.objectContaining({ text: `SOURCE_COMPLETE_${spec.id}` })],
       });
-      const rejectedSteering = spec.mode === "steer" && spec.denied;
-      expect(scenario.accepted).toMatchObject({
-        status: rejectedSteering ? "error" : "accepted",
-        runId: expect.any(String),
-      });
-      if (rejectedSteering) {
-        expect(scenario.accepted?.error).toMatch(/different requester.*followup/);
-      }
+      expect(scenario.accepted).toMatchObject({ status: "accepted", runId: expect.any(String) });
       expect(scenario.sourceRequests[0]?.tools).toContain("sessions_send");
       if (spec.denied || spec.id === "delegate") {
         expect(scenario.sourceRequests[0]?.tools).not.toContain("message");
@@ -219,11 +213,9 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
         expect(scenario.sourceRequests[0]?.tools).toContain("message");
       }
       if (spec.busy) {
-        if (!rejectedSteering) {
-          expect(scenario.accepted).toMatchObject({
-            targetDisposition: spec.mode === "steer" ? "steered" : "queued",
-          });
-        }
+        expect(scenario.accepted).toMatchObject({
+          targetDisposition: steered ? "steered" : "queued",
+        });
         if (!spec.bootstrap) {
           expect(scenario.incumbentCompleted).toBe(false);
           expect(scenario.targetRequests).toEqual([]);
@@ -250,13 +242,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
           ),
         );
       }
-      if (rejectedSteering) {
-        await expectProofIdle();
-        expect(scenario.targetRequests).toEqual([]);
-        expect(proofDeliveries(scenario.recipient)).toEqual([]);
-        continue;
-      }
-      if (spec.mode !== "steer") {
+      if (!steered) {
         expect(outbound.filter((entry) => entry.text === scenario.marker)).toEqual([]);
       }
       await withinTest(scenario.targetStarted.promise, signal);
@@ -270,7 +256,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       expect
         .soft(deliveries, spec.name)
         .toEqual(spec.denied ? [] : sentMessage(scenario.recipient, scenario.marker));
-      if (spec.mode !== "steer") {
+      if (!steered) {
         expect
           .soft(scenario.effectAfterSourceCompletion, spec.name)
           .toEqual(spec.denied ? [] : [true]);
@@ -563,8 +549,10 @@ async function verifySteeringPolicyCompatibility(
       requests.find((request) => request.prompt.includes(restrictedPrompt))?.tools,
       JSON.stringify({ groupId, result: restricted.result }),
     ).not.toContain("exec");
-    expect.soft(restricted.result).toMatchObject({ status: "error" });
-    expect.soft(restricted.result?.error).toMatch(/followup/);
+    // Incompatible requester policy falls back to its own queued turn without exec.
+    expect
+      .soft(restricted.result)
+      .toMatchObject({ status: "accepted", targetDisposition: "queued" });
     compatible = run(compatiblePrompt, {
       sessionKey: `agent:boundary:telegram:direct:${marker}-compatible`,
       to: `provenance-${marker}-compatible`,
@@ -575,7 +563,9 @@ async function verifySteeringPolicyCompatibility(
     expect(compatibleSource.result).toMatchObject(acceptedSteer);
     await incumbent;
     await expectProofIdle();
-    expect(requests.some((request) => request.prompt.includes(restrictedInput))).toBe(false);
+    const restrictedTurn = requests.find((request) => request.prompt.includes(restrictedInput));
+    expect(restrictedTurn?.tools).toBeDefined();
+    expect(restrictedTurn?.tools).not.toContain("exec");
     expect(requests.some((request) => request.prompt.includes(compatibleInput))).toBe(true);
   } finally {
     release.resolve();

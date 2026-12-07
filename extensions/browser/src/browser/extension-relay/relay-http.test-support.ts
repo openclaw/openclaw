@@ -135,7 +135,7 @@ export class RawHttpConnection {
     return this.exchange(`${method} ${requestPath}`, fields, body);
   }
 
-  async upgrade(requestPath: string) {
+  async upgrade(requestPath: string, headers: Record<string, string> = {}) {
     return this.exchange(
       `GET ${requestPath}`,
       [
@@ -143,6 +143,7 @@ export class RawHttpConnection {
         "Upgrade: websocket",
         "Sec-WebSocket-Version: 13",
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+        ...Object.entries(headers).map(([key, value]) => `${key}: ${value}`),
       ],
       "",
       true,

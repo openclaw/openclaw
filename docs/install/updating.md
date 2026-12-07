@@ -455,6 +455,11 @@ keep these invariants. Implementation details and rationale are
 - **Let the launcher settle trials.** Commit only when the selected target
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
+  The rollback reason lists the last startup phase the launcher observed for each
+  candidate attempt, or `unknown` if it saw no matching phase. When available,
+  it includes the child PID, elapsed time, and exit code or signal. Find these
+  details in the launcher log, `openclaw update status`, or `openclaw doctor`.
+  The app alert explains the rollback and how to retry instead.
   State preparation and startup share the twenty-minute ceiling, with at most
   ten minutes after state preparation. Owners: `src/update/launcher.ts`,
   `src/update/launcher.test.ts`.
@@ -751,8 +756,10 @@ rollback; successful checks defer migration to the fresh post-core updater.
 Managed-service inspection is best effort. If the service manager is unavailable,
 including Linux hosts without systemd, the update continues and records a warning.
 It leaves unverified service definitions unchanged and skips their automatic
-restart. Restart the Gateway you launched manually after the update, or use its
-actual supervisor. Doctor still checks for active state writers before migrations.
+restart. If an update rolls back and leaves your terminal Gateway stopped, retry
+the same update before starting it again with `openclaw gateway`. For a supervised
+Gateway, use its actual supervisor. Doctor still checks for active state writers
+before migrations.
 
 Git updates also check persisted Gateway ownership before replacing checkout or
 runtime files. When native service discovery misses a live or unverifiable owner,
@@ -898,6 +905,11 @@ The retained shutdown code includes restart-marker persistence and subagent
 settlement. Running 2026.11.5 and 2026.11.6 Gateways load both only at shutdown,
 so after an in-place replacement such as `openclaw update --no-restart` they can
 fail that shutdown without recording which interrupted sessions to resume.
+
+If a running older Gateway logs `retained npm generation cleanup failed` after
+npm replaces its package, start the updated Gateway through its usual service
+owner. Its idle cleanup reclaims retired plugin files that are no longer in
+use. You don't need to delete plugin directories by hand.
 
 When a writable managed Node Gateway service points at another global installation,
 the update keeps the active CLI's installation as its target and refreshes the

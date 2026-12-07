@@ -349,6 +349,8 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       yield SUCCESS_RESULT;
     });
     const steered = { type: "image", mimeType: "image/png", data: steerPng.toString("base64") };
+    rememberCliForkRequester(requesterTarget, leaf, requester);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual([steered]);
     context.beforeModelRequest = undefined;

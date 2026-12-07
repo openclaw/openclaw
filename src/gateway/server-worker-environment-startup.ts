@@ -515,6 +515,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         getRegistry: params.getPluginRegistry,
         getConfig: getRuntimeConfig,
         signal,
+        collectPreparedRepositorySnapshots: async (...args) => {
+          const { collectPreparedRepositorySnapshots } =
+            await import("./worker-environments/prepared-repository-checkpoint.js");
+          await collectPreparedRepositorySnapshots(...args);
+        },
         warn: (message) => workerEnvironmentLog.warn(message),
       }),
     // Plugin reload replaces the registry object; resolve against the live binding.

@@ -268,15 +268,14 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
 it.each([
   [
     "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
-    ["cache", "pending", "fallback", "accounting"],
+    ["cache", "fallback", "accounting"],
   ],
   ["src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts", ["cache"]],
-  ["src/agents/compaction.ts", ["pending", "fallback", "accounting"]],
-  ["src/agents/sessions/agent-session-compaction.ts", ["pending", "fallback", "accounting"]],
-  ["src/auto-reply/reply/agent-runner-memory.ts", ["pending", "fallback"]],
+  ["src/agents/sessions/agent-session-compaction.ts", ["fallback", "accounting"]],
+  ["src/auto-reply/reply/agent-runner-memory.ts", ["fallback"]],
   [
-    "packages/agent-core/src/harness/compaction/compaction-threshold.ts",
-    ["pending", "fallback", "accounting"],
+    "packages/agent-core/src/harness/compaction/compaction-preparation.ts",
+    ["fallback", "accounting"],
   ],
   ["packages/ai/src/transports/anthropic-messages.ts", ["cache"]],
   ["src/gateway/server-methods/agent-subagent-registration.ts", ["cancellation"]],
@@ -284,7 +283,6 @@ it.each([
 ] as const)("selects only owned cross-boundary proofs when %s changes", (source, proofs) => {
   const behaviorTests = {
     cache: "src/agents/embedded-agent-runner.prompt-cache.test.ts",
-    pending: "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
     fallback: "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
     accounting: "src/cron/session-context-accounting.gateway.integration.test.ts",
     cancellation: "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",

@@ -86,6 +86,13 @@ export function createDedicatedNodeLeaseAttestations(
   });
 
   return {
+    attach: (previous: WorkerEnvironmentRecord, attached: WorkerEnvironmentRecord) => {
+      const proof = dedicatedNodeLeases.get(previous.environmentId);
+      // Attachment rotates execution authority while retaining the provider-owned lease.
+      if (proof && isWorkerNodeCarrierBindingCurrent(previous, proof.binding)) {
+        noteDedicatedNodeLease(attached, true, proof.provider);
+      }
+    },
     async reconcileSharedHost(
       initialRecord: WorkerEnvironmentRecord,
       provider: WorkerProvider,
@@ -159,6 +166,9 @@ export function createDedicatedNodeLeaseAttestations(
           return undefined;
         })
         .finally(() => clearTimeout(timer));
+      if (timeout.signal.aborted) {
+        return undefined;
+      }
       inspectionSignal.throwIfAborted();
       if (inspection) {
         assertCurrent(record);

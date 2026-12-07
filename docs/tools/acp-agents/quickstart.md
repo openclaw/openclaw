@@ -41,9 +41,11 @@ ACPX session state defaults to `acpx/` inside the OpenClaw state directory
 package directory do not need to be writable for session resets. An explicit
 `plugins.entries.acpx.config.stateDir` still overrides this location. Sessions in
 the former `<workspace>/state` default are migrated automatically at ACPX startup
-or by `openclaw doctor --fix` when the new default is empty. Set `stateDir` only
-if you want to keep the old location. If migration fails, ACPX warns and keeps
-using the old location for that process; the warning names the override to set.
+or by `openclaw doctor --fix` when the new default is empty and the old directory
+contains only recognizable ACPX session records. If it contains other files, ACPX
+leaves them and the sessions in place. If migration fails, ACPX warns and keeps
+using the old location for that process. Set `stateDir` to the path in the warning
+to keep that location.
 
 <AccordionGroup>
   <Accordion title="First-run gotchas">

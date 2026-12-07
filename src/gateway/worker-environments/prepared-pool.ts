@@ -22,6 +22,7 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
   // never demand or caller credentials; the ordinary refill owner admits source.
   const refillProjects = new Map<string, WorkerProjectSnapshot>();
   let previousDiagnostics = new Set<string>();
+  const maintenanceFailures = new Set<string>();
   const presence = createPreparedPoolPresence(
     { ...options, schedule: () => schedule() },
     refillProjects,
@@ -63,7 +64,7 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       }
     })());
   };
-  const schedule = async () => {
+  const schedulePass = async () => {
     if (signal.aborted) {
       return;
     }
@@ -89,6 +90,20 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     for (const result of results) {
       if (result.status === "rejected") {
         throw result.reason;
+      }
+    }
+  };
+  const schedule = async () => {
+    try {
+      await schedulePass();
+      maintenanceFailures.clear();
+    } catch (error) {
+      if (!signal.aborted) {
+        const failure = boundedWorkerError(error);
+        if (!maintenanceFailures.has(failure)) {
+          options.warn(`Prepared worker maintenance will retry: ${failure}`);
+        }
+        maintenanceFailures.add(failure);
       }
     }
   };
@@ -167,11 +182,7 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
           }
         });
       }
-      await schedule().catch((error: unknown) => {
-        if (!signal.aborted) {
-          options.warn(`Prepared worker maintenance will retry: ${boundedWorkerError(error)}`);
-        }
-      });
+      await schedule();
     } finally {
       if (key && refillProjects.get(key) === project) {
         refillProjects.delete(key);

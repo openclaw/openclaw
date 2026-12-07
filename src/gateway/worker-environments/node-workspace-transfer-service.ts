@@ -377,7 +377,10 @@ export function createNodeWorkspaceTransferService(options: {
       if (!context || !MANIFEST_REF_PATTERN.test(baseManifestRef) || !isCurrentContext(context)) {
         throw new Error("Node workspace transfer context is unavailable");
       }
-      if (context.uploads.size >= (context.sessionId === null ? 2 : 1)) {
+      if (
+        context.uploads.size >= 2 ||
+        [...context.uploads.values()].some((upload) => upload.baseManifestRef === baseManifestRef)
+      ) {
         throw new Error("Node workspace transfer upload is already active");
       }
       const token = generateSecureToken({ bytes: 32, redact: true });
@@ -421,6 +424,10 @@ export function createNodeWorkspaceTransferService(options: {
       if (context && operation?.token === token) {
         await discardUpload(context, operation);
       }
+    },
+
+    getBaseCommit(environmentId: string): string | null | undefined {
+      return contexts.get(environmentId)?.baseCommit;
     },
 
     getSnapshot(

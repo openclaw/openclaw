@@ -194,7 +194,7 @@ export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>
 /** Explicit execution-error disposition used consistently by retry, history, and alerts. */
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
-  | { kind: "permanent" }
+  | { kind: "permanent"; retryOnEnable?: true }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
   /** Operator cancellation or lifecycle retirement, never an execution timeout. */
@@ -503,7 +503,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
     lifecycleRevision?: string;
   };
   /** Original native process grant, independent of mutable payload authority; store-private. */
-  streamOperatorSource?: import("../gateway/operator-run-recovery-source.codec.js").OperatorRunRecoverySnapshot;
+  streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   /** Trusted logical sandbox and original access basis, never public create/patch input. */
   streamSandbox?: CronStreamSandboxTarget;
   /** Immutable revisions inherited from the authorized creator session, never human mutation authority. */
