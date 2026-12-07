@@ -164,9 +164,10 @@ export function createSessionRowRefresh(
       if (
         (!owner.dirty.has(id) && records.ready(row)) ||
         selected.has(id) ||
-        // A row republished after this request's worker read reaches the next request;
+        // A ready row republished after this request's worker read reaches the next request;
         // retained facts still install without another read.
-        (prepared?.has(id) &&
+        (records.ready(row) &&
+          prepared?.has(id) &&
           prepared.get(id) !== row.databaseFactsRevision &&
           rowNeedsDatabaseRead(id))
       ) {
