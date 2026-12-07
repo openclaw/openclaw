@@ -216,7 +216,8 @@ actor IOSSourceResourceLoader {
                 request.setValue(value, forHTTPHeaderField: name)
             }
             request = try await GatewayHTTPAuthorization.authorize(
-                request, credential: ticket,
+                request,
+                credential: ticket,
                 dedicatedHeaderAvailable: self.gateway.supportsServerCapability(
                     .gatewayHTTPAuthorization, ifCurrentRoute: route) == true)
             let session = GatewayTLSPinningSession(
