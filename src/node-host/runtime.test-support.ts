@@ -57,6 +57,7 @@ vi.mock("./node-worker-workspace.js", () => ({
   },
 }));
 
+// mock-isolation: lifecycle tests control plugin activity and availability without loading host plugins.
 vi.mock("./plugin-node-host.js", () => ({
   ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
   hasRegisteredNodeHostCommandActiveWork: mocks.pluginHasActiveWork,

@@ -67,12 +67,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
       signal,
       timeoutMs,
       retry: input.action === "register",
-      assertCurrent: () => {
-        assertCurrent();
-        if (options.getNodeTransport() !== transport) {
-          throw new Error("Prepared workspace node transport was replaced");
-        }
-      },
+      assertCurrent,
       operation: async (currentNode, attemptSignal, remainingMs) => {
         let attemptInput = input;
         if (

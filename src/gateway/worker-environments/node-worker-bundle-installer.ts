@@ -169,12 +169,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           timeoutMs: workerBootstrapOperationTimeoutMs(artifact),
           signal: params.signal,
           retry: params.reason === "provision",
-          assertCurrent: () => {
-            params.assertCurrent?.();
-            if (options.getTransport() !== transport) {
-              throw new Error("Device worker node transport was replaced");
-            }
-          },
+          assertCurrent: () => params.assertCurrent?.(),
           operation: async (currentNode, signal, timeoutMs) => {
             if (prepared) {
               options.transfer.revoke(prepared.token);
