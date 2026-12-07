@@ -1182,7 +1182,7 @@
 
   /* Select mode keeps the same two lines, so the list does not move. */
   .sessions-controls--selecting {
-    row-gap: 10px;
+    row-gap: 0;
   }
 
   .sessions-controls--selecting .sessions-selection__count {
@@ -1201,6 +1201,7 @@
   .sessions-controls--selecting .sessions-selection__delete {
     order: 3;
     height: 40px;
+    margin-block-start: 10px;
     font-size: 15px;
   }
 
