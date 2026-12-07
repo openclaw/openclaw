@@ -654,19 +654,19 @@ openclaw memory index --force
 openclaw memory status --deep
 ```
 
-`--llama-cpp-embedding-only` installs only the embedding model (about 0.3 GB by
-default) and server runtime. It uses the same setup path as interactive
-embedding-only setup and preserves your chat model. It honors an enabled agent's
-configured embedding model. Agents that share the managed llama.cpp server must
-use the same model for local embeddings, including local fallback. If enabled agents
-select different files, local embeddings are unavailable. When the agent uses local
-embeddings, `openclaw memory status --deep --agent <id>` shows the conflict. A
-working remote primary continues to serve searches. Set `memory.search.local.modelPath`
-and any per-agent overrides to the same model.
+`--llama-cpp-embedding-only` installs the enabled agents' local embedding models
+and server runtime (the default model is about 0.3 GB). It uses the interactive
+embedding-only setup path and preserves your chat model. Agents selecting the same GGUF share a route.
+Agents selecting different files use separate named routes on the same server.
+The historical embedding preset supplies their tuning, including context, batch
+and parallel settings. Additional routes load on demand. The server honors its
+existing `--models-max` limit, so switching models can take longer when only
+one can stay loaded. Each agent keeps its own memory index identity. A running router
+keeps the historical section bound to its file so existing callers can finish safely.
+Rerunning managed setup can assign that section to a currently configured file.
 
-For a standalone embedding with that agent's configured model, run
-`openclaw infer embedding create --agent <id> --text "example"`. Omit `--provider`
-and `--model` so the command uses the agent's memory settings.
+For a standalone embedding with an agent's configured model, run
+`openclaw infer embedding create --agent <id> --text "example"`.
 
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails

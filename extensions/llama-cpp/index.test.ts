@@ -56,6 +56,7 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
   resolveLegacyLlamaCppModelCacheDir,
 } from "./src/defaults.js";
@@ -76,7 +77,7 @@ beforeEach(() => {
   mocks.ensureModel.mockResolvedValue("/models/model.gguf");
   mocks.ensureRuntime.mockResolvedValue({ command: "/runtime/llama-server" });
   mocks.ensureChat.mockResolvedValue(undefined);
-  mocks.prepareServer.mockResolvedValue({});
+  mocks.prepareServer.mockResolvedValue({ embeddingModelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID });
   mocks.inspectRuntime.mockResolvedValue(runtimeFacts);
   mocks.genericCreate.mockResolvedValue(embeddingResult([0.6, 0.8], [[0.3, 0.4]]));
 });
@@ -323,19 +324,14 @@ describe("llama.cpp provider plugin", () => {
     }
   });
 
-  it("distinguishes the managed download from an explicit legacy file of the same name", async () => {
-    const local = { modelPath: path.join(resolveLegacyLlamaCppModelCacheDir(), CACHE_FILE) };
-    const other = { modelPath: DEFAULT_MODEL };
-    const config = {
-      ...fixture.config,
-      memory: { search: { provider: "local", local } },
-      agents: { entries: { a: {}, b: { memory: { search: { local: other } } } } },
-    };
-    const create = () => createEmbedding({ ...fixture.options, config, local });
-    await expect(create()).rejects.toThrow("different local embedding models");
-    expect(mocks.prepareServer).not.toHaveBeenCalled();
-    other.modelPath = `~/.node-llama-cpp/models/${CACHE_FILE}`;
-    expect((await create()).provider?.id).toBe("local");
+  it("sends the prepared GGUF route to the embedding transport and status probe", async () => {
+    const route = "openclaw-embedding-second";
+    mocks.prepareServer.mockResolvedValue({ embeddingModelId: route });
+    const result = await createEmbedding(fixture.options);
+    await result.provider?.embed("query");
+    expectCall(mocks.genericCreate, { model: route });
+    expectCall(mocks.inspectRuntime, { modelId: route });
+    expect(result.provider?.model).toBe(DEFAULT_MODEL);
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {

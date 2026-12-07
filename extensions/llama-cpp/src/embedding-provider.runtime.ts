@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   getEmbeddingProvider,
   type AcquireConfiguredProviderLocalService,
@@ -9,18 +10,19 @@ import {
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
+  DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
-  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
-import { resolveSharedLlamaCppEmbeddingModel } from "./embedding-config.js";
+import { configuredLlamaCppEmbeddingSources } from "./embedding-config.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer as reconcileLocalService,
+  resolveLlamaCppEmbeddingFiles,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
@@ -39,39 +41,44 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
-): Promise<void> {
+): Promise<string> {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
-  if (resolveLlamaCppPresetPath(provider.localService)) {
-    const { error } = await resolveSharedLlamaCppEmbeddingModel(
-      options.config,
-      cacheDir,
-      embeddingSource,
-    );
-    if (error) {
-      throw new Error(error);
-    }
-  } else if (!options.local?.modelPath?.trim()) {
+  const preset = resolveLlamaCppPresetPath(provider.localService);
+  if (!preset && !options.local?.modelPath?.trim()) {
     // A direct command owns its loaded model independently of the managed preset.
     throw new Error(
       "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
     );
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
+  const files = preset
+    ? await resolveLlamaCppEmbeddingFiles(
+        await configuredLlamaCppEmbeddingSources(options.config),
+        cacheDir,
+        embeddingSource,
+      )
+    : [];
+  const requested = files.find((file) => file.source === embeddingSource);
   const embeddingModelPath = await ensureLlamaCppModel({
     source: embeddingSource,
-    cacheDir,
+    cacheDir: requested?.cacheDir ?? cacheDir,
     download: true,
   });
-  await prepareManagedLlamaServer({
+  const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
+    defaultEmbeddingModelPath: path.resolve(cacheDir, DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE),
+    configuredEmbeddingModelPaths: files.map((file) =>
+      file === requested ? embeddingModelPath : file.path,
+    ),
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
+  return server.embeddingModelId;
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -85,7 +92,7 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  await prepareEmbeddingServer(options, embeddingSource);
+  const modelId = await prepareEmbeddingServer(options, embeddingSource);
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
@@ -94,7 +101,7 @@ export async function createLlamaCppEmbeddingProvider(
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
-    model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+    model: modelId,
     remote: undefined,
     // The local wrapper owns projection; llama-server always returns native vectors.
     dimensions: undefined,
@@ -135,7 +142,7 @@ export async function createLlamaCppEmbeddingProvider(
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
       baseUrl,
-      modelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+      modelId,
       loadError,
     });
   };

@@ -21,10 +21,34 @@ function refreshEmbedding(
     chatModel: { mode: "remove" },
     embeddingModelPath: "/models/embedding.gguf",
     ...options,
-  });
+  }).contents;
 }
 
 describe("managed embedding capacity defaults", () => {
+  it("keeps distinct GGUF routes and copies the stable section's tuning on refresh", () => {
+    const old = `version = 1\n${EMBEDDING}\nm = /legacy/a.gguf\nthreads = 2\nalias = my-embedding\n`;
+    const files = ["/cache/a.gguf", "/legacy/a.gguf"];
+    const first = buildLlamaServerPreset(old, {
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: files[0],
+      configuredEmbeddingModelPaths: files,
+    });
+    const secondary = first.embeddingModelId!;
+    expect(secondary).not.toBe(EMBEDDING.slice(1, -1));
+    const extra = first.contents.split(`[${secondary}]`)[1]!.split(EMBEDDING)[0];
+    expect(extra).toContain("model = /cache/a.gguf");
+    expect(extra).toContain("threads = 2");
+    expect(extra).toContain(CAPACITY);
+    expect(extra).not.toContain("my-embedding");
+    const second = buildLlamaServerPreset(first.contents, {
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: files[1],
+      configuredEmbeddingModelPaths: files,
+    });
+    expect(second.contents).toBe(first.contents);
+    expect(second.embeddingModelId).toBe(EMBEDDING.slice(1, -1));
+  });
+
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
     "keeps a preset $label slot count without shrinking its context",
     ({ global, section }) => {

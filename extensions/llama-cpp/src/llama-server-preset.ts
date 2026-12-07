@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
 import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -23,6 +25,9 @@ export type LlamaServerPresetOptions = {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
+  configuredEmbeddingModelPaths?: ReadonlyArray<string | undefined>;
+  preserveEmbeddingBinding?: boolean;
+  modelCwd?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
   // Settings the router already passes to every model: its args and its effective environment.
@@ -188,19 +193,83 @@ function updateModelSection(
   sections.set(name, contents);
 }
 
+function embeddingRouteId(file: string): string {
+  return "openclaw-embedding-" + createHash("sha256").update(file).digest("hex").slice(0, 32);
+}
+
+const EMBEDDING_ROUTE_PATTERN = /^openclaw-embedding-[0-9a-f]{32}$/u;
+const ROUTE_LOCAL_SETTINGS = new Set([
+  "model",
+  "alias",
+  "a",
+  "LLAMA_ARG_ALIAS",
+  "load-on-startup",
+  "hf",
+  "hfr",
+  "hf-repo",
+  "LLAMA_ARG_HF_REPO",
+  "hff",
+  "hf-file",
+  "LLAMA_ARG_HF_FILE",
+  "mu",
+  "model-url",
+  "LLAMA_ARG_MODEL_URL",
+  "shard",
+  "ple",
+  "LLAMA_ARG_SHARD",
+  "mmproj",
+  "mmproj-url",
+  "mmu",
+  "LLAMA_ARG_MMPROJ_URL",
+]);
+
 export function buildLlamaServerPreset(
   existing: string | undefined,
   params: LlamaServerPresetOptions,
-): string {
+): { contents: string; embeddingModelId: string } {
   const newline = existing?.match(/\r\n|\n|\r/u)?.[0] ?? "\n";
   const { header, sections } = readModelSections(existing ?? "version = 1\n\n");
   const configuredIds = params.configuredChatModelIds
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
+  const embeddingSectionId = DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
+  const template = sections.get(embeddingSectionId);
+  let boundPath: string | undefined;
+  for (const [, key, , value] of (template ?? "").matchAll(PRESET_SETTING_PATTERN)) {
+    if ((PRESET_KEY_ALIASES[key!] ?? key) === "model" && value?.trim()) {
+      const file = value.trim();
+      boundPath = path.isAbsolute(file) ? file : path.resolve(params.modelCwd ?? ".", file);
+    }
+  }
+  const paths = params.configuredEmbeddingModelPaths;
+  // A live primary address may still be held by a provider. Only a fresh setup candidate
+  // reassigns it; an ordinary config edit can add a route without redirecting that provider.
+  const primary =
+    paths && boundPath && (params.preserveEmbeddingBinding || paths.includes(boundPath))
+      ? boundPath
+      : (paths?.find((file) => file !== undefined) ?? params.embeddingModelPath);
+  const routes = new Map<string, string>();
+  for (const file of new Set([...(paths ?? []), params.embeddingModelPath])) {
+    if (file && file !== primary) {
+      const id = embeddingRouteId(file);
+      if (configuredIds?.has(id)) {
+        throw new Error(`llama.cpp already uses the embedding route ${id} for a configured model.`);
+      }
+      routes.set(id, file);
+    }
+  }
+  // A not-yet-resolved HF tag may already have a route prepared by another process.
+  const completeInventory = paths && !paths.includes(undefined);
+  const standaloneId =
+    params.defaultEmbeddingModelPath && embeddingRouteId(params.defaultEmbeddingModelPath);
   for (const id of sections.keys()) {
     if (
       id !== "*" &&
-      id !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID &&
+      id !== embeddingSectionId &&
+      !(
+        EMBEDDING_ROUTE_PATTERN.test(id) &&
+        (!completeInventory || routes.has(id) || id === standaloneId)
+      ) &&
       (params.chatModel.mode === "remove" ||
         (configuredIds && !configuredIds.has(normalizePresetName(id))))
     ) {
@@ -243,7 +312,7 @@ export function buildLlamaServerPreset(
     );
   }
   const embeddingPath =
-    params.embeddingModelPath ??
+    primary ??
     (!sections.has(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID)
       ? params.defaultEmbeddingModelPath
       : undefined);
@@ -281,6 +350,32 @@ export function buildLlamaServerPreset(
   if (!embeddingSection && params.mediaModels === undefined) {
     throw new Error("llama.cpp embedding model path is required for a new managed preset");
   }
+  const globalKeys = readSettingKeys(sections.get("*"));
+  const globalAlias = ["alias", "a", "LLAMA_ARG_ALIAS"].some((alias) => globalKeys.has(alias));
+  const embeddingModelId =
+    params.embeddingModelPath && params.embeddingModelPath !== primary
+      ? embeddingRouteId(params.embeddingModelPath)
+      : embeddingSectionId;
+  if (embeddingSection) {
+    // Native INI has global defaults, but no inheritance between named sections.
+    // Project the stable section's tuning, keeping model selectors and aliases local to their route.
+    const tuning = [...embeddingSection.matchAll(PRESET_SETTING_PATTERN)]
+      .filter(([, key]) => !ROUTE_LOCAL_SETTINGS.has(PRESET_KEY_ALIASES[key!] ?? key!))
+      .map(([line]) => line.replace(/[\r\n]+$/u, ""))
+      .join(newline);
+    for (const [id, file] of routes) {
+      sections.set(
+        id,
+        [
+          `[${id}]`,
+          `model = ${assertIniValue(file, "llama.cpp embedding model path")}`,
+          tuning,
+          ...(globalAlias ? ["alias ="] : []),
+          "load-on-startup = false",
+        ].join(newline),
+      );
+    }
+  }
   sections.delete(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   const orderedSections = [
     ...[...sections]
@@ -288,10 +383,12 @@ export function buildLlamaServerPreset(
       .map(([, section]) => section),
     ...(embeddingSection ? [embeddingSection] : []),
   ];
-  return (
-    header +
-    (header && !/[\r\n]$/u.test(header) ? newline : "") +
-    orderedSections.map((section) => section.replace(/[\r\n]+$/u, "")).join(newline + newline) +
-    newline
-  );
+  return {
+    embeddingModelId,
+    contents:
+      header +
+      (header && !/[\r\n]$/u.test(header) ? newline : "") +
+      orderedSections.map((section) => section.replace(/[\r\n]+$/u, "")).join(newline + newline) +
+      newline,
+  };
 }

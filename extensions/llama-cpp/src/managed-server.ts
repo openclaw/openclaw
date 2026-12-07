@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
+import { pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -16,6 +17,7 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
@@ -61,6 +63,7 @@ export type ManagedLlamaServer = {
   baseUrl: string;
   healthUrl: string;
   args: string[];
+  embeddingModelId: string;
 };
 
 const modelPromises = new Map<string, Promise<string>>();
@@ -101,6 +104,21 @@ function parseHuggingFaceSource(source: string) {
     revision: revisionPart || "main",
     tag: tagParts.length > 0 ? tagParts.join(":") : undefined,
   };
+}
+
+function huggingFaceCacheFile(
+  parsed: ReturnType<typeof parseHuggingFaceSource>,
+  file: string,
+): string {
+  return `hf_${[
+    parsed.user,
+    parsed.repository,
+    parsed.revision === "main" ? "" : parsed.revision,
+    ...file.split("/"),
+  ]
+    .filter(Boolean)
+    .join("_")
+    .replace(/[^a-z\d._-]+/giu, "_")}`;
 }
 
 async function resolveHuggingFaceArtifact(
@@ -180,16 +198,7 @@ async function resolveHuggingFaceArtifact(
   if (!expectedSha256) {
     throw new Error(`Hugging Face did not publish a SHA-256 LFS identity for ${source}`);
   }
-  const safeName = `hf_${[
-    parsed.user,
-    parsed.repository,
-    parsed.revision === "main" ? "" : parsed.revision,
-    ...file.split("/"),
-  ]
-    .filter(Boolean)
-    .join("_")
-    .replace(/[^a-z\d._-]+/giu, "_")}`;
-  return { fileName: safeName, url, expectedSize, expectedSha256 };
+  return { fileName: huggingFaceCacheFile(parsed, file), url, expectedSize, expectedSha256 };
 }
 
 function defaultArtifact(source: string): ModelArtifact | undefined {
@@ -266,6 +275,74 @@ async function resolveCachedModelArtifact(
   const artifact = resolvedModelArtifacts.get(key) ?? (await resolveModelArtifact(source, signal));
   resolvedModelArtifacts.set(key, artifact);
   return artifact;
+}
+
+/** Resolve router destinations without downloading an unused agent's GGUF. */
+export async function resolveLlamaCppEmbeddingFiles(
+  sources: readonly string[],
+  modelCacheDir: string,
+  requested?: string,
+  signal?: AbortSignal,
+) {
+  const cacheDir = path.resolve(modelCacheDir);
+  const files = await Promise.all(
+    [...new Set([...sources, ...(requested ? [requested] : [])])].map(async (source) => {
+      const file = {
+        source,
+        cacheDir,
+        path: resolveLocalLlamaCppModelPath(source, cacheDir),
+        customDownload: false,
+      };
+      if (file.path !== undefined) {
+        return file;
+      }
+      const known = defaultArtifact(source);
+      file.customDownload = !known;
+      let name = (known ?? resolvedModelArtifacts.get(`${cacheDir}\0${source}`))?.fileName;
+      try {
+        if (!name && /^(?:hf|huggingface):/iu.test(source)) {
+          const hf = parseHuggingFaceSource(source);
+          if (hf.file) {
+            name = huggingFaceCacheFile(hf, hf.file);
+          } else if (requested && requested !== source) {
+            // Don't contact the Hub for another agent's tag during a local search.
+            return file;
+          }
+        }
+        name ??= (await resolveCachedModelArtifact(source, cacheDir, signal)).fileName;
+        file.path = path.resolve(cacheDir, name);
+      } catch (error) {
+        if (source === requested || !requested || signal?.aborted) {
+          throw error;
+        }
+      }
+      return file;
+    }),
+  );
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    if (file.path) {
+      counts.set(file.path, (counts.get(file.path) ?? 0) + 1);
+    }
+  }
+  for (const file of files) {
+    if (!file.customDownload || !file.path) {
+      continue;
+    }
+    // Different downloads can have the same basename. Once disambiguated, reuse that
+    // verified location even when the other selection disappears from the configuration.
+    const dir = path.join(
+      cacheDir,
+      "embeddings",
+      createHash("sha256").update(file.source).digest("hex"),
+    );
+    const candidate = path.join(dir, path.basename(file.path));
+    if ((counts.get(file.path) ?? 0) > 1 || (await pathEntryExists(candidate))) {
+      file.cacheDir = dir;
+      file.path = candidate;
+    }
+  }
+  return files;
 }
 
 export async function resolveLlamaCppModelDownloadSize(
@@ -386,15 +463,18 @@ async function writePreset(presetPath: string, contents: string): Promise<void> 
 async function updatePreset(
   presetPath: string,
   params: LlamaServerPresetOptions & { reconcileOrigin?: string; initialContents?: string },
-): Promise<void> {
-  await runPresetTransition(async () => {
+): Promise<string> {
+  return await runPresetTransition(async () => {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
         return undefined;
       }
       throw error;
     });
-    const next = buildLlamaServerPreset(existing ?? params.initialContents, params);
+    const { contents: next, embeddingModelId } = buildLlamaServerPreset(
+      existing ?? params.initialContents,
+      params,
+    );
     if (next !== existing) {
       await writePreset(presetPath, next);
     }
@@ -402,6 +482,7 @@ async function updatePreset(
       // A revision becomes applied only after llama.cpp acknowledges reload; failures stay dirty.
       presetState.desiredRevisions.set(params.reconcileOrigin, `${presetPath}\0${next}`);
     }
+    return embeddingModelId;
   });
 }
 
@@ -458,6 +539,7 @@ export async function prepareManagedLlamaServer(params: {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
+  configuredEmbeddingModelPaths?: ReadonlyArray<string | undefined>;
   defaultEmbeddingModelPath?: string;
   port?: number;
   reconcileBaseUrl?: string;
@@ -561,7 +643,11 @@ export async function prepareManagedLlamaServer(params: {
       presetState.desiredRevisions.delete(reconcileOrigin);
       presetState.appliedRevisions.delete(reconcileOrigin);
     });
-    return { ...endpoint, args: params.localService.args ?? [] };
+    return {
+      ...endpoint,
+      args: params.localService.args ?? [],
+      embeddingModelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+    };
   }
   const defaultPreset = configuredPreset
     ? path.resolve(params.localService?.cwd ?? process.cwd(), configuredPreset)
@@ -572,9 +658,13 @@ export async function prepareManagedLlamaServer(params: {
     ? path.join(path.dirname(defaultPreset), `models-${randomUUID()}.ini`)
     : defaultPreset;
   const initialContents =
-    params.isolated && params.mediaModels
+    params.isolated &&
+    (params.mediaModels || (params.configuredEmbeddingModelPaths && configuredPreset))
       ? await fsp.readFile(defaultPreset, "utf8").catch((error: unknown) => {
-          if (!configuredPreset && asOptionalRecord(error)?.code === "ENOENT") {
+          if (
+            (!params.mediaModels || !configuredPreset) &&
+            asOptionalRecord(error)?.code === "ENOENT"
+          ) {
             return undefined;
           }
           throw error;
@@ -582,11 +672,15 @@ export async function prepareManagedLlamaServer(params: {
       : undefined;
 
   params.signal?.throwIfAborted();
+  let embeddingModelId: string;
   try {
-    await updatePreset(presetPath, {
+    embeddingModelId = await updatePreset(presetPath, {
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
+      configuredEmbeddingModelPaths: params.configuredEmbeddingModelPaths,
+      preserveEmbeddingBinding: !params.isolated,
+      modelCwd: params.localService?.cwd,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
       mediaModels: params.mediaModels,
@@ -608,6 +702,7 @@ export async function prepareManagedLlamaServer(params: {
   }
   return {
     ...endpoint,
+    embeddingModelId,
     args:
       params.localService && !params.isolated
         ? (params.localService.args ?? [])
@@ -621,7 +716,13 @@ export async function prepareManagedLlamaServer(params: {
               "--models-preset",
               presetPath,
               "--models-max",
-              String(params.modelsMax ?? 2),
+              String(
+                params.modelsMax ??
+                  (configuredPreset
+                    ? readUniqueArgument(params.localService?.args ?? [], "--models-max")
+                    : undefined) ??
+                  2,
+              ),
               "--metrics",
               "--no-ui",
             ],

@@ -36,6 +36,7 @@ import {
   ensureManagedLlamaServerForChat,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer,
+  resolveLlamaCppEmbeddingFiles,
 } from "./managed-server.js";
 
 const servers: http.Server[] = [];
@@ -446,6 +447,17 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
       );
     },
   );
+});
+
+it("keeps same-named embedding downloads separate after an agent is removed", async () => {
+  const dir = tempDirs.make("llama-embedding-cache-");
+  const sources = ["https://one.example/model.gguf", "https://two.example/model.gguf"];
+  const [a, b] = await resolveLlamaCppEmbeddingFiles(sources, dir);
+  expect(a!.path).not.toBe(b!.path);
+  await fs.mkdir(b!.cacheDir, { recursive: true });
+  await fs.writeFile(b!.path!, "GGUF");
+  const [remaining] = await resolveLlamaCppEmbeddingFiles([b!.source], dir);
+  expect(remaining!.path).toBe(b!.path);
 });
 
 it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {
