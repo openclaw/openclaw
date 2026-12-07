@@ -16,8 +16,8 @@ export function createWorkerDeployCodeSplitting(): CodeSplitting {
           if (!info?.dynamicImporters.length) {
             return null;
           }
-          // A dynamic target also needed statically by startup can join its owner's chunk.
-          // Keep the actual turn roots and optional imports separate.
+          // Required dynamic targets with the same callers can share a chunk.
+          // Keep that chunk separate from its callers so imports remain effective.
           if (!startupRoot.test(id)) {
             const seen = new Set<string>();
             const pending = [...info.importers];
@@ -27,7 +27,15 @@ export function createWorkerDeployCodeSplitting(): CodeSplitting {
               }
               seen.add(importer);
               if (startupRoot.test(importer)) {
-                return null;
+                return `worker-required-${createHash("sha256")
+                  .update(
+                    JSON.stringify(
+                      info.dynamicImporters.toSorted((left, right) =>
+                        left < right ? -1 : left > right ? 1 : 0,
+                      ),
+                    ),
+                  )
+                  .digest("hex")}`;
               }
               pending.push(...(context.getModuleInfo(importer)?.importers ?? []));
             }

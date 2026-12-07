@@ -20,7 +20,8 @@ it("loads startup dependencies together while keeping optional worker imports de
   for (const name of names) {
     await writeFile(
       path.join(source, `${name}.ts`),
-      `export const value = ${JSON.stringify(name)};`,
+      `export const value = ${JSON.stringify(name)};
+       ${name === "shared0" ? "export const nested = () => import('./shared1.ts');" : ""}`,
     );
   }
   await writeFile(
@@ -36,9 +37,12 @@ it("loads startup dependencies together while keeping optional worker imports de
     path.join(source, "embedded-agent.runtime.ts"),
     `
     globalThis.turnLoaded = true;
-    export const values = async () => Promise.all([
+    export const values = async () => {
+      await (await import('./shared0.ts')).nested();
+      return Promise.all([
       ${names.map((name) => `import('./${name}.ts').then(m => m.value)`).join(",")}
     ]);
+    };
   `,
   );
   await writeFile(
@@ -54,8 +58,13 @@ it("loads startup dependencies together while keeping optional worker imports de
     outDir: output,
     dts: false,
     platform: "node",
-    logLevel: "silent",
-    inputOptions: { preserveEntrySignatures: "allow-extension" },
+    logLevel: "warn",
+    inputOptions: {
+      preserveEntrySignatures: "allow-extension",
+      onLog(_level, log) {
+        expect(log.code).not.toBe("INEFFECTIVE_DYNAMIC_IMPORT");
+      },
+    },
     outputOptions: { codeSplitting: createWorkerDeployCodeSplitting(), strictExecutionOrder: true },
     outExtensions: () => ({ js: ".mjs" }),
   });
@@ -82,8 +91,8 @@ it("loads startup dependencies together while keeping optional worker imports de
   expect(JSON.parse(stdout)).toEqual({
     boot: names,
     values: names,
-    // Entry facade, ESM helper, bootstrap, and turn; shared inputs add no files.
-    startupLoads: 4,
+    // Adding static/dynamic dependencies must not add one startup load per file.
+    startupLoads: 5,
     turnDeferred: true,
     deferred: true,
     optional: 42,

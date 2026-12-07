@@ -9,10 +9,7 @@ const write = fs.writeFileSync;
 const counts = {};
 const paths = {};
 const workspace = process.env.OPENCLAW_BOOT_WORKSPACE;
-for (const [prefix, api] of [
-  ["fs", fs],
-  ["promises", fsp],
-]) {
+for (const [prefix, api] of Object.entries({ fs, promises: fsp })) {
   for (const name of [
     "access",
     "exists",
