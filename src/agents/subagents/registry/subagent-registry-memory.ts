@@ -7,6 +7,10 @@ import {
   clearGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  isCompletionReportInputProvenance,
+  type InputProvenance,
+} from "../../../sessions/input-provenance.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
@@ -348,21 +352,24 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   /**
    * The spawning run's model for a completion turn in the requester session. Only a child this
-   * session spawned counts: the turn names the child (a completion event, or a settle's source
-   * session), never the model.
+   * session spawned counts: the turn names the child (a completion event, or a completion
+   * report's source session), never the model.
    */
   getCompletionProducingRunModel(
     requesterSessionKey: string | undefined,
     turn: {
       internalEvents?: readonly { childSessionKey: string }[];
-      inputProvenance?: { sourceSessionKey?: string };
+      inputProvenance?: InputProvenance;
     },
   ) {
     if (!requesterSessionKey) {
       return undefined;
     }
     const childSessionKeys = new Set(turn.internalEvents?.map((event) => event.childSessionKey));
-    if (turn.inputProvenance?.sourceSessionKey) {
+    if (
+      turn.inputProvenance?.sourceSessionKey &&
+      isCompletionReportInputProvenance(turn.inputProvenance)
+    ) {
       childSessionKeys.add(turn.inputProvenance.sourceSessionKey);
     }
     for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {

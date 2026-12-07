@@ -289,6 +289,23 @@ describe("subagent completion turn with its spawning run's model", () => {
     );
   });
 
+  it("keeps an ordinary message from the child on the agent default", async () => {
+    spawnChild();
+    const fixture = createCompletionFixture(sessionEntry());
+    const message = {
+      message: "A note from the child",
+      allowModelOverride: false,
+      inputProvenance: {
+        kind: "inter_session" as const,
+        sourceSessionKey: childSessionKey,
+        sourceTool: "sessions_send",
+      },
+    };
+    await expect(fixture.unchanged({ opts: message })).resolves.toMatchObject(
+      expectedRoute("base"),
+    );
+  });
+
   it("uses the agent default once the custody is gone", async () => {
     subagentRuns.releaseCompletionAuthority(spawnChild());
     const fixture = createCompletionFixture(sessionEntry());
