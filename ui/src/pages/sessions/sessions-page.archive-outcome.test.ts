@@ -23,7 +23,7 @@ import {
   createModalDialogTestFixture,
   waitForConfirmDialogActions,
 } from "../../test-helpers/modal-dialog.ts";
-import { openSubmenu, selectMenuValue } from "../../test-helpers/session-menu.ts";
+import { openSubmenu, selectMenuValue, settleSessionMenu } from "../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -34,6 +34,7 @@ import {
   openRowMenu,
   selectRows,
   sessionRow,
+  type TestSessionsPage,
 } from "./sessions-page.test-support.ts";
 
 const target: GatewaySessionRow = {
@@ -565,5 +566,170 @@ describe("sessions command outcomes", () => {
     refreshFails = false;
     page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
     await waitForFast(() => expect(page.querySelector('[role="alert"]')).toBeNull());
+  });
+
+  // Keyboard focus must survive a confirmed roster removal: the menu's trigger row
+  // unmounts, so focus hands off to the next/previous surviving row or a stable
+  // roster control instead of falling to the body (issue #127326).
+  describe("roster focus handoff", () => {
+    async function mountRoster(
+      rows: GatewaySessionRow[],
+      statusFilter: "active" | "archived",
+      deleteImpl?: (key: string) => unknown,
+    ) {
+      let current = [...rows];
+      const { context } = liveSessions({
+        "sessions.list": () => sessionsResult(current, current.length),
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.delete": (params) => {
+          const key = (params as { key: string }).key;
+          if (deleteImpl) {
+            return deleteImpl(key);
+          }
+          current = current.filter((row) => row.key !== key);
+          return { deleted: true };
+        },
+      });
+      const modal = createModalDialogTestFixture();
+      onTestFinished(() => modal.cleanup());
+      const page = await createRenderedPage(
+        context,
+        sessionsResult(current, current.length),
+        statusFilter,
+      );
+      const toast = document.createElement("openclaw-toast-host");
+      document.body.append(toast);
+      await waitForSolid(() =>
+        expect(page.querySelectorAll("tr.session-data-row").length).toBe(rows.length),
+      );
+      return { page, toast, modal };
+    }
+
+    function rowElement(page: TestSessionsPage, row: GatewaySessionRow): HTMLElement {
+      const label = row.label ?? row.key;
+      const element = [...page.querySelectorAll<HTMLElement>("tr.session-data-row")].find((el) =>
+        el.textContent?.includes(label),
+      );
+      if (!element) {
+        throw new Error(`expected rendered roster row ${row.key}`);
+      }
+      return element;
+    }
+
+    async function openRosterMenu(page: TestSessionsPage, row: GatewaySessionRow) {
+      const trigger = rowElement(page, row).querySelector<HTMLButtonElement>(
+        ".session-row-menu-trigger",
+      )!;
+      trigger.focus();
+      page.openSessionMenu(row, { x: 10, y: 20 }, trigger);
+      await page.updateComplete;
+      const menu =
+        page.querySelector<HTMLElementTagNameMap["openclaw-session-menu"]>("openclaw-session-menu")!;
+      await settleSessionMenu(menu);
+      return { menu, trigger };
+    }
+
+    function rosterRows(...names: string[]): GatewaySessionRow[] {
+      return names.map((name) => sessionRow(name, { label: name }));
+    }
+
+    it.each(["next", "previous"] as const)(
+      "hands focus to the %s surviving row after a confirmed archive",
+      async (direction) => {
+        const rows = rosterRows("Alpha", "Bravo", "Charlie");
+        const { page } = await mountRoster(rows, "active");
+        const targetRow = direction === "next" ? rows[0]! : rows[2]!;
+        const before = [...page.querySelectorAll<HTMLElement>("tr.session-data-row")];
+        const index = before.indexOf(rowElement(page, targetRow));
+        const expected = direction === "next" ? before[index + 1] : before[index - 1];
+        const { menu } = await openRosterMenu(page, targetRow);
+        await selectMenuValue(menu, "toggle-archived");
+        await waitForFast(() => expect(document.activeElement).toBe(expected));
+      },
+    );
+
+    it("hands focus to the roster filter when the only row is archived", async () => {
+      const rows = rosterRows("Solo");
+      const { page } = await mountRoster(rows, "active");
+      const { menu } = await openRosterMenu(page, rows[0]!);
+      await selectMenuValue(menu, "toggle-archived");
+      await waitForFast(() =>
+        expect(document.activeElement).toBe(
+          document.getElementById("sessions-filter-popover-trigger"),
+        ),
+      );
+    });
+
+    it("keeps focus on the trigger when an archive confirmation is cancelled", async () => {
+      const rows = [sessionRow("Busy", { label: "Busy", hasActiveRun: true }), ...rosterRows("Calm")];
+      const { page } = await mountRoster(rows, "active");
+      const { menu, trigger } = await openRosterMenu(page, rows[0]!);
+      const operation = selectMenuValue(menu, "toggle-archived");
+      answerConfirmDialog(await waitForConfirmDialogActions(), "cancel");
+      await operation;
+      await waitForSolid(() => expect(rowElement(page, rows[0]!)).toBeTruthy());
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it("does not steal focus back when an archive is undone", async () => {
+      const rows = rosterRows("Alpha", "Bravo");
+      const { page, toast } = await mountRoster(rows, "active");
+      const before = [...page.querySelectorAll<HTMLElement>("tr.session-data-row")];
+      const expected = before[1]!;
+      const { menu } = await openRosterMenu(page, rows[0]!);
+      await selectMenuValue(menu, "toggle-archived");
+      await waitForFast(() => expect(document.activeElement).toBe(expected));
+      const undo = [...toast.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Undo",
+      )!;
+      undo.click();
+      await waitForFast(() => expect(rowElement(page, rows[0]!)).toBeTruthy());
+      expect(document.activeElement).toBe(expected);
+    });
+
+    it("hands focus to the next row after a confirmed delete", async () => {
+      const rows = rosterRows("Alpha", "Bravo").map((row) =>
+        Object.assign(row, { archived: true }),
+      );
+      const { page } = await mountRoster(rows, "archived");
+      const before = [...page.querySelectorAll<HTMLElement>("tr.session-data-row")];
+      const expected = before[1]!;
+      const { menu } = await openRosterMenu(page, rows[0]!);
+      await openSubmenu(menu, "Advanced");
+      const operation = selectMenuValue(menu, "delete");
+      answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+      await operation;
+      await waitForFast(() => expect(document.activeElement).toBe(expected));
+    });
+
+    it("keeps focus on the trigger when a delete is cancelled", async () => {
+      const rows = rosterRows("Alpha", "Bravo").map((row) =>
+        Object.assign(row, { archived: true }),
+      );
+      const { page } = await mountRoster(rows, "archived");
+      const { menu, trigger } = await openRosterMenu(page, rows[0]!);
+      await openSubmenu(menu, "Advanced");
+      const operation = selectMenuValue(menu, "delete");
+      answerConfirmDialog(await waitForConfirmDialogActions(), "cancel");
+      await operation;
+      await waitForSolid(() => expect(rowElement(page, rows[0]!)).toBeTruthy());
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it("keeps focus on the trigger when a delete fails and the row returns", async () => {
+      const rows = rosterRows("Alpha", "Bravo").map((row) =>
+        Object.assign(row, { archived: true }),
+      );
+      const { page } = await mountRoster(rows, "archived", () => {
+        throw new Error("delete failed");
+      });
+      const { menu, trigger } = await openRosterMenu(page, rows[0]!);
+      await openSubmenu(menu, "Advanced");
+      const operation = selectMenuValue(menu, "delete");
+      answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+      await operation;
+      await waitForFast(() => expect(rowElement(page, rows[0]!)).toBeTruthy());
+      expect(document.activeElement).toBe(trigger);
+    });
   });
 });

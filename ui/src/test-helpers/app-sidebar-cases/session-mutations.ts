@@ -651,4 +651,113 @@ describe("AppSidebar session mutation feedback", () => {
     );
     expect(request).not.toHaveBeenCalled();
   });
+
+  describe("roster focus handoff", () => {
+    function rowLink(sidebar: SidebarLifecycleState, key: string): HTMLElement {
+      const link = sidebar.querySelector<HTMLElement>(
+        `[data-session-key="${key}"] a.sidebar-recent-session__link`,
+      );
+      if (!link) {
+        throw new Error(`expected row link for ${key}`);
+      }
+      return link;
+    }
+
+    function rosterKeys(sidebar: SidebarLifecycleState): string[] {
+      return [
+        ...sidebar.querySelectorAll<HTMLElement>(
+          ".sidebar-recent-sessions [data-session-key]",
+        ),
+      ].map((row) => row.dataset.sessionKey!);
+    }
+
+    async function openFocusedRowMenu(sidebar: SidebarLifecycleState, key: string) {
+      const trigger = rowLink(sidebar, key);
+      trigger.focus();
+      const menu = await openSessionMenu(sidebar, key);
+      return { menu, trigger };
+    }
+
+    it.each(["next", "previous"] as const)(
+      "hands focus to the %s surviving sidebar row after an archive",
+      async (direction) => {
+        const { sidebar } = await mountMutationHarness();
+        await mountToastHost();
+        const keys = rosterKeys(sidebar);
+        const index = direction === "next" ? 0 : keys.length - 1;
+        const targetKey = keys[index];
+        const expectedKey = direction === "next" ? keys[index + 1] : keys[index - 1];
+        if (!targetKey || !expectedKey) {
+          throw new Error(`expected two sidebar rows: ${keys.join(",")}`);
+        }
+        const { menu } = await openFocusedRowMenu(sidebar, targetKey);
+
+        await selectMenuValue(menu, "toggle-archived");
+
+        await waitForFast(() => expect(document.activeElement).toBe(rowLink(sidebar, expectedKey)));
+      },
+    );
+
+    it("hands focus to the next sidebar row after a confirmed delete", async () => {
+      const { harness, sidebar } = await mountMutationHarness();
+      const keys = rosterKeys(sidebar);
+      const targetKey = keys[0]!;
+      const expectedKey = keys[1];
+      if (!expectedKey) {
+        throw new Error("expected a row after the first sidebar row");
+      }
+      harness.deleteSession.mockImplementationOnce(async () => {
+        const current = harness.result;
+        const sessions = current.sessions.filter((row) => row.key !== targetKey);
+        harness.publishList({
+          result: { ...current, count: sessions.length, sessions },
+        });
+        await sidebar.updateComplete;
+        return { deleted: true };
+      });
+      const { menu } = await openFocusedRowMenu(sidebar, targetKey);
+      await openSubmenu(menu, "Advanced");
+      const operation = selectMenuValue(menu, "delete");
+      answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+      await operation;
+
+      await waitForFast(() => expect(harness.deleteSession).toHaveBeenCalledOnce());
+      await waitForFast(() => expect(document.activeElement).toBe(rowLink(sidebar, expectedKey)));
+    });
+
+    it("keeps focus on the row link when a delete is cancelled", async () => {
+      const { sidebar } = await mountMutationHarness();
+      const { menu, trigger } = await openFocusedRowMenu(sidebar, "agent:main:a");
+      await openSubmenu(menu, "Advanced");
+      const operation = selectMenuValue(menu, "delete");
+      answerConfirmDialog(await waitForConfirmDialogActions(), "cancel");
+      await operation;
+
+      await waitForFast(() =>
+        expect(sidebar.querySelector('[data-session-key="agent:main:a"]')).not.toBeNull(),
+      );
+      await waitForFast(() => expect(document.activeElement).toBe(trigger));
+    });
+
+    it("does not steal focus back when a sidebar archive is undone", async () => {
+      const { sidebar } = await mountMutationHarness();
+      const toast = await mountToastHost();
+      const keys = rosterKeys(sidebar);
+      const targetKey = keys[0]!;
+      const expectedKey = keys[1];
+      if (!expectedKey) {
+        throw new Error("expected a row after the first sidebar row");
+      }
+      const { menu } = await openFocusedRowMenu(sidebar, targetKey);
+      await selectMenuValue(menu, "toggle-archived");
+      await waitForFast(() => expect(document.activeElement).toBe(rowLink(sidebar, expectedKey)));
+      const expected = rowLink(sidebar, expectedKey);
+
+      toast.querySelector<HTMLButtonElement>(".app-toast__action")?.click();
+      await waitForFast(() =>
+        expect(sidebar.querySelector(`[data-session-key="${targetKey}"]`)).not.toBeNull(),
+      );
+      expect(document.activeElement).toBe(expected);
+    });
+  });
 });

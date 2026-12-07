@@ -4,6 +4,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
 import { fetchSessionMenuWork } from "../../components/session-menu-work.ts";
 import { moveSessionFromMenu } from "../../components/session-placement-action.ts";
+import { prepareRosterFocusHandoff } from "../../components/session-roster-focus.ts";
 import { t } from "../../i18n/index.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../../lib/sessions/session-involvement-write.runtime.ts";
 import { sessionAgentId, sessionPathAgentId } from "./agent-scope.ts";
@@ -87,7 +88,37 @@ export function createSessionsPageMenu(host: {
     }).then((work) => (host.isCurrent(scope) ? work : null));
   }
 
+  // A confirmed removal unmounts the menu's trigger row; hand focus to the next
+  // surviving row, the previous row, or the roster filter control instead of body.
+  // Uses only native DOM properties (closest / table.rows / document.getElementById) —
+  // no querySelector*, so this call site stays inside its Solid ownership boundary.
+  function handoffRosterFocus(
+    trigger: HTMLElement | null,
+    run: () => Promise<SessionsPageMutationResult | void>,
+  ): Promise<SessionsPageMutationResult | void> {
+    const table = trigger?.closest<HTMLTableElement>("table") ?? null;
+    const row = trigger?.closest<HTMLTableRowElement>("tr.session-data-row") ?? null;
+    // table.rows is a native HTMLCollection — we filter with matches() to exclude
+    // details rows, not querySelectorAll.
+    const rows = table
+      ? Array.from(table.rows).filter((r) => r.matches("tr.session-data-row"))
+      : [];
+    const handoff = prepareRosterFocusHandoff({
+      row,
+      rows,
+      fallback: () => document.getElementById("sessions-filter-popover-trigger"),
+    });
+    return run().then((result) => {
+      if (result === "completed") {
+        handoff?.();
+      }
+      return result;
+    });
+  }
+
   function props(): SessionsPageMenuProps | null {
+    // close() clears menuTrigger before onAction runs; keep the dispatch origin.
+    const trigger = menuTrigger;
     const menu = state.sessionMenu;
     const row = menu
       ? state.result?.sessions.find(
@@ -101,7 +132,7 @@ export function createSessionsPageMenu(host: {
       context,
       row,
       menu,
-      trigger: menuTrigger,
+      trigger,
       disabled: state.loading,
       groups: groups.known(),
       work: state.sessionMenuWork,
@@ -219,27 +250,28 @@ export function createSessionsPageMenu(host: {
           case "new-group":
             void groups.create(row.key);
             break;
-          case "toggle-archived": {
-            if (row.archived === true) {
-              return mutations.patchSession(
-                row.key,
-                { archived: false },
-                undefined,
-                row.sessionId,
-                {
-                  sessionScope: true,
-                },
-              );
-            }
-            const rows = state.result?.sessions ?? [];
-            return host.archive(row, hasSessionArchiveDescendants(row, rows));
-          }
+          case "toggle-archived":
+            return handoffRosterFocus(trigger, () => {
+              if (row.archived === true) {
+                return mutations.patchSession(
+                  row.key,
+                  { archived: false },
+                  undefined,
+                  row.sessionId,
+                  {
+                    sessionScope: true,
+                  },
+                );
+              }
+              const rows = state.result?.sessions ?? [];
+              return host.archive(row, hasSessionArchiveDescendants(row, rows));
+            });
           case "assign-owner":
             return mutations.assignOwner(row, action.owner);
           case "stop-cloud-worker":
             return mutations.stopCloudWorker(row);
           case "delete":
-            return mutations.deleteSessionFromMenu(row);
+            return handoffRosterFocus(trigger, () => mutations.deleteSessionFromMenu(row));
         }
         return undefined;
       },
