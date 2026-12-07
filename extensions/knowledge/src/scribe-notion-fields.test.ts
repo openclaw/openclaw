@@ -11,20 +11,17 @@ import {
   setupPrompt,
 } from "./scribes-catalog.js";
 import type { PluginReadiness } from "./scribes-state.js";
-import { buttonNamed, fixture, reviewJob } from "./scribes-view.test-support.js";
+import {
+  buttonNamed,
+  fixture,
+  installScribeDialogStub,
+  reviewJob,
+} from "./scribes-view.test-support.js";
 
 const notion = scribeById("notion")!;
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-// HTMLDialogElement is incomplete in jsdom.
-Object.assign(HTMLDialogElement.prototype, {
-  showModal(this: HTMLDialogElement) {
-    this.open = true;
-  },
-  close(this: HTMLDialogElement) {
-    this.open = false;
-  },
-});
+installScribeDialogStub();
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -40,8 +37,6 @@ const open = (readiness: PluginReadiness = "ready") =>
     basePath: "/ui",
     start: async () => {},
   });
-const startButton = (dialog: HTMLDialogElement) =>
-  [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Start")!;
 
 it("names the shared connection and both choices, and follows them in the prompt", () => {
   const dialog = open();
@@ -77,7 +72,7 @@ it("names the shared connection and both choices, and follows them in the prompt
   expect(prompt.value).toBe(
     setupPrompt(scribeSetup("notion", "once", { coverage: "created", since: "30d" }, timezone)),
   );
-  expect(startButton(dialog).disabled).toBe(false);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(false);
 });
 
 it.each([
@@ -86,7 +81,7 @@ it.each([
 ] as const)("blocks starting while the Notion plugin is %s", (readiness, sentence) => {
   const dialog = open(readiness);
   expect(dialog.textContent).toContain(sentence);
-  expect(startButton(dialog).disabled).toBe(true);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(true);
   const assign = vi.fn();
   vi.stubGlobal("location", { assign });
   pluginButton("/ui", notion.plugin!, readiness).click();
