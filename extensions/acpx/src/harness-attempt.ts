@@ -33,6 +33,7 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import { formatAcpPreviousContext } from "./harness-previous-context.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -295,12 +296,15 @@ export async function runAcpHarnessAttempt(params: {
     if (built.toolsAllow) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
+    const previousContextText = formatAcpPreviousContext(previous, {
+      contextTokenBudget: input.contextTokenBudget ?? input.model.contextWindow,
+    });
     const promptParts = [
       built.developerInstructions
         ? `Conversation instructions:\n${built.developerInstructions}`
         : undefined,
-      previous.length
-        ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
+      previousContextText
+        ? `Conversation context before this turn:\n${previousContextText}`
         : undefined,
       `Current turn:\n${built.prompt}`,
     ].filter((part) => part !== undefined);

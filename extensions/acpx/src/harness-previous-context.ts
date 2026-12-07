@@ -1,0 +1,178 @@
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+
+export const DEFAULT_ACP_PREVIOUS_CONTEXT_MAX_CHARS = 80_000;
+export const MIN_ACP_PREVIOUS_CONTEXT_MAX_CHARS = 8_000;
+export const DEFAULT_ACP_PREVIOUS_MESSAGE_MAX_CHARS = 6_000;
+const TOOL_RESULT_PREVIEW_MAX_CHARS = 400;
+
+type CompactPreviousMessage = {
+  role: string;
+  content: string;
+};
+
+type CompactPreviousEntry = CompactPreviousMessage | { note: string };
+
+function truncateText(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  if (maxChars <= 1) {
+    return "…";
+  }
+  return `${trimmed.slice(0, maxChars - 1)}…`;
+}
+
+function extractBlockSummary(block: unknown): string | undefined {
+  if (!block || typeof block !== "object") {
+    return undefined;
+  }
+  const record = block as Record<string, unknown>;
+  const type = typeof record.type === "string" ? record.type : "";
+  if (type === "text" && typeof record.text === "string") {
+    const trimmed = record.text.trim();
+    return trimmed || undefined;
+  }
+  if (type === "toolCall" || type === "tool_use") {
+    const name =
+      typeof record.name === "string" && record.name.trim() ? record.name.trim() : "tool";
+    return `[toolCall:${name}]`;
+  }
+  if (type === "toolResult" || type === "tool_result") {
+    const text =
+      typeof record.text === "string"
+        ? truncateText(record.text, TOOL_RESULT_PREVIEW_MAX_CHARS)
+        : "";
+    return text ? `[toolResult:${text}]` : "[toolResult]";
+  }
+  if (type === "image") {
+    return "[image]";
+  }
+  // Omit thinking/reasoning blocks and opaque metadata to keep handoff prompts bounded.
+  return undefined;
+}
+
+function compactMessage(
+  message: AgentMessage,
+  maxMessageChars: number,
+): CompactPreviousMessage | undefined {
+  if (!message || typeof message !== "object") {
+    return undefined;
+  }
+  const record = message as unknown as Record<string, unknown>;
+  const role =
+    typeof record.role === "string" && record.role.trim() ? record.role.trim() : "message";
+  const rawContent = record.content;
+  let body = "";
+  if (typeof rawContent === "string") {
+    body = truncateText(rawContent, maxMessageChars);
+  } else if (Array.isArray(rawContent)) {
+    const parts: string[] = [];
+    for (const block of rawContent) {
+      const summary = extractBlockSummary(block);
+      if (summary) {
+        parts.push(summary);
+      }
+    }
+    body = truncateText(parts.join("\n"), maxMessageChars);
+  }
+  if (!body) {
+    return undefined;
+  }
+  return { role, content: body };
+}
+
+export function resolveAcpPreviousContextMaxChars(options?: {
+  maxChars?: number;
+  contextTokenBudget?: number;
+}): number {
+  if (
+    typeof options?.maxChars === "number" &&
+    Number.isFinite(options.maxChars) &&
+    options.maxChars > 0
+  ) {
+    return Math.floor(options.maxChars);
+  }
+  const tokenBudget = options?.contextTokenBudget;
+  if (typeof tokenBudget === "number" && Number.isFinite(tokenBudget) && tokenBudget > 0) {
+    // Reserve at most ~20% of the model context window (~4 chars/token => 0.8 chars/token),
+    // capped at DEFAULT_ACP_PREVIOUS_CONTEXT_MAX_CHARS so large windows still stay fast and safe.
+    const scaled = Math.floor(tokenBudget * 0.8);
+    return Math.min(
+      DEFAULT_ACP_PREVIOUS_CONTEXT_MAX_CHARS,
+      Math.max(MIN_ACP_PREVIOUS_CONTEXT_MAX_CHARS, scaled),
+    );
+  }
+  return DEFAULT_ACP_PREVIOUS_CONTEXT_MAX_CHARS;
+}
+
+/**
+ * Formats prior OpenClaw messages for an ACP harness handoff turn while keeping
+ * the serialized payload bounded and free of thinking/usage/binary bloat.
+ */
+export function formatAcpPreviousContext(
+  previous: AgentMessage[],
+  options?: {
+    maxChars?: number;
+    maxMessageChars?: number;
+    contextTokenBudget?: number;
+  },
+): string | undefined {
+  if (!Array.isArray(previous) || previous.length === 0) {
+    return undefined;
+  }
+  const maxChars = resolveAcpPreviousContextMaxChars(options);
+  const maxMessageChars =
+    typeof options?.maxMessageChars === "number" &&
+    Number.isFinite(options.maxMessageChars) &&
+    options.maxMessageChars > 0
+      ? Math.floor(options.maxMessageChars)
+      : DEFAULT_ACP_PREVIOUS_MESSAGE_MAX_CHARS;
+
+  const omissionNotice: CompactPreviousEntry = {
+    note: "Earlier conversation messages were omitted to stay within the context budget.",
+  };
+  const noticeOverhead = JSON.stringify(omissionNotice).length + 1;
+
+  const selectedReversed: CompactPreviousMessage[] = [];
+  let usedChars = 2; // outer "[]"
+  let omitted = false;
+
+  for (let i = previous.length - 1; i >= 0; i -= 1) {
+    const compacted = compactMessage(previous[i], maxMessageChars);
+    if (!compacted) {
+      continue;
+    }
+    const encodedLen = JSON.stringify(compacted).length + (selectedReversed.length > 0 ? 1 : 0);
+    const hasMoreOlder = i > 0;
+    const budget = hasMoreOlder ? Math.max(0, maxChars - noticeOverhead) : maxChars;
+    if (usedChars + encodedLen > budget) {
+      omitted = true;
+      if (selectedReversed.length === 0) {
+        const availableForContent = Math.max(
+          16,
+          maxChars -
+            noticeOverhead -
+            JSON.stringify({ role: compacted.role, content: "" }).length -
+            4,
+        );
+        selectedReversed.push({
+          role: compacted.role,
+          content: truncateText(compacted.content, availableForContent),
+        });
+      }
+      break;
+    }
+    selectedReversed.push(compacted);
+    usedChars += encodedLen;
+  }
+
+  if (selectedReversed.length === 0) {
+    return undefined;
+  }
+  const ordered: CompactPreviousEntry[] = selectedReversed.toReversed();
+  if (omitted) {
+    ordered.unshift(omissionNotice);
+  }
+  return JSON.stringify(ordered);
+}
