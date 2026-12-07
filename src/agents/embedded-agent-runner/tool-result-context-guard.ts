@@ -171,8 +171,20 @@ function resolveMidTurnHistoryTokenBudget(params: {
       messages: messages.map((message) => projectRecordedModelPrompt(message)),
       prompt: "",
     });
+  // The outer tool-result guard caps each result after this hook, so the provider
+  // measured the capped view.
+  const maxChars = resolveToolResultContextMaxChars(contextWindowTokens);
+  const cache: MessageCharEstimateCache = new WeakMap();
   const scale = params.measured
-    ? Math.max(1, params.measured.promptTokens / price(params.measured.view))
+    ? Math.max(
+        1,
+        params.measured.promptTokens /
+          price(
+            params.measured.view.map((message) =>
+              truncateToolResultToChars(message, maxChars, cache),
+            ),
+          ),
+      )
     : 1;
   return Math.max(1, Math.floor(promptBudget / scale - price(params.pendingMessages)));
 }
@@ -204,7 +216,9 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
     if (!Array.isArray(content) || !isDeepStrictEqual(kept, expectedKept)) {
       throw new Error("context engine changed the active turn beyond tool result content");
     }
-    return isDeepStrictEqual(content, sentContent) ? original : { ...original, content };
+    return isDeepStrictEqual(content, sentContent)
+      ? original
+      : Object.assign({}, original, { content });
   });
 }
 

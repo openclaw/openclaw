@@ -295,15 +295,20 @@ describe("installContextEngineLoopHook", () => {
       source: "transcript_estimate" as const,
       compactionDeclined: false,
     };
-    const { run } = hook(engine, { getAssemblyBudget: () => budget });
-    const first = [makeUser("first"), makeToolResult("one", "result ".repeat(2_000))];
-    await run(first);
+    // Production installs the per-result cap outside this hook, so the provider measures
+    // the capped view.
+    const { agent } = hook(engine, { getAssemblyBudget: () => budget });
+    installToolResultContextGuard({ agent, contextWindowTokens: 64_000 });
+    const run = (messages: AgentMessage[]) =>
+      expectDefined(agent.transformContext, "installed guard")(
+        messages,
+        new AbortController().signal,
+      );
+    const first = [makeUser("first"), makeToolResult("one", "result ".repeat(20_000))];
+    const sent = await run(first);
     expect(engine.assemble.mock.calls[0]?.[0].tokenBudget).toBeGreaterThan(55_000);
     // The provider counted the view just sent at twice the host's estimate of it.
-    const estimated = first.reduce(
-      (sum, message) => sum + estimateMessageTokenPressure(message),
-      0,
-    );
+    const estimated = sent.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
     const response = makeAgentAssistantMessage({
       content: [],
       usage: {
