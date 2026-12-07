@@ -5,6 +5,26 @@ import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
+export function closeWidgetInput(host: ToolStreamState, entry: ToolStreamEntry, failed: boolean) {
+  // Tool Search streams input under the dispatch call; the nested widget can finish first.
+  const parent =
+    entry.name === "show_widget" && entry.parentToolCallId
+      ? host.toolStreamById.get(buildToolStreamIdentity(entry.runId, entry.parentToolCallId))
+      : undefined;
+  if (parent?.name === "dispatch_action" && parent.widgetInputPreview) {
+    parent.widgetInputCompleted = !failed;
+    parent.widgetInputClosed = true;
+    parent.widgetInputPreview = undefined;
+    parent.messageDirty = true;
+    entry.widgetInputCompleted = !failed;
+  }
+  entry.widgetInputCompleted = Boolean(
+    !failed && (entry.widgetInputPreview || entry.widgetInputCompleted),
+  );
+  entry.widgetInputPreview = undefined;
+  entry.widgetInputClosed = true;
+}
+
 export function refreshToolStreamMessage(entry: ToolStreamEntry) {
   const itemEnded = entry.activity?.some(
     (item) =>
@@ -45,6 +65,15 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
     // or a status-less history placeholder. Transcript messages never carry these,
     // so historical output-less calls (aborted runs) stay inert.
     __openclawToolStreamLive: true,
+    ...(entry.widgetInputPreview
+      ? {
+          __openclawWidgetInputPreview: {
+            ...entry.widgetInputPreview,
+            identity: buildToolStreamIdentity(entry.runId, entry.toolCallId),
+          },
+        }
+      : {}),
+    ...(entry.widgetInputCompleted ? { __openclawWidgetInputCompleted: true } : {}),
     __openclawToolStreamResultReceived: entry.resultReceived === true,
     __openclawToolStreamItemEnded: itemEnded === true,
     ...(running && entry.liveOutput ? { __openclawToolStreamLiveOutput: entry.liveOutput } : {}),

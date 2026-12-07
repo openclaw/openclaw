@@ -18,7 +18,11 @@ import {
 } from "../../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
 import { readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
-import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import {
+  extractToolCardsCached,
+  isRoutineWidgetReceipt,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
@@ -179,9 +183,21 @@ export function collectActivityGroup(
       return item && item.status !== "failed" && item.status !== "blocked" ? [item] : [];
     }),
   );
+  const visibleWidgetItems = new Set(
+    cards.flatMap((card) => {
+      const item = preparedByCard.get(card);
+      return item?.name === "show_widget" && !isRoutineWidgetReceipt(card) ? [item] : [];
+    }),
+  );
   const visibleActivity = activity.filter(
     (item) =>
       !hiddenActivity.has(item) &&
+      !(
+        item.name === "show_widget" &&
+        item.status !== "failed" &&
+        item.status !== "blocked" &&
+        !visibleWidgetItems.has(item)
+      ) &&
       !item.hideFromChannelProgress &&
       !item.suppressChannelProgress &&
       !(item.name === "agents_wait" && item.status === "completed" && !errorWaits.has(item)),

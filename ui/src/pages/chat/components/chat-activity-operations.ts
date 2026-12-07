@@ -9,7 +9,7 @@ import {
 import type { ToolCallGroup } from "../../../../../src/chat/tool-call-grouping.js";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
-import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import { isRoutineWidgetReceipt, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
@@ -107,7 +107,8 @@ export function projectActivityOperations(
   for (const group of tree.toReversed()) {
     const activity = prepared.get(group.card);
     if (
-      (!suppressed.has(group.card) &&
+      (!isRoutineWidgetReceipt(group.card) &&
+        !suppressed.has(group.card) &&
         !activity?.hideFromChannelProgress &&
         !activity?.suppressChannelProgress) ||
       group.children.some((child) => visible.has(child))
@@ -127,6 +128,17 @@ export function projectActivityOperations(
   while (pending.length) {
     const { group, target, executionCards } = pending.pop()!;
     const activity = prepared.get(group.card);
+    if (
+      isRoutineWidgetReceipt(group.card) &&
+      activity?.status !== "failed" &&
+      activity?.status !== "blocked"
+    ) {
+      hidden.add(group.card);
+      for (const child of group.children.toReversed()) {
+        pending.push({ group: child, target, executionCards });
+      }
+      continue;
+    }
     const showOutcome = retainsOwnOutcome(group.card, activity);
     const execution = isInvocationContainer(group);
     const visibleChildren = group.children.some((child) => visible.has(child));

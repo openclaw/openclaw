@@ -1,5 +1,5 @@
 import { spread } from "@solidjs/web";
-import { createSignal, omit, onSettled, Show, useContext } from "solid-js";
+import { createSignal, omit, onSettled, Show, untrack, useContext } from "solid-js";
 import {
   CanvasWidgetView,
   type OpenClawCanvasWidgetView,
@@ -15,14 +15,17 @@ type WidgetProperties = Pick<
   | "preferredHeight"
   | "onHeightChange"
   | "allowScripts"
+  | "inputPreview"
   | "connectionGeneration"
 >;
 type CanvasWidgetMountProps = WidgetProperties & {
+  inputViewId?: string;
   onElement?: (element: OpenClawCanvasWidgetView | undefined) => void;
 };
 type ParkedWidget = {
   element: OpenClawCanvasWidgetView;
   container: HTMLDivElement;
+  surface: HTMLElement;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -42,9 +45,12 @@ function releaseParking(key: string, parked: ParkedWidget): void {
 function CanvasWidgetHost(props: {
   properties: WidgetProperties;
   widgetKey: string;
+  inputKey?: string;
   onElement: CanvasWidgetMountProps["onElement"];
 }) {
   const presented = useContext(ContentPresentation);
+  // The predecessor belongs to this keyed mount, not to later property updates.
+  const inputKey = untrack(() => props.inputKey);
   let container!: HTMLSpanElement;
   const [element, setElement] = createSignal<OpenClawCanvasWidgetView>();
   onSettled(() => {
@@ -56,8 +62,36 @@ function CanvasWidgetHost(props: {
     const view = retained?.element ?? new CanvasWidgetView.Element();
     Object.assign(view, props.properties);
     view.presentationActive = presented();
-    if (retained) {
-      container.moveBefore(view, null);
+    let surface = retained?.surface ?? view;
+    const prior =
+      !retained && inputKey && container.isConnected ? parkedWidgets.get(inputKey) : undefined;
+    if (prior && inputKey && prior.element.inputPreview && prior.element.previewFrame) {
+      // Move the already-painted inert view, not its markup. The real document
+      // loads in a different frame with its own permissions and private port.
+      const layers = document.createElement("span");
+      const cover = document.createElement("span");
+      const output = document.createElement("span");
+      // Only the visible preview contributes geometry until the document paints.
+      // A history receipt can drop the provisional height before that happens.
+      layers.style.cssText = "display:block;position:relative";
+      cover.style.display = "contents";
+      output.style.cssText = "position:absolute;inset:0;visibility:hidden";
+      cover.inert = true;
+      cover.setAttribute("aria-hidden", "true");
+      layers.append(output, cover);
+      container.append(layers);
+      view.inputFrameHeight = Number.parseFloat(prior.container.style.height) || undefined;
+      cover.moveBefore(prior.element, null);
+      releaseParking(inputKey, prior);
+      view.onPresentationReady = () => {
+        view.onPresentationReady = undefined;
+        cover.remove();
+        layers.style.cssText = output.style.cssText = "display:contents";
+      };
+      output.append(view);
+      surface = layers;
+    } else if (retained) {
+      container.moveBefore(surface, null);
       releaseParking(props.widgetKey, retained);
     } else {
       container.append(view);
@@ -82,15 +116,17 @@ function CanvasWidgetHost(props: {
         document.body.append(parkingRoot);
       }
       // Atomic moves retain the iframe while its transcript row changes identity.
-      const box = (view.previewFrame ?? container).getBoundingClientRect();
+      // Reuse the last layout delivery rather than forcing layout during row teardown.
+      const box = view.previewFrameSize ?? (view.previewFrame ?? container).getBoundingClientRect();
       const parkedContainer = document.createElement("div");
       parkedContainer.style.width = `${box.width}px`;
       parkedContainer.style.height = `${box.height}px`;
       parkingRoot.append(parkedContainer);
       view.presentationActive = false;
-      parkedContainer.moveBefore(view, null);
+      parkedContainer.moveBefore(surface, null);
       const parked: ParkedWidget = {
         element: view,
+        surface,
         container: parkedContainer,
         timer: setTimeout(() => releaseParking(key, parked), 1_000),
       };
@@ -117,6 +153,7 @@ function CanvasWidgetHost(props: {
               "prop:preferredHeight": props.properties.preferredHeight,
               "prop:onHeightChange": props.properties.onHeightChange,
               "prop:allowScripts": props.properties.allowScripts,
+              "prop:inputPreview": props.properties.inputPreview,
               "prop:connectionGeneration": props.properties.connectionGeneration,
               "prop:presentationActive": presented(),
             }),
@@ -130,13 +167,14 @@ function CanvasWidgetHost(props: {
 }
 
 export function CanvasWidgetMount(props: CanvasWidgetMountProps) {
-  const properties = omit(props, "onElement");
+  const properties = omit(props, "onElement", "inputViewId");
   return (
     <Show when={`${props.sessionKey}\0${props.docId}`} keyed>
       {(widgetKey) => (
         <CanvasWidgetHost
           properties={properties}
           widgetKey={widgetKey}
+          inputKey={props.inputViewId ? `${props.sessionKey}\0${props.inputViewId}` : undefined}
           onElement={props.onElement}
         />
       )}
