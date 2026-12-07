@@ -214,7 +214,8 @@ const unsentOffHeadroom = new WeakMap<
 /**
  * Configured payload hooks run after the builder and may add the off control it could not
  * emit; then the private answer budget no longer needs thinking room. Any cap a hook writes
- * is configured and stays, whatever its value. Returns the step to run on the final payload.
+ * is configured and stays, whatever its value; a replacement payload that still carries the
+ * widened cap counts as a copy. Returns the step to run on the final payload.
  */
 export function trackUnsentOffThinkingHeadroom(
   request: Record<string, unknown>,
@@ -243,7 +244,9 @@ export function trackUnsentOffThinkingHeadroom(
         value,
       });
     }
-    if (payload === request && !written && sendsThinkingOff(payload)) {
+    // A hook may return a replacement; a copied cap still holds the widened value.
+    const carriesWidenedCap = payload === request || payload[entry.field] === entry.cap;
+    if (!written && carriesWidenedCap && sendsThinkingOff(payload)) {
       payload[entry.field] = entry.answerCap;
     }
   };

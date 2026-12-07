@@ -1,7 +1,11 @@
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
 import { describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
-import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
+import {
+  answerTokenBudgetPolicy,
+  measuredRequestPressure,
+  type OpenAICompletionsOptions,
+} from "../provider-options.js";
 import { FAILED_ASSISTANT_REPLAY_TEXT } from "../replay-turn-classification.js";
 import type { Context, Model, Tool } from "../types.js";
 import * as unicode from "../utils/sanitize-unicode.js";
@@ -15,6 +19,7 @@ import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import {
   buildOpenAICompletionsParams,
   buildOpenAICompletionsRequest,
+  trackUnsentOffThinkingHeadroom,
 } from "./openai-completions-params.js";
 import { createAssistantOutput, makeCompletionsModel } from "./openai-completions.test-support.js";
 import { buildOpenAIResponsesParams } from "./openai-responses-params-internal.js";
@@ -1103,4 +1108,57 @@ describe("OpenAI completions compatibility and tools", () => {
       }
     },
   );
+});
+
+describe("unsent thinking-off headroom after payload hooks", () => {
+  function privateOffRequest() {
+    const options: OpenAICompletionsOptions = { maxTokens: 240, reasoningEffort: "off" };
+    answerTokenBudgetPolicy.markPrivate(options);
+    return request(
+      {
+        provider: "local",
+        baseUrl: "http://127.0.0.1:18100/v1",
+        reasoning: true,
+        maxTokens: 8_192,
+        contextWindow: 32_768,
+      },
+      options,
+    ) as Record<string, unknown>;
+  }
+
+  it("drops the room when a replacement payload switches thinking off", () => {
+    const built = privateOffRequest();
+    expect(built.max_completion_tokens).toBe(240 + 1_024);
+    const finish = trackUnsentOffThinkingHeadroom(built);
+    const replacement: Record<string, unknown> = {
+      ...built,
+      chat_template_kwargs: { enable_thinking: false },
+    };
+    finish(replacement);
+    expect(replacement.max_completion_tokens).toBe(240);
+    expect(built.max_completion_tokens).toBe(240 + 1_024);
+  });
+
+  it("keeps a cap that a replacement payload sets itself", () => {
+    const built = privateOffRequest();
+    const finish = trackUnsentOffThinkingHeadroom(built);
+    const replacement: Record<string, unknown> = {
+      ...built,
+      chat_template_kwargs: { enable_thinking: false },
+      max_completion_tokens: 900,
+    };
+    finish(replacement);
+    expect(replacement.max_completion_tokens).toBe(900);
+  });
+
+  it("keeps the room when a replacement payload does not switch thinking off", () => {
+    const built = privateOffRequest();
+    const finish = trackUnsentOffThinkingHeadroom(built);
+    const replacement: Record<string, unknown> = {
+      ...built,
+      chat_template_kwargs: { preserve_thinking: true },
+    };
+    finish(replacement);
+    expect(replacement.max_completion_tokens).toBe(240 + 1_024);
+  });
 });
