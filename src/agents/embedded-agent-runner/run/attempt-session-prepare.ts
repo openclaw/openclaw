@@ -16,6 +16,7 @@ import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { isOptionalTopLevelSettleWake } from "../../reply-completion.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
@@ -197,6 +198,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     replyToMode: attempt.replyToMode,
     hasRepliedRef: attempt.hasRepliedRef,
     sessionKey: attempt.sessionKey,
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
   });
   input.markStage("agent-session");
 
