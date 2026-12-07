@@ -428,6 +428,46 @@ describe("sidebar attention source publication", () => {
     ]);
   });
 
+  it.each([
+    { name: "clears both saved records", newerTimestamp: null },
+    { name: "keeps a newer deferred timestamp", newerTimestamp: "23" },
+  ])("$name when both storage forms refer to a missing automation", async ({ newerTimestamp }) => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const acknowledgement = pending({ acknowledgedAtMs: 17 });
+    const request = respond({
+      "cron.list": () => cronPage("archive"),
+      "models.authStatus": () => emptyAuth(),
+      "users.prefs.get": () => ({ status: "ok", entries: {} }),
+      "cron.acknowledgeFailure": () => acknowledgement.promise,
+    });
+    const harness = gateway(request, true);
+    const key = resolveSidebarAttentionKey(harness.gateway)!;
+    const id = "deleted-overlap";
+    const deferredKey = deferredCronFailurePrefix(key) + id;
+    localStorage.setItem(key, JSON.stringify({ cronFailed: [id] }));
+    localStorage.setItem(deferredKey, "17");
+    store = activate(harness);
+
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith("cron.acknowledgeFailure", { id, failedAtMs: 17 }),
+    );
+    if (newerTimestamp !== null) {
+      localStorage.setItem(deferredKey, newerTimestamp);
+    }
+    acknowledgement.reject(
+      new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message: "Automation not found",
+        details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
+      }),
+    );
+
+    await waitForFast(() => {
+      expect(loadDismissals(key).cronFailed).toBeUndefined();
+      expect(localStorage.getItem(deferredKey)).toBe(newerTimestamp);
+    });
+  });
+
   it("keeps a saved account dismissal while its auth status is unavailable", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("localStorage", createStorageMock());

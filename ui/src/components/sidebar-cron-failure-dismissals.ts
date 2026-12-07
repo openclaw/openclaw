@@ -45,24 +45,28 @@ export async function importCronFailureDismissals(
     }
     const at = deferred.get(id);
     try {
-      const shouldRetire = await client
+      const outcome = await client
         .request<{ acknowledgedAtMs: number | null }>(
           "cron.acknowledgeFailure",
           at === undefined ? { id, adopt: true } : { id, failedAtMs: at },
         )
         .then(
-          (result) => at !== undefined || typeof result.acknowledgedAtMs === "number",
-          (error: unknown) => readCronJobNotFoundError(error)?.jobId === id,
+          (result) =>
+            at !== undefined || typeof result.acknowledgedAtMs === "number"
+              ? "acknowledged"
+              : "retry",
+          (error: unknown) => (readCronJobNotFoundError(error)?.jobId === id ? "missing" : "retry"),
         );
       if (!isCurrent()) {
         return;
       }
-      if (!shouldRetire) {
+      if (outcome === "retry") {
         continue;
       }
-      if (at === undefined) {
+      if (at === undefined || outcome === "missing") {
         retireLegacyCronDismissal(key, id);
-      } else {
+      }
+      if (at !== undefined) {
         const storage = getSafeLocalStorage();
         const pendingKey = deferredCronFailurePrefix(key) + id;
         if (storage?.getItem(pendingKey) === String(at)) {
