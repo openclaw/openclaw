@@ -65,6 +65,8 @@ choose an agent from its menu first. Command-palette search sits below the three
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 
+If earlier history temporarily fails to load, choose **Retry earlier messages** to return to the selected match.
+
 If the chat shows only a shortened copy of a long message, selecting its search result opens the original in **Review**. Messages sent before you cleared the chat also open in **Review** without being added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
@@ -452,13 +454,13 @@ device running a session, and unavailable measurements are not shown as zero.
 sessions** shows a name when exactly one current session in the loaded list
 matches the attachment on that worker. Otherwise, it shows the recorded
 session ID.
-The telemetry and backup overview reserves its space while those readings load,
-so the desktop and Backups stay in place. It summarizes the three volumes with
-the highest used percentage and reserves unused rows for devices with fewer
-volumes. **+N more volumes in Details** opens every volume and its history.
-**Backup details** opens the complete backup outcomes, schedules, and storage
-locations, even when no device is selected. The overview does not scroll;
-turning off statistics keeps a compact backup area.
+The telemetry overview reserves its space while those readings load, so the
+desktop stays in place. It summarizes the three volumes with the highest used
+percentage and reserves unused rows for devices with fewer volumes. **+N more
+volumes in Details** opens every volume and its history. The overview does not
+scroll; turning off statistics hides it unless a notice needs to stay visible.
+Backup health lives in **Settings → Agent Defaults → Session**; see
+[backups](/install/backups).
 See [Cloud Worker Desktop](/gateway/cloud-workers/desktop) for worker desktop
 enablement and sizing.
 

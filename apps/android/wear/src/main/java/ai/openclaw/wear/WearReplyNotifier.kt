@@ -38,9 +38,10 @@ internal class WearReplyNotifier(
           "stream:${inbound.streamId ?: "legacy"}",
           "sequence:${inbound.sequence}",
         ).joinToString("\u0000")
-    val notificationTag = replyNotificationTag(sessionKey, message, fallbackIdentity)
+    val notificationTag =
+      replyNotificationTag(sessionKey, message, fallbackIdentity, "${inbound.sourceNodeId}\u0000${event.gatewayRoute.orEmpty()}")
     notify(notificationTag) {
-      val replyAction = createReplyAction(sessionKey, notificationTag, inbound.sourceNodeId)
+      val replyAction = createReplyAction(sessionKey, notificationTag, inbound.sourceNodeId, event.gatewayRoute)
       val agent = Person.Builder().setName("OpenClaw").build()
       replyNotification(context.getString(R.string.notification_title), message.text)
         .setOnlyAlertOnce(true)
@@ -57,12 +58,13 @@ internal class WearReplyNotifier(
     sessionKey: String,
     notificationTag: String,
     phoneNodeId: String,
+    gatewayRoute: String? = null,
   ) {
     notify(notificationTag) {
       replyNotification(
         context.getString(R.string.notification_reply_failed_title),
         context.getString(R.string.notification_reply_failed_text),
-      ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId))
+      ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute))
         .build()
     }
   }
@@ -99,6 +101,7 @@ internal class WearReplyNotifier(
     sessionKey: String,
     notificationTag: String,
     phoneNodeId: String,
+    gatewayRoute: String?,
   ): NotificationCompat.Action {
     val replyIntent =
       Intent(context, WearReplyReceiver::class.java).apply {
@@ -106,6 +109,7 @@ internal class WearReplyNotifier(
         putExtra(EXTRA_SESSION_KEY, sessionKey)
         putExtra(EXTRA_NOTIFICATION_TAG, notificationTag)
         putExtra(EXTRA_PHONE_NODE_ID, phoneNodeId)
+        putExtra(EXTRA_GATEWAY_ROUTE, gatewayRoute)
       }
     val replyPendingIntent =
       PendingIntent.getBroadcast(
@@ -171,6 +175,7 @@ class WearReplyReceiver : BroadcastReceiver() {
     val sessionKey = intent.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() } ?: return
     val notificationTag = intent.getStringExtra(EXTRA_NOTIFICATION_TAG)?.takeIf { it.isNotBlank() } ?: return
     val phoneNodeId = intent.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() } ?: return
+    val gatewayRoute = intent.getStringExtra(EXTRA_GATEWAY_ROUTE)
     val reply =
       RemoteInput
         .getResultsFromIntent(intent)
@@ -196,6 +201,7 @@ class WearReplyReceiver : BroadcastReceiver() {
               message = reply,
               idempotencyKey = notificationReplyIdempotencyKey(sessionKey, notificationTag, reply),
               phoneNodeId = phoneNodeId,
+              gatewayRoute = gatewayRoute,
             ),
           )
         }
@@ -206,7 +212,7 @@ class WearReplyReceiver : BroadcastReceiver() {
         Log.w(LOG_TAG, message, err)
         val notifier = WearReplyNotifier(context.applicationContext)
         when (notificationReplyFailureAction(err)) {
-          NotificationReplyFailureAction.RetrySamePhone -> notifier.showReplyFailure(sessionKey, notificationTag, phoneNodeId)
+          NotificationReplyFailureAction.RetrySamePhone -> notifier.showReplyFailure(sessionKey, notificationTag, phoneNodeId, gatewayRoute)
           NotificationReplyFailureAction.OpenApp -> notifier.showPreferredPhoneChanged(notificationTag)
         }
       } finally {
@@ -219,11 +225,13 @@ class WearReplyReceiver : BroadcastReceiver() {
 internal const val EXTRA_SESSION_KEY = "openclaw_wear_session_key"
 internal const val EXTRA_NOTIFICATION_TAG = "openclaw_wear_notification_tag"
 internal const val EXTRA_PHONE_NODE_ID = "openclaw_wear_phone_node_id"
+internal const val EXTRA_GATEWAY_ROUTE = "openclaw_wear_gateway_route"
 
 internal fun replyNotificationTag(
   sessionKey: String,
   message: WearChatMessage,
   fallbackIdentity: String,
+  origin: String = "",
 ): String {
   val messageIdentity =
     when {
@@ -231,7 +239,7 @@ internal fun replyNotificationTag(
       message.timestamp != null -> "timestamp:${message.timestamp}\u0000${message.role}\u0000${message.text}"
       else -> "fallback:$fallbackIdentity"
     }
-  return "ai.openclaw.wear.NOTIFICATION.${wearSha256Hex("$sessionKey\u0000$messageIdentity")}"
+  return "ai.openclaw.wear.NOTIFICATION.${wearSha256Hex("$origin\u0000$sessionKey\u0000$messageIdentity")}"
 }
 
 internal fun replyPendingIntentAction(

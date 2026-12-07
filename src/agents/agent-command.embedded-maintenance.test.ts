@@ -1,5 +1,5 @@
 /** Tests proactive embedded maintenance and final-reply lifecycle safety. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import {
@@ -12,7 +12,10 @@ import {
   requireCompactionStorePath as requireStorePath,
   COMPACTION_ERROR,
 } from "./agent-command.compaction.test-support.js";
+import { runAgentAttempt } from "./command/attempt-execution.js";
+import * as embeddedAgent from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import * as sessionMaintenance from "./session-maintenance/run.js";
 
 const {
   createAgentRunRestartAbortError,
@@ -25,6 +28,52 @@ const {
 registerAgentCommandCompactionTestHooks();
 
 describe("agentCommand embedded maintenance", () => {
+  it.each([
+    { spawnedBy: "agent:main:parent", profile: "selected-human" },
+    { spawnedBy: undefined, profile: undefined },
+  ])(
+    "hands the successful foreground prompt profile to maintenance (spawnedBy=$spawnedBy)",
+    async ({ spawnedBy, profile }) => {
+      const sessionId = "maintenance-profile";
+      const sessionKey = `agent:main:explicit:${sessionId}`;
+      await compactionTestRuntime.replaceSessionEntry(
+        { sessionKey, storePath: requireStorePath() },
+        {
+          sessionId,
+          updatedAt: Date.now(),
+          createdActor: { type: "human", source: "profile", id: "selected-human" },
+          spawnedBy,
+        },
+      );
+      state.runAgentAttemptMock.mockImplementationOnce(runAgentAttempt);
+      using foreground = vi
+        .spyOn(embeddedAgent, "runEmbeddedAgent")
+        .mockImplementationOnce(async (run) => {
+          run.onSuccessfulAuthProfile?.("openai:successful");
+          return makeResult({
+            sessionId,
+            text: "answer",
+            runner: "embedded",
+            agentHarnessId: "openclaw",
+          });
+        });
+      using schedule = vi
+        .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
+        .mockImplementation(() => {});
+
+      await agentCommand({ message: "continue", sessionId, sessionKey });
+
+      expect(foreground.mock.calls[0]?.[0]).toMatchObject({
+        bootstrapUserProfileId: undefined,
+        sessionUserProfileId: profile,
+      });
+      expect(schedule.mock.calls[0]?.[0].followupRun.run).toMatchObject({
+        authProfileId: "openai:successful",
+        sessionUserProfileId: profile,
+      });
+    },
+  );
+
   it.each([
     {
       retry: "model context",

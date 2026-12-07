@@ -455,6 +455,9 @@ The model picker searches across the full catalog, including models under collap
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
 and keyboard behavior while rendering only the visible portion of the list.
+In the composer, model selection and effort are separate controls on desktop
+and mobile. Open Effort to change reasoning or speed when the selected model
+supports them. These changes do not send your draft.
 
 New Session keeps previously fetched model choices selectable while their catalog
 refreshes in the background. Before the first catalog arrives, it does not turn a

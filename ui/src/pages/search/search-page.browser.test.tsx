@@ -41,6 +41,7 @@ describe("Search settings", () => {
     options: {
       result?: WebSearchStatusResult;
       admin?: boolean;
+      scopes?: string[];
       config?: Record<string, unknown>;
       modelsResponse?: Promise<ModelCatalogResult>;
       waitReady?: boolean;
@@ -53,7 +54,7 @@ describe("Search settings", () => {
     const page = await mountSearch({
       hello: gatewayHelloForMethods(
         [],
-        options.admin === false ? ["operator.read"] : ["operator.admin"],
+        options.scopes ?? (options.admin === false ? ["operator.read"] : ["operator.admin"]),
       ),
       waitReady: options.waitReady,
       waitForRefresh: true,
@@ -132,6 +133,16 @@ describe("Search settings", () => {
     await page.settle();
     await waitForSolid(() => expect(page.input("Search query")).not.toBeNull());
     expect(page.element.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("shows the read-access denial without calling webSearch.status", async () => {
+    const page = await mount({ scopes: ["operator.sessions.read"], waitReady: false });
+    await waitForSolid(() =>
+      expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
+        "Couldn’t view web search settings. Ask an admin to grant read access.",
+      ),
+    );
+    expect(page.calls("webSearch.status")).toEqual([]);
   });
 
   it("keeps accepted controls when a refresh returns a partial status", async () => {

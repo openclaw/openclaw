@@ -63,8 +63,6 @@ type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionProm
 type FailoverRetryController = ReturnType<typeof createEmbeddedRunFailoverRetryController>;
 type CompactionRuntime = ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
-export { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES };
-
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
   preparedRuntime: PreparedRuntime;

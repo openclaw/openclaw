@@ -34,6 +34,7 @@ type McpHttpFetchParams = {
   timeoutMs?: number;
   requestTimeoutMs?: number;
   beforeRequest?: () => void;
+  observeAuthorization?: (value: string) => void;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -91,6 +92,15 @@ function buildMcpHttpFetchWithRedirectPolicy(
 
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
+    const headers = request.init?.headers;
+    if (params.observeAuthorization && headers) {
+      const authorization = (headers instanceof Headers ? headers : new Headers(headers)).get(
+        "authorization",
+      );
+      if (authorization) {
+        params.observeAuthorization(authorization);
+      }
+    }
     const guardedFetchOptions = {
       outboundHttpFamily: "mcp" as const,
       url: request.url,

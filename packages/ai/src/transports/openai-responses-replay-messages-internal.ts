@@ -324,10 +324,12 @@ function convertResponsesMessagesWithStyle(
   if (replayPlan.anchor) {
     options?.onItemRecovery?.();
   }
+  const host = getAiTransportHost();
+  const immutable = host.immutableData;
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw")
-      : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
+      : host.transformTransportMessages(source, model, normalizeToolCallId, {
           toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
           preserveUnframedToolResults: preparedRequestSuffix.has(context),
@@ -338,7 +340,6 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
-  const immutable = getAiTransportHost().immutableData;
   const instructionRole = resolveResponsesInstructionRole(model);
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
     const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);

@@ -6,8 +6,12 @@ import type { McpCodexToolApprovalMode } from "../config/types.mcp.js";
 import type { PluginToolMetadataRegistration } from "./host-hooks.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 
+/** Local discovery provenance; never serialized into plugin or worker metadata. */
+export const MCP_LISTED_INPUT_SCHEMA = Symbol("mcpListedInputSchema");
+
 /** MCP bridge metadata attached to plugin tools surfaced through agent tool lists. */
 export type PluginToolMcpMeta = {
+  [MCP_LISTED_INPUT_SCHEMA]?: AnyAgentTool["parameters"] | null;
   serverName: string;
   safeServerName: string;
   toolName: string;

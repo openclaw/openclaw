@@ -347,6 +347,7 @@ export function prepareSessionRowSelection(
     now,
     modelCatalog,
     entries,
+    createdEntries: selection.createdEntries,
     partitions: retained ? selected.partitions : undefined,
     configuredAgentIds: selected.configuredAgentIds,
     involvementKeys: selected.involvementKeys,
@@ -576,8 +577,6 @@ export async function listProjectedSessions(params: {
   const selectionPreparation = {
     metadataOnly: !search && opts.hasBoard === undefined,
     includeCatalog: true,
-    requireCurrentCatalog: true,
-    catalogSignal: client?.connectionSignal,
   };
   return projection.withSelectionPreparation(async () => {
     const dirtyRowCount = projection.dirtyRowCount;

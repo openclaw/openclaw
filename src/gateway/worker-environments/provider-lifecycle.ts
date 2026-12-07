@@ -106,6 +106,8 @@ export function createWorkerProviderLifecycle(
     ...options,
     commitReady,
     failBootstrap,
+    inspectLease: (record, provider, leaseId, signal) =>
+      dedicatedLeases.inspect(record, provider, lifecycleLease(record, leaseId), signal),
   });
 
   const runtimeRefresher = createWorkerRuntimeRefresher({
@@ -746,6 +748,8 @@ export function createWorkerProviderLifecycle(
     refreshPreparedEnvironment: createPreparedWorkerRefresh({
       ...options,
       signal: options.ownerSignal,
+      yieldInspection: (environmentId, providerId) =>
+        dedicatedLeases.yieldPreparedInspection(environmentId, providerFor(providerId)),
       confirmLease: async (record, signal) => {
         // Provisioning or maintenance already took custody of this exact node lease.
         // Restored reserves have no process-local observation and must inspect first.
@@ -762,6 +766,7 @@ export function createWorkerProviderLifecycle(
         if (inspection?.status !== "active" || inspection.sharedHost) {
           throw new Error("Prepared worker lease is not confirmed active and dedicated");
         }
+        dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
       },
     }),
     readStartStatus: (record: WorkerEnvironmentPlacementFacts) => {

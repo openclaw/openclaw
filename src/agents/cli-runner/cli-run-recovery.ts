@@ -191,7 +191,7 @@ export async function runCliRecovery<TAttempt>(params: {
             forkCliSessionOnResume: forkResume,
             ...(!forkResume &&
             runParams.forkCliSessionOnResume &&
-            recoveryError.code === "cli_resume_at_unsupported"
+            recoveryError.reason === "session_expired"
               ? { freshForkImageContext: context.freshForkImageContext }
               : {}),
             ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),

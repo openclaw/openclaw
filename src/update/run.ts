@@ -73,6 +73,7 @@ import {
   gitTargetIsCurrent,
   gitTargetSupportsReleaseUpdates,
   resolveTarget,
+  resolveTargetKind,
   type UpdateTarget,
 } from "./target.js";
 
@@ -80,12 +81,7 @@ import {
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export type UpdateRunOutcome =
-  | {
-      status: "pending";
-      target: { version: string };
-      releaseRoot: string;
-      record?: UpdateRunRecord;
-    }
+  | { status: "pending"; record?: UpdateRunRecord }
   | ({ status: "in-place" } & HistoricalDevTarget)
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
@@ -100,6 +96,8 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
+  /** The CLI's explicit channel, distinct from the effective saved/default channel above. */
+  requestedChannel?: UpdateChannel;
   sha?: string;
   /** The installer switches to its first Git release using the existing dev candidate walk. */
   firstDevSwitch?: {
@@ -242,6 +240,7 @@ export async function prepareUpdate(params: {
       const install = missingGit
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
+      const targetKind = resolveTargetKind(install.kind, params.requestedChannel);
       const residentPackage = install.kind === "package" && (await hasReleaseUpdateOwner(env));
       if (
         install.kind === "package" &&
@@ -273,7 +272,7 @@ export async function prepareUpdate(params: {
         isBunRuntime(node) || (node === process.execPath && process.versions.bun)
           ? undefined
           : npmBesideNode(node);
-      if (install.kind === "package" && !params.firstDevSwitch && nodeNpm) {
+      if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
@@ -281,7 +280,7 @@ export async function prepareUpdate(params: {
       }
       const releases = path.join(prefix, "releases");
       const globalPackage =
-        install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
+        targetKind === "package" && !runningRoot.startsWith(releases + path.sep);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         // After rollback the failed target is not the installation serving the slot.
@@ -412,11 +411,11 @@ export async function prepareUpdate(params: {
           });
         }
       } else {
-        staging = await allocateStaging({ kind: install.kind }, prefix);
-        gitCheckout = install.kind === "git" ? install.checkout : undefined;
+        staging = await allocateStaging({}, prefix);
+        gitCheckout = targetKind === "git" && install.kind === "git" ? install.checkout : undefined;
         try {
           target = await resolveTarget({
-            kind: install.kind,
+            kind: targetKind,
             channel: params.channel,
             checkout: gitCheckout,
             tag: params.tag,
@@ -435,6 +434,7 @@ export async function prepareUpdate(params: {
         await recordTarget(target);
         if (
           target.kind === "package" &&
+          install.kind === "package" &&
           isPackageTargetAlreadyCurrent({
             currentVersion: serving.version,
             targetVersion: target.version,
@@ -493,6 +493,7 @@ export async function prepareUpdate(params: {
       // identity is current. Missing identity is not equality.
       if (
         target.kind === "package" &&
+        install.kind === "package" &&
         prepared.buildId &&
         prepared.version === serving.version &&
         prepared.buildId === (await readBuiltGatewayBuildId(runningRoot))
@@ -645,8 +646,6 @@ export async function prepareUpdate(params: {
       // migrated the database beyond this CLI's reader floor.
       return {
         status: "pending",
-        target: { version: prepared.version },
-        releaseRoot,
         ...(firstSwitch ? { record } : {}),
       };
     } catch (error) {

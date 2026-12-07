@@ -1,6 +1,7 @@
 import "../../styles/logs.css";
 import type { LogsTailResult } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, createStore, onSettled } from "solid-js";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import {
   beginPanelRefresh,
@@ -131,6 +132,16 @@ function LogsPage() {
       return false;
     }
     cancelRequest();
+    if (!hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null)) {
+      // The Gateway refuses logs.tail without operator.read; show that denial without the call.
+      retainEntries([], true);
+      setTruncated(false);
+      setStatus({
+        ...createPanelRefreshStatus(),
+        error: formatMissingOperatorReadScopeMessage("logs"),
+      });
+      return false;
+    }
     const result = Promise.withResolvers<ReturnType<typeof createPanelRefreshStatus> | null>();
     const current = { controller: new AbortController(), quiet: Boolean(options.quiet), ...result };
     request = current;

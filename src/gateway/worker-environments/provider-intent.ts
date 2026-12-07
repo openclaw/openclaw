@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import * as agents from "../../agents/agent-lifecycle-registry.js";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { resolveConfiguredGitHubToolIdentity } from "../../agents/github-tool-identity.js";
@@ -8,6 +9,8 @@ import { resolveGitRepositoryPaths } from "../../agents/worktrees/git.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import type { WorkerExecutionMode, WorkerProfile, WorkerProvider } from "../../plugins/types.js";
 import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
+import { sessionLog } from "../session-log.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import { assertEnvironmentRecipeSecretsMapped } from "./environment-recipe.js";
 import {
@@ -22,7 +25,10 @@ import {
   prepareWorkerRetentionPolicy,
   requireAdmittedWorkerRetentionPolicy,
 } from "./provider-retention-policy.js";
-import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
+import {
+  prepareRepositoryWorkerProjectSource,
+  type RepositorySourceFacts,
+} from "./repository-project-admission.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as validation from "./service-validation.js";
@@ -94,6 +100,13 @@ function allocationSnapshot(
 
 /** Admits one immutable allocation intent before the provider lifecycle can allocate a lease. */
 export function createWorkerProviderIntent(options: WorkerProviderIntentOptions) {
+  // Config publication replaces the source generation. Within it, retain only
+  // immutable content under the exact profile, agent, commit and credential scope.
+  // Allocation selectors do not change repository metadata or recipe contents.
+  const repositorySources = new WeakMap<
+    ReturnType<typeof options.getConfig>,
+    Map<string, RepositorySourceFacts>
+  >();
   const preparedIntents = new WeakMap<
     WorkerProviderPreparedIntent,
     { profileId: string; assertCurrent: () => void; repository?: WorkerProviderRepositorySource }
@@ -201,6 +214,12 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     profileId: string,
     createOptions: WorkerProviderIntentPreparationOptions = {},
   ): Promise<WorkerProviderPreparedIntent> => {
+    using diagnostics = startSlowRequestDiagnostics<string>(
+      sessionLog,
+      "slow worker project intent preparation",
+      "worker.prepareProjectIntent",
+      "profileResolution",
+    );
     const resolved = resolveProfile(profileId, createOptions);
     const { provider, providerId } = resolved;
     const { signal, projectPath } = createOptions;
@@ -250,6 +269,13 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         throw serviceError("invalid_state", "Worker project preparation namespace is unavailable");
       }
       if (createOptions.repository || createOptions.projectRepository) {
+        diagnostics?.mark("repositorySourceAdmission");
+        const config = options.getConfig();
+        let entries = repositorySources.get(config);
+        if (!entries) {
+          entries = new Map();
+          repositorySources.set(config, entries);
+        }
         repositoryAdmission = await prepareRepositoryWorkerProjectSource({
           ...(createOptions.projectRepository
             ? { expected: createOptions.projectRepository }
@@ -263,6 +289,10 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           readNativeCredential: createOptions.readNativeCredential,
           retainCredentialCleanup: createOptions.retainCredentialCleanup,
           signal,
+          retainedSources: {
+            scope: stableStringify([profileId, providerId]),
+            entries,
+          },
           knownRecipe: (admittedProject) => {
             for (const record of store.list()) {
               const value = record.profileSnapshot.project;
@@ -306,6 +336,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
               : undefined));
       signal?.throwIfAborted();
       if (project !== undefined) {
+        diagnostics?.mark("recipeAdmission");
         const target = provider.resolvePreparationTarget?.(profile, machineClass, os);
         const recipe = project
           ? "source" in project
@@ -353,6 +384,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
             };
             assertImageCurrent();
           }
+          diagnostics?.mark("runtimeArtifactAdmission");
           const prepared = await options.prepareNodeArtifacts(
             profileSnapshot,
             signal,
@@ -360,6 +392,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           );
           signal?.throwIfAborted();
           assertImageCurrent?.();
+          diagnostics?.mark("preparationIdentity");
           const preparation = createWorkerPreparationIdentity({
             namespace: options.projectNamespace,
             providerId,

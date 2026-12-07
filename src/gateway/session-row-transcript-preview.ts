@@ -2,6 +2,7 @@ import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-c
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionRow } from "../../packages/gateway-protocol/src/index.js";
 import { isHeartbeatAcknowledgementText } from "../auto-reply/heartbeat.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { readSessionTranscriptFailureRunId } from "../sessions/transcript-events.js";
 import {
   isSessionTranscriptTerminalModel,
@@ -11,6 +12,29 @@ import {
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 
 export const SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES = 64 * 1024;
+
+/** A settled naming failure shows its first message until the session is named. */
+export function needsSessionRowFallbackTitle(
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">,
+) {
+  return Boolean(entry.titleFallbackReady && !entry.displayName && !entry.label);
+}
+
+/** Display rows owe transcript facts their exact read derives on a cache miss. */
+export function owesSessionRowTranscriptFacts(facts: {
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">;
+  transcriptPreview?: unknown;
+  transcriptHasMessages?: boolean;
+  transcriptAssistantMessage?: SessionRowAssistantMessageFact;
+  fallbackTitle?: string | null;
+}) {
+  return (
+    facts.transcriptPreview === undefined ||
+    facts.transcriptHasMessages === undefined ||
+    facts.transcriptAssistantMessage === "unknown" ||
+    (facts.fallbackTitle === undefined && needsSessionRowFallbackTitle(facts.entry))
+  );
+}
 export const SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES = 256 * 1024;
 
 export type SessionRowAssistantMessage = NonNullable<SessionRow["lastAssistantMessage"]>;

@@ -67,8 +67,8 @@ const QUOTE_HEAD_CHARS = 300;
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
-const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
-const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
+const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
+const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
 /**
  * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
@@ -169,9 +169,6 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
       } else if (recent && line.startsWith(CONTINUATION)) {
         recent.text += `\n${line.slice(CONTINUATION.length)}`;
       }
-    }
-    for (const message of messages) {
-      message.text = message.text.trimEnd();
     }
   }
   const checkpoint = kept.join("\n").trim();
@@ -627,10 +624,11 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
 /**
  * Produces one checkpoint compaction without writing. Every compaction gets two attempts:
  * warm then cold, or cold twice when there is no warm request (an overflow cannot repeat
- * the request that overflowed). A structural failure regenerates once with the problem
- * stated; an empty, refused or truncated reply, or a second incomplete one, moves to the
- * next attempt. A complete second reply that still fails validation commits with
- * `qualityDegraded`.
+ * the request that overflowed). Without a cold variant the warm request is the only attempt
+ * (an idle summary where a cold request would cost what it saves). A structural failure
+ * regenerates once with the problem stated; an empty, refused or truncated reply, or a second
+ * incomplete one, moves to the next attempt. A complete second reply that still fails
+ * validation commits with `qualityDegraded`.
  */
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
@@ -638,7 +636,7 @@ export async function runCheckpointCompaction(params: {
   toolNames: ReadonlySet<string>;
   additionalInstructions?: string;
   warm?: CheckpointRequest;
-  cold: CheckpointRequest;
+  cold?: CheckpointRequest;
   signal: AbortSignal;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
@@ -724,6 +722,9 @@ export async function runCheckpointCompaction(params: {
         ["second cold", params.cold],
       ] as const);
   for (const [variant, request] of attempts) {
+    if (!request) {
+      continue;
+    }
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
       failures.push(`${variant} summary: ${attempt.failure}`);

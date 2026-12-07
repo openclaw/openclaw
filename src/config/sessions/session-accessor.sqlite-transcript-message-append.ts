@@ -49,6 +49,7 @@ import { SqliteTranscriptMutationConflictError } from "./session-mutation-confli
 import {
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
+  withPendingInputContextExclusion,
 } from "./session-pending-input-value.js";
 import type {
   SessionMentionInvitationCommit,
@@ -443,8 +444,11 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       options.message,
     );
   }
-  if (pending && !pending.alreadyPromoted && pendingGoal) {
-    pending.message = withPendingGoalIntent(pending.message, pendingGoal);
+  if (pending && !pending.alreadyPromoted) {
+    pending.message = withPendingInputContextExclusion(pending.message, options.message);
+    if (pendingGoal) {
+      pending.message = withPendingGoalIntent(pending.message, pendingGoal);
+    }
   }
   // Pending input already passed the hook and normalization before acknowledgment.
   const prepared = pending

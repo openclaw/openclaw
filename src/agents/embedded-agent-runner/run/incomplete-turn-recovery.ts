@@ -6,6 +6,7 @@ import {
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
@@ -437,6 +438,8 @@ export function resolveSettledToolTerminalContinuation(
     intentionalTermination ||
     parkedCodeModeRun ||
     hasUnsettledToolError ||
+    // The caller needs a fresh skill selection; retain the actionable failure.
+    isSkillReadRecoveryMessage(attempt.lastToolError?.error) ||
     // A denied action must not reopen tools after an empty stop. Settled execution
     // failures retain their existing continuation and text-only summary contracts.
     (attempt.lastToolError?.executionStarted === false &&

@@ -24,7 +24,7 @@ export class PreparedModelRuntimeRecoveryError extends PreparedModelRuntimeOwner
   }
 }
 
-export const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
+const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
   "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED";
 
 export class PreparedModelRuntimePublicationSupersededError extends PreparedModelRuntimeOwnerNotPublishedError {
