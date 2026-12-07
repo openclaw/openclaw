@@ -308,12 +308,16 @@ suite.define(() => {
     await expectCount(sessionsPage.getByText(sessionLabel, { exact: true }), 0);
 
     requestCount = (await gateway.getRequests("sessions.list")).length;
+    // The open popover covers the empty state; dismiss it like a user would.
+    await page.keyboard.press("Escape");
+    await page.locator(".sessions-filter-popover:popover-open").waitFor({ state: "detached" });
     await sessionsPage.getByRole("button", { name: "Clear filters", exact: true }).click();
     await waitForList(gateway, requestCount);
     await sessionsPage.getByText(sessionLabel, { exact: true }).waitFor();
     const resetParams = await lastParams(gateway);
     expect(resetParams).toMatchObject({ includeUnknown: false, limit: 50 });
     expect(resetParams).not.toHaveProperty("activeMinutes");
+    await openSessionFilters(page);
     await expect.poll(() => activeMinutes.inputValue()).toBe("");
     await expect.poll(() => limit.inputValue()).toBe("50");
   });
