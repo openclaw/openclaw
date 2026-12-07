@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -188,6 +193,29 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each(["direct", "catalog", "directory"] as const)(
+    "keeps a refused %s tool listed without advertising a callable capability",
+    async (mode) => {
+      const source = tool("sessions_spawn");
+      const refused = markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+      );
+      const result = await plan({
+        visibleTools: mode === "direct" ? [refused] : [tool("dispatch_action")],
+        uncompactedTools: [refused],
+        catalogToolCount: mode === "direct" ? 0 : 1,
+        directory: mode === "directory",
+        allow: ["sessions_spawn"],
+        clientTools: [],
+      });
+      expect(result.replayAllowedToolNames.has("sessions_spawn")).toBe(true);
+      if (mode === "direct") {
+        expect(result.visibleAllowedToolNames.has("sessions_spawn")).toBe(true);
+      }
+      expect(result.capabilityToolNames.has("sessions_spawn")).toBe(false);
+    },
+  );
+
   it.each([
     { allow: ["exec"] },
     { allow: ["bash"] },

@@ -375,6 +375,7 @@ function resolveFallbackCandidatesUncached(
       requestedRouteResolution === "resolved"
         ? { provider: normalizeProviderId(providerRaw), model: modelRaw }
         : normalizeModelRef(providerRaw, modelRaw, {
+            cfg: params.cfg,
             allowPluginNormalization:
               params.allowPluginNormalization !== false &&
               allowsPluginModelNormalization({

@@ -15,8 +15,11 @@ const runner = path.resolve("scripts/e2e/lib/upgrade-survivor/run.sh");
 
 it.each([
   { scenario: "feishu-channel", version: "2026.12.1", repair: true },
+  { scenario: "feishu-channel", version: "2026.12.2", repair: true },
+  { scenario: "feishu-channel", version: "2026.12.3", repair: true },
   { scenario: "feishu-channel", version: "2026.11.10", repair: false },
   { scenario: "base", version: "2026.12.1", repair: false },
+  { scenario: "base", version: "2026.12.3", repair: false },
 ])(
   "prepares only the affected Feishu baseline ($scenario, $version)",
   ({ scenario, version, repair }) => {

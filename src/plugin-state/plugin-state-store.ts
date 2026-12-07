@@ -8,6 +8,7 @@ import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { validatePluginStateComparison } from "./plugin-state-observation.js";
 import { createPluginStateOperation } from "./plugin-state-operation.js";
 import {
@@ -80,6 +81,7 @@ import {
   replacePluginStateInWorker,
   replacePluginStateEntryInWorker,
 } from "./plugin-state-worker-client.js";
+import type { PluginStateWorkerRequests } from "./plugin-state-worker-contract.js";
 import { serializePluginStoreJson } from "./plugin-store-validation.js";
 
 export type {
@@ -636,22 +638,37 @@ export function createCorePluginStateKeyedStoreV2<T>(
 }
 
 /** Bind a core catalog read and its later replacement to the same physical store. */
+export type PreparedCorePluginStateReplacement = {
+  context: OpenClawStateWorkerContext;
+  input: PluginStateWorkerRequests["pluginState.replace"]["input"];
+};
+
 export function prepareCorePluginStateReplacement<T>(
   options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}` },
 ) {
   const prepared = prepareKeyedStoreOptions(options.ownerId, options);
   const context = captureOpenClawStateWorkerContext({ env: prepared.env });
   const scope = { ...prepared, context };
+  const prepare = (entries: ReadonlyMap<string, T>): PreparedCorePluginStateReplacement => ({
+    context,
+    input: {
+      pluginId: prepared.pluginId,
+      namespace: prepared.namespace,
+      maxEntries: prepared.maxEntries,
+      overflowPolicy: prepared.overflowPolicy,
+      entries: Array.from(entries, ([key, value]) =>
+        prepareRegisterParams(key, value, prepared.defaultTtlMs, undefined, prepared.namespace),
+      ),
+    },
+  });
   return {
+    prepare,
     async entries(): Promise<PluginStateEntry<T>[]> {
       // SAFETY: This namespace stores the core caller's serialized JSON value type.
       return (await listPluginStateInWorker(scope)) as PluginStateEntry<T>[];
     },
     async replace(entries: ReadonlyMap<string, T>, assertCurrent?: () => void): Promise<void> {
-      const values = Array.from(entries, ([key, value]) =>
-        prepareRegisterParams(key, value, prepared.defaultTtlMs, undefined, prepared.namespace),
-      );
-      await replacePluginStateInWorker({ ...scope, entries: values, assertCurrent });
+      await replacePluginStateInWorker({ ...prepare(entries).input, context, assertCurrent });
     },
   };
 }

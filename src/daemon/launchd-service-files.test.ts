@@ -10,6 +10,7 @@ import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import {
   buildLaunchAgentPlist,
+  decodeLaunchdPlistMetadata,
   readLaunchAgentProgramArgumentsFromFile as readCommand,
   resolveLaunchAgentProgramArguments,
 } from "./launchd-plist.js";
@@ -223,7 +224,71 @@ const binaryPlist = Buffer.from(
   "base64",
 );
 
+function readRawProgramArguments(job: Record<string, unknown> | undefined): string[] {
+  const args = job?.ProgramArguments;
+  if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
+    throw new Error("Expected raw ProgramArguments in rewritten plist");
+  }
+  return args;
+}
+
 describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", () => {
+  it.each([false, true])(
+    "keeps the selected executable on rewrite (private env: %s)",
+    async (wrap) => {
+      mockPlutil();
+      const { env, label, plistPath } = fixture("selected-program", {});
+      const argv = ["/usr/bin/false", "-c", 'printf "%s" "${FIXTURE:-direct}"'];
+      const plist = buildPlist({
+        programArguments: argv,
+        environment: wrap ? { FIXTURE: "private" } : {},
+      });
+      await writeFile(
+        plistPath,
+        plist.replace("<key>Label", "<key>Program</key><string>/bin/sh</string><key>Label"),
+        0o600,
+      );
+      await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+      const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+      const [argv0 = "", ...args] = readRawProgramArguments(job);
+      const executable = typeof job?.Program === "string" ? job.Program : argv0;
+      expect(spawnSync(executable, args, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
+        status: 0,
+        stdout: wrap ? "private" : "direct",
+      });
+      if (!wrap) {
+        expect(job?.Program).toBe("/bin/sh");
+        expect(argv0).toBe(argv[0]);
+      }
+    },
+  );
+
+  it("preserves the private environment when Program runs the generated wrapper", async () => {
+    mockPlutil();
+    const { env, label, plistPath, wrapper, envFile, args } = fixture("override-wrapper", {
+      FILE_ONLY: "private",
+    });
+    await stageLaunchAgent(args);
+    const command = ["/bin/sh", "-c", 'printf "%s:%s" "$INLINE" "$FILE_ONLY"'];
+    await writePlist(plistPath, {
+      program: "/bin/bash",
+      programArguments: ["/bin/sh", wrapper, envFile, ...command],
+      environment: { INLINE: "inline" },
+    });
+    await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+    const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    expect(job?.Program).toBe("/bin/bash");
+    await expect(readLaunchAgentProgramArguments(env)).resolves.toMatchObject({
+      programArguments: command,
+    });
+    const [argv0 = "", ...rest] = readRawProgramArguments(job);
+    const executable = typeof job?.Program === "string" ? job.Program : argv0;
+    expect(spawnSync(executable, rest, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
+      status: 0,
+      stdout: "inline:private",
+    });
+  });
+
   it.each([
     ["three-line PEM", "-----BEGIN PRIVATE KEY-----  \nfixture\n-----END PRIVATE KEY-----"],
     ["escaped quotes and trailing newline", "first 'quoted'\nsecond 'line'\n"],

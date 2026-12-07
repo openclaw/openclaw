@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import {
   acceptGatewayDeviceSourceAuthority,
@@ -5,6 +6,7 @@ import {
   readGatewayDeviceSourceAuthority,
   retainGatewayDeviceRevocation,
 } from "../device-revocation.js";
+import { admitOperatorTurnModel } from "../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
@@ -37,6 +39,24 @@ export async function retainTalkClientRunAuthority(
   let released = false;
   return {
     operatorAuthority: captured?.authority,
+    admitProviderModel(resolution: TalkProviderModelResolution, requested: TalkModelRequest) {
+      const authority = captured?.authority;
+      if (authority?.modelPolicy) {
+        const model =
+          normalizeOptionalString(resolution.providerConfig.model) ??
+          resolution.provider.defaultModel;
+        admitOperatorTurnModel(
+          authority,
+          model
+            ? {
+                provider: resolution.provider.id,
+                model,
+                configuredDefault: !requested.provider?.trim() && !requested.model?.trim(),
+              }
+            : undefined,
+        );
+      }
+    },
     assertCurrent() {
       if (released || sourceCurrent?.() === false) {
         throw new Error("Talk caller source ended or changed. Start a new request.");
@@ -84,3 +104,24 @@ export async function retainTalkClientRunAuthority(
 }
 
 export type TalkClientRunAuthority = Awaited<ReturnType<typeof retainTalkClientRunAuthority>>;
+
+type TalkModelRequest = { provider?: string; model?: string };
+type TalkProviderModelResolution = {
+  provider: { id: string; defaultModel?: string };
+  providerConfig: Record<string, unknown>;
+};
+
+export async function admitTalkTranscriptionModel(
+  params: Parameters<typeof retainTalkClientRunAuthority>[0],
+  resolution: TalkProviderModelResolution | { file: unknown },
+  requested: TalkModelRequest,
+) {
+  if ("provider" in resolution) {
+    const authority = await retainTalkClientRunAuthority(params);
+    try {
+      authority.admitProviderModel(resolution, requested);
+    } finally {
+      authority.release();
+    }
+  }
+}

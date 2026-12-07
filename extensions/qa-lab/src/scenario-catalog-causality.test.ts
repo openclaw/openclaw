@@ -148,11 +148,11 @@ describe("qa scenario catalog causality", () => {
     }
   });
 
-  it("runs channel work through three graceful replacements and ordinary resume inputs", async () => {
+  it("runs authenticated work with channel delivery through three graceful replacements and ordinary resume inputs", async () => {
     const fixture = createRestartFlowFixture();
     await expect(fixture.run()).resolves.toMatchObject({ status: "pass" });
     expect(fixture.events).toEqual([
-      "inbound",
+      "chat.send",
       ...[1, 2, 3].flatMap((n) => [`pending:CHECKPOINT-${n}`, `restart:${n}`, `resume:${n}`]),
       "delivery",
       "quiet:3000:1",

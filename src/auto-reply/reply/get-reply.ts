@@ -35,6 +35,7 @@ import {
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import type { ReplyPayload } from "../reply-payload.js";
+import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import { finishCommandTurn } from "./command-turn-completion.js";
@@ -109,6 +110,12 @@ async function resolveReplyFromConfig(
   configOverride: OpenClawConfig | undefined,
   baseline: ReplyDiffBaseline,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  const operatorRefusal = readChannelOperatorRefusal(ctx);
+  if (operatorRefusal) {
+    return operatorRefusal.text === undefined
+      ? undefined
+      : { text: operatorRefusal.text, isError: true };
+  }
   let opts = prepareInternalGetReplyOptions(options, ctx);
   const isFastTestEnv = isFastTestRuntimeEnv();
   const preparedReplyDispatchRuntime = configOverride

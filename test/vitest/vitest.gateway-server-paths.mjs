@@ -1,3 +1,4 @@
+import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
 // Plugin integration tests retain Gateway runtime setup outside core source.
@@ -31,6 +32,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/call-device-auth.worker.test.ts",
   "src/gateway/chat-auth-readiness.integration.test.ts",
   "src/gateway/chat-display-projection.cron.test.ts",
+  "src/gateway/chat-send-goal-first-turn.test.ts",
   "src/gateway/config-reload.activation.integration.test.ts",
   "src/gateway/config-reload.lease-retry.test.ts",
   "src/gateway/config-reload.test.ts",
@@ -49,6 +51,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/control-ui-session-prs-staleness.test.ts",
   "src/gateway/control-ui-session-prs.test.ts",
   "src/gateway/control-ui-session-task-prs.test.ts",
+  "src/gateway/control-ui.avatar-http.test.ts",
   "src/gateway/control-ui.http.test.ts",
   "src/gateway/control-ui.response-authority.test.ts",
   "src/gateway/conversation-send.test.ts",
@@ -763,7 +766,10 @@ export const gatewayCoreTestExclude = [
   "src/gateway/sessions-history-http.test.ts",
 ];
 
-export const gatewayServerExcludedTestFiles = ["src/gateway/gateway.test.ts"];
+export const gatewayServerExcludedTestFiles = [
+  "src/gateway/gateway.test.ts",
+  ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);
 const gatewayServerExcludedTestFileSet = new Set(gatewayServerExcludedTestFiles);

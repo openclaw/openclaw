@@ -7,6 +7,7 @@ import { deriveSessionMetaPatch } from "../config/sessions/metadata.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-client-identity.js";
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
+import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
@@ -24,6 +25,7 @@ import { prepareConversationCapabilityProfile } from "./conversation-capability-
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 vi.mock("./openclaw-plugin-tools.js", async (importOriginal) => ({
@@ -110,7 +112,7 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
       sourceTool: "subagent_announce",
     },
   };
-  return { sessionKey, operator, wake, update, callerContext };
+  return { sessionKey, sessionConfig, operator, wake, update, callerContext };
 }
 
 it.each(["browser", "cli", "acp"] as const)(
@@ -196,6 +198,48 @@ it("retains WebChat prompt reactions independently of an external delivery route
   expect(render(operator)).toBe(normal);
 });
 
+it("keeps the message definition when a channel turn or outbound send follows WebChat", async () => {
+  const { sessionKey, sessionConfig, operator, update, callerContext } = await webchatSession();
+  const external = {
+    Provider: "telegram",
+    Surface: "telegram",
+    OriginatingChannel: "telegram",
+    To: "telegram:owner",
+    ChatType: "direct",
+  } as const;
+  await update(external);
+  await update({ ...callerContext, OriginatingChannel: "telegram" });
+  const channelTurn: ToolOptions = {
+    ...operator,
+    messageProvider: "telegram",
+    messageChannel: "telegram",
+    messageTo: "telegram:owner",
+    clientCaps: undefined,
+  };
+  const render = (options: ToolOptions) =>
+    surface(createOpenClawCodingTools(options).filter((tool) => tool.name === "message"));
+  const expected = render(operator);
+  expect(expected).toHaveLength(1);
+  // Telegram delivers the next prompt on the same session.
+  await update(external);
+  expect(render(channelTurn)).toEqual(expected);
+  // The agent's own Telegram send records the route through outbound bookkeeping.
+  await ensureOutboundSessionEntry({
+    cfg: sessionConfig,
+    channel: "telegram",
+    route: {
+      sessionKey,
+      baseSessionKey: sessionKey,
+      peer: { kind: "direct", id: "owner" },
+      chatType: "direct",
+      from: "telegram:owner",
+      to: "telegram:owner",
+    },
+  });
+  expect(render(channelTurn)).toEqual(expected);
+  expect(render(operator)).toEqual(expected);
+});
+
 it.each([true, false])(
   "keeps GitHub definitions and the catalog across operator and wake turns (publication=%s)",
   async (githubPublicationAvailable) => {
@@ -250,6 +294,23 @@ it("refuses a wake-turn screen call without a requesting UI through the executio
     );
   }
 });
+
+it.each(["channel-owner", "unknown"] as const)(
+  "offers one automations definition with and without a %s cron management grant",
+  async (origin) => {
+    const turn = { ...userTurn, sessionKey: "agent:main:control-ui" };
+    const runId = `run-cron-manager-${origin}`;
+    const granted = await withCronManagementCaller(
+      runId,
+      async () => surface(createOpenClawCodingTools({ ...turn, runId, sessionId: "granted" })),
+      origin,
+    );
+    expect(granted.some((tool) => tool.includes('"name":"automations"'))).toBe(true);
+    // Another session id leaves nothing in process memory to carry the granted listing.
+    const ungranted = { ...turn, runId: "run-no-grant", sessionId: "fresh" };
+    expect(surface(createOpenClawCodingTools(ungranted))).toEqual(granted);
+  },
+);
 
 beforeEach(() => {
   setRuntimeConfigSnapshot(config);

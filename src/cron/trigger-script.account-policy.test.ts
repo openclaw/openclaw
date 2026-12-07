@@ -1,4 +1,9 @@
 import { expect, it, vi } from "vitest";
+// Load test-runner transforms before the real trigger's production deadline starts.
+import "../agents/acp-workspace-provisioning.js";
+import "../agents/code-mode-node.js";
+import "../agents/openclaw-tools.js";
+import "../plugins/schema-validator.js";
 import type {
   ChannelMessageActionContext,
   ChannelPlugin,
@@ -8,6 +13,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../gateway/agent-runtime-approval-authority.js";
 import { createGatewayMethodRegistry } from "../gateway/methods/registry.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import * as plugins from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-fixtures.js";
@@ -26,6 +33,9 @@ it.each(["trigger", "payload"] as const)(
   async (entry) => {
     await withCronStore("cron-account-policy", async (state) => {
       const registrySnapshot = plugins.captureActivePluginRegistrySnapshot();
+      const host = new LegacyPluginSdkResourceHost();
+      const scheduler = new GatewayScheduler();
+      host.bindScheduler(scheduler);
       try {
         const config: OpenClawConfig = {
           agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
@@ -70,18 +80,23 @@ it.each(["trigger", "payload"] as const)(
         plugins.setActivePluginRegistry(registry);
         const runtime = createCronScriptRuntime({ config, loadPluginRegistry: () => registry });
         const signal = new AbortController().signal;
-        const invoke = async (accountId: string, channel?: string) => {
+        const invoke = async (accountId: string, channel?: string, runEntry = entry) => {
           const script = `await message({ action: "send", channel: "telegram", accountId: ${JSON.stringify(accountId)}, target: "123", message: "Scheduled report" }); return { fire: false };`;
-          const jobId = `account-${entry}-${accountId}`;
+          const jobId = `account-${runEntry}-${accountId}`;
           const marker = markCronJobActive(jobId);
           const ownerSessionKey = `agent:main:telegram:${accountId}:direct:123`;
           const job: CronStoredJob = makeCronJob({
             id: jobId,
             agentId: "main",
             payload:
-              entry === "trigger"
+              runEntry === "trigger"
                 ? { kind: "agentTurn", message: "Collect the report", toolsAllow: ["message"] }
-                : { kind: "script", script, toolsAllow: ["message"] },
+                : {
+                    kind: "script",
+                    script,
+                    toolsAllow: ["message"],
+                    ...(runEntry !== entry ? { timeoutSeconds: 60 } : {}),
+                  },
             delivery: { mode: "none", channel: "slack", accountId: "delivery" },
             owner: { agentId: "main", sessionKey: ownerSessionKey, accountId },
             scheduledToolPolicy: {
@@ -111,13 +126,26 @@ it.each(["trigger", "payload"] as const)(
             },
           } satisfies Parameters<typeof runtime.evaluateTrigger>[0];
           try {
-            return await (entry === "trigger"
-              ? runtime.evaluateTrigger(params)
-              : runtime.executePayload(params));
+            return await host.run(() =>
+              runEntry === "trigger"
+                ? runtime.evaluateTrigger(params)
+                : runtime.executePayload(params),
+            );
           } finally {
             clearCronJobActive(jobId, marker);
           }
         };
+        if (entry === "trigger") {
+          // Warm the real worker and message bridge with a separate synthetic payload job.
+          // The trigger still prepares its own job and runs with its unmodified deadline.
+          const warmup = await invoke("work", "telegram", "payload");
+          expect(warmup, `fixture warmup: ${JSON.stringify(warmup)}`).toMatchObject({
+            kind: "completed",
+          });
+          expect(sendText).toHaveBeenCalledOnce();
+          expect(sendText.mock.calls[0]?.[0]).toMatchObject({ accountId: "work" });
+          sendText.mockClear();
+        }
         const expected =
           entry === "trigger" ? { kind: "evaluated", fire: false } : { kind: "completed" };
         for (const [accountId, channel, error, sends] of [
@@ -140,6 +168,11 @@ it.each(["trigger", "payload"] as const)(
       } finally {
         configSnapshot.clearRuntimeConfigSnapshot();
         plugins.restoreActivePluginRegistrySnapshot(registrySnapshot);
+        try {
+          await host.close();
+        } finally {
+          await scheduler.stop();
+        }
       }
     });
   },

@@ -70,6 +70,8 @@ Per-capability (`image`/`audio`/`video`) keys:
 
 Prompts, limits, language hints, request overrides, and provider options can be set as capability defaults or overridden on individual `tools.media.models[]` entries. Capability defaults also cover auto-detected providers when no explicit model is configured. A model list selects which entries run; it does not hide other enabled providers from provider discovery.
 
+For native Ollama image descriptions, including a text-only agent’s `view_image` calls, point `tools.media.image.baseUrl` at the server that has the vision model. A `baseUrl` on the selected model entry takes precedence. When the image server differs from the chat server, OpenClaw does not send the chat server’s API key or headers. Set headers for the image server alongside its URL. An entry that points to a different server uses its own headers, not the image defaults.
+
 ### Model entries
 
 Each `models[]` entry is a **provider** entry (default) or a **CLI** entry:
@@ -267,9 +269,8 @@ Local attachments stay within the session's allowed media roots. Directory alias
 ### File-attachment extraction
 
 - Every inbound document attachment ends in a model-visible file block. Attachments routed to image, audio, or video understanding are outside this contract; those stages own their outcomes.
-- Extracted file text is wrapped as untrusted external content before it's appended to the media prompt, using boundary markers like `<<<EXTERNAL_UNTRUSTED_CONTENT id="...">>>` / `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="...">>>` plus a `Source: External` metadata line.
-- This path intentionally omits the one-line data-boundary note to keep the media prompt short; the boundary markers and metadata still apply.
-- Unsupported files saved on local disk get self-serve guidance only when the reply runtime proves it can read host-local paths (currently non-sandboxed embedded sessions). The path is fenced as untrusted external metadata; the trusted guidance tells the agent to extract the file with its own tools, and modern Office files get an unzip hint. Generic ACP backends, URL-only attachments, and sandboxed sessions keep the plain `[Unsupported document format: <mime>. PDF and plain-text attachments can be read.]` marker.
+- Extracted file text goes inside the `<file>` block with `<file>` tags escaped. It carries no trust label: it is the sender's own attachment, the same as the message text.
+- Unsupported files saved on local disk get self-serve guidance only when the reply runtime proves it can read host-local paths (currently non-sandboxed embedded sessions). The approved path follows the guidance on its own line; the guidance tells the agent to extract the file with its own tools, and modern Office files get an unzip hint. Generic ACP backends, URL-only attachments, and sandboxed sessions keep the plain `[Unsupported document format: <mime>. PDF and plain-text attachments can be read.]` marker.
 - Files rejected by an operator-configured allowlist never include the self-serve path; a policy rejection must not coach the agent around the operator's decision.
 - Files rejected by an operator-configured `allowedMimes` list get `[Attachment type not allowed: <mime>]` instead, so the prompt never claims support the active configuration disables.
 - Read failures get `[Attachment could not be read]`.

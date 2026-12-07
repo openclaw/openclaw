@@ -1263,8 +1263,7 @@ const enSettings = {
       saved: "API key saved.",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed:
-        "API key saved, but the provider didn’t accept it. {reason} Enter a different key.",
+      checkFailed: "The provider didn’t accept this key. Enter a different one.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:

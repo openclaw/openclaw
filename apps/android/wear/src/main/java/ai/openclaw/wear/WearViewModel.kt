@@ -670,9 +670,9 @@ internal class WearViewModel(
     viewModelScope.launch {
       if (!isCurrentSessionAction(session, routeGeneration) || !sendAttemptTracker.isCurrent(attempt)) return@launch
       try {
-        val controlCompleted = repository.send(attempt)
+        val outcome = repository.send(attempt)
         if (!sendAttemptTracker.isCurrent(attempt) || !isCurrentSessionAction(session, routeGeneration)) return@launch
-        if (controlCompleted) {
+        if (outcome != null) {
           sendAttemptTracker.retire(session.key, session.phoneNodeId, attempt.idempotencyKey)
           mutableState.update { state ->
             state.copy(
@@ -680,10 +680,8 @@ internal class WearViewModel(
               pendingReply = state.pendingReply?.takeUnless { it.runId == attempt.idempotencyKey },
               replyAbort = state.replyAbort?.takeUnless { it.replyRunId == attempt.idempotencyKey },
               replyCompletion =
-                if (state.pendingReply?.runId == attempt.idempotencyKey) {
-                  WearReplyTerminal(session.key, session.phoneNodeId, attempt.idempotencyKey, WearReplyOutcome.Canceled)
-                } else {
-                  state.replyCompletion
+                state.replyCompletion ?: state.pendingReply?.takeIf { it.runId == attempt.idempotencyKey }?.let {
+                  WearReplyTerminal(session.key, session.phoneNodeId, it.runId, outcome)
                 },
             )
           }

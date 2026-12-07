@@ -30,7 +30,8 @@ export const backgroundWorkFixture = {
 export async function createBackgroundWorkInstance(port: number, notifyOnExit = false) {
   const instance = await createOpenClawTestInstance({
     name: "background-work",
-    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
+    // Keep the real Gateway state owner lock during concurrent dashboard config reads.
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined, NODE_ENV: undefined },
     config: {
       update: { checkOnStart: false },
       gateway: { controlUi: { enabled: true } },

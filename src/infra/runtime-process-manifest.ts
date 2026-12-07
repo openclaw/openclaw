@@ -497,6 +497,7 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
@@ -533,6 +534,12 @@ export const runtimeProcessHelperManifest = {
     sealed: true,
   },
 } as const;
+
+type RuntimeProcessEntrypointName = keyof ReturnType<typeof createRuntimeProcessEntrypoints>;
+type SealedTarget =
+  | keyof typeof runtimeProcessDeployManifest
+  | keyof typeof runtimeProcessHelperManifest
+  | RuntimeProcessEntrypointName;
 
 // Each sealed bootstrap selects only the sibling entries it owns.
 export const runtimeProcessSealedManifest = {
@@ -571,14 +578,7 @@ export const runtimeProcessSealedManifest = {
   string,
   {
     ownerSource: string;
-    entries: readonly (readonly [
-      keyof ReturnType<typeof createRuntimeProcessEntrypoints>,
-      (
-        | keyof typeof runtimeProcessDeployManifest
-        | keyof typeof runtimeProcessHelperManifest
-        | keyof ReturnType<typeof createRuntimeProcessEntrypoints>
-      ),
-    ])[];
+    entries: readonly (readonly [RuntimeProcessEntrypointName, SealedTarget])[];
   }
 >;
 

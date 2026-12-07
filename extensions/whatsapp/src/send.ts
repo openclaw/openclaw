@@ -40,19 +40,42 @@ import { markdownToWhatsAppChunks, resolveJidToE164, toWhatsappJid } from "./tar
 
 type PreparedWhatsAppOutboundMedia = Awaited<ReturnType<typeof prepareWhatsAppOutboundMedia>>;
 
-function requireOutboundActiveWebListener(params: { cfg: OpenClawConfig; accountId?: string }): {
+const OUTBOUND_LISTENER_WAIT_MS = 10_000;
+const OUTBOUND_LISTENER_POLL_MS = 100;
+
+async function requireOutboundActiveWebListener(params: {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  waitForReconnect?: boolean;
+}): Promise<{
   accountId: string;
   listener: ActiveWebListener;
-} {
+}> {
   const resolvedAccountId = params.accountId?.trim() || resolveDefaultWhatsAppAccountId(params.cfg);
-  const listener = getWhatsAppConnectionController(resolvedAccountId)?.getActiveListener() ?? null;
-  if (!listener) {
-    const cause = new Error(
-      `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
-    );
-    throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+  const deadline = Date.now() + (params.waitForReconnect === false ? 0 : OUTBOUND_LISTENER_WAIT_MS);
+  for (;;) {
+    const controller = getWhatsAppConnectionController(resolvedAccountId);
+    const listener = controller?.getActiveListener() ?? null;
+    if (listener) {
+      return { accountId: resolvedAccountId, listener };
+    }
+    // A registered controller without a listener is reconnecting; no controller means never started.
+    if (!controller) {
+      const cause = new Error(
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
+      );
+      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+    }
+    if (Date.now() >= deadline) {
+      const cause = new Error(
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s; retry the send.`,
+      );
+      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, OUTBOUND_LISTENER_POLL_MS);
+    });
   }
-  return { accountId: resolvedAccountId, listener };
 }
 
 async function resolveSentChatJid(
@@ -121,10 +144,11 @@ export async function sendMessageWhatsApp(
       return { messageId: "", toJid: jid };
     }
     const cfg = requireRuntimeConfig(options.cfg, "WhatsApp send");
-    const { listener: active, accountId: resolvedAccountId } = requireOutboundActiveWebListener({
-      cfg,
-      accountId: options.accountId,
-    });
+    const { listener: active, accountId: resolvedAccountId } =
+      await requireOutboundActiveWebListener({
+        cfg,
+        accountId: options.accountId,
+      });
     const account = resolveWhatsAppAccount({
       cfg,
       accountId: resolvedAccountId,
@@ -299,9 +323,10 @@ export async function sendTypingWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp typing send");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
+    waitForReconnect: false,
   });
   if (!isWhatsAppNewsletterJid(toWhatsappJid(to))) {
     await active.assertSendReady?.(to);
@@ -322,7 +347,7 @@ export async function sendReactionWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp reaction");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });
@@ -352,7 +377,7 @@ export async function editMessageWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp message edit");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });
@@ -385,7 +410,7 @@ export async function deleteMessageWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp message delete");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });
@@ -412,7 +437,7 @@ export async function sendPollWhatsApp(
   options: { verbose: boolean; accountId?: string; cfg: OpenClawConfig },
 ): Promise<{ messageId: string; toJid: string }> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp poll");
-  const { listener: active, accountId } = requireOutboundActiveWebListener({
+  const { listener: active, accountId } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });

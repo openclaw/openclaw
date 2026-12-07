@@ -29,6 +29,7 @@ const BROWSER_TARGET_ID = "openclaw-extension-relay";
 const BROWSER_CONTEXT_ID = "openclaw-extension-context";
 
 type BridgeSocket = {
+  readonly bufferedAmount: number;
   send: (data: string) => void;
   close: (code?: number, reason?: string) => void;
 };

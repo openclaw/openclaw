@@ -16176,7 +16176,7 @@ var External = [
       check_63(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
-      check_63(value.expectedLifecycleRevision)) &&
+      check_18(value.expectedLifecycleRevision)) &&
     (value.expectedPermissionMode === void 0 ||
       !("expectedPermissionMode" in value) ||
       check_887(value.expectedPermissionMode)) &&
@@ -16507,7 +16507,7 @@ var External = [
       check_63(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
-      check_63(value.expectedLifecycleRevision)) &&
+      check_18(value.expectedLifecycleRevision)) &&
     (value.expectedSandboxMode === void 0 ||
       !("expectedSandboxMode" in value) ||
       check_2418(value.expectedSandboxMode)) &&

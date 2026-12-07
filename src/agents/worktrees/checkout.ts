@@ -19,7 +19,7 @@ import {
 } from "./checkout-policy-key.js";
 import { takeWarmWorktree } from "./checkout-pool.js";
 import type { WorktreeSourceProfile } from "./checkout-profiles.js";
-import { hasWorktreeUnknownOutcome } from "./errors.js";
+import { hasWorktreeUnknownOutcome, releaseCheckoutTemplateReader } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
@@ -675,10 +675,9 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   } catch (error) {
     outcome = { error };
   }
-  await timeWorktreePreparationPhase("templateRelease", async () => {
-    const error = "error" in outcome ? outcome.error : undefined;
-    await retainedTemplate?.record.release(error);
-  });
+  await timeWorktreePreparationPhase("templateRelease", () =>
+    releaseCheckoutTemplateReader(retainedTemplate?.record, outcome),
+  );
   const failures = "error" in outcome ? [outcome.error] : [];
   if (
     ("error" in outcome || outcome.result.code !== 0) &&

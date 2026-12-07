@@ -26,6 +26,7 @@ import {
   openAiAuthProfile,
   registerSetupCompletionTests,
 } from "./setup.credentials.test-support.js";
+import { registerUpgradeTest } from "./setup.database-upgrade.test-support.js";
 import { createGatewayPasswordRefConfig } from "./setup.finalize.fixtures.test-support.js";
 import { runSetupWizard } from "./setup.js";
 import { SetupMigrationTargetChangedError } from "./setup.migration-snapshot.js";
@@ -402,11 +403,7 @@ describe("runSetupWizard", () => {
     suiteRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-onboard-suite-"));
   });
 
-  afterAll(async () => {
-    await fs.rm(suiteRoot, { recursive: true, force: true });
-    suiteRoot = "";
-    suiteCase = 0;
-  });
+  afterAll(() => fs.rm(suiteRoot, { recursive: true, force: true }));
 
   async function makeCaseDir(prefix: string): Promise<string> {
     const dir = path.join(suiteRoot, `${prefix}${++suiteCase}`);
@@ -510,6 +507,8 @@ describe("runSetupWizard", () => {
     createRuntime,
     readInitialConfig,
   });
+
+  registerUpgradeTest(makeCaseDir, readExistingModel, runWizard, persistedWizardConfigs);
 
   const configuredRemoteProbeArgs = {
     originScopedDeviceAuth: true,

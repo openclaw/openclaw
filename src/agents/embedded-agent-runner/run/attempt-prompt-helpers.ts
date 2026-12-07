@@ -325,14 +325,22 @@ export function mergeOrphanedTrailingUserPrompt(params: {
   };
 }
 
+/**
+ * Whether an attempt's file and media reads stay inside its workspace: a participation ceiling, a
+ * required workspace or configured `tools.fs.workspaceOnly`.
+ */
 export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
-  sessionAgentId: string;
+  sessionAgentId?: string;
+  requireWorkspaceOnly?: boolean;
 }): boolean {
-  return resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.sessionAgentId,
-  });
+  return (
+    params.requireWorkspaceOnly === true ||
+    resolveEffectiveToolFsWorkspaceOnly({
+      cfg: params.config,
+      agentId: params.sessionAgentId,
+    })
+  );
 }
 
 type AfterTurnRuntimeContextAttempt = Pick<

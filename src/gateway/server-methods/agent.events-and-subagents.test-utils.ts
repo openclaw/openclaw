@@ -17,7 +17,10 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
-import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
+import {
+  admittedOwnerCliClient,
+  registerAgentOwnerPolicyCases,
+} from "./agent.owner-policy.test-support.js";
 import {
   createElevatedExecApprovalFixture,
   mockTelegramSessionEntry,
@@ -66,10 +69,7 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-public-provenance-accounting",
       },
-      {
-        reqId: "public-provenance-accounting",
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
+      { reqId: "public-provenance-accounting", client: admittedOwnerCliClient() },
     );
 
     const callArgs = await waitForAgentCommandCall<{

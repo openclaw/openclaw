@@ -372,6 +372,74 @@ it.for([
   },
 );
 
+it.for([
+  { source: "device", owner: false },
+  // A host-authored, unattributed event keeps the session person's grant.
+  { source: "node", owner: true },
+] as const)(
+  "a source-less $source event turn runs as owner: $owner",
+  async ({ source, owner }, { signal, onTestFinished }) => {
+    await runEventFixture("event-device-authority", onTestFinished, async (state) => {
+      const policy = structuredClone(config);
+      policy.gateway.roles.definitions.writer.scopes = ["operator.admin"];
+      const cfg = await configureEventState(state, {
+        ...policy,
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const { profile: principal } = fixture(cfg);
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: principal.id },
+        assignedBy: { type: "system", id: "device-authority-fixture" },
+      });
+      const observed: Array<{ senderIsOwner?: boolean; gated?: unknown }> = [];
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementation(async (params) => {
+          const { tools, close } = await openEventToolHost(params, "device authority", {
+            includeOpenClawTools: true,
+          });
+          try {
+            // Owner-only tools stay listed; the gate refuses a turn without owner authority.
+            const gateway = tools.find((tool) => tool.name === "gateway")!;
+            // An owner turn would reach the Gateway config; only refusal needs an executed call.
+            const result = owner
+              ? undefined
+              : await gateway.execute("owner-only-read", {
+                  action: "config.get",
+                  path: "gateway.auth.mode",
+                });
+            observed.push({
+              senderIsOwner: params.senderIsOwner,
+              gated: (result?.details as { gated?: unknown } | undefined)?.gated,
+            });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Notification handled" }], meta: { durationMs: 1 } };
+        });
+      // The node event handler captures its target with no originating caller.
+      const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+      const context = principalContext(cfg);
+      const receipt = withPluginRuntimeGatewayContextResolver(
+        () => context,
+        () =>
+          enqueueSessionEventForHost("Notification posted: third-party text", {
+            ...scope,
+            source,
+            expectedTarget: target,
+            abortSignal: signal,
+            deliver: false,
+          }),
+      );
+      await expect(receipt.settled).resolves.toMatchObject({
+        status: "completed",
+        executionStarted: true,
+      });
+      expect(observed).toEqual([{ senderIsOwner: owner, gated: owner ? undefined : true }]);
+    });
+  },
+);
+
 describe("canonical membership role admission", () => {
   const reader: GatewayOperatorRoleDefinition = {
     scopes: ["operator.read"],

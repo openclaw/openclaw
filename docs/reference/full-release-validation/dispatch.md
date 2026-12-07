@@ -294,3 +294,8 @@ source manifest, trusted tooling, and child tuple must match.
 
 Final verification independently chooses newest available Decision/Drain artifacts;
 both bind the same plan/child tuple, retaining possibly different source attempts.
+
+When child evidence reuse is enabled and the admitted waiver policy covers the
+child role, a reuse miss or lookup error fails that child instead of dispatching
+fresh work. The waiver carries prior evidence forward; it does not authorize a
+new execution.

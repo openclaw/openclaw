@@ -17,6 +17,7 @@ import {
   SettingsSection,
   SettingsSegmented,
   SettingsStatus,
+  SettingsUnavailable,
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
@@ -64,6 +65,8 @@ type TalkViewProps = {
   catalogScope?: object | null;
   modelDefaultPending?: boolean;
   configBusy: boolean;
+  /** False when config.get sent only the public projection. */
+  settingsDisclosed?: boolean;
   onProviderChange: (providerId: string | null) => void;
   onModelChange: (model: string | null) => void;
   onVoiceChange: (voice: string | null) => void;
@@ -386,37 +389,46 @@ export function Talk(props: TalkViewProps) {
             onRetry={props.voiceWake.onRetry}
           />
         )}
-        <SettingsSection
-          title={t("talkPage.voiceSection.title")}
-          description={t("talkPage.voiceSection.description")}
+        <Show
+          when={props.settingsDisclosed !== false}
+          fallback={
+            <SettingsSection>
+              <SettingsUnavailable message={t("configView.readRestricted")} />
+            </SettingsSection>
+          }
         >
-          <Errored
-            fallback={(error) => (
-              <TalkCatalogRows {...props} catalog={{ kind: "failed", error: error() }} />
-            )}
+          <SettingsSection
+            title={t("talkPage.voiceSection.title")}
+            description={t("talkPage.voiceSection.description")}
           >
-            <Loading
-              on={props.catalogScope}
-              fallback={<TalkCatalogRows {...props} catalog={{ kind: "loading" }} />}
+            <Errored
+              fallback={(error) => (
+                <TalkCatalogRows {...props} catalog={{ kind: "failed", error: error() }} />
+              )}
             >
-              <TalkCatalogRows {...props} />
-            </Loading>
-          </Errored>
-        </SettingsSection>
-        {props.transcription && (
-          <Errored
-            fallback={(error) => props.transcription!(() => ({ kind: "failed", error: error() }))}
-          >
-            <Loading
-              on={props.catalogScope}
-              fallback={props.transcription(() => ({ kind: "loading" }))}
+              <Loading
+                on={props.catalogScope}
+                fallback={<TalkCatalogRows {...props} catalog={{ kind: "loading" }} />}
+              >
+                <TalkCatalogRows {...props} />
+              </Loading>
+            </Errored>
+          </SettingsSection>
+          {props.transcription && (
+            <Errored
+              fallback={(error) => props.transcription!(() => ({ kind: "failed", error: error() }))}
             >
-              {props.transcription(() => props.catalog)}
-            </Loading>
-          </Errored>
-        )}
+              <Loading
+                on={props.catalogScope}
+                fallback={props.transcription(() => ({ kind: "loading" }))}
+              >
+                {props.transcription(() => props.catalog)}
+              </Loading>
+            </Errored>
+          )}
+        </Show>
       </SettingsPage>
-      {props.editor}
+      <Show when={props.settingsDisclosed !== false}>{props.editor}</Show>
     </section>
   );
 }

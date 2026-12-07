@@ -28,14 +28,24 @@ export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
         }
       },
       api: {
-        env: { cfg: { session: {} } },
+        env: {
+          cfg: { session: {} },
+          gateway: {
+            call: async (
+              method: string,
+              params: { idempotencyKey: string; originatingTo: string },
+            ) => {
+              if (method !== "chat.send" || !params.originatingTo.startsWith("dm:")) {
+                throw new Error("Expected an authenticated root with a QA reply route");
+              }
+              conversationId = params.originatingTo.slice(3);
+              events.push("chat.send");
+              return { runId: params.idempotencyKey };
+            },
+          },
+        },
         transport: {
           accountId: "default",
-          sendInbound: async (input: Parameters<typeof state.addInboundMessage>[0]) => {
-            conversationId = input.conversation.id;
-            events.push("inbound");
-            return state.addInboundMessage(input);
-          },
           waitForNoOutbound: async (options: { quietMs: number; sinceIndex: number }) => {
             events.push(`quiet:${options.quietMs}:${options.sinceIndex}`);
           },
@@ -67,6 +77,7 @@ export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
           }
           return {
             assistantToolCallCounts: { exec: 3, wait: 3 },
+            userMessageCount: 4,
             lastAssistantStopReason: "stop",
           };
         },

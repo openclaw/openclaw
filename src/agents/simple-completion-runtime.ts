@@ -388,10 +388,7 @@ async function prepareModelWithCredentialsCore(
   params.signal?.throwIfAborted();
   const rawApiKey = auth.apiKey?.trim();
   if (!rawApiKey && !params.allowMissingApiKeyModes?.includes(auth.mode)) {
-    return {
-      error: formatMissingAuthError(auth, resolvedModel.provider),
-      auth,
-    };
+    return { error: formatMissingAuthError(auth, resolvedModel.provider), auth };
   }
 
   resolvedModel = attachProviderAuthAuthority(resolvedModel, getProviderAuthAuthority(auth));
@@ -485,6 +482,7 @@ async function prepareModelWithCredentialsCore(
             cfg: params.cfg,
             auth: { mode: resolvedAuth.mode, authFlow: resolvedAuth.authFlow },
             agentId: params.agentId,
+            agentDir: params.agentDir,
           }),
           providerRuntimeHandle,
         );

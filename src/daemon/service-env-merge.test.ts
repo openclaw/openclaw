@@ -128,3 +128,16 @@ it.each([
     });
   },
 );
+
+it("keeps the caller's own gateway credentials when the unit runs as another account", () => {
+  const caller = { OPENCLAW_GATEWAY_TOKEN: "caller-token", OPENCLAW_GATEWAY_PORT: "29172" };
+  const command: GatewayServiceCommandConfig = {
+    programArguments: ["node", "openclaw.mjs", "gateway", "--port", "29171"],
+    environment: { OPENCLAW_GATEWAY_TOKEN: "unit-token", OPENCLAW_GATEWAY_PORT: "29171" },
+    foreignServiceAccount: "alice",
+  };
+  expect(mergeGatewayServiceEnv(caller, command)).toBe(caller);
+  expect(
+    mergeGatewayServiceEnv(caller, { ...command, foreignServiceAccount: undefined }),
+  ).toMatchObject({ OPENCLAW_GATEWAY_TOKEN: "unit-token", OPENCLAW_GATEWAY_PORT: "29171" });
+});

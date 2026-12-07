@@ -447,23 +447,25 @@ class WearGatewayRepositoryTest {
   }
 
   @Test
-  fun sendCompletesOnlyForExplicitRunlessControlAcknowledgments() =
+  fun sendDistinguishesCompletionFromAcceptance() =
     runTest {
       val attempt = WearSendAttempt("session-1", "/stop", "wear-stop", "phone-a")
       val acknowledgments =
         listOf(
-          """{"aborted":false}""" to true,
-          """{"aborted":true}""" to true,
-          """{"runId":"wear-stop","status":"started"}""" to false,
-          "{}" to false,
-          """{"status":"started"}""" to false,
-          """{"aborted":"false"}""" to false,
-          """{"runId":"wear-stop","aborted":true}""" to false,
-          """{"status":"started","aborted":true}""" to false,
+          """{"aborted":false}""" to WearReplyOutcome.Canceled,
+          """{"aborted":true}""" to WearReplyOutcome.Canceled,
+          """{"runId":"wear-stop","status":"started"}""" to null,
+          """{"runId":"other","status":"ok"}""" to null,
+          """{"runId":"wear-stop","status":"in_flight"}""" to null,
+          "{}" to null,
+          """{"status":"started"}""" to null,
+          """{"aborted":"false"}""" to null,
+          """{"runId":"wear-stop","aborted":true}""" to null,
+          """{"status":"started","aborted":true}""" to null,
         )
-      for ((ack, controlCompleted) in acknowledgments) {
+      for ((ack, outcome) in acknowledgments) {
         val requester = RecordingRequester { _, _ -> json.parseToJsonElement(ack) }
-        assertEquals(ack, controlCompleted, WearGatewayRepository(requester).send(attempt))
+        assertEquals(ack, outcome, WearGatewayRepository(requester).send(attempt))
         assertEquals(WearRpcMethod.ChatSend, requester.calls.single().first)
         assertEquals("phone-a", requester.expectedNodeIds.single())
         assertTrue(requester.requirePreferredNodes.single())

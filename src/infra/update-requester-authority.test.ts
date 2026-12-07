@@ -422,6 +422,46 @@ it.each([undefined, "discord"])(
   },
 );
 
+it.each(["heartbeat", "heartbeat + workshop", "unknown heartbeat owner", "unrelated invalid key"])(
+  "projects retired heartbeat config for the delegated owner check (%s)",
+  async (variant) => {
+    const legacy = (owner: string) => {
+      const heartbeat: Record<string, unknown> = { every: "30m" };
+      const defaults: Record<string, unknown> = { heartbeat };
+      if (variant === "unknown heartbeat owner") {
+        heartbeat.agentId = "ghost";
+      }
+      if (variant === "unrelated invalid key") {
+        defaults.bogusKey = true;
+      }
+      const config: Record<string, unknown> = {
+        commands: { ownerAllowFrom: [`telegram:${owner}`] },
+        agents: { defaults },
+      };
+      if (variant === "heartbeat + workshop") {
+        config.skills = { workshop: { autonomous: { mode: "auto", channelNotices: true } } };
+      }
+      return JSON.stringify(config);
+    };
+    const original = legacy("1001");
+    await writeConfig(original);
+    const authority = await createDelegatedUpdateRequesterAuthority(
+      { channel: "telegram", senderId: "1001", authorizationSource: "configured-owner" },
+      "run",
+      { assertCurrent() {} },
+      env,
+    );
+    if (variant === "unknown heartbeat owner" || variant === "unrelated invalid key") {
+      expect(() => authority.isCurrent()).toThrow("Invalid config");
+      return;
+    }
+    expect(authority.isCurrent()).toBe(true);
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    await writeConfig(legacy("1002"));
+    expect(authority.isCurrent()).toBe(false);
+  },
+);
+
 it.each(["registry", "config preparation", "config recheck"])(
   "reports %s failure, not revocation",
   async (failure) => {

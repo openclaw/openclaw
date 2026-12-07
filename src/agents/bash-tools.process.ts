@@ -58,6 +58,8 @@ export type ProcessToolDefaults = {
   sessionKey?: string;
   agentId?: string;
   sessionStore?: string;
+  /** A sandboxed caller can reach ancestor processes only in this runtime. */
+  sandboxContainerName?: string;
 };
 
 const DEFAULT_LOG_TAIL_LINES = 200;
@@ -225,6 +227,7 @@ function finishedPollResult(
   return attachInternalToolResultAcknowledgement(
     textResult(text, {
       ...finishedSessionDetails(sessionId, finished),
+      output: text,
       aggregated: finished.aggregated,
     }),
     () => {
@@ -477,6 +480,7 @@ export function createProcessTool(
             textResult(text, {
               status: "running",
               sessionId,
+              output: text,
               aggregated: scopedSession.aggregated,
               name: deriveSessionName(scopedSession.command),
               ...runtime,
@@ -586,14 +590,16 @@ export function createProcessTool(
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
             return runningSessionResult(scopedSession, text);
           }
-          const payload =
-            inputAction === "paste"
-              ? encodePaste(params.text ?? "", params.bracketed !== false)
-              : inputAction === "submit"
-                ? "\r"
-                : (params.data ?? "");
-          if (inputAction === "paste" && !payload) {
-            return failText("No paste text provided.");
+          let payload = inputAction === "submit" ? "\r" : (params.data ?? "");
+          if (inputAction === "paste") {
+            const text = params.text ?? "";
+            // A shell can interpret newlines and other control characters as keystrokes.
+            const bracketed =
+              params.bracketed ?? (scopedSession.bracketedPasteEnabled || /\p{Cc}/u.test(text));
+            payload = encodePaste(text, bracketed);
+            if (!payload) {
+              return failText("No paste text provided.");
+            }
           }
           await writeProcessStdin(stdin, payload);
           if (inputAction === "write" && params.eof) {

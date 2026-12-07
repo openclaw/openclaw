@@ -1,5 +1,6 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
+  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   resolveEnvelopeFormatOptions,
@@ -10,6 +11,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -31,11 +33,15 @@ import {
   type DiscordChannelConfigResolved,
   type resolveDiscordGuildEntry,
 } from "./allow-list.js";
+import {
+  resolveDiscordDmCommandAccess,
+  resolveDiscordTextCommandAccess,
+} from "./dm-command-auth.js";
 import { formatDiscordUserTag } from "./format.js";
 import { buildDiscordInboundAccessContext } from "./inbound-context.js";
 import { buildDirectLabel, buildGuildLabel } from "./reply-context.js";
 import { deliverDiscordReply } from "./reply-delivery.js";
-import { buildDiscordConversationRouteContext } from "./route-resolution.js";
+import { buildDiscordRoutePeer } from "./route-resolution.js";
 
 const loadReplyRuntime = createLazyRuntimeModule(() => import("openclaw/plugin-sdk/reply-runtime"));
 
@@ -65,32 +71,33 @@ export async function dispatchDiscordComponentEvent(params: {
   guildInfo: ReturnType<typeof resolveDiscordGuildEntry>;
   channelConfig: DiscordChannelConfigResolved | null;
   commandAuthorized: boolean;
+  member: { hasAccessRestrictions: boolean; memberAllowed: boolean };
   eventText: string;
   commandSource?: "native";
   replyToId?: string;
+  route?: ResolvedAgentRoute;
   routeOverrides?: { sessionKey?: string; agentId?: string; accountId?: string };
 }): Promise<void> {
   const { ctx, interaction, interactionCtx, channelCtx, guildInfo, eventText } = params;
-  const { channelConfig, commandAuthorized } = params;
-  const route = resolveAgentComponentRoute({
-    ctx,
-    ...interactionCtx,
-    parentId: channelCtx.parentId,
-  });
+  const { channelConfig, commandAuthorized, member } = params;
+  const route =
+    params.route ??
+    resolveAgentComponentRoute({
+      ctx,
+      ...interactionCtx,
+      parentId: channelCtx.parentId,
+    });
   const sessionKey = params.routeOverrides?.sessionKey ?? route.sessionKey;
   const agentId = params.routeOverrides?.agentId ?? route.agentId;
   const accountId = params.routeOverrides?.accountId ?? route.accountId;
   const fromLabel = buildDiscordComponentConversationLabel(params);
-  const chatType = interactionCtx.isDirectMessage
-    ? "direct"
-    : interactionCtx.isGroupDm
-      ? "group"
-      : "channel";
-  const senderName = interactionCtx.user.globalName ?? interactionCtx.user.username;
-  const senderUsername = interactionCtx.user.username;
-  const senderTag = formatDiscordUserTag(interactionCtx.user);
+  const { isDirectMessage, isGroupDm, channelId, userId, user } = interactionCtx;
+  const chatType = isDirectMessage ? "direct" : isGroupDm ? "group" : "channel";
+  const senderName = user.globalName ?? user.username;
+  const senderTag = formatDiscordUserTag(user);
+  const sender = { id: user.id, name: user.username, tag: senderTag };
   const groupChannel =
-    !interactionCtx.isDirectMessage && channelCtx.displayChannelSlug
+    !isDirectMessage && channelCtx.displayChannelSlug
       ? `#${channelCtx.displayChannelSlug}`
       : undefined;
   const allowNameMatching = isDangerousNameMatchingEnabled(ctx.discordConfig);
@@ -100,13 +107,13 @@ export async function dispatchDiscordComponentEvent(params: {
     parentId: channelCtx.parentId,
     channelConfig,
     guildInfo,
-    sender: { id: interactionCtx.user.id, name: interactionCtx.user.username, tag: senderTag },
+    sender,
     senderName,
-    senderUsername,
+    senderUsername: user.username,
     allowNameMatching,
-    isGuild: !interactionCtx.isDirectMessage,
+    isGuild: !isDirectMessage,
   });
-  const pinnedMainDmOwner = interactionCtx.isDirectMessage
+  const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: ctx.cfg.session?.dmScope,
         allowFrom: channelConfig?.users ?? guildInfo?.users,
@@ -123,11 +130,7 @@ export async function dispatchDiscordComponentEvent(params: {
     storePath,
     sessionKey,
   });
-  const originatingTo = resolveDiscordConversationIdentity({
-    isDirectMessage: interactionCtx.isDirectMessage,
-    userId: interactionCtx.userId,
-    channelId: interactionCtx.channelId,
-  });
+  const originatingTo = resolveDiscordConversationIdentity({ isDirectMessage, userId, channelId });
   const timestamp = Date.now();
   const combinedBody = formatInboundEnvelope({
     channel: "Discord",
@@ -140,60 +143,100 @@ export async function dispatchDiscordComponentEvent(params: {
     envelope: envelopeOptions,
   });
 
-  const {
-    createReplyReferencePlanner,
-    finalizeInboundContext,
-    resolveChunkMode,
-    resolveTextChunkLimit,
-  } = await loadReplyRuntime();
+  const { createReplyReferencePlanner, resolveChunkMode, resolveTextChunkLimit } =
+    await loadReplyRuntime();
 
-  const ctxPayload = finalizeInboundContext({
-    Body: combinedBody,
-    BodyForAgent: eventText,
-    RawBody: eventText,
-    CommandBody: eventText,
-    From: interactionCtx.isDirectMessage
-      ? `discord:${interactionCtx.userId}`
-      : interactionCtx.isGroupDm
-        ? `discord:group:${interactionCtx.channelId}`
-        : `discord:channel:${interactionCtx.channelId}`,
-    To: `channel:${interactionCtx.channelId}`,
-    SessionKey: sessionKey,
-    AccountId: accountId,
-    ChatType: chatType,
-    ...buildDiscordConversationRouteContext({
-      isDirectMessage: interactionCtx.isDirectMessage,
-      isGroupDm: interactionCtx.isGroupDm,
-      directUserId: interactionCtx.userId,
-      conversationId: interactionCtx.channelId,
-      isThread: channelCtx.isThread,
-      parentConversationId: channelCtx.parentId,
-    }),
-    ConversationLabel: fromLabel,
-    SenderName: senderName,
-    SenderId: interactionCtx.userId,
-    SenderUsername: senderUsername,
-    SenderTag: senderTag,
-    GroupSubject: groupChannel,
-    GroupChannel: groupChannel,
-    MemberRoleIds: interactionCtx.memberRoleIds,
-    GroupSystemPrompt: interactionCtx.isDirectMessage ? undefined : groupSystemPrompt,
-    ConversationToolPolicy: toolPolicy,
-    GroupSpace: guildInfo?.id ?? guildInfo?.slug ?? interactionCtx.rawGuildId ?? undefined,
-    OwnerAllowFrom: ownerAllowFrom,
-    Provider: "discord" as const,
-    Surface: "discord" as const,
-    WasMentioned: true,
-    CommandAuthorized: commandAuthorized,
-    CommandTurn: createCommandTurnContext(params.commandSource ?? "text", {
+  const messageId = interaction.rawData.id;
+  const conversation = {
+    kind: chatType,
+    id: channelId,
+    parentId: channelCtx.isThread ? channelCtx.parentId : undefined,
+    threadId: channelCtx.isThread ? channelId : undefined,
+  } as const;
+  // The click was admitted above; the turn takes the sender's message decision bound to it.
+  const ingressParams = {
+    accountId,
+    cfg: ctx.cfg,
+    token: ctx.token,
+    sender,
+    allowNameMatching,
+    conversationId: channelId,
+    conversationParentId: conversation.parentId,
+    conversationThreadId: conversation.threadId,
+    contextBinding: {
+      agentId,
+      sessionKey,
+      nativeChannelId: channelId,
+      messageId,
+      inboundEventKind: "user_request" as const,
+    },
+  };
+  const channelIngress = isDirectMessage
+    ? await resolveDiscordDmCommandAccess({
+        ...ingressParams,
+        dmPolicy: ctx.dmPolicy ?? "pairing",
+        configuredAllowFrom: ctx.allowFrom ?? [],
+        eventKind: "button",
+      })
+    : await resolveDiscordTextCommandAccess({
+        ...ingressParams,
+        isGroupDm,
+        ownerAllowFrom: ctx.allowFrom,
+        memberAccessConfigured: member.hasAccessRestrictions,
+        memberAllowed: member.memberAllowed,
+        allowTextCommands: false,
+        hasControlCommand: false,
+      });
+  const ctxPayload = (ctx.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext)({
+    channel: "discord",
+    channelIngress,
+    accountId,
+    messageId,
+    timestamp,
+    from: `discord:${isDirectMessage ? userId : `${chatType}:${channelId}`}`,
+    sender: {
+      id: userId,
+      name: senderName,
+      username: user.username,
+      tag: senderTag,
+      roles: interactionCtx.memberRoleIds,
+    },
+    conversation: {
+      ...conversation,
+      nativeChannelId: channelId,
+      routePeer: buildDiscordRoutePeer({
+        isDirectMessage,
+        isGroupDm,
+        directUserId: userId,
+        conversationId: channelId,
+      }),
+      label: fromLabel,
+      spaceId: guildInfo?.id ?? guildInfo?.slug ?? interactionCtx.rawGuildId ?? undefined,
+    },
+    route: { agentId, accountId, routeSessionKey: sessionKey },
+    reply: {
+      to: `channel:${channelId}`,
+      originatingTo: originatingTo ?? `channel:${channelId}`,
+    },
+    message: { body: combinedBody, rawBody: eventText },
+    access: {
+      toolPolicy,
+      mentions: { canDetectMention: true, wasMentioned: true },
+      commands: { authorized: commandAuthorized },
+    },
+    commandTurn: createCommandTurnContext(params.commandSource ?? "text", {
       authorized: commandAuthorized,
       body: eventText,
     }),
-    CommandSource: params.commandSource ?? "text",
-    MessageSid: interaction.rawData.id,
-    Timestamp: timestamp,
-    OriginatingChannel: "discord" as const,
-    OriginatingTo: originatingTo ?? `channel:${interactionCtx.channelId}`,
+    extra: {
+      // The interaction identifies the click, not a message Discord can reply to.
+      ReplyThreading: { implicitCurrentMessage: "deny" },
+      GroupSubject: groupChannel,
+      GroupChannel: groupChannel,
+      GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
+      OwnerAllowFrom: ownerAllowFrom,
+      CommandSource: params.commandSource ?? "text",
+    },
   });
 
   const deliverTarget = `channel:${interactionCtx.channelId}`;

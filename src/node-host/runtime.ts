@@ -331,6 +331,7 @@ export async function prepareNodeHostRuntime(params?: {
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
+              gatewayProxyEnv: params?.ephemeral ? undefined : env,
               managedIdentityTransport,
               platformTrust,
               onCapacityChanged: onRunnerCapacityChanged,
@@ -383,14 +384,11 @@ export async function prepareNodeHostRuntime(params?: {
       const pluginCommandContext: OpenClawPluginNodeHostCommandContext = {
         sendNodeEvent: async (event, payload) =>
           await client.request("node.event", buildNodeEventParams(event, payload)),
-        ...(workerWorkspace
-          ? {
-              acquireManagedWorkspaceAsync: (request) =>
-                workerWorkspace.acquireManagedWorkspaceAsync(request),
-              acquireManagedWorkspace: (request) =>
-                workerWorkspace.acquireManagedWorkspace(request),
-            }
-          : {}),
+        ...(workerWorkspace && {
+          acquireManagedWorkspaceAsync: (request) =>
+            workerWorkspace.acquireManagedWorkspaceAsync(request),
+          acquireManagedWorkspace: (request) => workerWorkspace.acquireManagedWorkspace(request),
+        }),
       };
       let currentPluginNodeHost = pluginNodeHost;
       let currentManifest = manifest;

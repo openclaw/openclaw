@@ -16,6 +16,7 @@ import { createOperatorAuthorityInactiveError } from "../infra/operator-authorit
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
   intersectOperatorScopes,
+  operatorScopeSatisfied,
   resolveMissingOperatorScope,
   roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
@@ -486,6 +487,7 @@ export async function prepareGatewayOperatorRunAuthority(
     assertAdmissionCurrent();
     const authority = createAdmittedRunOperatorAuthority({
       ...admission,
+      requesterOwner: operatorScopeSatisfied("operator.admin", scopes),
       canonicalIdentity: { profileId: capturedProfile.profileId },
       clientId: client.internal?.syntheticClient ? undefined : client.connect.client.id,
       recoverySnapshot,

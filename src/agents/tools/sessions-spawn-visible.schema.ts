@@ -4,7 +4,7 @@ import {
   SessionMoveDeviceTargetSchema,
   SessionMoveProfileTargetSchema,
 } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
-import { WORKTREE_NAME_PATTERN } from "../worktrees/name.js";
+import { validateName, WORKTREE_NAME_PATTERN } from "../worktrees/name.js";
 import { readToolStringParam, ToolInputError } from "./common.js";
 
 export const SessionsSpawnPlacementSchema = Type.Union([
@@ -142,4 +142,52 @@ export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string 
     corrected.worktree = true;
   }
   return `sessions_spawn(${JSON.stringify({ ...corrected, runtime: "subagent", visible: true })})`;
+}
+
+/** Placed repositories use idle creation; the worker checks out after dispatch. */
+export function resolveVisibleSpawnCheckout(
+  placed: boolean,
+  {
+    projectGitUrl,
+    worktree,
+    worktreeName,
+    worktreeBaseRef,
+  }: {
+    projectGitUrl?: string;
+    worktree: boolean;
+    worktreeName?: string;
+    worktreeBaseRef?: string;
+  },
+) {
+  if (placed && projectGitUrl) {
+    if (worktreeName !== undefined) {
+      throw new ToolInputError(
+        "worktreeName is unavailable when placement checks out projectGitUrl on a remote worker. Omit worktreeName; use worktreeBaseRef to choose the branch, tag, or commit.",
+      );
+    }
+    return {
+      repository: { url: projectGitUrl, ...(worktreeBaseRef ? { ref: worktreeBaseRef } : {}) },
+    };
+  }
+  return {
+    ...(projectGitUrl ? { projectGitUrl } : {}),
+    ...(worktree ? { worktree: true } : {}),
+    ...(worktreeName ? { worktreeName } : {}),
+    ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+  };
+}
+
+export function readVisibleSpawnWorktreeName(checkoutParams: Record<string, unknown>) {
+  const worktreeName = readToolStringParam(checkoutParams, "worktreeName", {
+    trim: false,
+    allowEmpty: true,
+  });
+  if (worktreeName !== undefined) {
+    try {
+      validateName(worktreeName);
+    } catch (error) {
+      throw new ToolInputError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return worktreeName;
 }

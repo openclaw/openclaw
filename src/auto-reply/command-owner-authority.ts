@@ -8,6 +8,8 @@ type CommandOwnerAuthority = Readonly<{
   isCurrent: () => boolean;
   /** Exact native identity accepted by the host ingress, never a delivery projection. */
   channelPrincipal?: Readonly<UserChannelIdentity>;
+  /** Bound from the configured-owner admission, not from linked-admin scope. */
+  configuredChannelOwner?: true;
   recoveryReference?: CommandOwnerReference;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** The requester's own live check for work that outlives this source occurrence. */
@@ -30,6 +32,7 @@ export function bindCommandOwnerAuthority(context: object, authority: CommandOwn
     channelPrincipal:
       authority.channelPrincipal && Object.freeze({ ...authority.channelPrincipal }),
     operatorAuthority,
+    configuredChannelOwner: authority.configuredChannelOwner,
     successor: authority.successor,
     isCurrent: checkCurrent,
   };

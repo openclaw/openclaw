@@ -34,6 +34,12 @@ export function finishCliFrames(
 export function claudeMessageStart(id?: string) {
   return claudeStreamEvent({ type: "message_start", ...(id ? { message: { id } } : {}) });
 }
+export const claudeStopHookFeedback = {
+  type: "user",
+  isSynthetic: true,
+  parent_tool_use_id: null,
+  message: { role: "user", content: [{ type: "text", text: "Stop hook feedback:\nRewrite." }] },
+};
 export const claudeMessageStop = () => claudeStreamEvent({ type: "message_stop" });
 
 export function createClaudeParser(overrides: Partial<CliJsonlStreamingParserOptions> = {}) {

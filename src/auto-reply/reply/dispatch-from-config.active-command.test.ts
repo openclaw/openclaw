@@ -183,7 +183,7 @@ it.each([
   expect(resolver).not.toHaveBeenCalled();
 });
 
-it.each(["/login cancel", "/reset", "/new continue"])(
+it.each(["/login cancel", "/acp cancel", "/reset", "/new continue"])(
   "admits %s past a command ticket while executable commands wait",
   async (body) => {
     const { key, start, close } = commandFixture("text", false);

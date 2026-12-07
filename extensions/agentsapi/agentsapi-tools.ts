@@ -263,7 +263,8 @@ export async function buildAgentsApiToolSurface(
   let lastToolError: AgentsApiToolSurface["lastToolError"];
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
-  // Cap for strings this adapter builds after the result bound (errors, serialized output).
+  // Image placeholders this adapter serializes can still exceed the cap after the bound, which
+  // keeps image blocks; errors arrive already bounded.
   const maxOutputChars =
     contextTokens === undefined
       ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS
@@ -583,8 +584,6 @@ export async function buildAgentsApiToolSurface(
           assertCurrent();
           signal.throwIfAborted();
           dispatchAfterHook(presented);
-          // The bound reserved this serialization's separators and placeholders; the cap here
-          // never cuts a bounded result.
           const text = sliceToolResultTextToBudget(
             serializeFunctionOutput(presented.content) || "Tool completed with no text output.",
             maxOutputChars,
@@ -598,6 +597,7 @@ export async function buildAgentsApiToolSurface(
         },
         onError: ({
           error,
+          message,
           boundary,
           executedArguments,
           rawResult,
@@ -606,7 +606,6 @@ export async function buildAgentsApiToolSurface(
           executionBoundary = boundary;
           executedArgs = executedArguments;
           startedAt = invocationStartedAt;
-          const message = formatToolExecutionErrorMessage(error, "OpenClaw tool failed");
           const disposition =
             getBeforeToolCallFailureDisposition(error) ??
             (signal.aborted ? "cancelled" : resolveToolExecutionErrorKind(error));
@@ -616,11 +615,7 @@ export async function buildAgentsApiToolSurface(
           signal.throwIfAborted();
           assertCurrent();
           dispatchAfterHook(undefined, message);
-          return {
-            transcriptResult: failed,
-            success: false,
-            error: sliceToolResultTextToBudget(message, maxOutputChars),
-          };
+          return { transcriptResult: failed, success: false, error: message };
         },
       });
       await recordAgentsApiToolTranscript(

@@ -350,7 +350,7 @@ describe("maintenance lease heartbeat", () => {
   it.for(["replacement", "expiry", "deletion"] as const)(
     "does not resurrect ownership after %s",
     async (failure, { state }) => {
-      let observation: BigInt64Array | undefined;
+      let observation: BigInt64Array;
       heartbeatWorkers.onCreate = (_worker, workerOptions) => {
         observation = new BigInt64Array(workerOptions.workerData.shared);
       };
@@ -378,8 +378,12 @@ describe("maintenance lease heartbeat", () => {
             { env: state.env },
           );
           changed = readLease(state.env);
-          block(450);
-          observedStatus = Atomics.load(observation!, leaseHeartbeatState.status);
+          // Keep parent callbacks blocked: only the worker may publish loss before assertOwned.
+          const deadline = performance.now() + 5_000;
+          do {
+            Atomics.wait(observation, leaseHeartbeatState.status, leaseHeartbeatState.ready, 10);
+            observedStatus = Atomics.load(observation, leaseHeartbeatState.status);
+          } while (observedStatus === leaseHeartbeatState.ready && performance.now() < deadline);
           try {
             lease.assertOwned();
           } catch {

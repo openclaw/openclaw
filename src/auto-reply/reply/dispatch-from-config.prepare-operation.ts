@@ -223,7 +223,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     completeDispatchReplyOperation();
     return {
       status: "complete" as const,
-      result: attachSourceReplyDeliveryMode({ queuedFinal, counts }),
+      result: attachSourceReplyDeliveryMode({ queuedFinal, counts, commandReply: true }),
     };
   };
   // Stop retains its own source until its exchange is recorded, so later input persists after it.

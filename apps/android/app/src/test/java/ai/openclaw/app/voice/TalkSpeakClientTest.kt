@@ -13,11 +13,11 @@ class TalkSpeakClientTest {
   @Test
   fun serializesParsedDirectiveWithStableBytesAndOmitsOnce() =
     runTest {
-      var request: Triple<String, String, Long>? = null
+      var request: Pair<String, String>? = null
       val client =
         TalkSpeakClient(
-          requestDetailed = { method, paramsJson, timeoutMs ->
-            request = Triple(method, paramsJson, timeoutMs)
+          requestDetailed = { method, paramsJson, _ ->
+            request = method to paramsJson
             GatewaySession.RpcResult(ok = false, payloadJson = null, error = null)
           },
         )
@@ -33,11 +33,11 @@ class TalkSpeakClientTest {
 
       val expectedJson =
         """{"text":"Say \"hello\".","voiceId":"v","modelId":"m","outputFormat":"pcm","speed":1.25,"rateWpm":0,"stability":0.0,"similarity":0.4,"style":0.0,"speakerBoost":false,"seed":42,"normalize":"auto","language":"en","latencyTier":0}"""
-      assertEquals(Triple("talk.speak", expectedJson, 45_000L), request)
+      assertEquals("talk.speak" to expectedJson, request)
 
       for (directive in listOf(null, TalkDirective(once = true))) {
         client.synthesize(text = "Hello", directive = directive)
-        assertEquals(Triple("talk.speak", """{"text":"Hello"}""", 45_000L), request)
+        assertEquals("talk.speak" to """{"text":"Hello"}""", request)
       }
     }
 

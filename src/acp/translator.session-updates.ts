@@ -2,7 +2,8 @@ import type { AgentContext, PromptRequest, SessionUpdate } from "@agentclientpro
 import { THINKING_LEVELS_HELP } from "../auto-reply/thinking.shared.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
-import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
+import type { AcpEventLedger } from "./event-ledger.js";
+import type { AcpEventLedgerReplay } from "./event-ledger.types.js";
 
 const AVAILABLE_COMMANDS = [
   { name: "help", description: "Show help and common commands." },
@@ -104,14 +105,14 @@ export class AcpTranslatorSessionUpdates {
     }
   }
 
-  async readLedgerSessionKey(sessionId: string): Promise<string | undefined> {
+  async readLedgerSessionBinding(lookup: Parameters<AcpEventLedger["readSessionBinding"]>[0]) {
     if (this.stopped) {
       return undefined;
     }
     try {
-      return await this.track(this.options.eventLedger.readSessionKey({ sessionId }));
+      return await this.track(this.options.eventLedger.readSessionBinding(lookup));
     } catch (err) {
-      this.options.log(`event ledger session-key lookup failed for ${sessionId}: ${String(err)}`);
+      this.options.log(`event ledger binding lookup failed: ${String(err)}`);
       return undefined;
     }
   }
@@ -123,20 +124,6 @@ export class AcpTranslatorSessionUpdates {
     return this.readReplay(
       () => this.options.eventLedger.readReplay(params),
       `replay fallback for ${params.sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionId(sessionId: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionId({ sessionId }),
-      `exact replay fallback for ${sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionKey(sessionKey: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionKey({ sessionKey }),
-      `session-key replay fallback for ${sessionKey}`,
     );
   }
 

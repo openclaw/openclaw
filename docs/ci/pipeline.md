@@ -591,8 +591,10 @@ Markdown inputs remain selected; workspace templates under
 When `docker-seed-e2e` selects the published upgrade survivor, it uploads
 `docker-seed-upgrade-survivor-proof` even after a failure. The artifact contains
 scheduler summaries and sanitized survivor reports. Failed reports include
-bounded, redacted baseline and candidate agent-turn output; private scenario
-state and raw logs remain outside the upload.
+bounded, redacted baseline and candidate agent-turn output. Both successful and
+failed legacy-operator reports keep bounded, redacted formerly bundled Doctor
+proof output and registry logs; private scenario state and raw logs remain
+outside the upload.
 
 Full upstream `main` pushes run the operator config and prior-release state
 startup corpora once through the Node `runtime-config` owner. Upstream pull
@@ -1204,6 +1206,10 @@ installed Node, Vite, and dependencies. The temporary base's CSS sidecars are
 normalized through the candidate's pinned compressor before comparison. The
 report identifies both revisions and the toolchain. There is no manually updated
 CSS baseline, and the cumulative ceilings still bound a series of small changes.
+If historical source preparation or its UI build exits unsuccessfully with the
+candidate toolchain, CI reports the unavailable comparison and enforces the
+candidate's absolute budgets. Candidate build failures, interrupted processes,
+and process-launch failures remain fatal.
 If a base already exceeds a size ceiling, the head may hold or reduce that
 surface, but growth beyond 64 bytes of gzip build variance fails the check.
 Request counts have no variance allowance. Locale comparisons track each locale

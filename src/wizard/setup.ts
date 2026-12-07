@@ -13,10 +13,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { preserveGatewaySshRemotePort } from "../gateway/connection-details.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import {
-  buildPluginCompatibilitySnapshotNotices,
-  formatPluginCompatibilityNotice,
-} from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveUserPath } from "../utils.js";
@@ -34,6 +30,7 @@ import {
   SetupMigrationTargetChangedError,
 } from "./setup.migration-snapshot.js";
 import { runSetupModelAuthStep, type SetupModelAuthCandidate } from "./setup.model-auth.js";
+import { setupAgentNeedsDatabaseUpgrade, showSetupPluginCompatibility } from "./setup.preflight.js";
 import { resolveSetupSecretInputString } from "./setup.secret-input.js";
 import {
   hasQuickstartGatewayOverrides,
@@ -123,25 +120,9 @@ async function runSetupWizardOnce(
 
   baseConfig = await requestTelemetryConsent({ opts, prompter, config: baseConfig });
 
-  const compatibilityNotices = snapshot.valid
-    ? buildPluginCompatibilitySnapshotNotices({ config: baseConfig })
-    : [];
-  if (compatibilityNotices.length > 0) {
-    await prompter.note(
-      [
-        `Detected ${compatibilityNotices.length} plugin compatibility notice${compatibilityNotices.length === 1 ? "" : "s"} in the current config.`,
-        ...compatibilityNotices
-          .slice(0, 4)
-          .map((notice) => `- ${formatPluginCompatibilityNotice(notice)}`),
-        ...(compatibilityNotices.length > 4
-          ? [`- ... +${compatibilityNotices.length - 4} more`]
-          : []),
-        "",
-        `Review: ${formatCliCommand("openclaw doctor")}`,
-        `Inspect: ${formatCliCommand("openclaw plugins inspect --all")}`,
-      ].join("\n"),
-      t("wizard.setup.pluginCompatibilityTitle"),
-    );
+  const compatibilityNotice = snapshot.valid && showSetupPluginCompatibility(baseConfig, prompter);
+  if (compatibilityNotice) {
+    await compatibilityNotice;
   }
 
   const quickstartHint = t("wizard.setup.flowQuickstartHint", {
@@ -474,6 +455,15 @@ async function runSetupWizardOnce(
     logConfigUpdated(runtime);
     await prompter.outro(t("wizard.setup.remoteConfigured"));
     return;
+  }
+
+  if (hasAuthoredRoster && (await setupAgentNeedsDatabaseUpgrade(baseConfig))) {
+    await prompter.outro(
+      t("wizard.setup.databaseUpgradeRequired", {
+        command: formatCliCommand("openclaw doctor --fix"),
+      }),
+    );
+    return runtime.exit(1);
   }
 
   const workspaceInput =

@@ -66,7 +66,7 @@ const {
   resolveExistingKey,
   hasExistingKey,
   hasKeyInEnv,
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
   hasAuthProfileForProvider,
   isContainerEnvironment,
   startOnboardingGatewayProcess,
@@ -152,8 +152,9 @@ vi.mock("../agents/tools/model-config.helpers.js", () => ({
   hasAuthProfileForProvider,
 }));
 
+// mock-isolation: Setup summaries use fixture providers, not installed plugins.
 vi.mock("../web-search/runtime.js", () => ({
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
 }));
 
 vi.mock("../daemon/service.js", async (importOriginal) => ({
@@ -1265,7 +1266,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("only reports legacy auto-detect for runtime-visible providers", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
+    listWebSearchProviders.mockReturnValue([
       createWebSearchProviderEntry({
         id: "perplexity",
         label: "Perplexity Search",
@@ -1286,7 +1287,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("uses configured provider resolution instead of the active runtime registry", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
+    listWebSearchProviders.mockReturnValue([
       createWebSearchProviderEntry({
         id: "firecrawl",
         label: "Firecrawl Search",
@@ -1310,7 +1311,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("reports OAuth-backed web search as enabled without an API key", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
+    listWebSearchProviders.mockReturnValue([
       createWebSearchProviderEntry({
         id: "grok",
         label: "Grok (xAI)",
@@ -1356,7 +1357,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("reports a keyless provider as ready without prompting for an API key", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
+    listWebSearchProviders.mockReturnValue([
       createWebSearchProviderEntry({
         id: "parallel-free",
         label: "Parallel Search (Free)",
