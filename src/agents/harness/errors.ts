@@ -109,7 +109,7 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
  * refused before it sent a native turn. Core may retry the same admitted run after
  * a bounded wait, but only while the whole run has observed no native work.
  */
-export const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
 
 export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarnessPreflightError {
   return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_BUSY_CODE;

@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import {
-  AGENT_HARNESS_THREAD_BUSY_CODE,
-  AgentHarnessPreflightError,
-} from "../../agents/harness/errors.js";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   createMinimalRunAgentTurnParams,
@@ -20,7 +17,7 @@ const state = await setupAgentRunnerExecutionTestState();
 // Mirrors the owner-certified refusal a native harness raises while another run holds
 // its thread, before any native turn starts (openclaw#206500).
 class ThreadBusyRefusal extends AgentHarnessPreflightError {
-  override readonly code = AGENT_HARNESS_THREAD_BUSY_CODE;
+  override readonly code = "NATIVE_THREAD_BUSY";
   constructor() {
     super("Codex thread thread-1 still has background work after waiting for cleanup");
   }

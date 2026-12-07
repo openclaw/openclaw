@@ -169,7 +169,6 @@ export type {
   AgentHarnessSupportContext,
 } from "../agents/harness/types.js";
 export {
-  AGENT_HARNESS_THREAD_BUSY_CODE,
   AgentHarnessModelRequestPolicyError,
   AgentHarnessPreflightError,
   AgentHarnessRuntimeUpdateRequiredError,
