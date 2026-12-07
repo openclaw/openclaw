@@ -102,3 +102,29 @@ it.each([
 ] satisfies [string, unknown, string][])("rejects %s", async (_name, channels, error) => {
   await expect(capture(channels).run()).rejects.toThrow(error);
 });
+
+it("keeps an explicitly pinned model ahead of provider query.model", async () => {
+  const { run, getRequest } = capture();
+  const result = await run({
+    baseUrl: "https://api.example.com/v1/",
+    model: "nova-3",
+    query: { model: "nova-2", punctuate: true },
+  });
+  const url = new URL(expectDefined(getRequest().url, "Deepgram request URL"));
+  expect(url.searchParams.get("model")).toBe("nova-3");
+  expect(url.searchParams.get("punctuate")).toBe("true");
+  expect(result.model).toBe("nova-3");
+});
+
+it("uses provider query.model when no explicit model is provided", async () => {
+  const { run, getRequest } = capture();
+  const result = await run({
+    baseUrl: "https://api.example.com/v1/",
+    model: " ",
+    query: { model: "nova-2", punctuate: true },
+  });
+  const url = new URL(expectDefined(getRequest().url, "Deepgram request URL"));
+  expect(url.searchParams.get("model")).toBe("nova-2");
+  expect(url.searchParams.get("punctuate")).toBe("true");
+  expect(result.model).toBe("nova-2");
+});

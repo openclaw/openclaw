@@ -3,7 +3,7 @@ import type {
   AudioTranscriptionResult,
 } from "openclaw/plugin-sdk/media-understanding";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { setDeepgramQueryParam } from "./audio-query.js";
+import { applyDeepgramListenQueryParams, resolveDeepgramAudioModel } from "./audio-query.js";
 
 export const DEFAULT_DEEPGRAM_AUDIO_BASE_URL = "https://api.deepgram.com/v1";
 export const DEFAULT_DEEPGRAM_AUDIO_MODEL = "nova-3";
@@ -50,7 +50,12 @@ export async function transcribeDeepgramAudio(
     requireTranscriptionText,
   } = await import("openclaw/plugin-sdk/provider-http");
   const { isDeepgramFluxModel, transcribeDeepgramFluxAudio } = await import("./audio-flux.js");
-  const model = params.model?.trim() || DEFAULT_DEEPGRAM_AUDIO_MODEL;
+  const explicitModel = params.model?.trim() || undefined;
+  const model = resolveDeepgramAudioModel({
+    model: explicitModel,
+    defaultModel: DEFAULT_DEEPGRAM_AUDIO_MODEL,
+    query: params.query,
+  });
   const flux = isDeepgramFluxModel(model);
   const requestConfig = resolveProviderHttpRequestConfigWithOriginTrust({
     baseUrl: params.baseUrl,
@@ -72,18 +77,12 @@ export async function transcribeDeepgramAudio(
   const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } = requestConfig;
 
   const url = new URL(`${baseUrl}/listen`);
-  url.searchParams.set("model", model);
-  if (params.language?.trim()) {
-    url.searchParams.set("language", params.language.trim());
-  }
-  if (params.query) {
-    for (const [key, value] of Object.entries(params.query)) {
-      if (value === undefined) {
-        continue;
-      }
-      setDeepgramQueryParam(url.searchParams, key, value);
-    }
-  }
+  applyDeepgramListenQueryParams(url.searchParams, {
+    model,
+    explicitModel,
+    language: params.language,
+    query: params.query,
+  });
 
   const body = new Uint8Array(params.buffer);
   const { response: res, release } = await postTranscriptionRequest({
