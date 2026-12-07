@@ -1,6 +1,9 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
-import { hasSessionRestartResume } from "../../../config/sessions/session-restart-recovery.js";
+import {
+  hasSessionRestartResume,
+  isRestartRecoveryPending,
+} from "../../../config/sessions/session-restart-recovery.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
@@ -217,12 +220,7 @@ async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<bool
     readConsistency: "latest",
     hydrateSkillPromptRefs: false,
   });
-  return (
-    session?.sessionId === sessionId &&
-    session.lifecycleRunId === entry.runId &&
-    session.status === undefined &&
-    session.endedAt === undefined
-  );
+  return isRestartRecoveryPending(session, { runId: entry.runId, sessionId });
 }
 
 /**

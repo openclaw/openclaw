@@ -3,6 +3,7 @@ import type { resolveSessionYieldWait } from "../agents/subagents/registry/subag
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
+import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
   createRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
@@ -187,7 +188,10 @@ export function resolveStartupRestartMarker(
     sameRunAsSnapshot &&
     selected.status === undefined &&
     // A crashed child resumes only while its open registry row still owes this exact run.
-    (!skip || (skip === "subagent" && retained?.runId === selected.lifecycleRunId)) &&
+    (!skip ||
+      (skip === "subagent" &&
+        retained !== undefined &&
+        isRestartRecoveryPending(selected, { runId: retained.runId }))) &&
     !hasAgentRunContextExecutionOwner(selected.lifecycleRunId) &&
     (!selected.activeWriterRunId || !hasAgentRunContextExecutionOwner(selected.activeWriterRunId))
       ? selected.lifecycleRunId
