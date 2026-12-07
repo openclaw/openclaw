@@ -8,7 +8,6 @@ import type { MemorySearchRequest } from "../../plugins/memory-provider-runtime-
 import { getActiveMemoryProviderCore } from "../../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
-import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
@@ -140,21 +139,13 @@ async function captureMemoryReadAuthority(
 
 /**
  * Operator reads release an agent's private memory, which session turns reach
- * only with the owner audience. A role's agent ceiling bounds every read; on a
- * shared Gateway, content reads also need an administrator, matching the owner
- * status that grants that audience to a turn.
+ * only with the owner audience. On a shared Gateway, content reads need an
+ * administrator, matching the owner status that grants that audience to a turn.
  */
 function assertOperatorMemoryAccess(params: {
-  client: GatewayRequestHandlerOptions["client"];
-  cfg: OpenClawConfig;
-  agentId: string;
   operation: ReturnType<typeof parseOperation>;
   scopes: readonly string[];
 }): void {
-  const roleAgents = resolveOperatorRoleAgents(params.client, params.cfg);
-  if (roleAgents && !roleAgents.includes(params.agentId)) {
-    throw new Error(`Your operator role does not include agent "${params.agentId}".`);
-  }
   if (
     params.operation.kind !== "health" &&
     !params.scopes.includes(ADMIN_SCOPE) &&
@@ -193,6 +184,9 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
     return;
   }
+  if (refuseAgentOutsideRole(client, cfg, agentId, respond)) {
+    return;
+  }
 
   let open = true;
   const assertRequestCurrent = () => {
@@ -208,7 +202,7 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     assertRequestCurrent();
     captured = await captureMemoryReadAuthority(options, assertRequestCurrent);
     const { scopes, assertCurrent } = captured;
-    assertOperatorMemoryAccess({ client, cfg, agentId, operation, scopes });
+    assertOperatorMemoryAccess({ operation, scopes });
     assertCurrent();
     const acquired = await getActiveMemoryProviderCore({
       cfg,

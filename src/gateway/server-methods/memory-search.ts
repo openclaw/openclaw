@@ -155,6 +155,9 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
       return;
     }
   }
+  if (refuseAgentOutsideRole(options.client, cfg, agentId, respond)) {
+    return;
+  }
   // Only a native owner is asked for its backend; a legacy runtime keeps its manager calls.
   const backend = isActiveMemoryProviderNative({ cfg, agentId })
     ? resolveActiveMemoryBackendConfig({ cfg, agentId })
