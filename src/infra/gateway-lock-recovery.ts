@@ -267,22 +267,26 @@ export async function recoverGatewayLock(
         return true;
       };
       unchanged();
-      held.push(
-        acquireFileLockSync(pathname, {
-          lockPath: pathname,
-          retry: { retries: 0 },
-          timeoutMs: 0,
-          staleRecovery: "remove-if-unchanged",
-          reentrantOwner: payload.ownerId,
-          payload: () => payload,
-          parsePayload: (raw) => ({ raw }),
-          shouldReclaim: unchanged,
-          shouldRemoveStaleLock: ({ raw }) => {
-            unchanged();
-            return raw === observed?.raw;
-          },
-        }),
-      );
+      const lock = acquireFileLockSync(pathname, {
+        lockPath: pathname,
+        retry: { retries: 0 },
+        timeoutMs: 0,
+        staleRecovery: "remove-if-unchanged",
+        reentrantOwner: payload.ownerId,
+        payload: () => payload,
+        parsePayload: (raw) => ({ raw }),
+        shouldReclaim: unchanged,
+        shouldRemoveStaleLock: ({ raw }) => {
+          unchanged();
+          return raw === observed?.raw;
+        },
+      });
+      held.push(lock);
+      if (pathname === inspection.reservation?.path) {
+        // The state owner lock already excludes new Doctor reservations. Release
+        // restoration priority before database admission needs to identify its holder.
+        lock.release();
+      }
     }
     const acquiredCustody = acquireGatewayStateOwner({
       databasePath: inspection.databasePath,

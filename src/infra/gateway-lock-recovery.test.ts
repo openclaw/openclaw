@@ -70,6 +70,10 @@ describe("explicit Gateway lock recovery", () => {
     await expect(confirm()).rejects.toThrow(/still live|Cannot verify that PID/);
     expect(fs.readFileSync(reservationPath, "utf8")).toBe(JSON.stringify(holder));
     fs.writeFileSync(reservationPath, JSON.stringify({ ...holder, pid: 2_147_483_647 }));
+    vi.spyOn(
+      await import("./gateway-lock-payload.js"),
+      "readGatewayLockProcessNamespace",
+    ).mockReturnValue(null);
     await expect(confirm()).resolves.toEqual({ recovered: true, removed: 1 });
     expect(fs.existsSync(reservationPath)).toBe(false);
   });
