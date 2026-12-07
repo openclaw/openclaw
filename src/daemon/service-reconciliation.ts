@@ -183,12 +183,17 @@ export async function reconcileGatewayServiceDefinition(params: {
       try {
         return await withGatewayServiceInstallationRecovery(
           async () => {
+            const taskPolicy = transaction.receipt.task?.afterPolicySha256;
             await params.install({ ...transaction.hooks, preservePolicy });
             assertCurrent();
             const receipt = await transaction.finish();
-            warn(
-              `${keys.length ? `Reconciled Gateway service definition: ${keys.join(", ")}.` : "Refreshed Gateway service definition."} Backup: ${transaction.backupPaths.join(", ")}`,
-            );
+            // Staging a Scheduled Task rewrites only its scripts; the task's own settings stay.
+            const kept = taskPolicy !== undefined && receipt.task?.afterPolicySha256 === taskPolicy;
+            const outcome =
+              keys.length && !kept
+                ? `Reconciled Gateway service definition: ${keys.join(", ")}.`
+                : `Refreshed Gateway service definition.${keys.length ? ` Scheduled Task settings were left unchanged: ${keys.join(", ")}. Run ${formatCliCommand("openclaw doctor --fix", params.env)} from a terminal opened with Run as administrator to apply them.` : ""}`;
+            warn(`${outcome} Backup: ${transaction.backupPaths.join(", ")}`);
             return receipt;
           },
           async () => {

@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as pidAlive from "../shared/pid-alive.js";
 import { installLaunchAgent } from "./launchd-install.js";
+import { stageScheduledTask } from "./schtasks-install.js";
 import { restoreGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
 import { fixture, native, readRetainedReceipt } from "./service-definition-backup.test-support.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
@@ -26,8 +27,9 @@ import { nativeExit } from "./systemd-exec.test-support.js";
 import { stageSystemdService } from "./systemd-install.js";
 import * as systemdScope from "./systemd-scope.js";
 
+const audit = vi.hoisted(() => ({ definitionDrift: [] as unknown[] }));
 vi.mock("./service-audit.js", () => ({
-  auditGatewayServiceConfig: async () => ({ issues: [], definitionDrift: [] }),
+  auditGatewayServiceConfig: async () => ({ issues: [], definitionDrift: audit.definitionDrift }),
 }));
 vi.mock("./service-layout.js", async (original) => ({
   ...(await original<typeof import("./service-layout.js")>()),
@@ -151,6 +153,39 @@ it.each(
   } else {
     await fs.access(launcher);
   }
+});
+
+it("does not report Scheduled Task settings that staging left unchanged as reconciled", async () => {
+  const f = await fixture("win32");
+  audit.definitionDrift = [
+    { kind: "outdated", key: "Triggers.BootTrigger.Enabled", sourcePath: f.sourcePath },
+  ];
+  const warnings: string[] = [];
+  try {
+    await reconcileGatewayServiceDefinition({
+      env: f.env,
+      root: "/old",
+      command: f.command,
+      expectedCommand: f.command,
+      install: (definitionTransaction) =>
+        stageScheduledTask({
+          env: f.env,
+          programArguments: ["/usr/bin/node", "/new/index.js", "gateway"],
+          stdout: new PassThrough(),
+          definitionTransaction,
+        }).then(() => undefined),
+      warn: (message) => warnings.push(message),
+    });
+  } finally {
+    audit.definitionDrift = [];
+  }
+  expect(f.task()).toBe(f.originalTask);
+  expect(warnings.join("\n")).not.toContain("Reconciled");
+  expect(warnings).toContainEqual(
+    expect.stringMatching(
+      /^Refreshed Gateway service definition\. Scheduled Task settings were left unchanged: Triggers\.BootTrigger\.Enabled\. Run .*openclaw doctor --fix.* from a terminal opened with Run as administrator to apply them\./u,
+    ),
+  );
 });
 
 it.each(["desktop", "unattended"])(
