@@ -694,12 +694,13 @@ describe("sessions view at phone width", () => {
     expect(trigger?.textContent).not.toContain("Filters");
     trigger?.click();
     flush();
-    const selects = [...queryAll<HTMLSelectElement>("#sessions-filter-popover select")];
-    const sort = selects.at(-2)!;
-    const direction = selects.at(-1)!;
+    const sort = expectDefined(
+      container.querySelector<HTMLSelectElement>("#sessions-filter-sort"),
+      "sort",
+    );
     choose(sort, "key");
     expect(onSortChange).toHaveBeenLastCalledWith("key", "desc");
-    choose(direction, "asc");
+    getButton(".sessions-filter-popover__direction")?.click();
     expect(onSortChange).toHaveBeenLastCalledWith("updated", "asc");
     expect(text("#sessions-filter-popover .oc-sheet__title")).toBe("Filters");
   });

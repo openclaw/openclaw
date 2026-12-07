@@ -165,6 +165,7 @@ async function prepareSessions(page: Page, count: number) {
   const toggle = page.getByRole("button", { name: "Filters", exact: true });
   await toggle.click();
   const filters = page.locator(".sessions-filter-popover:popover-open");
+  await filters.locator(".sessions-filter-popover__more summary").click();
   await filters.getByLabel("Limit", { exact: true }).fill(String(count));
   await filters.getByLabel("Limit", { exact: true }).press("Tab");
   // The list renders loaded rows in 50-row steps behind Load more.

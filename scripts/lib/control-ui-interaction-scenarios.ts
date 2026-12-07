@@ -1768,6 +1768,7 @@ async function prepareSessions(page: Page, gateway: MockGatewayControls) {
   const after = (
     await gateway.getRequests("sessions.list", { source: "sessions-page", limit: 1000 })
   ).length;
+  await filters.locator(".sessions-filter-popover__more summary").click();
   const limit = filters.getByLabel("Limit", { exact: true });
   await limit.fill("1000");
   await limit.press("Tab");
@@ -3401,13 +3402,14 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     prepare: async (page, gateway) => {
       await prepareSessions(page, gateway);
       await page.getByRole("button", { name: "Filters", exact: true }).click();
-      await page.locator(".sessions-filter-popover:popover-open").getByLabel("Direction").waitFor();
+      await page
+        .locator(".sessions-filter-popover:popover-open .sessions-filter-popover__direction")
+        .waitFor();
     },
     run: async (page) => {
       await page
-        .locator(".sessions-filter-popover:popover-open")
-        .getByLabel("Direction")
-        .selectOption("asc");
+        .locator(".sessions-filter-popover:popover-open .sessions-filter-popover__direction")
+        .click();
       await page
         .locator(".session-list .session-row")
         .first()

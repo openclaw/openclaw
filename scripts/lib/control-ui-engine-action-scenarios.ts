@@ -502,12 +502,12 @@ export function createEngineActionScenarios(): readonly EngineScenario[] {
       run: async (page) => {
         const first = page.locator(".session-list .session-row").first();
         await page.getByRole("button", { name: "Filters", exact: true }).click();
-        const direction = page
-          .locator(".sessions-filter-popover:popover-open")
-          .getByLabel("Direction");
+        const direction = page.locator(
+          ".sessions-filter-popover:popover-open .sessions-filter-popover__direction",
+        );
         for (let cycle = 0; cycle < 16; cycle++) {
           const previous = await first.textContent();
-          await direction.selectOption(cycle % 2 === 0 ? "asc" : "desc");
+          await direction.click();
           await page.waitForFunction((before) => {
             const row = document.querySelector(".session-list .session-row");
             return row !== null && row.textContent !== before;
