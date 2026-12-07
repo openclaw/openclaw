@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   modelTransportRoutesMatch,
   resolveUniqueCatalogModelRoute,
+  withCatalogAlternateBaseUrls,
 } from "./model-compat-catalog.js";
 import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
@@ -83,5 +84,39 @@ describe("catalog-owned model compat", () => {
         anthropicRoute,
       ),
     ).toBeUndefined();
+  });
+
+  it("matches declared alternateBaseUrls on the same api without leaking to proxies", () => {
+    const nativeUrls = ["https://api.example.test/v1", "https://api.example.cn/v1"];
+    const regionalCatalogRoute = withCatalogAlternateBaseUrls(catalogRoute, nativeUrls);
+    expect(
+      resolveCatalogOwnedModelCompat({
+        catalogRoute: regionalCatalogRoute,
+        catalogCompat,
+        configuredRoute: { api: "openai-responses", baseUrl: "https://api.example.cn/v1/" },
+        configuredCompat: { supportsTools: false },
+      }),
+    ).toEqual(catalogCompat);
+    expect(
+      modelTransportRoutesMatch(regionalCatalogRoute, {
+        api: "openai-completions",
+        baseUrl: "https://api.example.cn/v1",
+      }),
+    ).toBe(false);
+    // Symmetric when the catalog row itself came from the regional endpoint.
+    const cnRoute = withCatalogAlternateBaseUrls(
+      { api: "openai-responses", baseUrl: "https://api.example.cn/v1" },
+      nativeUrls,
+    );
+    expect(modelTransportRoutesMatch(cnRoute, catalogRoute)).toBe(true);
+    // Custom/proxy routes never borrow native alternates.
+    const proxyRoute = withCatalogAlternateBaseUrls(
+      { api: "openai-responses", baseUrl: "https://proxy.example.test/v1" },
+      nativeUrls,
+    );
+    expect(proxyRoute.alternateBaseUrls).toBeUndefined();
+    expect(modelTransportRoutesMatch(proxyRoute, { baseUrl: "https://api.example.cn/v1" })).toBe(
+      false,
+    );
   });
 });

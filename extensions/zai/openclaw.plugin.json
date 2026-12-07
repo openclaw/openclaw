@@ -38,6 +38,11 @@
     "providers": {
       "zai": {
         "baseUrl": "https://api.z.ai/api/paas/v4",
+        "alternateBaseUrls": [
+          "https://open.bigmodel.cn/api/paas/v4",
+          "https://api.z.ai/api/coding/paas/v4",
+          "https://open.bigmodel.cn/api/coding/paas/v4"
+        ],
         "api": "openai-completions",
         "defaultModel": "glm-5.2",
         "family": "zai",

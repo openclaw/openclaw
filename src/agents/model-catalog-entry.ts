@@ -40,6 +40,7 @@ export function modelCatalogRowToEntry(
     provider: row.provider,
     ...(isCatalogModelApi(row.api) ? { api: row.api } : {}),
     ...(row.baseUrl ? { baseUrl: row.baseUrl } : {}),
+    ...(row.alternateBaseUrls?.length ? { alternateBaseUrls: [...row.alternateBaseUrls] } : {}),
     ...(row.inference ? { inference: row.inference } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(row.contextWindowSource ? { contextWindowSource: row.contextWindowSource } : {}),

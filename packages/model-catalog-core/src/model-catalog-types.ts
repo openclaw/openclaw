@@ -308,6 +308,11 @@ export type ModelCatalogProvider = {
   /** Credential owner; omitted providers keep agent-owned profile/env/config auth. */
   authScope?: "agent" | "plugin";
   baseUrl?: string;
+  /**
+   * Additional provider-owned native base URLs that serve this same catalog over the
+   * same `api` (for example regional or plan endpoints). Installed-manifest only.
+   */
+  alternateBaseUrls?: string[];
   api?: ModelCatalogApi;
   headers?: Record<string, string>;
   /**
@@ -374,4 +379,5 @@ export type NormalizedModelCatalogRow = Omit<ModelCatalogModel, "upstreamModel">
   input: ModelCatalogInput[];
   reasoning: boolean;
   status: ModelCatalogStatus;
+  alternateBaseUrls?: string[];
 };

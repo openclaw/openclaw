@@ -84,6 +84,40 @@ function normalizeModelCatalogApi(value: unknown): ModelCatalogApi | undefined {
   return MODEL_CATALOG_API_SET.has(api) ? (api as ModelCatalogApi) : undefined;
 }
 
+function canonicalizeAlternateBaseUrl(value: string): string | undefined {
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    return undefined;
+  }
+  url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
+  return url.toString();
+}
+
+function normalizeModelCatalogAlternateBaseUrls(
+  value: unknown,
+  primaryBaseUrl: string,
+): string[] | undefined {
+  if (!primaryBaseUrl || !Array.isArray(value)) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const primaryCanonical = canonicalizeAlternateBaseUrl(primaryBaseUrl);
+  if (primaryCanonical) {
+    seen.add(primaryCanonical);
+  }
+  const alternateBaseUrls: string[] = [];
+  for (const entry of value) {
+    const trimmed = normalizeOptionalString(entry);
+    const canonical = trimmed ? canonicalizeAlternateBaseUrl(trimmed) : undefined;
+    if (!canonical || seen.has(canonical)) {
+      continue;
+    }
+    seen.add(canonical);
+    alternateBaseUrls.push(canonical);
+  }
+  return alternateBaseUrls.length > 0 ? alternateBaseUrls : undefined;
+}
+
 function normalizeModelCatalogContextWindows(
   value: unknown,
 ): ModelCatalogContextWindowOption[] | undefined {
@@ -521,6 +555,10 @@ function normalizeModelCatalogProvider(value: unknown): ModelCatalogProvider | u
     return undefined;
   }
   const baseUrl = normalizeOptionalString(value.baseUrl) ?? "";
+  const alternateBaseUrls = normalizeModelCatalogAlternateBaseUrls(
+    value.alternateBaseUrls,
+    baseUrl,
+  );
   const api = normalizeModelCatalogApi(value.api);
   const headers = normalizeStringMap(value.headers);
   const defaultModel = normalizeOptionalString(value.defaultModel) ?? "";
@@ -538,6 +576,7 @@ function normalizeModelCatalogProvider(value: unknown): ModelCatalogProvider | u
   return {
     ...(authScope ? { authScope } : {}),
     ...(baseUrl ? { baseUrl } : {}),
+    ...(alternateBaseUrls ? { alternateBaseUrls } : {}),
     ...(api ? { api } : {}),
     ...(headers ? { headers } : {}),
     ...(family ? { family } : {}),
@@ -708,6 +747,10 @@ export function normalizeModelCatalogProviderRows(params: {
   }
   const providerApi = normalizeModelCatalogApi(params.providerCatalog.api);
   const providerBaseUrl = normalizeOptionalString(params.providerCatalog.baseUrl) ?? "";
+  const providerAlternateBaseUrls = normalizeModelCatalogAlternateBaseUrls(
+    params.providerCatalog.alternateBaseUrls,
+    providerBaseUrl,
+  );
   const providerHeaders = normalizeStringMap(params.providerCatalog.headers);
   const providerFamily = normalizeModelFamily(params.providerCatalog.family);
   const rows: NormalizedModelCatalogRow[] = [];
@@ -719,6 +762,10 @@ export function normalizeModelCatalogProviderRows(params: {
     }
     const api = model.api ?? providerApi;
     const baseUrl = model.baseUrl ?? providerBaseUrl;
+    const alternateBaseUrls =
+      model.baseUrl === undefined && providerAlternateBaseUrls
+        ? [...providerAlternateBaseUrls]
+        : undefined;
     const family = model.family ?? providerFamily;
     const headers =
       providerHeaders || model.headers ? { ...providerHeaders, ...model.headers } : undefined;
@@ -734,6 +781,7 @@ export function normalizeModelCatalogProviderRows(params: {
       status: model.status ?? DEFAULT_MODEL_STATUS,
       ...(api ? { api } : {}),
       ...(baseUrl ? { baseUrl } : {}),
+      ...(alternateBaseUrls ? { alternateBaseUrls } : {}),
       ...(headers ? { headers } : {}),
       ...(family ? { family } : {}),
     });

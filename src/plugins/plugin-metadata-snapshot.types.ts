@@ -55,6 +55,8 @@ export type PluginMetadataSnapshotOwnerMaps = {
   providersManagingOwnAvailability?: ReadonlySet<string>;
   /** Manifest display name per provider id a plugin declares; the first declaring plugin wins. */
   providerNames?: ReadonlyMap<string, string>;
+  /** Provider-declared native base URLs (`[baseUrl, ...alternateBaseUrls]`) for multi-endpoint catalogs. */
+  providerCatalogBaseUrls?: ReadonlyMap<string, readonly string[]>;
 };
 
 type PluginMetadataSnapshotMetrics = {

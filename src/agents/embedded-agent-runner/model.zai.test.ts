@@ -84,6 +84,9 @@ it.each([
           id: modelId,
           baseUrl: route.modelBaseUrl ?? baseUrl,
           api: "openai-completions",
+          ...((route.modelBaseUrl ?? baseUrl) !== "https://proxy.example.test/zai"
+            ? { compat: { codeMode: "preferred" } }
+            : {}),
         });
         expect(modelRegistry.find("zai", modelId)?.baseUrl).toBe(generalEndpoint);
       }

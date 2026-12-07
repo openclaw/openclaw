@@ -167,19 +167,37 @@ type ProviderMetadataOwners = {
   providerRequests: ReadonlyMap<string, PluginManifestProviderRequestProvider>;
 };
 
-function resolveProviderMetadataOwners(
+function resolveCurrentMetadataOwners(
   prepared?: PluginMetadataSnapshotOwnerMaps,
-): ProviderMetadataOwners {
-  const owners =
+): PluginMetadataSnapshotOwnerMaps {
+  return (
     prepared ??
     getCurrentPluginMetadataSnapshot({
       allowWorkspaceScopedSnapshot: true,
     })?.owners ??
-    loadPluginMetadataSnapshot({ config: {} }).owners;
+    loadPluginMetadataSnapshot({ config: {} }).owners
+  );
+}
+
+function resolveProviderMetadataOwners(
+  prepared?: PluginMetadataSnapshotOwnerMaps,
+): ProviderMetadataOwners {
+  const owners = resolveCurrentMetadataOwners(prepared);
   return {
     providerEndpoints: owners.providerEndpoints ?? [],
     providerRequests: owners.providerRequests ?? new Map(),
   };
+}
+
+/** Resolves provider-declared native catalog base URLs from the same metadata owner snapshot as endpoint classification. */
+export function resolveProviderCatalogBaseUrls(
+  provider: string,
+  prepared?: PluginMetadataSnapshotOwnerMaps,
+): readonly string[] | undefined {
+  const normalized = normalizeProviderId(provider);
+  return normalized
+    ? resolveCurrentMetadataOwners(prepared).providerCatalogBaseUrls?.get(normalized)
+    : undefined;
 }
 
 function resolveManifestProviderRequest(

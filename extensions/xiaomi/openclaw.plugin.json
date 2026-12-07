@@ -112,6 +112,10 @@
       },
       "xiaomi-token-plan": {
         "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
+        "alternateBaseUrls": [
+          "https://token-plan-cn.xiaomimimo.com/v1",
+          "https://token-plan-ams.xiaomimimo.com/v1"
+        ],
         "api": "openai-completions",
         "family": "xiaomi",
         "models": [

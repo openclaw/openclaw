@@ -9,13 +9,17 @@ import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/sele
 import { loadAuthProfileStoreForRuntimeAsync } from "../auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  withCatalogAlternateBaseUrls,
+} from "../model-compat-catalog.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import { effectiveModelServingContextWindow } from "../model-serving-context.js";
 import {
   buildSuppressedBuiltInModelError,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
+import { resolveProviderCatalogBaseUrls } from "../provider-attribution.js";
 import type { ModelRegistry } from "../sessions/model-registry.js";
 import {
   applyConfiguredProviderOverrides,
@@ -106,13 +110,19 @@ export function resolveExplicitModelWithRegistry(params: {
   const registryModel = params.preparedCatalogModel ?? modelRegistry.find(provider, modelId);
   const staticCatalogModel = inlineModel ? params.getStaticCatalogModel?.() : undefined;
   // Live facts belong to their route; authored fields still override the catalog donor.
+  const providerCatalogBaseUrls = resolveProviderCatalogBaseUrls(provider, providerMetadataOwners);
   const catalogModel =
-    inlineModel && registryModel && modelTransportRoutesMatch(registryModel, inlineModel)
+    inlineModel &&
+    registryModel &&
+    modelTransportRoutesMatch(
+      withCatalogAlternateBaseUrls(registryModel, providerCatalogBaseUrls),
+      inlineModel,
+    )
       ? registryModel
       : staticCatalogModel;
   const discoveredModel = inlineModel
     ? {
-        ...mergeCatalogInlineModel(catalogModel, inlineModel as Model),
+        ...mergeCatalogInlineModel(catalogModel, inlineModel as Model, providerCatalogBaseUrls),
         cost: registryModel?.cost ?? staticCatalogModel?.cost ?? inlineModel.cost,
       }
     : registryModel;

@@ -133,7 +133,8 @@ export function emptyCustomModelsResult(error?: string): CustomModelsResult {
 }
 
 export function mergeProviderSources(
-  ...sources: readonly RegistryProviderSources[]
+  sources: readonly RegistryProviderSources[],
+  providerCatalogBaseUrls?: ReadonlyMap<string, readonly string[]>,
 ): RegistryProviderSources {
   const providers: RegistryProviderSources = {};
   for (const source of sources) {
@@ -143,6 +144,7 @@ export function mergeProviderSources(
         ? mergeProviderModels(existing, provider, {
             providerId,
             modelIdMatching: "exact",
+            catalogBaseUrls: providerCatalogBaseUrls?.get(normalizeProviderId(providerId)),
           })
         : provider;
     }

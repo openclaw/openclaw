@@ -60,6 +60,9 @@
     "providers": {
       "moonshot": {
         "baseUrl": "https://api.moonshot.ai/v1",
+        "alternateBaseUrls": [
+          "https://api.moonshot.cn/v1"
+        ],
         "api": "openai-completions",
         "defaultModel": "kimi-k3",
         "family": "moonshot",

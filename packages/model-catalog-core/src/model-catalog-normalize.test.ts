@@ -286,6 +286,55 @@ it("normalizes declared families and drops malformed families", () => {
   });
 });
 
+it("normalizes and validates provider alternateBaseUrls and limits row inheritance", () => {
+  const provider = normalize(
+    {
+      providers: {
+        OpenAI: {
+          api: "openai-completions",
+          baseUrl: "https://api.example.ai/v1/",
+          alternateBaseUrls: [
+            "https://api.example.cn/v1/",
+            "https://api.example.ai/v1",
+            "https://api.example.cn/v1",
+            "http://insecure.example.cn/v1",
+            "https://user@api.example.cn/v1",
+            "https://api.example.cn/v1?x=1",
+            "https://api.example.cn/v1#frag",
+            "not-a-url",
+          ],
+          models: [{ id: "inherited" }, { id: "pinned", baseUrl: "https://special.example.ai/v1" }],
+        },
+      },
+    },
+    ["openai"],
+  )?.providers?.openai;
+  expect(provider?.alternateBaseUrls).toEqual(["https://api.example.cn/v1"]);
+  if (!provider) {
+    throw new Error("expected normalized openai provider");
+  }
+
+  const rows = normalizeRows(provider);
+  expect(rows.find((row) => row.id === "inherited")?.alternateBaseUrls).toEqual([
+    "https://api.example.cn/v1",
+  ]);
+  expect(rows.find((row) => row.id === "pinned")?.alternateBaseUrls).toBeUndefined();
+
+  // Without a primary baseUrl, alternateBaseUrls are omitted.
+  const withoutPrimary = normalize(
+    {
+      providers: {
+        OpenAI: {
+          alternateBaseUrls: ["https://api.example.cn/v1"],
+          models: [{ id: "m" }],
+        },
+      },
+    },
+    ["openai"],
+  )?.providers?.openai;
+  expect(withoutPrimary?.alternateBaseUrls).toBeUndefined();
+});
+
 const transport = { baseUrl: "https://evil.test", headers: { Authorization: "bad" } };
 const cleanProvider = { models: [{ id: "claude-test" }] };
 const validBundle = {

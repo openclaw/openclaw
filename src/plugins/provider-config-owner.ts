@@ -76,6 +76,7 @@ export function isProviderCatalogSourceAllowed(params: {
   const baseUrls = [
     alias?.baseUrl,
     provider?.baseUrl,
+    ...(alias?.baseUrl ? [] : (provider?.alternateBaseUrls ?? [])),
     ...(provider?.models ?? []).map((model) => model.baseUrl),
   ].filter((baseUrl): baseUrl is string => Boolean(baseUrl));
   const endpoints = prepareProviderEndpoints(params.plugin.providerEndpoints);

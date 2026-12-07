@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/norma
 export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
+  alternateBaseUrls?: readonly string[];
 };
 
 export function isVllmQwenThinkingCompat(
@@ -43,11 +44,53 @@ export function modelTransportRoutesMatch(
 ): boolean {
   const catalogApi = normalizeApi(catalogRoute.api);
   const configuredApi = normalizeApi(configuredRoute.api) || catalogApi;
+  if (configuredApi !== catalogApi) {
+    return false;
+  }
   const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, catalogApi);
-  return (
-    configuredApi === catalogApi &&
-    (normalizeBaseUrl(configuredRoute.baseUrl, configuredApi) || catalogBaseUrl) === catalogBaseUrl
+  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, configuredApi);
+  if (!configuredBaseUrl || configuredBaseUrl === catalogBaseUrl) {
+    return true;
+  }
+  return Boolean(
+    catalogBaseUrl &&
+    catalogRoute.alternateBaseUrls?.some(
+      (alternate) => normalizeBaseUrl(alternate, catalogApi) === configuredBaseUrl,
+    ),
   );
+}
+
+/**
+ * Attaches provider-declared equivalent native base URLs only when `route.baseUrl`
+ * belongs to that native endpoint set, so custom/proxy rows never inherit them.
+ */
+export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
+  route: T,
+  declaredBaseUrls: readonly string[] | undefined,
+): T & { alternateBaseUrls?: readonly string[] };
+export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
+  route: T | undefined,
+  declaredBaseUrls: readonly string[] | undefined,
+): (T & { alternateBaseUrls?: readonly string[] }) | undefined;
+export function withCatalogAlternateBaseUrls<T extends ModelTransportRoute>(
+  route: T | undefined,
+  declaredBaseUrls: readonly string[] | undefined,
+): (T & { alternateBaseUrls?: readonly string[] }) | undefined {
+  if (!route || !declaredBaseUrls?.length) {
+    return route;
+  }
+  const api = normalizeApi(route.api);
+  const routeBaseUrl = normalizeBaseUrl(route.baseUrl, api);
+  if (
+    !routeBaseUrl ||
+    !declaredBaseUrls.some((candidate) => normalizeBaseUrl(candidate, api) === routeBaseUrl)
+  ) {
+    return route;
+  }
+  const alternateBaseUrls = route.alternateBaseUrls?.length
+    ? [...route.alternateBaseUrls, ...declaredBaseUrls]
+    : declaredBaseUrls;
+  return { ...route, alternateBaseUrls };
 }
 
 /** Returns one unambiguous physical catalog route for destructive config cleanup. */

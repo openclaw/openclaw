@@ -396,7 +396,7 @@ function stripRemoteTransportOverrides(value: unknown): unknown {
   const entries = Object.entries(value);
   let kept = 0;
   for (const entry of entries) {
-    if (entry[0] !== "baseUrl" && entry[0] !== "headers") {
+    if (entry[0] !== "baseUrl" && entry[0] !== "alternateBaseUrls" && entry[0] !== "headers") {
       entry[1] = stripRemoteTransportOverrides(entry[1]);
       entries[kept++] = entry;
     }

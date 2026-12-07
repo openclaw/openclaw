@@ -142,6 +142,11 @@
     "providers": {
       "qwen": {
         "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
+        "alternateBaseUrls": [
+          "https://coding.dashscope.aliyuncs.com/v1",
+          "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+          "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        ],
         "api": "openai-completions",
         "models": [
           {
@@ -297,6 +302,9 @@
       },
       "qwen-token-plan": {
         "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "alternateBaseUrls": [
+          "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+        ],
         "api": "openai-completions",
         "models": [
           {

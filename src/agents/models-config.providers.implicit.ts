@@ -332,6 +332,9 @@ async function resolvePluginImplicitProviders(
             : mergeProviderModels(implicitProvider, existing, {
                 providerId,
                 sourceModelFields: ctx.sourceModelFields,
+                catalogBaseUrls: ctx.pluginMetadataSnapshot?.owners.providerCatalogBaseUrls?.get(
+                  normalizeProviderId(providerId),
+                ),
               });
         discovered[providerId] = resolveMissingProviderApiKey({
           providerKey: providerId,

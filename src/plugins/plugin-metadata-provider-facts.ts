@@ -166,6 +166,7 @@ export function buildPluginMetadataProviderFacts(
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
   const providerNames = new Map<string, string>();
+  const providerCatalogBaseUrls = new Map<string, readonly string[]>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
@@ -184,6 +185,38 @@ export function buildPluginMetadataProviderFacts(
       const provider = normalizeProviderId(rawProvider);
       if (declared.has(provider) && !providerNames.has(provider)) {
         providerNames.set(provider, name);
+      }
+    }
+    const catalogProviders = plugin.modelCatalog?.providers;
+    if (catalogProviders) {
+      for (const [rawProvider, catalogProvider] of Object.entries(catalogProviders)) {
+        const provider = normalizeProviderId(rawProvider);
+        if (
+          provider &&
+          catalogProvider.baseUrl &&
+          catalogProvider.alternateBaseUrls?.length &&
+          !providerCatalogBaseUrls.has(provider)
+        ) {
+          providerCatalogBaseUrls.set(provider, [
+            catalogProvider.baseUrl,
+            ...catalogProvider.alternateBaseUrls,
+          ]);
+        }
+      }
+      for (const [rawAlias, aliasTarget] of Object.entries(plugin.modelCatalog?.aliases ?? {})) {
+        const alias = normalizeProviderId(rawAlias);
+        const target = normalizeProviderId(aliasTarget.provider);
+        const targetProvider = catalogProviders[target];
+        const targetBaseUrls = providerCatalogBaseUrls.get(target);
+        if (
+          alias &&
+          targetBaseUrls &&
+          !aliasTarget.baseUrl &&
+          (!aliasTarget.api || !targetProvider?.api || aliasTarget.api === targetProvider.api) &&
+          !providerCatalogBaseUrls.has(alias)
+        ) {
+          providerCatalogBaseUrls.set(alias, targetBaseUrls);
+        }
       }
     }
     if (enabledPluginIds?.has(plugin.id)) {
@@ -223,6 +256,7 @@ export function buildPluginMetadataProviderFacts(
     providerRequests,
     providerAuthContributions,
     providerNames,
+    providerCatalogBaseUrls,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

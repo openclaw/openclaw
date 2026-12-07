@@ -5,7 +5,7 @@ import {
   type ThinkingCatalogPolicyCarrier,
 } from "../plugins/provider-thinking-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
 function mergeCatalogFields<T extends object>(
@@ -23,7 +23,14 @@ function catalogRouteChanges(base: ModelCatalogEntry, overlay: ModelCatalogEntry
     (overlay.api !== undefined && base.api !== undefined && overlay.api !== base.api) ||
     (overlay.baseUrl !== undefined &&
       base.baseUrl !== undefined &&
-      normalizeCatalogRouteBaseUrl(overlay.baseUrl) !== normalizeCatalogRouteBaseUrl(base.baseUrl))
+      !modelTransportRoutesMatch(
+        {
+          api: base.api ?? overlay.api,
+          baseUrl: base.baseUrl,
+          alternateBaseUrls: base.alternateBaseUrls,
+        },
+        { api: overlay.api ?? base.api, baseUrl: overlay.baseUrl },
+      ))
   );
 }
 
@@ -31,6 +38,7 @@ function clearRouteBoundCatalogMetadata(
   entry: ModelCatalogEntry & ThinkingCatalogPolicyCarrier,
 ): ModelCatalogEntry {
   const {
+    alternateBaseUrls: _alternateBaseUrls,
     contextWindow: _contextWindow,
     contextWindowSource: _contextWindowSource,
     contextCapacitySource: _contextCapacitySource,
@@ -137,6 +145,13 @@ export function overlayCatalogMetadata(
     ...(routeChanged ? { name: overlay.name } : {}),
     ...(applyRoute && overlay.api !== undefined ? { api: overlay.api } : {}),
     ...(applyRoute && overlay.baseUrl !== undefined ? { baseUrl: overlay.baseUrl } : {}),
+    ...(applyRoute &&
+    overlay.baseUrl !== undefined &&
+    !clearBaseCapabilities &&
+    base.baseUrl &&
+    base.alternateBaseUrls?.length
+      ? { alternateBaseUrls: [...new Set([base.baseUrl, ...base.alternateBaseUrls])] }
+      : {}),
     ...(overlay.contextWindow !== undefined ? { contextWindow: overlay.contextWindow } : {}),
     ...(overlay.contextWindow !== undefined
       ? { contextWindowSource: overlay.contextWindowSource }

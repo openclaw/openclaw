@@ -212,6 +212,9 @@ export function planManifestModelCatalogRows(params: {
               ...providerCatalog,
               ...remoteProvider,
               ...(providerCatalog.baseUrl ? { baseUrl: providerCatalog.baseUrl } : {}),
+              ...(providerCatalog.alternateBaseUrls
+                ? { alternateBaseUrls: providerCatalog.alternateBaseUrls }
+                : {}),
               ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
             }
           : providerCatalog;
@@ -272,8 +275,12 @@ export function planManifestModelCatalogRows(params: {
           discovery: plugin.modelCatalog?.discovery?.[normalizedProvider],
           rows: alias
             ? rows.map((row) => {
+                const dropAlternates =
+                  Boolean(alias.baseUrl) ||
+                  (Boolean(alias.api) && Boolean(row.api) && alias.api !== row.api);
+                const { alternateBaseUrls: _droppedAlternates, ...rowWithoutAlternates } = row;
                 const routed = {
-                  ...row,
+                  ...(dropAlternates ? rowWithoutAlternates : row),
                   ...(alias.api ? { api: alias.api } : {}),
                   ...(alias.baseUrl ? { baseUrl: alias.baseUrl } : {}),
                 };

@@ -224,6 +224,8 @@ describe("task facts", () => {
   const extra = (chatRows: number) => ({
     openai: {
       authScope: "agent",
+      baseUrl: "https://primary.fixture.invalid/v1",
+      alternateBaseUrls: ["https://regional.fixture.invalid/v1"],
       models: Array.from({ length: chatRows - 1 }, (_, index) => ({
         id: `chat-${index}`,
         ...(index === 0 ? { inference: { chat: true, decision } } : {}),
@@ -244,6 +246,9 @@ describe("task facts", () => {
       JSON.parse(fs.readFileSync(file, "utf8")),
     );
     expect(catalog.parseRemoteModelCatalogBundle(v1).providers).not.toHaveProperty("fixture");
+    expect(v1.providers.openai).not.toHaveProperty("alternateBaseUrls");
+    expect(v2.providers.openai).not.toHaveProperty("alternateBaseUrls");
+    expect(v3.providers.openai).not.toHaveProperty("alternateBaseUrls");
     expect(catalog.parseRemoteModelCatalogBundleV2(v2).models).toHaveLength(200);
     const parsedV3 = catalog.parseRemoteModelCatalogBundleV3(v3);
     expect(parsedV3.models).toHaveLength(201);
@@ -258,6 +263,7 @@ describe("task facts", () => {
   it("serves every fixed-list bundled Decision provider from the hosted catalog", async () => {
     const manifests = readModelCatalogManifests();
     const v1 = await assembleModelCatalogBundle({ manifests, generatedAt: 1, sourceCommit: "x" });
+    expect(v1.providers.moonshot).not.toHaveProperty("alternateBaseUrls");
     const v3 = await assembleVersionedModelCatalogBundle(v1, new WeakMap(), undefined, [], {}, 3);
     const { models } = catalog.parseRemoteModelCatalogBundleV3(v3);
     const hosted = new Set(models.flatMap((m) => (m.inference?.decision ? [m.provider] : [])));

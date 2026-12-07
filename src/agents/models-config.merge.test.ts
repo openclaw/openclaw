@@ -72,6 +72,32 @@ describe("models-config merge", () => {
     }
   });
 
+  it("keeps catalog family and compat across declared alternate catalog baseUrls", () => {
+    const regionalUrl = "https://regional.example/v1";
+    const catalog = provider({ models: [model({ family: "meta", compat: catalogCompat })] });
+    const mergedRegional = merge.mergeProviderModels(
+      catalog,
+      provider({ baseUrl: regionalUrl, models: [model({ compat: configuredCompat })] }),
+      { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
+    );
+    expect([mergedRegional.models[0]?.family, mergedRegional.models[0]?.compat]).toEqual([
+      "meta",
+      catalogCompat,
+    ]);
+    const mergedCustom = merge.mergeProviderModels(
+      catalog,
+      provider({
+        baseUrl: "https://proxy.example/v1",
+        models: [model({ compat: configuredCompat })],
+      }),
+      { providerId: "example", catalogBaseUrls: [configUrl, regionalUrl] },
+    );
+    expect([mergedCustom.models[0]?.family, mergedCustom.models[0]?.compat]).toEqual([
+      undefined,
+      configuredCompat,
+    ]);
+  });
+
   it("normalizes providers, retaining valid secrets and dropping invalid stale catalogs", () => {
     const merged = mergeSecrets(merge.mergeProviders({ explicit: { openai: provider() } }), {
       invalid: provider({ baseUrl: undefined }),
