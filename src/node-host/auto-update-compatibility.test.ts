@@ -11,6 +11,7 @@ import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import type { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
+import { snapshotPreflightSourceManifest } from "../state/openclaw-database-preflight.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertNodeRuntimeUpdateCompatible } from "./auto-update-compatibility.js";
 import { prepareNodeRuntimeUpdate } from "./auto-update-install.js";
@@ -173,7 +174,7 @@ describe("candidate node runtime and database compatibility", () => {
   });
 
   describe("candidate node database compatibility", () => {
-    it("preflights committed state and agent WAL rows in place", async () => {
+    it("consolidates committed state and agent WAL rows without changing their live families", async () => {
       const { DatabaseSync } = requireNodeSqlite();
       using state = new DatabaseSync(fixture.statePath);
       const agentPath = path.join(fixture.stateDir, "agent.sqlite");
@@ -188,6 +189,7 @@ describe("candidate node runtime and database compatibility", () => {
           `);
       }
       state.prepare("INSERT INTO agent_databases VALUES (?, ?)").run("active", agentPath);
+      const before = snapshotPreflightSourceManifest(fixture.stateDir);
       const copiedPaths: string[] = [];
       mocks.command.mockImplementation(async (argv: string[]) => {
         const kind = copiedPaths.length === 0 ? "state" : "agent";
@@ -196,8 +198,11 @@ describe("candidate node runtime and database compatibility", () => {
           kind === "state" ? "preflight" : "preflight-agent",
         );
         const copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-        expect(copiedPath).toBe(kind === "state" ? fixture.statePath : agentPath);
+        expect([fixture.statePath, agentPath]).not.toContain(copiedPath);
         copiedPaths.push(copiedPath);
+        for (const suffix of ["-wal", "-shm", "-journal"]) {
+          await expectAbsent(`${copiedPath}${suffix}`);
+        }
         using snapshot = new DatabaseSync(copiedPath, { readOnly: true });
         expect(snapshot.prepare("SELECT rowid, value FROM wal_probe").all()).toEqual([
           { rowid: 2, value: "committed-wal" },
@@ -208,17 +213,29 @@ describe("candidate node runtime and database compatibility", () => {
       await assertNodeRuntimeUpdateCompatible(fixture);
 
       expect(mocks.command).toHaveBeenCalledTimes(2);
+      expect(snapshotPreflightSourceManifest(fixture.stateDir)).toEqual(before);
+      for (const copiedPath of copiedPaths) {
+        await expectAbsent(copiedPath);
+      }
     });
 
     it.each([
       ["incompatible", 1, "unexpected column"],
       ["startup-repairable", 0, "required startup repair"],
-    ] as const)("defers %s without changing source state", async (status, code, reason) => {
-      const before = await fs.readFile(fixture.statePath);
-      mocks.command.mockImplementation(async () => preflightResult("state", status, code, reason));
-      await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
-      expect(await fs.readFile(fixture.statePath)).toEqual(before);
-    });
+    ] as const)(
+      "defers %s without changing source state or retaining its private copy",
+      async (status, code, reason) => {
+        const before = await fs.readFile(fixture.statePath);
+        let copiedPath = "";
+        mocks.command.mockImplementation(async (argv: string[]) => {
+          copiedPath = argv[argv.indexOf("database") + 2] ?? "";
+          return preflightResult("state", status, code, reason);
+        });
+        await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
+        expect(await fs.readFile(fixture.statePath)).toEqual(before);
+        await expectAbsent(copiedPath);
+      },
+    );
   });
 });
 

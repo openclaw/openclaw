@@ -87,6 +87,11 @@ async function retainedWal(file: string, sql: string) {
   return { files, bytes };
 }
 
+// A read-only reader takes a reader slot in -shm; the database and its WAL stay byte-identical.
+async function expectDataUnchanged(files: string[], bytes: Buffer[]) {
+  expect((await readFiles(files)).slice(0, 2)).toEqual(bytes.slice(0, 2));
+}
+
 // Another process acts on the source and exits without closing, as a crashed or busy peer would.
 function runSqlitePeer(file: string, readOnly: boolean, sql = "") {
   const script = `
@@ -362,7 +367,7 @@ it.each(["original-custody", "rollback", "ordinary", "maintenance"] as const)(
         mode === "original-custody" ? [] : [f.shared],
       );
     }
-    expect(await readFiles(files)).toEqual(family);
+    await expectDataUnchanged(files, family);
     expect(backup.databases).toHaveLength(1);
     await expectSnapshot(backup.databases[0]!, ["retained", "checkpoint pending"]);
     if (mode === "original-custody") {
@@ -742,7 +747,7 @@ it("seals equivalent original bytes under isolated and maintenance-owned capture
       });
     }
   }
-  expect(await readFiles(f.familyPaths)).toEqual(f.family);
+  await expectDataUnchanged(f.familyPaths, f.family);
   expect(await readFiles(f.external)).toEqual(externalBytes);
   expect(manifest.databases?.filter((database) => f.external.includes(database.path))).toEqual([]);
   expect(manifest.configPaths).toEqual(
@@ -790,7 +795,7 @@ it("seals equivalent original bytes under isolated and maintenance-owned capture
   expect(maintainedManifest.entries).toContainEqual(
     expect.objectContaining({ sourcePath: f.registryOnly, kind: "file", sqlite: true }),
   );
-  expect(await readFiles(f.familyPaths)).toEqual(f.family);
+  await expectDataUnchanged(f.familyPaths, f.family);
   expect(await readFiles(f.external)).toEqual(externalBytes);
 });
 

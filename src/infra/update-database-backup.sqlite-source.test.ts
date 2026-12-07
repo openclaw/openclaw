@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
+import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { discoverUpdateStateSchemaInspectionInProcess } from "./update-candidate-state.js";
 import { createUpdateDatabaseBackupInProcess } from "./update-database-backup.js";
@@ -42,3 +43,34 @@ it.each([false, true])(
     }
   },
 );
+
+it("discovers the shared state version behind a hot rollback journal without changing it", async () => {
+  const root = await fs.realpath(dirs.make("migration-sqlite-hot-journal-"));
+  const stateDir = path.join(root, "state");
+  const shared = path.join(stateDir, "state/openclaw.sqlite");
+  const stagingRoot = path.join(root, "scratch");
+  for (const parent of [path.dirname(shared), stagingRoot]) {
+    await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+  }
+  {
+    using source = new DatabaseSync(shared);
+    source.exec("PRAGMA user_version=17; CREATE TABLE agent_databases(path TEXT);");
+  }
+  createHotSqliteRollbackJournal({
+    path: shared,
+    mutationSql: "CREATE TABLE crashed_writer_probe (id INTEGER PRIMARY KEY)",
+  });
+  const source = await fs.readFile(shared);
+  const journal = await fs.readFile(`${shared}-journal`);
+
+  const plan = await discoverUpdateStateSchemaInspectionInProcess({
+    stateDir,
+    config: {},
+    env: {},
+    stagingRoot,
+  });
+
+  expect(plan.sharedVersion).toMatchObject({ path: shared, userVersion: 17 });
+  expect(await fs.readFile(shared)).toEqual(source);
+  expect(await fs.readFile(`${shared}-journal`)).toEqual(journal);
+});

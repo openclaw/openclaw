@@ -474,15 +474,16 @@ export async function createUpdateDatabaseBackupInProcess(
             ...postgres,
           });
         }
+        const sharedPath = path.resolve(input.stateDir, "state", "openclaw.sqlite");
+        // A first in-place open of a retained WAL rebuilds its index and so moves the generation
+        // recorded above. Once that generation proves no write, the image holds the same rows.
         const current = await inventoryFor(
           await discoverUpdateStateSchemaInspectionInProcess({
             ...input,
-            sharedDatabaseImage: input.stopped
-              ? databases.find(
-                  (database) =>
-                    database.path === path.resolve(input.stateDir, "state", "openclaw.sqlite"),
-                )?.snapshotPath
-              : undefined,
+            sharedDatabaseImage:
+              input.stopped || sourceGenerations[sharedPath]
+                ? databases.find((database) => database.path === sharedPath)?.snapshotPath
+                : undefined,
           }),
         );
         if (JSON.stringify(current) !== JSON.stringify(inventory)) {
