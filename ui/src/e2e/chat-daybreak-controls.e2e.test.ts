@@ -33,7 +33,7 @@ suite.define(() => {
     { model: "gpt-6.2-sol", selected: "daybreak_blue", scenario: "switch model" },
     { model: "gpt-6.2-sol", selected: "daybreak_blue", scenario: "clear on switch" },
     { model: "sample-standard", selected: "standard", scenario: "hide" },
-    { model: "sample-standard", selected: "daybreak_blue", scenario: "hide stale" },
+    { model: "sample-standard", selected: "daybreak_blue", scenario: "clear stale" },
     { model: "sample-unknown", selected: "daybreak_blue", scenario: "preserve unknown" },
     { model: "gpt-6-cyber", selected: "daybreak_blue", scenario: "remap on send" },
   ] satisfies { model: string; selected: CyberAccessProgram; scenario: string }[])(
@@ -105,21 +105,24 @@ suite.define(() => {
           return;
         }
 
-        if (scenario === "hide" || scenario === "hide stale") {
+        if (scenario === "hide" || scenario === "clear stale") {
           await menu.waitFor();
-          if (scenario === "hide stale" && process.env.DAYBREAK_PROOF_IMAGE) {
+          if (scenario === "clear stale" && process.env.DAYBREAK_PROOF_IMAGE) {
             await page.screenshot({
               path: process.env.DAYBREAK_PROOF_IMAGE,
               animations: "disabled",
             });
           }
-          expect(await toggle.count()).toBe(0);
-          if (scenario === "hide stale") {
+          if (scenario === "clear stale") {
+            // Confirmed Standard keeps a stale Daybreak choice on screen so it can be turned off.
+            await expect.poll(() => toggle.isChecked()).toBe(true);
             await trigger.click();
             await sendAndReceive();
             expect(
               (await gateway.getRequests("sessions.patch")).map(({ params }) => params),
             ).toEqual([expect.objectContaining({ key, cyberAccessProgram: null })]);
+          } else {
+            expect(await toggle.count()).toBe(0);
           }
           return;
         }
