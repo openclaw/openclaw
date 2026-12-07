@@ -65,7 +65,7 @@ const { openOpenClawStateDatabase, closeOpenClawStateDatabaseAsync } = await loa
 const { writeSessionEntry } = await load(
   "src/config/sessions/session-accessor.sqlite-entry-store.ts",
 );
-const { captureOpenClawAgentDatabaseExecution: capture } = await load(
+const { captureOpenClawAgentDatabaseExecution: captureExecution } = await load(
   "src/state/openclaw-agent-execution.ts",
 );
 const { createSqliteWorkerOperationAdmission } = await load(
@@ -239,7 +239,7 @@ try {
   for (const [index, storePath] of [...paths].entries()) {
     const agentId = `synthetic-${index}`;
     const options = { agentId, env };
-    const execution = capture(options);
+    const execution = captureExecution(options);
     retained.push(execution);
     await execution.prepare(requestSource);
     await readSessionEntryInWorker(
