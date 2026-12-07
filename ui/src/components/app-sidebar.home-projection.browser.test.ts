@@ -438,7 +438,7 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   }
 });
 
-it("retries a failed off-window pinned child lookup using Gateway involvement membership", async () => {
+it("keeps loaded off-window pinned children through filter changes and failed refreshes", async () => {
   const parent = "agent:main:saved-parent";
   const child = pinRow("agent:main:participated-child", {
     label: "Participated child",
@@ -480,64 +480,49 @@ it("retries a failed off-window pinned child lookup using Gateway involvement me
   await settleRoster(sidebar);
   expect(childRow(sibling.key)).toBeNull();
   expect(toggle()).toBeNull();
-  filtered.reject(new Error("Could not load child chats"));
-  const retry = await vi.waitFor(() =>
-    expectDefined(
-      sidebar.querySelector<HTMLButtonElement>(`${pins} [data-retry-child-sessions="${parent}"]`),
-      "Retry for the failed filtered lookup",
-    ),
-  );
-  expect(childRow(child.key)).toBeNull();
-  expect(childRow(sibling.key)).toBeNull();
-  filtered = Promise.withResolvers<SessionsListResult>();
-  retry.click();
-  await vi.waitFor(() =>
-    expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).toBeNull(),
-  );
   filtered.resolve({ ...result, sessions: [child], count: 1 });
 
-  await vi.waitFor(() => expect(toggle()?.getAttribute("aria-expanded")).toBe("true"));
+  await vi.waitFor(() => expect(toggle()).not.toBeNull());
+  if (toggle()!.getAttribute("aria-expanded") === "false") {
+    toggle()!.click();
+  }
   await vi.waitFor(() => expect(childRow(child.key)?.textContent).toContain("Participated child"));
   expect(childRow(sibling.key)).toBeNull();
+  expect(
+    sessions.list.mock.calls.flatMap(([query]) =>
+      query?.involvingMe && query.spawnedBy ? [query.spawnedBy] : [],
+    ),
+  ).toEqual([parent]);
 
+  const query = { ...childSessionListQuery(parent), involvingMe: true };
+  await selectFilter(sidebar, "owner:");
+  await settleRoster(sidebar);
   filtered = Promise.withResolvers<SessionsListResult>();
-  const refresh = sessions.sessions.refreshList({
-    ...childSessionListQuery(parent),
-    involvingMe: true,
-  });
+  await selectFilter(sidebar, "involving-me");
+  const refresh = sessions.sessions.refreshList(query);
   filtered.reject(new Error("Could not refresh child chats"));
   await refresh;
-  await vi.waitFor(() =>
-    expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).not.toBeNull(),
-  );
-  const retainedChild = expectDefined(childRow(child.key), "Retained matching child");
-  expect(retainedChild.textContent).toContain("Participated child");
-  const failure = expectDefined(
-    sidebar.querySelector(`${pins} [data-child-session-error]`),
-    "Refresh failure beneath retained children",
-  );
-  expect(failure.textContent).toContain("Could not refresh child chats");
-  expect(
-    retainedChild.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).not.toBe(0);
+  await settleRoster(sidebar);
+  expect(childRow(child.key)?.textContent).toContain("Participated child");
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
   expect(childRow(sibling.key)).toBeNull();
+  expect(
+    sidebar.querySelector(
+      `${pins} [data-child-session-error], ${pins} [data-retry-child-sessions]`,
+    ),
+  ).toBeNull();
+
   filtered = Promise.withResolvers<SessionsListResult>();
-  sidebar
-    .querySelector<HTMLButtonElement>(`${pins} [data-retry-child-sessions="${parent}"]`)!
-    .click();
+  const clear = sessions.sessions.refreshList(query);
   filtered.resolve({ ...result, sessions: [], count: 0 });
+  await clear;
   await vi.waitFor(() => {
     expect(childRow(child.key)).toBeNull();
     expect(toggle()).toBeNull();
-    expect(sidebar.querySelector(`${pins} [data-child-session-error]`)).toBeNull();
   });
-  expect(
-    new Set(
-      sessions.list.mock.calls.flatMap(([query]) =>
-        query?.involvingMe && query.spawnedBy ? [query.spawnedBy] : [],
-      ),
-    ),
-  ).toEqual(new Set([parent]));
+  sidebar.sidebarEntries = [];
+  await settleRoster(sidebar);
+  expect(sessions.sessions.listSnapshot(query).result).toBeNull();
 });
 
 it("keeps an expanded pin's off-page grandchild only when it involves the viewer", async () => {

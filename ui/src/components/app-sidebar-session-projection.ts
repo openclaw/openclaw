@@ -554,9 +554,7 @@ export class SidebarSessionProjection {
     // A filtered pin can briefly have no children while its Gateway membership arrives.
     const pinsSettled =
       input.listLoaded &&
-      !input.referencedRows?.some(
-        (row) => (row.loadingChildren || row.childLoadErrors?.length) && pinnedKeys.has(row.key),
-      );
+      !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
     for (const key of staleKeys) {
       if (input.ownerFilter !== "involvingMe" || !pinnedKeys.size || pinsSettled) {
         this.children.delete(key);

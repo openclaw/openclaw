@@ -192,7 +192,9 @@ export function createSidebarPinnedSessions(
       }
     }
     for (const [key, branch] of branches) {
-      if (!host.sessionInvolvingMeFilterActive || !pins.get(key)) {
+      // Keep accepted involvement membership for the lifetime of the pin,
+      // including while another owner filter is displayed.
+      if (!pins.get(key)) {
         retireBranch(key, branch);
       }
     }
@@ -392,7 +394,6 @@ export function createSidebarPinnedSessions(
     childReads.set(parentKey, read);
     const isCurrent = () =>
       host.isConnected &&
-      host.sessionInvolvingMeFilterActive &&
       host.sessionDataContext === context &&
       sessions.isConnectionScopeCurrent(connection) &&
       childReads.get(parentKey) === read;
@@ -405,17 +406,11 @@ export function createSidebarPinnedSessions(
         }
         let paging = false;
         read.observation = sessions.observeList(query, (snapshot) => {
-          if (!isCurrent()) {
+          if (!isCurrent() || snapshot.loading) {
             return;
           }
           host.sessionData.requestSessionDataUpdate();
-          if (
-            !snapshot.loading &&
-            !snapshot.error &&
-            snapshot.result &&
-            snapshot.pagination?.hasMore &&
-            !paging
-          ) {
+          if (snapshot.result && snapshot.pagination?.hasMore && !paging) {
             paging = true;
             void fetchChildSessionRows({
               sessions,
@@ -468,20 +463,11 @@ export function createSidebarPinnedSessions(
     } else {
       branches.delete(rootKey);
     }
-    let pending = false;
-    const childLoadErrors: NonNullable<SidebarRecentSession["childLoadErrors"]>[number][] = [];
-    for (const [parentKey, read] of branch) {
+    const pending = [...branch.values()].some((read) => {
       const snapshot = read.observation && sessions?.listSnapshot(read.query);
-      pending ||= !snapshot?.result && !snapshot?.error;
-      if (snapshot?.error) {
-        childLoadErrors.push({
-          parentKey,
-          error: snapshot.error,
-          retry: () => void read.observation?.refresh().catch(() => undefined),
-        });
-      }
-    }
-    return { ...session, loadingChildren: session.loadingChildren || pending, childLoadErrors };
+      return !snapshot?.result && !snapshot?.error;
+    });
+    return pending ? { ...session, loadingChildren: true } : session;
   }
   function observedRow(key: string) {
     synchronizeSource();
