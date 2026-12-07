@@ -638,7 +638,6 @@ src/cli/update-cli/update-command-executor-delegated.ts	2
 src/cli/update-cli/update-command-executor-grant.ts	6
 src/cli/update-cli/update-command-executor-legacy.ts	2
 src/cli/update-cli/update-command-executor.ts	2
-src/cli/update-cli/update-command-git.ts	1
 src/cli/update-cli/update-command-migrate.ts	1
 src/cli/update-cli/update-command-migrated.ts	6
 src/cli/update-cli/update-command-resume.ts	2
