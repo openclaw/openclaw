@@ -25,6 +25,8 @@ import { AppSidebarOnline } from "./app-sidebar-online.tsx";
 import { renderSidebarAgentCard, SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
+import { projectSessionTree } from "./app-sidebar-session-tree.ts";
+import { SIDEBAR_SESSION_NO_ATTENTION } from "./app-sidebar-session-types.ts";
 import { AppSidebarOwner, type AppSidebarElement } from "./app-sidebar.tsx";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
 import {
@@ -276,6 +278,72 @@ it("keeps hidden child activity off the idle parent row", () => {
   expect(dom.query(".sidebar-child-session-toggle .session-run-spinner")).toBeNull();
   expect(dom.all('[aria-label="Unread"]')).toHaveLength(1);
   expect(dom.query(".sidebar-recent-session__link")?.getAttribute("aria-describedby")).toBeNull();
+});
+
+function mountBranch(children: Array<Partial<GatewaySessionRow> & Pick<GatewaySessionRow, "key">>) {
+  const fixture = createHost("chip");
+  const parent: GatewaySessionRow = {
+    key: "agent:main:thread",
+    kind: "direct",
+    label: "Plan",
+    updatedAt: 1,
+    childSessions: children.map((child) => child.key),
+  };
+  const rows: GatewaySessionRow[] = [
+    parent,
+    ...children.map((child) => ({ kind: "direct" as const, spawnedBy: parent.key, ...child })),
+  ];
+  const [session] = projectSessionTree({
+    roots: [parent],
+    rowsByKey: new Map(rows.map((row) => [row.key, row])),
+    loadingChildKeys: new Set(),
+    resolveAttention: () => SIDEBAR_SESSION_NO_ATTENTION,
+    toSidebarSession: (row) => projectSidebarSession(row),
+  });
+  const update = mountObservedHost(fixture.host, fixture.container, (host) => (
+    <SessionTree host={host} session={session!} />
+  ));
+  const toggle = () => fixture.dom.query<HTMLButtonElement>("[data-child-session-toggle]");
+  const marker = () => toggle()?.querySelector(".sidebar-child-session-toggle__marker--running");
+  return { ...fixture, toggle, marker, update };
+}
+
+it("marks a collapsed branch only while a visible child session runs", () => {
+  const { toggle, marker, update } = mountBranch([
+    { key: "agent:main:research", hasActiveRun: true, status: "running" },
+  ]);
+  expect(marker()).not.toBeNull();
+  expect(toggle()?.getAttribute("aria-description")).toBe("Active run");
+
+  toggle()?.click();
+  update();
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+  expect(marker()).toBeNull();
+  expect(toggle()?.hasAttribute("aria-description")).toBe(false);
+});
+
+it.each([
+  {
+    work: "a hidden subagent run",
+    child: { key: "agent:main:subagent:review", hasActiveRun: true, status: "running" as const },
+    leading: "Subagents working",
+  },
+  {
+    work: "a queued visible child",
+    child: { key: "agent:main:review", hasActiveRun: true, status: "queued" as const },
+    leading: null,
+  },
+])("keeps $work off the collapsed child toggle", ({ child, leading }) => {
+  const { dom, toggle, marker } = mountBranch([
+    { key: "agent:main:research", status: "done" },
+    child,
+  ]);
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+  expect(marker()).toBeNull();
+  expect(toggle()?.hasAttribute("aria-description")).toBe(false);
+  expect(
+    dom.query('.sidebar-session-indicator [role="img"]')?.getAttribute("aria-label") ?? null,
+  ).toBe(leading);
 });
 
 it.each(["owner", "icon"] as const)(

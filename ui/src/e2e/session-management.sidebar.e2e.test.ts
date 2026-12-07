@@ -141,8 +141,9 @@ suite.define(() => {
       await initialToggle.waitFor();
       expect(await initialToggle.getAttribute("aria-expanded")).toBe("false");
       await expect.poll(() => page.locator(".sidebar-recent-session--child").count()).toBe(0);
-      // Collapsed child work stays off the idle parent row; expanded child rows show it.
-      expect(await initialToggle.locator(".session-run-spinner").count()).toBe(0);
+      // A running visible child marks the collapsed toggle; the idle parent's glyph stays idle.
+      const runningMarker = initialToggle.locator(".sidebar-child-session-toggle__marker--running");
+      await expect.poll(() => runningMarker.count()).toBe(1);
       expect(await parent.locator(".sidebar-session-indicator .session-glyph__ring").count()).toBe(
         0,
       );
@@ -153,8 +154,7 @@ suite.define(() => {
           node.role?.value === "button" &&
           node.name?.value === "Show 4 child sessions for Plan release",
       );
-      expect(collapsedToggle).toBeDefined();
-      expect(collapsedToggle?.description?.value ?? "").toBe("");
+      expect(collapsedToggle?.description?.value).toBe("Active run");
       await captureUiProof(suite, page, "child-sessions-collapsed.png");
 
       await parent.getByRole("button", { name: "Show 4 child sessions for Plan release" }).click();
@@ -191,6 +191,7 @@ suite.define(() => {
       );
       expect(expandedToggle).toBeDefined();
       expect(expandedToggle?.description?.value ?? "").toBe("");
+      expect(await runningMarker.count()).toBe(0);
       await accessibility.detach();
       for (const child of [staleRunningChild, failedChild]) {
         expect(await child.getByRole("img", { name: "Active run" }).count()).toBe(0);
