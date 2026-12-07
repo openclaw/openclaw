@@ -1322,7 +1322,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/OpenClawToast.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ced38fc56823d748","source":"Copied"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/OpenClawToast.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d4d40add2415ce06","source":"Try again"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/OpenClawToast.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e9b4e06e67addde1","source":"Undo"},
-    {"path":"apps/macos/Sources/OpenClaw/ExecApprovalsPromptPresenter.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e1a2b49e4bfa013c","source":"Env overrides: %@"},
     {"path":"apps/macos/Sources/OpenClaw/ExecApprovalsPromptPresenter.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d2cc88d671ae73df","source":"OpenClaw Command Approval"},
     {"path":"apps/ios/Sources/Gateway/GatewayConnectionController+Capabilities.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1cc88f9143dd4ea0","source":"Enter only a host name or IP address."},
     {"path":"apps/ios/Sources/Gateway/GatewayConnectionController+Capabilities.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.36e5dc142becf1fd","source":"Enter the host without https:// or wss://."},
