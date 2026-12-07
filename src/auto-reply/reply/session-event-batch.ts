@@ -6,6 +6,7 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
 import { logWarn } from "../../logger.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
@@ -87,7 +88,12 @@ export function enqueueBatchedSessionEventForHost(
   const held = lanes.get(key) ?? [];
   if (!lanes.has(key)) {
     lanes.set(key, held);
-    setTimeout(() => flush(key, held), BATCH_SETTLE_MS).unref?.();
+    const flushed = new Promise((resolve) => setTimeout(resolve, BATCH_SETTLE_MS)).then(() =>
+      flush(key, held),
+    );
+    // Hold detached work until the wake is admitted, so a one-shot command that just ended
+    // keeps its databases open for it, as it did when the wake started at once.
+    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
   }
   options.assertCurrent?.();
   target.assertCurrent?.();
@@ -185,7 +191,7 @@ function flush(key: string, held: HeldOccurrence[]) {
   }
   const { agentId, sessionKey, expectedTarget } = first.options;
   // An unreadable chat keeps its wake: the budget never drops a result on a read failure.
-  void readSessionEntryReadOnlyInWorker({
+  return readSessionEntryReadOnlyInWorker({
     agentId,
     sessionKey,
     storePath: expectedTarget.storePath,
