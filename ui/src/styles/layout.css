@@ -2336,7 +2336,7 @@ div.shell.shell--onboarding {
 
 /* A failed or auto-disabled automation carries a dot instead of a word, on the name's line. */
 .sidebar-automations__failed {
-  flex: 0 0 6px;
+  min-width: 6px;
   height: 6px;
   margin-block-start: calc(9px * var(--control-ui-text-scale) + 3px);
   border-radius: 50%;

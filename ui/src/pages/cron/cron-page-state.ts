@@ -375,7 +375,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     routeSearch = search;
     const routeData = cronRoute.resolveCronRouteData(search);
     const job = cron.cronEditingJob;
-    if (job && routeData.jobId === job.id) {
+    if (job && routeData.jobId === job.id && !routeData.clone) {
       // Changing the tab or linked run of the admitted job doesn't replace its definition or draft.
       const leavingSettings = routeSelection.target?.settings && !routeData.settings;
       selectJob(job, routeData.settings ? cron.cronRunsRunId : routeData.runId, routeData.settings);
