@@ -834,8 +834,9 @@ shows a restore prompt in place of the message composer. Your chat history stays
 visible, and your draft returns with the composer. Choose **Restore workspace**
 to recover its snapshot, including saved uncommitted work. If the registry record
 has no snapshot, **Restore fresh checkout** recreates the recorded branch, or
-falls back to the recorded base if that branch is gone. When the registry record
-is missing but a valid managed checkout still exists on disk, OpenClaw re-adopts
+falls back to the recorded base if that branch is gone. OpenClaw checks for a
+missing registry record when you open or use its conversation. If a valid
+managed checkout still exists on disk, OpenClaw re-adopts
 the record without writing any checkout files and without recording an empty
 provisioned-files manifest, so cleanup cannot assume the checkout has no
 provisioned files. When both the registry record and checkout are missing,

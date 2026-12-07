@@ -595,7 +595,11 @@ export function readSessionActorRowFacts(params: {
     entry: attachSessionEntrySnapshots({ ...state.entry }, {}, "list"),
     hasBoard: projection.hasBoard,
     transcriptHasMessages,
-    transcriptAssistantMessage: "unknown",
+    // An empty actor transcript settles its row facts; history needs the page's exact read.
+    ...(transcriptHasMessages === false
+      ? { transcriptPreview: null, transcriptTerminalModel: null, fallbackTitle: null }
+      : {}),
+    transcriptAssistantMessage: transcriptHasMessages === false ? null : "unknown",
     ...(summary ? { activitySummaryWatermark: projection.activitySummaryWatermark } : {}),
   };
 }

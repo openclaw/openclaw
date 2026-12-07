@@ -12,6 +12,7 @@ import type { SessionRowSelectionPreparationOptions } from "./session-row-prepar
 import { isColdArchivedSessionRow as isCold } from "./session-row-projection-archive.js";
 import { createSessionRowMaterializer } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
@@ -61,6 +62,12 @@ export function createSessionRowRefresh(
   const selectionPreparations = new Map<string, Promise<void>>();
   // Admission and the background drain must share each pending database acquisition.
   let refreshing: Promise<void> | undefined;
+  function owesTranscriptFacts(row: records.Row) {
+    const facts = row.retainedDatabaseFacts;
+    return Boolean(
+      facts && !isIncognitoSessionKey(row.key) && owesSessionRowTranscriptFacts(facts),
+    );
+  }
   function releaseExactRead(id: string, read: ExactRowPreparation) {
     exactReads.delete(id);
     exactReadBytes -= read.bytes;
@@ -71,10 +78,18 @@ export function createSessionRowRefresh(
         const selected = new Set(
           [...batch.keys()].filter((id) => {
             const row = owner.rows.get(id);
-            return row && (owner.dirty.has(id) || !records.ready(row));
+            return row && (owner.dirty.has(id) || !records.ready(row) || owesTranscriptFacts(row));
           }),
         );
         if (selected.size > 0) {
+          // Cached selection facts that owe display facts are not this read's answer.
+          for (const id of selected) {
+            const row = owner.rows.get(id)!;
+            if (row.pendingDatabaseFacts && owesTranscriptFacts(row)) {
+              row.pendingDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
           await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
           for (;;) {
             // Wake each key once its accepted slice finishes, not every page after every slice.
@@ -162,7 +177,10 @@ export function createSessionRowRefresh(
       }
       const id = records.identity(row);
       if (
-        (!owner.dirty.has(id) && records.ready(row)) ||
+        // A display row reads owed transcript facts once per request.
+        (!owner.dirty.has(id) &&
+          records.ready(row) &&
+          (!owesTranscriptFacts(row) || prepared?.has(id))) ||
         selected.has(id) ||
         // A ready row republished after this request's worker read reaches the next request;
         // retained facts still install without another read.
@@ -265,6 +283,8 @@ export function createSessionRowRefresh(
         prepareRegistryFacts: owner.prepareRegistryFacts,
         cfg: owner.state().cfg,
         env: owner.env,
+        // Roster selection reads cached facts only; reads that materialize display rows derive the rest.
+        transcript: options.materialize !== false,
       },
       {
         refreshPending: options.materialize === false ? () => false : materializer.refreshPending,

@@ -63,15 +63,16 @@ When the agent has the `sessions_search` and `sessions_history` tools, the check
 ## When the checkpoint fails
 
 1. If a reply is missing a heading, cites a message that does not exist, or is far over budget, OpenClaw asks for the checkpoint **once more**, stating what was wrong.
-2. If the request fails, the reply is empty, cut off or refused, or the second reply is still missing a heading, OpenClaw makes a separate summary request that carries the **full history** of the session. The oldest tool results are shortened to placeholders until it fits. This request also gets one rewrite.
+2. If the original request is too large or does not produce a usable checkpoint, OpenClaw makes a separate summary request with images replaced by text placeholders. To fit the request, it shortens the oldest tool results first, then omits older messages if needed. This request also gets one rewrite.
 3. If that also fails, **nothing is written**: the history stays as it was. Before a model request, the turn continues when it still fits in the context window. When it does not, the turn ends with an error that suggests `/new` or a model with a larger context window. `/compact` reports the failure.
 
 ## Degraded checkpoints
 
 A checkpoint is marked `qualityDegraded` when:
 
-- the second attempt had every heading but still had another problem, such as a reference to a message that does not exist or a size over the budget; or
-- older history had already left the active context, without an earlier checkpoint covering it, before this compaction ran.
+- the rewritten checkpoint fits and has every heading but still cites an unknown message;
+- the summary request had to omit older messages to fit, even if the checkpoint passed validation; or
+- older history was already outside the active context with no earlier checkpoint to cover it.
 
 You see it in three places:
 
@@ -79,7 +80,7 @@ You see it in three places:
 - The reply to `/compact` and `openclaw sessions compact` includes the same warning.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 
-Resend anything important, or use `/new` to start fresh.
+If a detail matters, ask the agent to [look it up in this session](#recovering-older-detail) or resend it. The warning does not mean the saved transcript was deleted.
 
 ## Configuration
 

@@ -60,7 +60,7 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   await page.settle();
   expect(page.cron.cronForm.name).toBe("Unsaved name");
   page.submitForm();
-  expect(page.cron.cronBusy).toBe(true);
+  expect(page.cron.cronMutations.size).toBe(1);
   gateway.emitSnapshot({ phase: "reconnecting" });
   gateway.emitSnapshot({ phase: "connected" });
   save.resolve({ ...job, name: "Saved by an old request" });

@@ -8,11 +8,16 @@ import type { SerializedGatewayFrame } from "../serialized-json.js";
 
 export type GatewayConnectionFrame = Buffer | ArrayBuffer | Buffer[];
 
+/** Debug-only observation starts after encoding, immediately before transport.send. */
+export type GatewayFrameWriteObserver = (frameBytes: number) => (error?: Error) => void;
+
 /** Ordered frames and transport retirement, independent of the physical connection. */
 export type GatewayConnectionTransport = {
   /** Uses the WebSocket ready-state values; 1 means open. */
   readonly readyState: number;
   readonly bufferedAmount: number;
+  /** Physical socket counter, including framing and compressed payloads; absent on other transports. */
+  readonly bytesWritten?: number;
   /** Installed codec can reuse worker-produced raw deflate with the default 15-bit window. */
   readonly acceptsDeflatedSegments?: boolean;
   /** Physical WebSockets record accepted event frames and their encoded payload size. */

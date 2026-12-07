@@ -100,8 +100,6 @@ export function summarizeSelectedCompactions<T>(
 }
 
 /**
- * True when this event is a compaction whose committed details mark the history
- * quality-degraded (a summary committed without passing the safeguard audit).
  * Shared by the cut planners and both readers so the flag is derived from the
  * selected transcript path in one place.
  */

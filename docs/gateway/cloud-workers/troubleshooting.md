@@ -7,6 +7,28 @@ read_when: "A cloud dispatch, move, stop, or publication failed and you need the
 
 Symptoms you may see when dispatching to or running on a cloud worker, and the check that resolves each one.
 
+## Slow launch or admission frames
+
+Enable Gateway debug logging and match `Worker launch phase` lines by `invokeId`
+or `launchId`. Match `Worker hello phase` lines to `worker hello-ok sent` by
+`connId` and `runId`. The `frame-written` phase records the local send callback:
+
+- `elapsedMs`: time from the encoded frame entering the transport to write completion.
+- `socketBytesWritten`: physical socket counter delta, including WebSocket framing
+  and compressed payload bytes. Other writes on the same connection can contribute.
+- `bufferedAmountAtSend`: bytes already queued when the send began.
+- `eventLoopDelayMs`: largest timer drift above a 10 ms sampling interval.
+  `eventLoopSampledMs` gives the observed window; sampling stops after 10 seconds.
+- `outcome`: `written` or `error`. A successful write is not a peer acknowledgement.
+
+Large callback time with large timer drift points to Gateway event-loop work.
+Large callback time with little drift leaves queued writes, compression fallback,
+and socket backpressure to investigate. A fast callback followed by a late device
+receipt moves the investigation to transport, proxy forwarding, or the receiving
+process. Compare receipts with calibrated clocks before interpreting cross-host gaps.
+
+## Other symptoms
+
 If Linux resume reports `kill EPERM` or a missing `/proc` file, update the Gateway and retry.
 OpenClaw confirms that the saved process is gone before restarting it.
 If OpenClaw cannot verify process ownership, release and reprovision the worker.
@@ -31,7 +53,31 @@ unchanged. See [setup secret migration](/gateway/doctor/config-migrations#cloud-
 Existing leases remain releasable, and retained-checkpoint maintenance continues
 while a legacy profile awaits repair.
 
+## Slow first reply
+
+Cloud devices emit `worker-startup` debug records on worker stderr, including when application debug logging is disabled.
+Each record contains a phase, a Unix timestamp in milliseconds (`atMs`), and a process ID (`pid`).
+Compare `connect-start`, `socket-open`, `hello-sent`, and `hello-ok-received` to isolate connection and admission latency.
+For process-hosted turns, the device prepares the upstream connection while the child starts.
+The child's connection records cover attachment to that private relay and any remaining upstream wait.
+The node also logs `Worker Gateway proxy phase` at `upstream-open` and `upstream-adopted`, with `atMs` and a shared `proxyId`.
+Compare those timestamps with the child's connection records to separate upstream opening from local relay attachment.
+Container-hosted turns connect directly to the Gateway.
+Then compare `turn-runtime-imported`, `prompt-tools-ready`, and `turn-admit-sent` to locate local preparation time.
+The node forwards up to 32 startup records per turn to its `node/worker` debug logs, including successful turns.
+Enable debug logging on the node to retain them. These records contain no prompts, credentials, endpoints, or message content.
+
+Runtime imports start while hello is pending. After hello finishes sending, the device also materializes delivered skills and resolves host prompt facts. Tool construction still waits for admission. The `turn-runtime-imported` record marks when admitted startup consumes the loaded runtime, so the gap after `hello-ok-received` shows only the remaining import wait.
+
+Enable Gateway debug logging to compare `worker hello ingress` and `worker hello-ok sent` records with the same `connId`. The sent record includes admission time (`admissionMs`), total handler time (`elapsedMs`), and response size (`bytes`). These durations end when the response is queued for sending and exclude its network transmission time.
+
 ## Troubleshooting
+
+- **Dispatch fails after worker setup** — OpenClaw reports the failure once local shutdown finishes and the provider accepts cleanup. Physical destruction continues under the environment owner. A cleanup failure stays visible in environment status and the Gateway log as `Worker environment cleanup will retry`; reconcile that lease before retrying cleanup.
+
+- **`session changed before sessions.dispatch; retry dispatch`** — Retry dispatch to acquire current session access facts. The Gateway warns once per retained guard with `Session authorization facts changed`, naming the boundary, pending or committed publication state, and changed fields with before/after hashes. These diagnostics contain no fact values or message content. A pending publication has not yet been acknowledged locally; it may already have committed in storage.
+
+- **A session is active before its worker starts** — set `logging.level` to `debug` on the Gateway and node. Match `Worker launch phase` records by `launchId`, and match transport records by `invokeId`. The Gateway's `frame-send` records the WebSocket JSON frame's UTF-8 `frameBytes`. Node records separate RPC arrival, prepared-workspace acquisition, initialization, previous-turn lookup, capacity claim, durable turn claim, and relay spawn request. Supervisor `elapsedMs` values share one monotonic launch clock. Cross-host timestamp comparisons require clock calibration. These records contain identifiers and timings, without message content or credentials. See [logging](/gateway/logging).
 
 - **`lease <id> claim changed; retry`** — Concurrent preparation commands can race while Crabbox 0.83.2 records the local lease claim. OpenClaw retries this exact exit-2 refusal up to three attempts within the existing command deadline. The refusal happens before the remote script runs. Each retry logs an info line. If all attempts fail, check the lease with `crabbox inspect --provider <backend> --id <lease> --json`, then retry your session.
 

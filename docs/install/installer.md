@@ -165,7 +165,7 @@ checks also default to five minutes.
     Installs Git if missing using the detected package manager, including Homebrew on macOS and apk on Alpine.
   </Step>
   <Step title="Install OpenClaw">
-    - `npm` method (default): global npm install
+    - `npm` method (default): global npm install. On macOS, npm prepares the new package in a temporary directory while the running Gateway keeps its old files. Publication switches the package path to the new release before the service restarts. Volumes that support swap-renaming switch atomically. On other volumes the package path is briefly absent between two renames. If publication fails, the installer restores the previous package or reports where to recover it.
     - `git` method: clone/update repo, install deps with pnpm, build, then install wrapper at `~/.local/bin/openclaw`
 
   </Step>
@@ -177,7 +177,7 @@ checks also default to five minutes.
     - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
     - On macOS and Linux, the service refresh, Doctor, and final restart wait if the replacement Gateway is still migrating its database.
-    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes a running service or one waiting for systemd to restart it after a failure, even if the service is disabled. The check does not enable or restart the service.
+    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
 
   </Step>
 </Steps>
