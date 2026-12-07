@@ -26,7 +26,7 @@ import {
 } from "./gateway-lock-recovery-postgres.js";
 import { resolveGatewayLockPaths, resolveGatewayOwnerStatus } from "./gateway-lock.js";
 import { decodeGatewayOwnerLease } from "./gateway-owner-lease.read.js";
-import { defaultPayload } from "./gateway-state-owner-record.js";
+import { defaultPayload, gatewayStateRestorationPath } from "./gateway-state-owner-record.js";
 import { acquireGatewayStateOwner, type StateDatabaseSchemaLease } from "./gateway-state-owner.js";
 import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
 import { readSameNamespaceProcessOwnerStatus } from "./state-lease-process-owner.js";
@@ -74,6 +74,11 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
     path: pathname,
     observed: readObservedFile(pathname),
   }));
+  const restorationPath = gatewayStateRestorationPath(paths.ownerLockPath);
+  const reservation = readObservedFile(restorationPath);
+  if (reservation) {
+    files.push({ path: restorationPath, observed: reservation });
+  }
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const postgres = isStatePostgres()
     ? await inspectPostgresGatewayRecovery(databasePath)
@@ -85,7 +90,7 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
   const holders = files.flatMap(({ observed }) =>
     observed
       ? [
-          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed.path, "unknown")}`,
+          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed === reservation ? undefined : observed.path, "unknown")}`,
         ]
       : [],
   );
@@ -96,6 +101,7 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
   }
   return {
     databasePath,
+    restorationPath,
     files,
     lease,
     postgres,
@@ -213,7 +219,8 @@ export async function recoverGatewayLock(
       observed.holder,
       process.platform,
       {
-        lockPath: observed.path,
+        // Doctor's restoration reservation has no heartbeat.
+        lockPath: observed.path === inspection.restorationPath ? undefined : observed.path,
       },
     );
     if (

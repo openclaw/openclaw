@@ -53,6 +53,21 @@ function fixture() {
 }
 
 describe("explicit Gateway lock recovery", () => {
+  it("preserves a live Doctor restoration reservation and recovers an abandoned one", async () => {
+    const { paths, databasePath } = fixturePaths();
+    const reservationPath = `${paths.ownerLockPath}.gateway-restoration`;
+    fs.mkdirSync(path.dirname(reservationPath), { recursive: true });
+    const holder = defaultPayload(databasePath);
+    const confirm = async () =>
+      recoverGatewayLock({ confirmation: (await inspectGatewayLockRecovery()).confirmation });
+
+    fs.writeFileSync(reservationPath, JSON.stringify(holder));
+    await expect(confirm()).rejects.toThrow("still live");
+    fs.writeFileSync(reservationPath, JSON.stringify({ ...holder, pid: 2_147_483_647 }));
+    await expect(confirm()).resolves.toEqual({ recovered: true, removed: 1 });
+    expect(fs.existsSync(reservationPath)).toBe(false);
+  });
+
   it.skipIf(process.platform !== "linux")(
     "recovers a foreign stopped Doctor maintenance instance through the Gateway command",
     async () => {
