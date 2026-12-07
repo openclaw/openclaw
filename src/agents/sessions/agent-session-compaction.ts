@@ -1,3 +1,4 @@
+import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
@@ -32,7 +33,7 @@ import {
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
 } from "./compaction/request-budget.js";
-import { SAFETY_MARGIN } from "./context-token-pressure.js";
+import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
@@ -385,9 +386,26 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             systemPrompt,
             tools,
             options: coldOptions,
+            // Dense content measures above the estimate; the measured context scales the
+            // estimate so the history plus the summary output fit the serving window.
             promptTokens: servingWindow
               ? Math.floor(
-                  (servingWindow - options.settings.reserveTokens - fixedTokens) / SAFETY_MARGIN,
+                  ((servingWindow -
+                    Math.max(
+                      options.settings.reserveTokens,
+                      resolveCompletionTokenReservation(
+                        model,
+                        coldOptions.maxTokens ?? model.maxTokens,
+                        coldOptions.reasoning,
+                      ),
+                    )) /
+                    Math.max(
+                      1,
+                      preparation.tokensBefore /
+                        (fixedTokens + estimateCompactionHistoryTokens(this.agent.state.messages)),
+                    ) -
+                    fixedTokens) /
+                    SAFETY_MARGIN,
                 )
               : Number.POSITIVE_INFINITY,
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),

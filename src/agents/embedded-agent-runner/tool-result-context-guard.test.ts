@@ -252,7 +252,13 @@ describe("installContextEngineLoopHook", () => {
       });
       const { run } = hook(engine, {
         tokenBudget: contextTokenBudget,
-        reserveTokens: () => reserveTokens,
+        getAssemblyBudget: () => ({
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens,
+          promptTokens: 0,
+          source: "transcript_estimate",
+          compactionDeclined: false,
+        }),
         getSystemPrompt: () => systemPrompt,
         getTools: () => tools,
         ...(mode === "deferred"
