@@ -1,7 +1,7 @@
+import path from "node:path";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
-import { validatePackagePluginInstallSource } from "./install-installed-package.js";
-import { loadPluginInstallRuntime } from "./install-shared.js";
+import { installPluginFromSourceDir } from "./install-package.js";
 import type {
   InstallPluginResult,
   PackageInstallCommonParams,
@@ -55,20 +55,19 @@ export async function prepareClawHubInstalledRetention(params: {
       packageName: params.canonicalPackageName,
     }))
   ) {
-    const validated = await validatePackagePluginInstallSource({
-      runtime: await loadPluginInstallRuntime(),
-      packageDir: retained.installPath,
-      expectedPluginId: params.install.expectedPluginId,
+    // A dry run classifies, validates and scans the installed copy exactly as installation would.
+    const validated = await installPluginFromSourceDir({
+      ...params.install,
+      sourceDir: retained.installPath,
+      extensionsDir: path.dirname(retained.installPath),
+      dryRun: true,
       requirePluginManifest: true,
-      onInstallPolicyWarning: params.install.onInstallPolicyWarning,
       trustedSourceLinkedOfficialInstall: params.officialClawHubPackage,
-      config: params.install.config,
       installPolicyRequest,
       logger: params.install.logger ?? {},
-      mode: "update",
     });
-    if (validated.ok && validated.plugin.version === params.version) {
-      retainedResult = { ok: true, ...validated.plugin, targetDir: retained.installPath };
+    if (validated.ok && validated.version === params.version) {
+      retainedResult = { ...validated, targetDir: retained.installPath };
     }
   }
   return { retainedResult, installPolicyRequest };

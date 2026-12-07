@@ -94,6 +94,15 @@ describe("update conversation notices", () => {
     );
   });
 
+  it("asks once for consent-blocked plugins with the reviewing command", () => {
+    expect(createPluginMaintenanceRetry("update", ["enterpret", "linear"], true).fact.message).toBe(
+      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.",
+    );
+    expect(createPluginMaintenanceRetry("update", ["linear"], true).fact.message).toBe(
+      "linear wants new permissions: run `openclaw plugins update linear` to review and approve.",
+    );
+  });
+
   it("only announces the current milestone", () => {
     const requested = { status: "running" as const, phase: "requested" as const, reason: null };
     expect(renderUpdateRunNotice(requested, "parking")).toBe(

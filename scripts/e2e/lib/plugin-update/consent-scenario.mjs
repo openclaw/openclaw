@@ -216,6 +216,18 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
       : [];
   }
 
+  // A consent-only plugin step carries one approval line and no repeated failure text.
+  function assertConsentAdvice(pluginStep, message) {
+    assert.deepEqual(
+      pluginStep.failureFacts?.map((fact) => fact.message),
+      [
+        `${pluginId} wants new permissions: run \`openclaw plugins update ${pluginId}\` to review and approve.`,
+      ],
+      message,
+    );
+    assert.equal(pluginStep.detail, undefined, message);
+  }
+
   function assertConsentBlocked(command, result, expectedStatus) {
     // A blocked plugin is an explicit warning, not a failed core update or repair.
     assert.equal(command.code, 0, `${command.output}\n${command.diagnostic}`);
@@ -376,14 +388,7 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           path.join(root, "denied-terminal.json"),
         );
         assert.equal(pluginStep.status, "failed");
-        assert(
-          pluginStep.detail
-            ?.split("\n")
-            .some(
-              (line) => line.includes(pluginId) && line.includes("requires capability consent"),
-            ),
-          "same-run denial must name the plugin and the missing consent",
-        );
+        assertConsentAdvice(pluginStep, "same-run denial must name the plugin and its approval");
       } else {
         assertConsentBlocked(denied, deniedResult, "ok");
         assert.equal(deniedResult.after?.version, coreUpdateFixtures[0].targetVersion);
@@ -433,10 +438,7 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           path.join(root, "accepted-terminal.json"),
         );
         assert.equal(pluginStep.status, "failed", pluginStep.detail);
-        assert(
-          pluginStep.detail?.includes(`Plugin "${pluginId}" requires capability consent`),
-          "boot maintenance must decline inherited consent for the same plugin",
-        );
+        assertConsentAdvice(pluginStep, "boot maintenance must decline inherited consent");
         assert.deepEqual(await snapshot("boot-denied-preserved", 2), repaired);
         // Boot maintenance is unattended; consent belongs to the explicit plugin command.
         await cli("plugins-update-accepted", [

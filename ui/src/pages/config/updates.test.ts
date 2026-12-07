@@ -407,7 +407,9 @@ describe("renderUpdates", () => {
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
-  it("shows a follow-up's retry once and never its code", async () => {
+  it("leads a follow-up with its retry once and never its code", async () => {
+    const retry =
+      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
     const run = createUpdateRunFixture({
       status: "succeeded",
       phase: "finished",
@@ -417,14 +419,7 @@ describe("renderUpdates", () => {
         {
           step: "plugins",
           status: "failed",
-          detail: "exited 1",
-          failureFacts: [
-            {
-              check: "plugins",
-              code: "plugin-maintenance-retry",
-              message: "Run `openclaw plugins update linear` to retry.",
-            },
-          ],
+          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
         },
       ],
     });
@@ -432,9 +427,11 @@ describe("renderUpdates", () => {
     await waitForSolid(() =>
       expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
     );
-    const shown = container.querySelector(`[data-run-id="${run.runId}"]`)!.textContent!;
-    expect(shown.split("Run `openclaw plugins update linear` to retry.")).toHaveLength(2);
-    expect(shown).not.toContain("plugin-maintenance-retry");
+    const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
+    expect(entry.textContent!.split(retry)).toHaveLength(2);
+    expect(entry.textContent).not.toContain("plugin-maintenance-retry");
+    expect(entry.querySelector(".updates-output")).toBeNull();
   });
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
