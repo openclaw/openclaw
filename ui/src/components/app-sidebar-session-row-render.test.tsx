@@ -25,6 +25,7 @@ import { AppSidebarOnline } from "./app-sidebar-online.tsx";
 import { renderSidebarAgentCard, SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
+import { projectSessionTree } from "./app-sidebar-session-tree.ts";
 import { AppSidebarOwner, type AppSidebarElement } from "./app-sidebar.tsx";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
 import {
@@ -276,6 +277,54 @@ it("keeps hidden child activity off the idle parent row", () => {
   expect(dom.query(".sidebar-child-session-toggle .session-run-spinner")).toBeNull();
   expect(dom.all('[aria-label="Unread"]')).toHaveLength(1);
   expect(dom.query(".sidebar-recent-session__link")?.getAttribute("aria-describedby")).toBeNull();
+});
+
+it("marks a collapsed parent when a finished visible child is unread", () => {
+  const lead = "agent:main:dashboard:lead";
+  const helper = "agent:main:dashboard:helper";
+  const run = "agent:main:subagent:worker";
+  const tree = (fields: Record<string, Partial<GatewaySessionRow>>) => {
+    const parent: GatewaySessionRow = {
+      key: lead,
+      kind: "direct",
+      updatedAt: 1,
+      label: "Lead",
+      childSessions: [helper, run],
+    };
+    const child = (key: string): GatewaySessionRow =>
+      Object.assign({ key, kind: "direct", updatedAt: 1, spawnedBy: lead }, fields[key]);
+    const rows = [parent, child(helper), child(run)];
+    const [root] = projectSessionTree({
+      roots: [parent],
+      rowsByKey: new Map(rows.map((row) => [row.key, row])),
+      loadingChildKeys: new Set(),
+      resolveAttention: () => ({ kind: "none" }),
+      toSidebarSession: (row) => projectSidebarSession(row),
+    });
+    return root!;
+  };
+  // A hidden run folds into the parent's own unread state, not into the child toggle.
+  const { host, container, dom } = createHost("chip");
+  const [current, setCurrent] = createSignal(tree({ [run]: { unread: true, status: "done" } }));
+  const update = mountObservedHost(host, container, (observed) => (
+    <SessionTree host={observed} session={current()} />
+  ));
+  const toggle = () => dom.query<HTMLButtonElement>(`[data-child-session-toggle="${lead}"]`)!;
+  const dot = () => toggle().querySelector(".session-unread-dot");
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(dot()).toBeNull();
+
+  setCurrent(tree({ [helper]: { unread: true, status: "done" } }));
+  flush();
+  expect(dot()).not.toBeNull();
+  expect(toggle().getAttribute("aria-label")).toBe("Show 1 child sessions for Lead, 1 unread");
+
+  // Expanded children carry their own dot; the toggle does not repeat it.
+  toggle().click();
+  update();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(dot()).toBeNull();
+  expect(dom.query(`[data-session-key="${helper}"] .session-unread-dot`)).not.toBeNull();
 });
 
 it.each(["owner", "icon"] as const)(

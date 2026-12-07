@@ -152,6 +152,7 @@ const enSessionOrganization = {
     activeRun: en.sessionsView.activeRun,
     subagentsWorking: en.sessionsView.subagentsWorking,
     showChildSessions: en.sessionsView.showChildSessions,
+    showChildSessionsWithUnread: en.sessionsView.showChildSessionsWithUnread,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,
     showMoreChildren: en.sessionsView.showMoreChildren,

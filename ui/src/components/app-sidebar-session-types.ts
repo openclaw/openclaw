@@ -307,6 +307,21 @@ export function rowDemandsVisibility(
 }
 
 const SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT = 4;
+
+/**
+ * Finished, unread persistent descendants hidden by a collapsed branch. Hidden runs
+ * never reach `children`; they fold into the parent's own unread state instead.
+ */
+export function countUnreadChildSessions(session: Pick<SidebarRecentSession, "children">): number {
+  return session.children.reduce(
+    (count, child) =>
+      count +
+      Number(child.unread && !(child.isRunVisuallyActive ?? child.hasActiveRun)) +
+      countUnreadChildSessions(child),
+    0,
+  );
+}
+
 export function visibleSessionChildren(params: {
   session: SidebarRecentSession;
   fullyShown: boolean;
