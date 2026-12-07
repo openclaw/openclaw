@@ -122,7 +122,8 @@ export function registerWorkerTurnConsumingRunTests(helpers: {
 
       const [stored] = (await openSessionManager()).getEntries();
       assert(stored?.type === "message", "Expected the committed event input");
-      const metadata = isRecord(stored.message) ? stored.message["__openclaw"] : undefined;
+      const message: unknown = stored.message;
+      const metadata = isRecord(message) ? message["__openclaw"] : undefined;
       expect(metadata).toMatchObject({ inputDeliveries });
       expect(isRecord(metadata) ? metadata.inputRunId : undefined).toBe(
         dispatched ? input.runId : undefined,

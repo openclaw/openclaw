@@ -531,7 +531,8 @@ describe("worker turn launcher remote handoff", () => {
 
       const [stored] = (await openSessionManager()).getEntries();
       assert(stored?.type === "message", "Expected the committed event input");
-      const metadata = isRecord(stored.message) ? stored.message["__openclaw"] : undefined;
+      const message: unknown = stored.message;
+      const metadata = isRecord(message) ? message["__openclaw"] : undefined;
       expect(metadata).toMatchObject({ inputDeliveries });
       expect(metadata).not.toHaveProperty("inputRunId");
     } finally {
