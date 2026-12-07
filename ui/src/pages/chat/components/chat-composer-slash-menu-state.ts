@@ -10,6 +10,7 @@ import {
   type InlineSlashCompletion,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import {
   beginInlineFreeformSlashArguments,
@@ -27,6 +28,13 @@ import type { SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
  * instead of appending an argument (#214290).
  */
 export const SLASH_BARE_ACTION_ARG = "__slash_bare__";
+
+/** Human-readable presentation for an argument-menu entry. The synthetic bare
+ *  action (#214290) must never surface its sentinel to users or assistive tech,
+ *  so every presentation consumer resolves it through this shared label. */
+export function getSlashArgOptionLabel(arg: string): string {
+  return arg === SLASH_BARE_ACTION_ARG ? t("chat.commands.usageBareActionLabel") : arg;
+}
 
 function slashOptionIdSegment(value: string): string {
   return (
@@ -97,7 +105,7 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
   if (state.slashMenuMode === "args") {
     const commandName = state.slashMenuCommand?.name;
     const arg = state.slashMenuArgItems[state.slashMenuIndex];
-    return commandName && arg ? `/${commandName} ${arg}` : "";
+    return commandName && arg ? `/${commandName} ${getSlashArgOptionLabel(arg)}` : "";
   }
   const cmd = state.slashMenuItems[state.slashMenuIndex];
   if (!cmd) {

@@ -14,6 +14,7 @@ import { SlashCommandTrail } from "./chat-composer-slash-menu-dom.tsx";
 import {
   getActiveSlashMenuOptionId,
   getSlashArgOptionId,
+  getSlashArgOptionLabel,
   getSlashCommandOptionId,
   isSlashMenuVisible,
   type SlashMenu as SlashMenuState,
@@ -93,7 +94,7 @@ export function SlashMenu(props: {
                         state().slashMenuCommand?.name ?? "",
                         arg,
                       ),
-                      name: arg,
+                      name: getSlashArgOptionLabel(arg),
                       current:
                         currentValues()?.[state().slashMenuCommand?.key ?? ""]?.value === arg,
                       icon: <span />,

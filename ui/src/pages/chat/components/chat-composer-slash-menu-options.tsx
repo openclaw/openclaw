@@ -9,8 +9,8 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { renderComposerMenuOption as ComposerMenuOption } from "./chat-composer-menu.tsx";
 import { renderSlashMatchedName, SlashCommandTrail } from "./chat-composer-slash-menu-dom.tsx";
 import {
-  SLASH_BARE_ACTION_ARG,
   getSlashArgOptionId,
+  getSlashArgOptionLabel,
   getSlashCommandOptionId,
   type SlashMenu as SlashMenuState,
   type SlashMenuHost,
@@ -104,7 +104,7 @@ export function SlashArgumentOptions(props: {
               />
             </Show>
           }
-          name={arg === SLASH_BARE_ACTION_ARG ? "Usage card (no setting change)" : arg}
+          name={getSlashArgOptionLabel(arg)}
         />
       )}
     </For>

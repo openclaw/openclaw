@@ -27,6 +27,9 @@ import type { ChatComposerPlusMenuProps as Menu } from "./chat-composer-plus-men
 import {
   SLASH_BARE_ACTION_ARG,
   createSlashMenu,
+  getActiveSlashMenuOptionLabel,
+  getSlashArgOptionLabel,
+  type SlashMenuState,
   type SlashMenuHost,
 } from "./chat-composer-slash-menu-state.ts";
 import { SlashMenu } from "./chat-composer-slash-menu.tsx";
@@ -256,6 +259,54 @@ it("exposes the bare usage action first in the usage argument menu", () => {
   );
   expect(options[0]).toBe(SLASH_BARE_ACTION_ARG);
   expect(options.slice(1)).toEqual(usageCommand!.argOptions ?? []);
+});
+
+it("resolves the bare action to its friendly label, never the sentinel (#214290)", () => {
+  expect(getSlashArgOptionLabel(SLASH_BARE_ACTION_ARG)).toBe("Usage card (no setting change)");
+  expect(getSlashArgOptionLabel("tokens")).toBe("tokens");
+  // The active-suggestion label (published to assistive tech) must not leak the sentinel.
+  const argsState = {
+    slashMenuOpen: true,
+    slashMenuMode: "args",
+    slashMenuCommand: { name: "usage" },
+    slashMenuArgItems: [SLASH_BARE_ACTION_ARG, "off", "tokens", "full", "cost"],
+    slashMenuIndex: 0,
+    slashMenuItems: [],
+    slashMenuArgDraft: "/usage ",
+    slashMenuCompletion: null,
+  } as unknown as SlashMenuState;
+  const label = getActiveSlashMenuOptionLabel(argsState);
+  expect(label).toBe("/usage Usage card (no setting change)");
+  expect(label).not.toContain(SLASH_BARE_ACTION_ARG);
+});
+
+it("renders the friendly bare-action label and keeps the sentinel out of the DOM (#214290)", async () => {
+  let draft = "/usage";
+  const host: SlashMenuHost = {
+    paneId: "bare-a11y-label",
+    getDraft: () => draft,
+    commitDraft: (next) => {
+      draft = next;
+    },
+    getTextarea: () => null,
+    resolveArgOptions: () => [SLASH_BARE_ACTION_ARG, "off", "tokens", "full", "cost"],
+    runCommand: vi.fn(),
+    canRun: () => true,
+  };
+  let menu!: ReturnType<typeof createSlashMenu>;
+  const view = mountSolid(() => {
+    menu = createSlashMenu();
+    return <SlashMenu menu={menu} host={host} draft={draft} />;
+  });
+  menu.update(draft, host);
+  flush();
+  menu.handleKeydown(new KeyboardEvent("keydown", { key: "Tab" }), host);
+  flush();
+  await import("./chat-composer-slash-menu-options.tsx");
+  await waitForSolid(() =>
+    expect(view.getByText("Usage card (no setting change)", { exact: true })).not.toBeNull(),
+  );
+  expect(view.container.textContent).not.toContain(SLASH_BARE_ACTION_ARG);
 });
 
 it("keeps loading suggestions named, selected and actionable", () => {

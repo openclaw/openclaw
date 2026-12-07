@@ -9,6 +9,7 @@ const catalog = {
       menu: "Slash commands",
       agentsDescription: "List available agents",
       usageDescription: "Show token and context usage for this session",
+      usageBareActionLabel: "Usage card (no setting change)",
       clearDescription: "Clear this conversation",
       redirectDescription: "Restart the agent’s reply with a new message",
       steerDescription: "Guide the agent’s current reply",
