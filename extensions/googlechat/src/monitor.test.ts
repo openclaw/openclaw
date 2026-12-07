@@ -7,6 +7,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import type * as RoutingModule from "openclaw/plugin-sdk/routing";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
@@ -507,6 +508,62 @@ it("forwards bot sender status to the inbound context when allowBots is true", a
 
   expect(buildContext).toHaveBeenCalledWith(
     expect.objectContaining({ sender: expect.objectContaining({ isBot: true }) }),
+  );
+});
+
+it.each([
+  {
+    name: "a DM to the agent bound to its sender",
+    space: { name: "spaces/guestDm", type: "DM" },
+    sender: "users/222",
+    expected: { agentId: "guest", sessionKey: "agent:guest:main" },
+  },
+  {
+    name: "a DM to the agent bound to its space ahead of the sender's",
+    space: { name: "spaces/roomDm", type: "DM" },
+    sender: "users/222",
+    expected: { agentId: "room", sessionKey: "agent:room:main" },
+  },
+  {
+    name: "another sender's DM to the channel-wide agent",
+    space: { name: "spaces/otherDm", type: "DM" },
+    sender: "users/333",
+    expected: { agentId: "main", sessionKey: "agent:main:main" },
+  },
+  {
+    name: "a space message past its sender's direct binding",
+    space: { name: "spaces/team", type: "ROOM" },
+    sender: "users/222",
+    expected: { agentId: "main", sessionKey: "agent:main:googlechat:group:spaces/team" },
+  },
+])("routes $name", async ({ space, sender, expected }) => {
+  const { resolveAgentRoute } = await vi.importActual<typeof RoutingModule>(
+    "openclaw/plugin-sdk/routing",
+  );
+  inboundMocks.resolveAgentRoute.mockImplementation(resolveAgentRoute);
+  const { buildContext, dispatch } = createHarness();
+  const match = { channel: "googlechat", accountId: "*" };
+  await dispatch(
+    { id: "bound", text: "hello", space, sender: { name: sender, type: "HUMAN" } },
+    {
+      config: {
+        agents: { ownership: "explicit", entries: { main: {}, guest: {}, room: {} } },
+        bindings: [
+          { agentId: "guest", match: { ...match, peer: { kind: "direct", id: "users/222" } } },
+          { agentId: "room", match: { ...match, peer: { kind: "direct", id: "spaces/roomDm" } } },
+          { agentId: "main", match },
+        ],
+      },
+    },
+  );
+
+  expect(buildContext).toHaveBeenCalledWith(
+    expect.objectContaining({
+      route: expect.objectContaining({
+        agentId: expected.agentId,
+        routeSessionKey: expected.sessionKey,
+      }),
+    }),
   );
 });
 

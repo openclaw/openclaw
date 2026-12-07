@@ -150,7 +150,6 @@ function DraftBlock(props: {
   revision: () => object;
   options: () => ReturnType<NewSessionPageOwner["composerOptions"]>;
   submitting: boolean;
-  mobileComposer: boolean;
 }) {
   const submission = () => props.page().submission;
   const place = () => props.page().place;
@@ -281,7 +280,6 @@ function DraftBlock(props: {
         />
       </Show>
       <NewSessionComposer
-        mobileComposer={props.mobileComposer}
         contextControls={
           <div class="new-session-page__triggers">
             <Loading fallback={<PickerSkeleton tray checkout={place().checkoutVisible} />}>
@@ -427,7 +425,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
         page={page}
         revision={revision}
         options={options}
-        mobileComposer={mobileComposer()}
         submitting={saving() || page().submission.submitting}
       />
     </NewSessionComposerTextareaContext>

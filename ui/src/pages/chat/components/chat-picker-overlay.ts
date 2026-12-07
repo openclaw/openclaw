@@ -90,7 +90,6 @@ function bindChatPickerOverlay(
   };
   sync();
   return {
-    close: () => overlay.request(false),
     onClick: activate,
     onToggle: toggle,
     dispose() {
@@ -123,8 +122,6 @@ export function createChatPickerOverlay(
     details: (element: HTMLDetailsElement) => (details = element),
     trigger: (element: HTMLElement) => (trigger = element),
     surface: (element: HTMLElement) => (surface = element),
-    containsFocus: () => surface.contains(surface.ownerDocument.activeElement),
-    close: () => binding?.close(),
     onClick: (event: MouseEvent) => binding?.onClick(event),
     onToggle: () => binding?.onToggle(),
   };

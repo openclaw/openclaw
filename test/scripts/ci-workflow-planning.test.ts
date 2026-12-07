@@ -3297,26 +3297,34 @@ describe("ci workflow guards", () => {
         preflightOutputs: outputs,
       };
       const sandbox = {};
-      const evaluate = (value: unknown, matrix: Record<string, unknown> = {}) =>
+      const evaluate = (
+        value: unknown,
+        matrix: Record<string, unknown> = {},
+        inputs = context.inputs,
+      ) =>
         typeof value === "string" && value.startsWith("${{")
-          ? evaluateWorkflowExpression(value, Object.assign(context, { matrix }), sandbox)
+          ? evaluateWorkflowExpression(value, { ...context, matrix, inputs }, sandbox)
           : value;
+      const isSelected = (
+        condition?: string,
+        matrix?: Record<string, unknown>,
+        inputs?: Record<string, unknown>,
+      ) =>
+        !condition ||
+        evaluate(condition.startsWith("${{") ? condition : `\${{ ${condition} }}`, matrix, inputs);
       const rows: string[] = [];
       const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "xcode-27", "xcode-27-xlarge"]);
       for (const [name, job] of Object.entries(readCiWorkflow().jobs)) {
         const definition = job as {
           if?: string;
           uses?: string;
+          with?: Record<string, unknown>;
           "runs-on": string;
           strategy?: {
             matrix: string | { include?: Record<string, unknown>[]; [key: string]: unknown };
           };
         };
-        const condition = definition.if;
-        if (
-          condition &&
-          !evaluate(condition.startsWith("${{") ? condition : `\${{ ${condition} }}`)
-        ) {
+        if (!isSelected(definition.if)) {
           continue;
         }
         const matrix = evaluate(definition.strategy?.matrix) as
@@ -3346,14 +3354,26 @@ describe("ci workflow guards", () => {
               Object.entries(entry).every(([key, value]) => row[key] === value),
             ),
         );
-        const runners = definition.uses?.startsWith("./.github/workflows/")
-          ? Object.values(readWorkflow(definition.uses.slice(2)).jobs).map(
-              (child) => (child as { "runs-on": string })["runs-on"],
-            )
-          : [definition["runs-on"]];
+        const reusable = definition.uses?.startsWith("./.github/workflows/")
+          ? readWorkflow(definition.uses.slice(2))
+          : undefined;
+        const jobs = reusable
+          ? (Object.values(reusable.jobs) as Pick<typeof definition, "if" | "runs-on">[])
+          : [definition];
         for (const row of selectedRows) {
-          for (const runner of runners) {
-            const physicalRunner = evaluate(runner, row);
+          const inputs = reusable
+            ? Object.fromEntries(
+                Object.entries(definition.with ?? {}).map(([inputName, value]) => [
+                  inputName,
+                  evaluate(value, row),
+                ]),
+              )
+            : context.inputs;
+          for (const childJob of jobs) {
+            if (reusable && !isSelected(childJob.if, row, inputs)) {
+              continue;
+            }
+            const physicalRunner = evaluate(childJob["runs-on"], row, inputs);
             if (rejectBlacksmith) {
               expect(JSON.stringify(physicalRunner), name).not.toContain("blacksmith");
             }
