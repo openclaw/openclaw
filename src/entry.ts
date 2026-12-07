@@ -257,6 +257,11 @@ async function runEntryMain(): Promise<void> {
         };
         const managedNodeStatePath = getManagedNodeHostStatePath();
         if (managedNodeStatePath) {
+          const { acquireManagedNodeRuntimeLease } =
+            await import("./node-host/node-runtime-lease.js");
+          const releaseNodeRuntimeLease = acquireManagedNodeRuntimeLease({
+            databasePath: managedNodeStatePath,
+          });
           const { withExistingOpenClawStateSchema } =
             await import("./state/openclaw-state-db-schema-policy.js");
           await withExistingOpenClawStateSchema({ path: managedNodeStatePath }, async () => {
@@ -264,6 +269,7 @@ async function runEntryMain(): Promise<void> {
               await import("./state/openclaw-state-db.js");
             openOpenClawStateDatabase({ path: managedNodeStatePath });
             await run(async () => {
+              releaseNodeRuntimeLease();
               await closeOpenClawStateDatabaseByPathAsync(managedNodeStatePath);
             });
           });

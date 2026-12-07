@@ -55,7 +55,13 @@ afterEach(async () => {
   processes.clear();
 });
 
-async function writePackage(root: string, version: string, body: string, schema = 1) {
+async function writePackage(
+  root: string,
+  version: string,
+  body: string,
+  schema = 1,
+  capabilities: { runtimeLease?: boolean } = {},
+) {
   await fs.mkdir(root, { recursive: true });
   await stageLauncherFixture(root);
   await fs.writeFile(path.join(root, "dist", "node-host-launcher-bootstrap.js"), bootstrapSource);
@@ -73,6 +79,7 @@ async function writePackage(root: string, version: string, body: string, schema 
       version,
       openclaw: {
         nodeLauncherTransport: "byte-pipe-v1",
+        ...(capabilities.runtimeLease === false ? {} : { nodeRuntimeLease: 1 }),
         schemaVersions: { state: schema, agent: schema },
       },
     }),
@@ -117,10 +124,15 @@ async function fixture(body = "throw new Error('the selected runtime must own th
   const runtimeDirectory = path.join(stateDir, "node-runtime");
   // Install order is release age: each generation is stamped when it is staged.
   let installedAt = Date.now() - 7 * 24 * 60 * 60 * 1_000;
-  const release = async (source: string, version = "2026.9.2", schema = 1) => {
+  const release = async (
+    source: string,
+    version = "2026.9.2",
+    schema = 1,
+    capabilities: { runtimeLease?: boolean } = {},
+  ) => {
     const prefix = path.join(runtimeDirectory, "releases", version);
     const packageRoot = path.join(prefix, "lib", "node_modules", "openclaw");
-    await writePackage(packageRoot, version, source, schema);
+    await writePackage(packageRoot, version, source, schema, capabilities);
     installedAt += 60_000;
     const stamp = new Date(installedAt);
     await fs.utimes(prefix, stamp, stamp);
@@ -128,6 +140,7 @@ async function fixture(body = "throw new Error('the selected runtime must own th
   };
   const current = path.join(runtimeDirectory, "current");
   const select = async (prefix: string, options: { stale?: boolean } = {}) => {
+    await fs.unlink(current).catch(() => {});
     await fs.symlink(prefix, current, process.platform === "win32" ? "junction" : "dir");
     if (options.stale) {
       const old = new Date(Date.now() - 13 * 60 * 60 * 1_000);
@@ -547,9 +560,12 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
     },
   );
 
-  it("prunes releases older than the previous activation", async () => {
+  it("prunes releases older than the previous activation and their stale leases", async () => {
     const f = await fixture();
     const oldest = await f.release("throw new Error('oldest must not launch');", "2026.9.0");
+    const leases = path.join(f.runtimeDirectory, "releases", ".leases", "2026.9.0");
+    await fs.mkdir(leases, { recursive: true });
+    await fs.writeFile(path.join(leases, "999999-unknown-abcdef12"), "");
     const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
     await f.select(previous.prefix, { stale: true });
     const candidate = await f.release(
@@ -568,7 +584,7 @@ setTimeout(() => process.exit(0), 100);
     await expectMissing(f.lock);
   });
 
-  it("keeps a generation another live supervisor still runs and a newer staged install", async () => {
+  it("keeps a generation older than the previous selector while a sibling serves it", async () => {
     const liveBody = `
 await ready();
 report({ version, ready: true });
@@ -589,41 +605,75 @@ if (process.env.TEST_RUNTIME_ROOT && process.env.TEST_VERSION) {
 }
 `;
     const f = await fixture();
-    const ancient = await f.release(
-      "throw new Error('abandoned runtime must not launch');",
-      "2026.8.0",
-    );
+    // Install order is release age: the served generation is older than every selector.
     const live = await f.release(liveBody, "2026.9.2");
     await fs.writeFile(
       path.join(live.packageRoot, "dist", "late.js"),
       "export const value = 'loaded';\n",
     );
+    const ancient = await f.release(
+      "throw new Error('abandoned runtime must not launch');",
+      "2026.9.0",
+    );
     await f.select(live.prefix, { stale: true });
+    const go = path.join(f.root, "go");
+    const sibling = f.run({ TEST_GO: go });
+    await expect.poll(() => sibling.output(), { timeout: 10_000 }).toContain('"ready":true');
+    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.3");
+    await f.select(previous.prefix, { stale: true });
     const candidate = await f.release(
       `
 report('candidate-started');
 await ready();
 setTimeout(() => process.exit(0), 100);
 `,
-      "2026.9.3",
+      "2026.9.4",
     );
     const staged = await f.release(
       "throw new Error('staged runtime must not launch');",
       "2026.9.6",
     );
-    const go = path.join(f.root, "go");
-    const sibling = f.run({ TEST_GO: go });
-    await expect.poll(() => sibling.output(), { timeout: 10_000 }).toContain('"ready":true');
     const result = await completed(f.update(candidate));
-    expect(result.stderr).toContain("node auto-update activated 2026.9.3");
+    expect(result.stderr).toContain("node auto-update activated 2026.9.4");
     await expectSelection(f.current, candidate.prefix);
     await expectMissing(ancient.prefix);
     await expect(fs.access(live.prefix)).resolves.toBeUndefined();
+    await expect(fs.access(previous.prefix)).resolves.toBeUndefined();
     await expect(fs.access(staged.prefix)).resolves.toBeUndefined();
     await fs.writeFile(go, "go");
     const liveResult = await completed(sibling);
     expect(jsonLines(liveResult.stdout).at(-2)).toEqual({ lazy: "loaded" });
     expect(jsonLines(liveResult.stdout).at(-1)).toEqual({ ownReleaseExists: true });
+    // The serving supervisor releases its lease; the updater released both of its own.
+    for (const id of await fs.readdir(path.join(f.runtimeDirectory, "releases", ".leases"))) {
+      await expect(
+        fs.readdir(path.join(f.runtimeDirectory, "releases", ".leases", id)),
+      ).resolves.toEqual([]);
+    }
+    await expectMissing(f.lock);
+  });
+
+  it("keeps a generation whose package predates runtime leases", async () => {
+    const f = await fixture();
+    const legacy = await f.release(
+      "throw new Error('legacy runtime must not launch');",
+      "2026.9.0",
+      1,
+      { runtimeLease: false },
+    );
+    const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
+    await f.select(previous.prefix, { stale: true });
+    const candidate = await f.release(
+      `
+await ready();
+setTimeout(() => process.exit(0), 100);
+`,
+      "2026.9.2",
+    );
+    const result = await completed(f.update(candidate));
+    expect(result.stderr).toContain("predates runtime leases");
+    await expectSelection(f.current, candidate.prefix);
+    await expect(fs.access(legacy.prefix)).resolves.toBeUndefined();
     await expectMissing(f.lock);
   });
 
@@ -666,14 +716,14 @@ fs.readdirSync = (target, options) => {
     await expectMissing(f.lock);
   });
 
-  it("defers cleanup when a runtime lease cannot be read", async () => {
+  it("defers cleanup when a runtime lease cannot be attributed", async () => {
     const f = await fixture();
     const oldest = await f.release("throw new Error('oldest must not launch');", "2026.9.0");
     const previous = await f.release(restartingRuntime("process.exit(0);"), "2026.9.1");
     await f.select(previous.prefix, { stale: true });
-    const leases = path.join(f.runtimeDirectory, "leases");
+    const leases = path.join(f.runtimeDirectory, "releases", ".leases", "2026.9.0");
     await fs.mkdir(leases, { recursive: true });
-    await fs.writeFile(path.join(leases, "unreadable.json"), "{");
+    await fs.writeFile(path.join(leases, "unreadable"), "");
     const candidate = await f.release(
       `
 await ready();

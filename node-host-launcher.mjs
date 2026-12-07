@@ -1,6 +1,6 @@
 // The node supervisor must select its runtime before importing config or SQLite.
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs, {
   closeSync,
@@ -30,8 +30,12 @@ const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
 const MANAGED_STATE_MARKER = Symbol.for("openclaw.node-host.managed-state-path");
 const RESTART_INTERVAL_MS = 12 * 60 * 60 * 1_000;
 const READY_TIMEOUT_MS = 5 * 60 * 1_000;
-const LEASE_DIRECTORY = "leases";
-const LEASE_ID = randomUUID();
+// Leases are empty process-lifetime files named `<pid>-<start>-<random>` under
+// `releases/.leases/<generation>/`, the layout package releases already use.
+const RUNTIME_LEASE_DIRECTORY = ".leases";
+const RUNTIME_LEASE_NAME = /^(\d+)-(\d+|unknown)-[0-9a-f]+$/u;
+// A generation advertises that every process serving it leases it first.
+const RUNTIME_LEASE_CAPABILITY = "nodeRuntimeLease";
 const ROOT_VALUE_FLAGS = new Set(["--profile", "--log-level", "--container"]);
 const ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
 const normalize = (value) => {
@@ -313,27 +317,26 @@ function mtimeIfExists(target) {
   }
 }
 
+function runtimeLeaseDirectory(releases, generation) {
+  return path.join(releases, RUNTIME_LEASE_DIRECTORY, generation);
+}
+
 /**
- * Advertises the generation this supervisor is running so a competing supervisor
- * never reclaims a release whose code is still executing. The lease is replaced
- * before each spawn and removed when the supervisor exits.
+ * Advertises the generation this supervisor is serving so a competing supervisor
+ * never reclaims a release whose code is still executing. The lease names the
+ * process that holds it and disappears when the supervisor exits; a lease left by
+ * a dead process is ignored.
  */
 function writeRuntimeLease(runtimeDirectory, runtimeRoot) {
-  const directory = path.join(runtimeDirectory, LEASE_DIRECTORY);
-  mkdirSync(directory, { recursive: true });
-  const file = path.join(directory, `${process.pid}-${LEASE_ID}.json`);
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ pid: process.pid, runtimeRoot }));
-  try {
-    fs.renameSync(temporary, file);
-  } catch (error) {
-    try {
-      unlinkSync(temporary);
-    } catch {
-      // The original failure is the actionable one.
-    }
-    throw error;
+  const releases = realpathSync(path.join(runtimeDirectory, "releases"));
+  const resolved = realpathSync(runtimeRoot);
+  if (path.dirname(resolved) !== releases) {
+    throw new Error("The leased node runtime is outside the managed releases directory.");
   }
+  const directory = runtimeLeaseDirectory(releases, path.basename(resolved));
+  mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, `${process.pid}-unknown-${randomBytes(4).toString("hex")}`);
+  writeFileSync(file, "");
   return file;
 }
 
@@ -350,74 +353,76 @@ function removeRuntimeLease(file) {
 }
 
 /**
- * Reads the generations that live supervisors still use. A lease that cannot be
+ * Reads the processes that still serve one generation. A lease that cannot be
  * understood means use cannot be established, so reclamation must defer.
  */
-function readRuntimeLeases(runtimeDirectory) {
-  const directory = path.join(runtimeDirectory, LEASE_DIRECTORY);
+function readRuntimeLeases(releases, generation) {
+  const directory = runtimeLeaseDirectory(releases, generation);
   let names;
   try {
     names = fs.readdirSync(directory);
   } catch (error) {
     if (error.code === "ENOENT") {
-      return { roots: [], certain: true };
+      return { live: 0, certain: true };
     }
     process.stderr.write(
-      `openclaw: could not read the node runtime leases: ${error.message}; deferring superseded runtime cleanup\n`,
+      `openclaw: could not read the node runtime leases for ${generation}: ${error.message}; deferring superseded runtime cleanup\n`,
     );
-    return { roots: [], certain: false };
+    return { live: 0, certain: false };
   }
-  const roots = [];
+  let live = 0;
   let certain = true;
   for (const name of names) {
-    if (!name.endsWith(".json")) {
-      continue;
-    }
-    const file = path.join(directory, name);
-    let lease;
-    try {
-      lease = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      lease = undefined;
-    }
-    if (!Number.isInteger(lease?.pid) || typeof lease.runtimeRoot !== "string") {
+    const match = RUNTIME_LEASE_NAME.exec(name);
+    if (!match) {
+      // An unreadable lease name keeps the generation.
       certain = false;
       continue;
     }
+    const pid = Number(match[1]);
     let alive = true;
     try {
-      process.kill(lease.pid, 0);
+      process.kill(pid, 0);
     } catch (error) {
       alive = error.code !== "ESRCH";
     }
-    if (!alive) {
-      try {
-        unlinkSync(file);
-      } catch (error) {
-        if (error.code !== "ENOENT") {
-          certain = false;
-        }
-      }
+    if (alive) {
+      live += 1;
       continue;
     }
-    const resolved = realpathIfExists(lease.runtimeRoot);
-    if (resolved) {
-      roots.push(resolved);
+    try {
+      unlinkSync(path.join(directory, name));
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        certain = false;
+      }
     }
   }
   if (!certain) {
     process.stderr.write(
-      "openclaw: could not read a node runtime lease; deferring superseded runtime cleanup\n",
+      `openclaw: could not read a node runtime lease for ${generation}; deferring superseded runtime cleanup\n`,
     );
   }
-  return { roots, certain };
+  return { live, certain };
+}
+
+/** Whether every process serving this generation leases it before running it. */
+function advertisesRuntimeLease(packageRoot) {
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"));
+    return manifest?.openclaw?.[RUNTIME_LEASE_CAPABILITY] === 1;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Reclaims generations installed before the previously active one. A newer install
- * may belong to another node that staged or is still installing it, and a leased
- * generation is still running, so both stay. Only the activated and previously
- * active selectors plus live leases survive. Any unreadable lease defers cleanup.
+ * may belong to another node that staged or is still installing it, a generation
+ * advertising runtime leases stays while a live lease names it, and a generation
+ * that predates runtime leases stays because a supervisor running without a lease
+ * cannot be excluded. Only the activated and previously active selectors, plus
+ * generations with live leases, survive. Any unreadable lease defers cleanup.
  */
 function pruneReleasedRuntimes(runtimeDirectory, retained, cutoffMtime) {
   if (cutoffMtime === undefined) {
@@ -433,18 +438,18 @@ function pruneReleasedRuntimes(runtimeDirectory, retained, cutoffMtime) {
     }
     throw error;
   }
-  const leases = readRuntimeLeases(runtimeDirectory);
-  if (!leases.certain) {
-    return;
-  }
   const keep = new Set();
-  for (const candidate of [...retained, ...leases.roots]) {
+  for (const candidate of retained) {
     const resolved = realpathIfExists(candidate);
     if (resolved) {
       keep.add(resolved);
     }
   }
   for (const entry of entries) {
+    // Staging directories, lease records and other policy stores are not generations.
+    if (entry.name.startsWith(".")) {
+      continue;
+    }
     if (!entry.isDirectory() && !entry.isSymbolicLink()) {
       continue;
     }
@@ -455,6 +460,25 @@ function pruneReleasedRuntimes(runtimeDirectory, retained, cutoffMtime) {
     }
     const resolved = realpathIfExists(target);
     if (resolved === undefined || keep.has(resolved)) {
+      continue;
+    }
+    let packageRoot;
+    try {
+      ({ packageRoot } = resolveManagedRuntime(target, runtimeDirectory));
+    } catch (error) {
+      process.stderr.write(
+        `openclaw: could not inspect the superseded node runtime at ${target}: ${error.message}\n`,
+      );
+      continue;
+    }
+    if (!advertisesRuntimeLease(packageRoot)) {
+      process.stderr.write(
+        `openclaw: keeping the node runtime at ${target}: its package predates runtime leases\n`,
+      );
+      continue;
+    }
+    const leases = readRuntimeLeases(releases, path.basename(resolved));
+    if (!leases.certain || leases.live > 0) {
       continue;
     }
     try {
@@ -765,6 +789,11 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       let readyTimer;
       let readyKillTimer;
       if (selected.runtimeRoot) {
+        if (lease) {
+          // The previously selected generation is no longer supervised by this process.
+          removeRuntimeLease(lease);
+          lease = undefined;
+        }
         try {
           lease = writeRuntimeLease(runtimeDirectory, selected.runtimeRoot);
         } catch (error) {
