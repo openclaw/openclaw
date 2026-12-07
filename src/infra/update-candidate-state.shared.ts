@@ -31,7 +31,7 @@ import type { UpdateStateInspectionProgress } from "./update-candidate-state.dia
 
 const StateSchemaDiscoveryOwnershipSchema = z.record(
   z.string(),
-  StateDatabaseDiscoverySchema.pick({ owners: true, registeredPaths: true }),
+  StateDatabaseDiscoverySchema.pick({ owners: true, ownerIsInferred: true, registeredPaths: true }),
 );
 
 /** Released 2026.9.x drivers strip ownership from the plan but reuse this private directory. */
@@ -45,7 +45,10 @@ export async function writeUpdateStateSchemaOwnership(
   const ownership = Object.fromEntries(
     [...files]
       .filter(([, discovery]) => discovery.owners?.length || discovery.registeredPaths?.length)
-      .map(([identity, { owners, registeredPaths }]) => [identity, { owners, registeredPaths }]),
+      .map(([identity, { owners, ownerIsInferred, registeredPaths }]) => [
+        identity,
+        { owners, ownerIsInferred, registeredPaths },
+      ]),
   );
   await fs
     .writeFile(
