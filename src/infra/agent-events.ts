@@ -24,6 +24,7 @@ import { createAgentRunStaleLifecycleError } from "./agent-lifecycle-error.js";
 import {
   getAgentRunContext,
   getAgentRunLifecycleGeneration,
+  listAgentRunsForSession,
   recordAgentRunModel,
   registerAgentRunSequenceResetHandler,
   resetAgentRunRegistryForTest,
@@ -481,9 +482,11 @@ function enrichAgentEvent(
     context?.execSourceRunId &&
     event.stream === "lifecycle" &&
     data.phase === "start" &&
-    sessionKey === context.sessionKey &&
-    sessionId === context.sessionId &&
-    agentId === context.agentId
+    sessionKey &&
+    agentId === context.agentId &&
+    listAgentRunsForSession({ sessionKey, sessionId }).some(
+      ({ runId }) => getAgentRunContext(runId) === context,
+    )
   ) {
     metadata.value = context.execSourceRunId;
     Object.defineProperty(enriched, "execSourceRunId", metadata);
