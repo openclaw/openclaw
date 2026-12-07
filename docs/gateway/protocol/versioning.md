@@ -69,8 +69,10 @@ The server advertises the effective `policy.tickIntervalMs`,
 defaults or hardcoded attachment sizes.
 
 The reference client lets finite requests own their configured deadline when
-every pending request has one. An `expectFinal` request without a finite
-`timeoutMs`, any request with `timeoutMs: null`, or a mix of finite and
+every pending request has one. Once a request times out without subsequent
+inbound activity, overlapping finite requests no longer defer the watchdog.
+Inbound activity restores finite-request deferral. An `expectFinal` request
+without a finite `timeoutMs`, any request with `timeoutMs: null`, or a mix of finite and
 unbounded requests keeps the tick watchdog active. If inbound events and
 responses remain silent past the tick-timeout threshold, the client closes the
 socket with code `4000`, rejects every pending request, and reconnects. It does

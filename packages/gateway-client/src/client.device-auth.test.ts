@@ -554,6 +554,38 @@ it("lets finite pending requests own their timeout when ticks are missing", asyn
   await client.stopAndWait();
 });
 
+it("reconnects a silent transport despite overlapping finite health polls", async () => {
+  const { client, onClose, onHelloOk } = await watchedClient();
+  const first = client
+    .request("health", undefined, { timeoutMs: 40 })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(20);
+  const overlapping = client
+    .request("health", undefined, { timeoutMs: 100 })
+    .catch((error: unknown) => error);
+  expect(onClose).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(25);
+  expect(await first).toBeInstanceOf(GatewayClientRequestTimeoutError);
+  expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+  expect(await overlapping).toMatchObject({ message: "gateway closed (4000): tick timeout" });
+
+  const replacement = await reconnectSocket();
+  replacement.respond({ ...hello, policy: { tickIntervalMs: 5 } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHelloOk).toHaveBeenCalledTimes(2);
+
+  const health = client.request("health", undefined, { timeoutMs: 40 });
+  const healthOutcome = health.catch((error: unknown) => error);
+  const sent = replacement.send.mock.calls[1];
+  assert(sent);
+  const { id } = JSON.parse(sent[0]) as { id: string };
+  await vi.advanceTimersByTimeAsync(20);
+  expect(onClose).toHaveBeenCalledOnce();
+  replacement.receive({ type: "res", id, ok: true, payload: { ok: true } });
+  expect(await healthOutcome).toEqual({ ok: true });
+});
+
 it("keeps an unbounded request alive while inbound ticks continue", async () => {
   const { client, socket, onClose } = await watchedClient();
   const request = client.request<{ status: string }>("chat.send", undefined, {
