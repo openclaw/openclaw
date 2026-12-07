@@ -16,10 +16,12 @@ import {
   useAutoCleanupTempDirTracker,
   withServer,
 } from "openclaw/plugin-sdk/test-env";
+import { Value } from "typebox/value";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { deliverLineAutoReply } from "./auto-reply-delivery.js";
 import { handleHostedLineMediaRequest } from "./hosted-media.js";
 import { lineOutboundAdapter } from "./outbound.js";
+import { lineMessageActions } from "./rich-messages.js";
 import { setLineRuntime } from "./runtime.js";
 
 vi.mock("openclaw/plugin-sdk/channel-activity-runtime", async (importOriginal) => ({
@@ -150,6 +152,32 @@ it.each([
         denied.search = "?token=wrong";
         expect((await nativeFetch(denied)).status).toBe(404);
       }
+      const discovery = lineMessageActions.describeMessageTool({ cfg });
+      const contribution = Array.isArray(discovery?.schema)
+        ? discovery.schema[0]
+        : discovery?.schema;
+      const schema = contribution?.properties.channelData;
+      if (!schema) {
+        throw new Error("expected LINE channelData schema");
+      }
+      const channelData = { line: { previewImageUrl: image } };
+      expect(Value.Check(schema, channelData)).toBe(true);
+      await lineOutboundAdapter.sendPayload!({
+        cfg,
+        to: "Ufixture",
+        text: "",
+        payload: { mediaUrl: "https://example.com/video.mp4", channelData },
+        mediaAccess,
+      });
+      const video = requests.at(-1)!.messages[0]!;
+      expect(video).toMatchObject({
+        type: "video",
+        originalContentUrl: "https://example.com/video.mp4",
+      });
+      const preview = new URL(video.previewImageUrl);
+      const response = await nativeFetch(new URL(origin + preview.pathname + preview.search));
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
       const hosted = new URL(requests[0]!.messages[0]!.originalContentUrl);
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000 + 1);
       expect((await nativeFetch(new URL(origin + hosted.pathname + hosted.search))).status).toBe(
@@ -168,5 +196,17 @@ it.each([
       mediaAccess,
     }),
   ).rejects.toThrow();
-  expect(requests).toHaveLength(2);
+  await expect(
+    lineOutboundAdapter.sendPayload!({
+      cfg,
+      to: "Ufixture",
+      text: "",
+      payload: {
+        mediaUrl: "https://example.com/video.mp4",
+        channelData: { line: { previewImageUrl: outside } },
+      },
+      mediaAccess,
+    }),
+  ).rejects.toThrow();
+  expect(requests).toHaveLength(3);
 });
