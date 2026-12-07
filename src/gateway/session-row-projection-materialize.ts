@@ -77,20 +77,28 @@ export function createSessionRowModelFactsReader(params: {
     if (records.ready(row) && !params.dirty.has(records.identity(row))) {
       return row.materialized.source;
     }
-    if (row.preparedRuntimeOwnership === undefined) {
+    const { entry, key, agentId, preparedRuntimeOwnership, preparedAcpMeta } = row;
+    if (preparedRuntimeOwnership === undefined) {
       throw new Error("Native session ownership must be prepared before reading search facts");
     }
     const state = params.state();
-    return readSessionRowModelFacts({
-      ...state,
-      ...row,
-      preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
-      runtimeResolution,
-      source: {
-        entry: row.storedEntry,
-        readSourceEntry: (key) => params.readSourceEntry(row, key, metadataPrepared),
+    return readSessionRowModelFacts(
+      {
+        ...state,
+        entry,
+        key,
+        agentId,
+        preparedRuntimeOwnership,
+        preparedAcpMeta,
+        preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+        runtimeResolution,
+        source: {
+          entry: row.storedEntry,
+          readSourceEntry: (key) => params.readSourceEntry(row, key, metadataPrepared),
+        },
       },
-    });
+      "search",
+    );
   };
   return {
     modelFacts: read,
