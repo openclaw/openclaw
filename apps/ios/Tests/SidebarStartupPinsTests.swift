@@ -1,10 +1,11 @@
-import OpenClawChatUI
+import GRDB
 import OpenClawKit
 import SwiftUI
 import UIKit
 import Vision
 import XCTest
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 final class SidebarStartupPinsTests: XCTestCase {
@@ -53,6 +54,21 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(cold.displayedSidebarPins?.positions.sorted { $0.value < $1.value }.map(\.key), order)
         XCTAssertEqual(Set(drawer.sessions.map(\.key)), Set((Array(rows.suffix(50)) + [rows[0], rows[1]]).map(\.key)))
         XCTAssertFalse(drawer.isSessionRosterComplete, "A restored subset is not a full Gateway roster")
+        cold.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let retained = drawer.sessions.map(\.key)
+        let newOrder = [rows[2].key] + order + [rows[3].key]
+        let updatedPins = IOSSidebarPins(entries: newOrder.map { "session:\($0)" })
+        drawer.testRosterLoad = { .init(sessions: [rows[2]], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: cold) { _ in updatedPins }
+        XCTAssertEqual(drawer.sessions.map(\.key), retained + [rows[2].key])
+        let saved = await cold.loadConfirmedSidebar()
+        XCTAssertEqual(saved?.pins.orderedKeys, newOrder)
+        XCTAssertEqual(saved?.snapshot.sessions.map(\.key), retained + [rows[2].key])
+
+        drawer.testRosterLoad = { .init(sessions: [rows[2], rows[3]], isCached: false, isComplete: false) }
+        await drawer.refreshSessions(appModel: cold)
+        let repaired = await cold.loadConfirmedSidebar()
+        XCTAssertEqual(repaired?.snapshot.sessions.map(\.key), retained + [rows[2].key, rows[3].key])
         XCTAssertTrue(GatewaySettingsStore.saveGatewayCredentials(
             token: UUID().uuidString,
             bootstrapToken: nil,
@@ -212,7 +228,20 @@ final class SidebarStartupPinsTests: XCTestCase {
                 line: line)
         }
 
-        try await app.setPersonalSidebarPin(old, pinned: false)
+        let prefsRead = AsyncTestGate()
+        drawer.testRosterLoad = {
+            await prefsRead.wait()
+            try await app.setPersonalSidebarPin(old, pinned: false)
+            await checkRelaunch(pins: [])
+            return .init(sessions: rows, isCached: false)
+        }
+        await drawer.refresh(appModel: app) { model in
+            let prior = await model.readPersonalSidebarPins()
+            XCTAssertEqual(prior?.orderedKeys, [old])
+            prefsRead.open()
+            return prior
+        }
+        XCTAssertEqual(app.displayedSidebarPins?.orderedKeys, [], "The held roster must preserve the acknowledged unpin")
         await checkRelaunch(pins: [])
         server.requestHandler = { _, method, _ in
             guard method == "users.prefs.get" else { return nil }
@@ -220,7 +249,26 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
         await app.refreshPersonalSidebarPins()
         await checkRelaunch(pins: [added])
+        drawer.testRosterLoad = { .init(sessions: [], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        await checkRelaunch(pins: [])
         XCTAssertTrue(drawer.isSessionRosterComplete)
+
+        let store = try XCTUnwrap(app.makeChatOfflineStore())
+        // Delete this gateway's saved roster as soon as the pin update's first transaction commits.
+        try await store.databases.cacheQueue.writeWithoutTransaction { db in
+            db.afterNextTransaction { db in
+                do {
+                    try db.execute(sql: "DELETE FROM cached_session_rosters WHERE gateway_id = ?", arguments: [gateway])
+                    XCTAssertEqual(db.changesCount, 1, "The interleaved clear must delete the seeded roster")
+                } catch {
+                    XCTFail("Could not delete the cached roster: \(error)")
+                }
+            }
+        }
+        await app.refreshPersonalSidebarPins()
+        let cleared = await app.loadConfirmedSidebar()
+        XCTAssertNil(cleared?.pins.orderedKeys, "A pin update must not restore a cleared sidebar")
         await app.operatorSession.disconnect()
     }
 
@@ -305,6 +353,30 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
     }
 
+    func testDrawerShowsOpenClawBrandBeforeFirstRoster() throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = UUID().uuidString
+        let sidebar = RootSidebar(
+            model: RootSidebarModel(), selectedDestination: .chat, isSidebarVisible: true,
+            selectDestination: { _ in }, selectSession: { _ in }, openPagesEditor: {}, openSearch: {})
+            .environment(app)
+            .environment(GatewayConnectionController(appModel: app, startDiscovery: false))
+        let host = UIHostingController(rootView: sidebar)
+        let bounds = CGRect(x: 0, y: 0, width: 340, height: 850)
+        let window = UIWindow(frame: bounds)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: bounds.size).image { _ in
+            host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+        let words = try Self.words(in: Self.labels(in: image))
+        XCTAssertTrue(words.contains("Sessions"), "The drawer must be visible")
+        XCTAssertTrue(words.contains("OpenClaw"), "Before the first roster, the drawer shows the product brand")
+        XCTAssertFalse(words.contains("Agent"))
+    }
+
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
             try await exerciseDrawer(scheme: scheme)
@@ -351,6 +423,11 @@ final class SidebarStartupPinsTests: XCTestCase {
         await model.refreshSessions(appModel: app)
         XCTAssertEqual(model.sessions.map(\.key), [row.key], "A partial event refresh cannot displace a confirmed pin")
         XCTAssertNil(model.sessionErrorText, "A partial refresh keeps the confirmed rows without an alert")
+
+        let changedPins = IOSSidebarPins(entries: ["session:\(fresh.key)"])
+        await model.refresh(appModel: app) { _ in changedPins }
+        XCTAssertEqual(model.sessions.map(\.key), [row.key, fresh.key], "Keep the confirmed row and add the new pin")
+        XCTAssertEqual(app.displayedSidebarPins, changedPins, "Apply the confirmed unpin even when page two fails")
 
         model.testRosterLoad = { .init(sessions: [fresh, row], isCached: false) }
         await model.refresh(appModel: app)

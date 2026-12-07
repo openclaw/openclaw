@@ -1,5 +1,6 @@
 /** Native producer claims share the physical mailbox selector and source custody. */
 import { toErrorObject } from "../infra/errors.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type {
   SessionControllerInput,
@@ -52,6 +53,9 @@ export function claimSessionControllerTask(
     }
   };
   input.phase = "waiting";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   // This source is committed to a separate turn, not an earlier steering opportunity.
   // Keep its mailbox position while allowing later input to steer the incumbent.
   settleSessionControllerSourceInjectionOrder(input, false);

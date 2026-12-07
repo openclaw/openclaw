@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./components/chat-transcript-scroll-events.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import {
-  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   cancelChatScroll,
   canAutoFollowChat,
   type ChatScrollHost,

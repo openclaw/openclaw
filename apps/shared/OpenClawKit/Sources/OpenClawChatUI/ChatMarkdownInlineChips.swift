@@ -5,6 +5,8 @@ enum ChatInlineChipKind: Hashable, Sendable {
     case file
     case pullRequest
     case issue
+    /// A person the message names; drawn with their initials.
+    case person(profileID: String)
 
     var systemImage: String {
         switch self {
@@ -16,6 +18,7 @@ enum ChatInlineChipKind: Hashable, Sendable {
             #endif
         case .pullRequest: "arrow.triangle.pull"
         case .issue: "smallcircle.filled.circle"
+        case .person: "person.crop.circle"
         }
     }
 }
@@ -344,6 +347,7 @@ enum ChatMarkdownInlineChips {
         case github(kind: ChatInlineChipKind, url: URL, label: String)
         case file(ChatInlineFileReference)
         case session(URL)
+        case person(String)
     }
 
     private struct Chip {
@@ -368,7 +372,9 @@ enum ChatMarkdownInlineChips {
         for (link, range) in source.runs[\.link] {
             guard let link else { continue }
             let label = String(source[range].characters)
-            if let item = self.githubItem(link) {
+            if let profileID = ChatHumanMentions.profileID(link) {
+                chips.append(Chip(range: range, mark: .person(profileID)))
+            } else if let item = self.githubItem(link) {
                 let generated = label == link.absoluteString
                 let runs = source[range].runs
                 let plainLabel = runs.count == 1 && !self.isCode(runs.first?.inlinePresentationIntent)
@@ -431,6 +437,11 @@ enum ChatMarkdownInlineChips {
                 var piece = AttributedString(source[chip.range])
                 piece.link = url
                 output.append(piece)
+            case let .person(profileID):
+                var piece = AttributedString(source[chip.range])
+                piece.inlinePresentationIntent = nil
+                piece[ChatInlineChipAttribute.self] = .person(profileID: profileID)
+                output.append(piece)
             case let .file(reference):
                 var piece = AttributedString(source[chip.range])
                 piece[ChatInlineFileReferenceAttribute.self] = reference
@@ -490,6 +501,24 @@ enum ChatMarkdownInlineChips {
 
     private static func isCode(_ intent: InlinePresentationIntent?) -> Bool {
         intent?.contains(.code) == true
+    }
+
+    /// Sets code and strong runs in the given faces. Left to the system, code falls back to the
+    /// system monospace at the prose size and strong text to 700, both louder than the line they sit in.
+    static func restyled(_ source: AttributedString, fonts: ChatMarkdownInlineFonts) -> AttributedString {
+        var output = source
+        for run in source.runs {
+            guard let intent = run.inlinePresentationIntent else { continue }
+            let isCode = intent.contains(.code)
+            let isStrong = intent.contains(.stronglyEmphasized)
+            guard isCode || isStrong else { continue }
+            var font = isCode ? (isStrong ? fonts.strongCode : fonts.code) : fonts.strong
+            if intent.contains(.emphasized) { font = font.italic() }
+            output[run.range].font = font
+            // The face now carries these; left in place the system would apply its own on top.
+            output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
+        }
+        return output
     }
 
     private static func fileReference(_ target: FileTarget, reference: String) -> ChatInlineFileReference {
@@ -587,9 +616,12 @@ enum ChatMarkdownInlineChips {
         _ attributed: AttributedString,
         fileLabels: [String: String]?,
         font: Font,
-        environment: EnvironmentValues) -> SwiftUI.Text
+        environment: EnvironmentValues,
+        inlineFonts: ChatMarkdownInlineFonts? = nil) -> SwiftUI.Text
     {
-        let attributed = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
+        let resolved = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
+        // After file references resolve: a resolved path reads as code too.
+        let attributed = inlineFonts.map { self.restyled(resolved, fonts: $0) } ?? resolved
         var text = SwiftUI.Text(verbatim: "")
         var hasChip = false
         for (link, range) in attributed.runs[\.link] {
@@ -598,7 +630,21 @@ enum ChatMarkdownInlineChips {
             if let link {
                 let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
+                if case let .person(profileID) = kind {
+                    hasChip = true
+                    let name = String(attributed[range].characters)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+                    prefix = ChatInlineGlyph.initials(
+                        name,
+                        hue: OpenClawChatParticipantColors.hue(for: profileID),
+                        font: font,
+                        environment: environment)
+                        + SwiftUI.Text(verbatim: "\u{00A0}")
+                    text = text + prefix + slice.fontWeight(.semibold)
+                    continue
+                }
                 let asset: String? = switch kind {
+                case .person: nil
                 case .file: self.fileTarget(from: link).map { ChatInlineGlyph.fileAsset(for: $0.path) }
                 case .pullRequest: "inline-pullRequest"
                 case .issue: "inline-issue"

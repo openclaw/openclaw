@@ -12,8 +12,10 @@ import {
   publishUserProfileIdentityChange,
 } from "./user-profile-events.js";
 import { prepareUserProfileGitHubMerge } from "./user-profile-github-identity.js";
+import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-placeholder.js";
 import { stageUserProfileCatalogChange } from "./user-profile-list.js";
 import type { UserProfileMutationContext } from "./user-profile-mutation.js";
+import { openClawIdInvitePlaceholderProvider } from "./user-profile-openclaw-id.types.js";
 import {
   requireResolvedUserProfileById,
   setUserProfileEmailBinding,
@@ -40,6 +42,8 @@ export function mergeUserProfiles(
   ];
   mutation?.before(db, ...sourceProfileIds, targetProfileId);
   assertProfilesAreNotDelegated(db, [...sourceProfileIds, targetProfileId]);
+  // A placeholder may be merged away (into the person it invited), never merged into.
+  assertProfilesAreNotInvitePlaceholders(db, [targetProfileId]);
   prepareUserProfileGitHubMerge(db, sourceProfileIds, targetProfileId);
   const source = requireResolvedUserProfileById(db, sourceProfileId);
   if (source.avatar !== null) {
@@ -78,6 +82,14 @@ export function mergeUserProfiles(
   for (const { email } of sourceEmails) {
     setUserProfileEmailBinding(db, email, targetProfileId, now);
   }
+  // A merged placeholder has found its person; its invite mark must not follow it.
+  executeSqliteQuerySync(
+    db,
+    kysely
+      .deleteFrom("user_profile_identities")
+      .where("provider", "=", openClawIdInvitePlaceholderProvider)
+      .where("profile_id", "in", sourceProfileIds),
+  );
   executeSqliteQuerySync(
     db,
     kysely

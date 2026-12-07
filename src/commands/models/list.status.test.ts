@@ -614,6 +614,21 @@ describe("modelsStatusCommand auth overview", () => {
     ]);
   });
 
+  it("distinguishes access-token expiry from losing a refreshable sign-in", async () => {
+    configureStatus({
+      primary: "xai/grok-4",
+      profiles: {
+        "xai:work": createOAuthRefreshCredential({
+          provider: "xai",
+          expires: Date.now() + 3_600_000,
+        }),
+      },
+    });
+    expect((await textStatus()).text).toContain(
+      "xai:work Access token expires in 1h (auto-refresh configured).",
+    );
+  });
+
   it("explains a failed OAuth refresh and prints a shared model warning once", async () => {
     const primary = "openai/gpt-6.2-astra";
     const profileId = "openai:work";

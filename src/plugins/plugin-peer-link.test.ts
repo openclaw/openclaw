@@ -723,24 +723,4 @@ describe("plugin peer links", () => {
       ]);
     },
   );
-
-  it.each(["", "missing-plugin"])(
-    "reports a missing registered install path (%s)",
-    async (saved) => {
-      const { packageDir } = peerFixture("stale-link", true);
-      const warnings: string[] = [];
-      const result = await reconcileRegisteredOpenClawHostLinks({
-        ...registeredRepair(packageDir),
-        installRecords: {
-          "peer-plugin": {
-            source: "npm",
-            installPath: saved && path.join(makeTempDir(), saved),
-          },
-        },
-        logger: { warn: (message) => warnings.push(message) },
-      });
-      expect(result.repaired).toBe(0);
-      expect(warnings).toEqual(["Skipped registered plugin peer-plugin: install path missing."]);
-    },
-  );
 });

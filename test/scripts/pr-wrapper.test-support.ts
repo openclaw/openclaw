@@ -130,6 +130,7 @@ export function linkPrWrapperDependencies(destination: string): void {
     "commander",
     "croner",
     "dotenv",
+    "entities",
     "execa",
     "hosted-git-info",
     "import-meta-resolve",

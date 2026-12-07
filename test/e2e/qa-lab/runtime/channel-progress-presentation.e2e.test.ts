@@ -1474,7 +1474,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
       expect(progressText).toContain(HEADLINE);
       const slackCard = channel === "slack" && !native && !compact;
       const expectedToolRow = slackCard ? slackCardToolRow : toolRow;
-      if (!tools) {
+      if (!tools && channel === "slack" && native) {
+        // The quiet native card's one work-summary row names the current
+        // activity; tool calls get no rows of their own.
+        const ownRows = progressWrites
+          .flatMap(({ body }) => readChunks(body.chunks))
+          .filter((chunk) => chunk.type === "task_update" && chunk.id !== "openclaw_summary");
+        expect(JSON.stringify(ownRows)).not.toMatch(expectedToolRow);
+      } else if (!tools) {
         expect(progressText).not.toMatch(expectedToolRow);
       } else if (channel !== "slack" || !native) {
         expect(progressText).toMatch(expectedToolRow);
@@ -1523,10 +1530,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
         .filter((chunk) => chunk.type === "task_update");
       if (channel === "slack" && native) {
         // Detailed cards give the exec call its own task row; quiet cards keep
-        // one stable summary row. Both complete with the turn.
-        expect(tasks.some((task) => nativeToolTitle.test(readStringValue(task.title) ?? ""))).toBe(
-          tools,
+        // one stable summary row (it may name the running tool). Both
+        // complete with the turn.
+        const toolRows = tasks.filter(
+          (task) =>
+            task.id !== "openclaw_summary" &&
+            nativeToolTitle.test(readStringValue(task.title) ?? ""),
         );
+        expect(toolRows.length > 0).toBe(tools);
         if (tools) {
           const startedTaskIndex = tasks.findIndex(
             (task) =>

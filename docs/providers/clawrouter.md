@@ -249,6 +249,26 @@ vectors of any other size. Omit it for the model's native size. A forbidden or
 unknown model fails with the router's HTTP error; `fallback: "none"` prevents
 cross-provider recovery. These settings do not add image or audio embeddings.
 
+For native Bedrock text embeddings, select the exact `bedrock/<upstream-model>`
+catalog identity, such as `bedrock/amazon.titan-embed-text-v2:0`. The bridge
+requires a recent proxy-key catalog with the `aws-bedrock` provider, `embed_text`
+endpoint, POST `/model/${model}/invoke` route and matching `aws_bedrock.invoke`
+formats. The selected model must have only the embedding capability and match
+its declared upstream identity. Native and manifest calls use that same model;
+manifest calls include it as `pathParams.model`.
+
+Only the nine qualified Titan text, Cohere, Nova and Marengo identities are
+accepted. Profile prefixes are exact: the qualified Marengo 2.7 identity includes
+`us.`, while an undeclared regional profile, custom alias or Titan image model
+does not inherit permission. A simultaneous OpenAI-format offer cannot replace
+the Bedrock contract. These restrictions apply to routed memory embeddings;
+direct Amazon Bedrock configuration keeps its existing behavior.
+
+The router key remains the only credential sent. Missing keys do not fall back
+to AWS credentials or signing. The bridge rejects stale or foreign catalog scope,
+oversized requests, malformed vectors and partial batches without replaying a
+paid request. It forwards observed usage without inventing token counts or prices.
+
 See [Memory search](/concepts/memory-search) and
 [embedding dimensions](/reference/memory-config#provider-specific-config).
 
@@ -411,7 +431,8 @@ Successful catalog responses, including an empty granted-model list, are reused
 for one hour per endpoint and resolved credential. Ordinary model-list reads
 serve retained inventory while expired data refreshes in the background. Use
 **Refresh** in Models to discover changes immediately; explicit refresh bypasses
-the response cache. A model that needs a new wire protocol requires plugin
+the response cache. The next turn rechecks the refreshed offer for the same
+endpoint and credential. A model that needs a new wire protocol requires plugin
 support first. Cached inventory is not authorization: ClawRouter checks current
 grants and budgets when a model request is dispatched.
 
@@ -551,6 +572,35 @@ unsupported offers fail before generation. Missing pricing stays unknown.
 ClawRouter's upstream-dollar hard-budget guard and explicit policy-fixed billing
 remain distinct. Client support does not activate the source-owned declaration
 or certify Worker integration; those require the matching runtime and snapshot.
+
+### Native MiniMax H3 images
+
+The exact `minimax/MiniMax-H3-Image` and `minimax/MiniMax-H3-Image-Highspeed`
+identities require a fresh, same-key catalog offer from `minimax` with
+`image.generate`, response `minimax.h3_images`, and a matching POST route:
+
+- Generation uses `images_generations` at `/v1/images/generations` with request
+  `minimax.h3_images_generations` (native
+  `/v1/native/minimax/v1/images/generations` or manifest
+  `/v1/proxy/minimax/images_generations` with `{ body }`).
+- Editing uses `images_edits` at `/v1/images/edits` with request
+  `minimax.h3_images_edits` (native `/v1/native/minimax/v1/images/edits` or
+  manifest `/v1/proxy/minimax/images_edits` with `{ body }`).
+
+Generation and editing are advertised independently from the live catalog; a
+generation offer does not enable editing. Requests support 1 to 10 images,
+`png`/`jpeg`/`webp` output formats, `1K`/`2K`/`4K` resolution (`area`),
+bounded `X:Y` aspect ratios (1..300, up to 3:1), or explicit `WxH` sizes
+(655,360 to 20,000,000 pixels, up to 3:1, mutually exclusive with aspect ratio
+and resolution). Editing accepts up to 16 inline PNG, JPEG, or WebP references
+(4 MiB decoded each, 8 MiB total edit JSON) and defaults to a 610 s timeout for
+high-resolution renders.
+
+Only inline `b64_json` image responses are accepted; remote result `url`
+entries, redirects, non-200 responses, and non-zero `base_resp.status_code`
+values fail closed without retrying. Only the selected ClawRouter key is used;
+upstream `MINIMAX_API_KEY` or `minimax-portal` credentials and credential-header
+overrides are never used.
 
 ## Native Gradium speech
 

@@ -300,8 +300,8 @@ export const sendHandlers: GatewayRequestHandlers = {
                 accountId,
                 // Only the model's message tool mints an agent-runtime turn context, and
                 // it resends proven-not-sent failures itself, so its gateway-owned plugin
-                // delivery must not also stay replayable (#124279). Operator, CLI, and
-                // external RPC clients carry none and keep recovery's replay (#100979).
+                // delivery must not also stay replayable. Operator, CLI, and
+                // external RPC clients carry none and keep recovery's replay.
                 deliveryRetryOwner: trustedContext.runtimeAgentId ? ("caller" as const) : undefined,
                 ...selectMessageActionRequesterIdentity(trustedContext),
                 senderIsOwner: gatewayClientScopes.includes(ADMIN_SCOPE)
@@ -334,6 +334,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   await import("../../infra/outbound/message-action-runner.js");
                 const result = await runMessageAction({
                   ...actionContext,
+                  sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
                   actionOrigin:
                     request.action === "send" && trustedContext.runtimeAgentId
@@ -497,7 +498,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           );
           const deliveryTarget = idLikeTarget?.to ?? resolvedTarget.to;
           // Preserve opaque, case-sensitive peer IDs (e.g. Matrix room ids) on an
-          // explicit session key instead of raw-lowercasing it (openclaw#75670).
+          // explicit session key instead of raw-lowercasing it.
           // Non-enrolled channels still canonicalize to lowercase via the registry.
           const providedSessionKey =
             normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
@@ -555,6 +556,7 @@ export const sendHandlers: GatewayRequestHandlers = {
             resolvedTarget: idLikeTarget,
             replyToId,
             threadId,
+            assertDirectAdapterHandoff,
           });
           const providedSessionBaseKey =
             parseThreadSessionSuffix(providedSessionKey).baseSessionKey ?? providedSessionKey;

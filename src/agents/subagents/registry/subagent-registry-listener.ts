@@ -24,7 +24,10 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
-import { settleUnreachableYieldedSubagentRun } from "./subagent-registry-sweep-settle.js";
+import {
+  hasRestartResumeCustody,
+  settleUnreachableYieldedSubagentRun,
+} from "./subagent-registry-sweep-settle.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
@@ -132,6 +135,10 @@ export function createSubagentRegistryListener(config: {
           return;
         }
         if (phase !== "end" && phase !== "error") {
+          return;
+        }
+        // A graceful restart's abort is not this child's outcome while restart resume owns its row.
+        if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
           return;
         }
         // A retry's start may still be publishing when its terminal event arrives.

@@ -698,6 +698,22 @@ class ChatControllerSessionActionsTest {
     }
 
   @Test
+  fun forkReturnsChildDraftWithoutChangingTheNewSelection() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val reply = CompletableDeferred<String>()
+      gateway.respond("sessions.fork") { reply.await() }
+      val controller = controller(this, gateway)
+      val fork = async { controller.forkSessionAtEntry("main", "entry-user") }
+      runCurrent()
+      controller.switchSession("agent:main:other")
+      reply.complete("""{"sessionKey":"agent:main:child","editorText":"edit me","editorAttachments":[{"mimeType":"image/png","data":"YQ=="}]}""")
+
+      assertEquals(SessionForkResult("agent:main:child", "edit me", listOf(SessionEditorAttachment("image/png", "YQ=="))), fork.await())
+      assertEquals("agent:main:other", controller.sessionKey.value)
+    }
+
+  @Test
   fun forkReturnsCreatedKeyEditorTextAndAttachmentsForLockedNativeSession() =
     runTest {
       val gateway = ScriptedGateway(json)

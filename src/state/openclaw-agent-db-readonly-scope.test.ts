@@ -279,6 +279,42 @@ it("keeps one connection while nested reads retain independent committed snapsho
   expect(retained?.isOpen).toBe(false);
 });
 
+it.each(["read", "retain"] as const)(
+  "checks the original request's source and validation on a delayed %s",
+  async (method) => {
+    const options = { agentId: "main", env: state.env };
+    const writer = openAgentDb(options);
+    const target = { agentId: writer.agentId, path: writer.path };
+    const initial = await captureOpenClawAgentDatabaseReadValidation(writer);
+    if (!initial) {
+      throw new Error("Expected the writer's read validation");
+    }
+    invalidateOpenClawAgentDatabaseValidation(writer.path, "a maintenance write");
+    setOpenClawAgentDatabaseValidation(writer);
+
+    const scope = newScope();
+    const assertSourceCurrent = vi.fn();
+    const delayed = scope.run(
+      { ...target, validation: initial.validation, assertSourceCurrent },
+      async () => {
+        // Let the sibling use this database with its own current admission first.
+        await Promise.resolve();
+        if (method === "read") {
+          scope.read(() => true, options);
+        } else {
+          const opened = scope.retain(options);
+          if (opened.found) {
+            opened.claim.release();
+          }
+        }
+      },
+    );
+    expect(scope.run(target, () => scope.read(() => true, options))).toMatchObject({ found: true });
+    await expect(delayed).rejects.toThrow("does not match its current physical owner");
+    expect(assertSourceCurrent).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["successor", "omitted"] as const)(
   "reopens a reader with revoked admission when its next receipt is %s",
   async (nextReceipt) => {

@@ -35,6 +35,10 @@ struct ChatCodeBlockView: View {
                 // hover-only reveal would leave an empty strip. Keep the header caption-height; the
                 // control's larger hit target overflows into the block padding.
                 ChatCopyButton(text: self.block.code, label: "Copy code")
+                    #if os(iOS)
+                    // The symbol reads at the label's scale instead of the inherited body size.
+                        .font(OpenClawChatTypography.footnote)
+                    #endif
                     .frame(height: 20)
             }
             .foregroundStyle(.secondary)
@@ -48,7 +52,7 @@ struct ChatCodeBlockView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(Self.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -58,6 +62,21 @@ struct ChatCodeBlockView: View {
                         .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
     }
 
+    #if os(iOS)
+    private static let padding = OpenClawChatTypography.Reading.cardPadding
+
+    private var codeText: some View {
+        let reading = OpenClawChatTypography.Reading.self
+        let size = OpenClawChatTypography.bodySize * self.bodyScale * reading.codeBlock
+        return Text(self.attributedCode)
+            .font(OpenClawChatTypography.mono(size: size, relativeTo: .body))
+            .foregroundStyle(OpenClawChatTheme.assistantText)
+            .lineSpacing(size * reading.codeBlockLineSpacing)
+            .textSelection(.enabled)
+    }
+    #else
+    private static let padding: CGFloat = 10
+
     private var codeText: some View {
         Text(self.attributedCode)
             .font(OpenClawChatTypography.mono(size: 13 * self.bodyScale, relativeTo: .footnote))
@@ -65,6 +84,7 @@ struct ChatCodeBlockView: View {
             .lineSpacing(2 * self.bodyScale)
             .textSelection(.enabled)
     }
+    #endif
 
     private var attributedCode: AttributedString {
         // Open (still-streaming) fences skip highlighting so each delta stays
@@ -167,9 +187,14 @@ extension ChatMathPlatformView {
 struct ChatMarkdownTableView: View {
     let table: ChatMarkdownTable
     let typography: ChatMarkdownRenderer.Typography
+    let alwaysScrolls: Bool
 
-    /// Padding the card adds on both sides of the grid.
+    // Padding the card adds on both sides of the grid.
+    #if os(iOS)
+    static let cardPadding = OpenClawChatTypography.Reading.cardPadding
+    #else
     static let cardPadding: CGFloat = 10
+    #endif
     /// Space the grid leaves between two columns.
     static let columnSpacing: CGFloat = 14
     /// Narrowest column that still reads as a column. A table that cannot keep every column this
@@ -199,7 +224,12 @@ struct ChatMarkdownTableView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.cardWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
+                alwaysScrolls ? 0 : $0.size.width
+            } action: {
+                guard !self.alwaysScrolls else { return }
+                self.cardWidth = $0
+            }
     }
 
     /// Width one of `columns` columns gets when they share the reply's content width equally.
@@ -222,14 +252,14 @@ struct ChatMarkdownTableView: View {
     }
 
     private var scrollsHorizontally: Bool {
-        Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
+        self.alwaysScrolls || Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
 
-    /// Width every cell is laid out at, or nil before the reply's width is known, where cells keep
-    /// their ideal width for that first layout pass.
+    /// Width every cell is laid out at. Only tables whose fit still depends on the actual reply
+    /// width keep their ideal width during the first layout pass.
     private var columnWidth: CGFloat? {
-        guard self.cardWidth > 0 else { return nil }
         if self.scrollsHorizontally { return Self.minimumColumnWidth }
+        guard self.cardWidth > 0 else { return nil }
         return Self.sharedColumnWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
 
@@ -260,6 +290,12 @@ struct ChatMarkdownTableView: View {
             }
             Divider()
             ForEach(self.table.rows.indices, id: \.self) { rowIndex in
+                #if os(iOS)
+                // A hairline tells a new row from a cell that wrapped.
+                if rowIndex > 0 {
+                    Divider().opacity(0.5)
+                }
+                #endif
                 GridRow {
                     ForEach(self.table.rows[rowIndex].indices, id: \.self) { column in
                         self.cell(self.table.rows[rowIndex][column], isHeader: false, column: column)
@@ -276,9 +312,13 @@ struct ChatMarkdownTableView: View {
             ChatMarkdownInlineChips.inlineMarkdown(text),
             fileLabels: self.fileLabels,
             font: self.typography.tableCellFont(isHeader: isHeader),
-            environment: self.environment)
+            environment: self.environment,
+            inlineFonts: self.typography.inlineFonts())
             .font(self.typography.tableCellFont(isHeader: isHeader))
             .foregroundStyle(OpenClawChatTheme.assistantText)
+            #if os(iOS)
+            .lineSpacing(2 * self.typography.bodyScale)
+            #endif
             .textSelection(.enabled)
             // Grid cells otherwise accept compressed row proposals and ellipsize wrapped text.
             .fixedSize(horizontal: false, vertical: true)
@@ -345,7 +385,11 @@ struct ChatMarkdownListView: View {
             if let text = marker.text {
                 Text(verbatim: text)
                     .font(self.typography.proseFont)
+                    #if os(iOS)
+                    .foregroundStyle(self.textColor.opacity(OpenClawChatTypography.Reading.listMarkerOpacity))
+                    #else
                     .foregroundStyle(self.textColor)
+                    #endif
                     .monospacedDigit()
                     .accessibilityLabel(self.markerAccessibilityLabel(at: index))
             }

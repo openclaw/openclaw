@@ -11,6 +11,8 @@ import {
   ensureSessionEntrySync,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
@@ -23,6 +25,12 @@ import { portalHandlers } from "../server-methods/portals.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { makeGatewayClient } from "../server-request-context.test-support.js";
+import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
+import {
+  fakePortalBroker,
+  pendingPortalTransport,
+  portalNodeProof,
+} from "./portal-node-carrier.test-support.js";
 import * as support from "./service.test-support.js";
 
 support.setupWorkerEnvironmentServiceSuite((config, root) => {
@@ -418,6 +426,73 @@ it("retires prepared attachment authority before reset cleanup awaits inventory 
   } finally {
     resetGate.release();
     await service.stop();
+  }
+});
+
+it("keeps concurrent portal connections open while attachment activity commits", async () => {
+  const { attachment } = await create();
+  await state.store.transition({
+    environmentId: attachment.environmentId,
+    from: "ready",
+    to: "idle",
+    patch: { sshEndpoint: null, nodeDeviceId: "portal-node" },
+  });
+  const captured = service.captureSessionAttachment(attachment);
+  const transport = pendingPortalTransport({
+    proof: portalNodeProof("portal-node"),
+    isProofCurrent: () => true,
+  });
+  const streamed = fakePortalBroker();
+  const invoke = transport.invoke.getMockImplementation()!;
+  transport.invoke.mockImplementation((invocation) => {
+    streamed.attachNext();
+    return invoke(invocation);
+  });
+  const carrier = createWorkerNodePortalCarrier({ store: state.store });
+  carrier.bindRuntime({ transport: transport.transport, streamBroker: streamed.broker });
+  const portal = await carrier.open({ ...attachment, remotePort: 4321 });
+  let concurrent:
+    | Promise<{ value: Awaited<ReturnType<typeof portal.connect>> } | { error: unknown }>
+    | undefined;
+  const observer = probe.admission(workerAdmission, (admission, grant, admit) => {
+    admit(admission, () => {
+      if (admission.stage === "commit" && !concurrent) {
+        // The first connection has fenced its activity write but not committed it yet.
+        concurrent = outcome(portal.connect(captured.assertCurrent, captured.touch));
+      }
+      return grant();
+    });
+  });
+  state.nowMs += 1;
+  try {
+    const first = await portal.connect(captured.assertCurrent, captured.touch);
+    expect(concurrent).toBeDefined();
+    const second = await concurrent;
+    expect(streamed.streams).toHaveLength(2);
+    expect(second).toEqual({ value: streamed.streams[1] });
+    expect(first.destroyed).toBe(false);
+    expect(streamed.streams[1]?.destroyed).toBe(false);
+  } finally {
+    observer.mockRestore();
+    await portal.close();
+  }
+});
+
+it("warns on failed attachment activity writes while still rejecting retired bindings", async () => {
+  const warn = vi.fn<(message: string) => void>();
+  makeService({}, { logger: { warn } });
+  const { attachment } = await create();
+  const captured = service.captureSessionAttachment(attachment);
+  const write = vi
+    .spyOn(state.store, "touchSessionAttachment")
+    .mockRejectedValueOnce(new Error("activity storage unavailable"));
+  try {
+    await expect(captured.touch()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("activity storage unavailable"));
+    await stop();
+    await expect(captured.touch()).rejects.toThrow("no longer current");
+  } finally {
+    write.mockRestore();
   }
 });
 

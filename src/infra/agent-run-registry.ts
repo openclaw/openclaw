@@ -36,7 +36,10 @@ import { clearAgentRunUsage, resetAgentRunUsageForTest } from "./agent-run-usage
 import { isOperatorAuthorityUnavailable } from "./operator-authority-error.js";
 
 export type { AgentRunDelegatedAuthority, ProjectedAgentRunIndex };
-export { listAgentRunsForSession } from "./agent-run-registry-state.js";
+export {
+  getAgentRunApprovalSessionId,
+  listAgentRunsForSession,
+} from "./agent-run-registry-state.js";
 export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
 
 const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();
@@ -120,7 +123,7 @@ export function registerAgentRunContext(
   const existing = state.contexts.get(runId);
   if (!existing) {
     storeRunContext(runId, { ...context, lifecycleGeneration });
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
     return;
   }
   if (
@@ -174,7 +177,7 @@ export function registerAgentRunContext(
   }
   recordAgentEventRouting(runId, existing);
   if (runIndexInputBefore !== projectedAgentRunInputKey(existing)) {
-    bumpAgentRunIndexVersion(existing, { sessionKey, sessionId, agentId });
+    bumpAgentRunIndexVersion(runId, existing, { sessionKey, sessionId, agentId });
   }
 }
 
@@ -243,14 +246,14 @@ export function claimAgentRunContext(
     const versionBeforeRegister = readAgentRunIndexVersion();
     registerAgentRunContext(runId, { ...context, lifecycleGeneration }, claimId);
     if (readAgentRunIndexVersion() === versionBeforeRegister) {
-      bumpAgentRunIndexVersion(existing);
+      bumpAgentRunIndexVersion(runId, existing);
     }
     return claimId;
   }
   storeRunContext(runId, { ...context, lifecycleGeneration }, existing);
   state.sequenceResetHandler?.(runId);
   clearAgentRunUsage(runId);
-  bumpAgentRunIndexVersion(context, existing);
+  bumpAgentRunIndexVersion(runId, context, existing);
   return claimId;
 }
 
@@ -283,7 +286,7 @@ export function retainQueuedAgentRunContext(
   const leases = (state.queuedRunContextLeases ??= new WeakMap<AgentRunContext, number>());
   leases.set(context, (leases.get(context) ?? 0) + 1);
   if (!wasLive) {
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
   }
   let released = false;
 
@@ -309,7 +312,7 @@ export function retainQueuedAgentRunContext(
         context.lastActiveAt = Date.now();
       }
       if (!hasAgentRunContextExecutionOwner(runId)) {
-        bumpAgentRunIndexVersion(context);
+        bumpAgentRunIndexVersion(runId, context);
       }
     }
   };
@@ -576,7 +579,7 @@ export function recordAgentRunModel(runId: string, model: AgentRunModel | undefi
   } else {
     delete context.activeModel;
   }
-  bumpAgentRunIndexVersion(context);
+  bumpAgentRunIndexVersion(runId, context);
 }
 
 export function resolveProjectedAgentRunModel(params: {
@@ -669,7 +672,7 @@ export function clearAgentRunContext(
         listener(ownerClaimId);
       }
       if (!wasClearRequested) {
-        bumpAgentRunIndexVersion(existing);
+        bumpAgentRunIndexVersion(runId, existing);
       }
     }
     return;
@@ -678,7 +681,7 @@ export function clearAgentRunContext(
   state.sequenceResetHandler?.(runId);
   clearAgentRunUsage(runId, lifecycleGeneration ?? existing?.lifecycleGeneration);
   if (removed) {
-    bumpAgentRunIndexVersion(existing);
+    bumpAgentRunIndexVersion(runId, existing);
   }
 }
 
@@ -706,7 +709,7 @@ export function releaseAgentRunContext(runId: string, claimId: string | undefine
     owners.exclusiveClaimId = undefined;
   }
   if (owners.claimIds.size > 0) {
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
     return;
   }
   state.owners.delete(runId);
@@ -714,7 +717,7 @@ export function releaseAgentRunContext(runId: string, claimId: string | undefine
     clearAgentRunContext(runId, owners.lifecycleGeneration);
   }
   if (readAgentRunIndexVersion() === versionBeforeRelease) {
-    bumpAgentRunIndexVersion(context);
+    bumpAgentRunIndexVersion(runId, context);
   }
 }
 

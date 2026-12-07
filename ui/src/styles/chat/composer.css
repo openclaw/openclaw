@@ -223,7 +223,6 @@
     420px,
     var(--chat-composer-popover-max-height, calc(100dvh - 116px))
   );
-  width: 330px;
   min-width: min(330px, calc(100vw - 24px));
   max-width: min(330px, calc(100vw - 24px));
   padding: 6px;
@@ -247,6 +246,12 @@
   max-height: 100%;
 }
 
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
+}
+
 .agent-chat__capability-menu-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -254,6 +259,7 @@
 
 /* Plugin lists shrink to their rows when drilling in, but still scroll at the panel limit. */
 .chat-plugin-menu-scroll {
+  flex-grow: 0;
   overflow: auto;
 }
 
@@ -317,7 +323,7 @@
 }
 
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-item {
-  min-height: 36px;
+  min-height: max(36px, var(--menu-item-height));
   gap: 10px;
   padding: 6px 10px;
   font-size: 13px;
@@ -662,13 +668,6 @@
   }
 }
 
-.agent-chat__capability-menu-clear-overrides {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text);
-}
-
 .chat-talk-input-picker__settings svg {
   width: 13px;
   height: 13px;
@@ -956,17 +955,13 @@
   padding-top: 8px;
 }
 
-/* Capability and preference entries are ordinary rows: the shared row inset,
+/* Capability entries are ordinary rows: the shared row inset,
    no frame of their own; dividers between sections come from the menu. */
-.chat-talk-input-picker__capability,
-.chat-talk-input-picker__preference {
+.chat-talk-input-picker__capability {
   display: flex;
   align-items: center;
   justify-content: space-between;
   line-height: 1.35;
-}
-
-.chat-talk-input-picker__capability {
   gap: var(--space-3);
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
@@ -1018,12 +1013,6 @@
   cursor: var(--cursor-action);
 }
 
-.chat-talk-input-picker__preference {
-  gap: var(--space-4);
-  color: var(--text);
-}
-
-.chat-talk-input-picker__preference > .oc-menu-item__check,
 .chat-talk-input-picker__item > .oc-menu-item__check {
   display: none;
 }
@@ -1184,7 +1173,7 @@
 
 @supports (corner-shape: superellipse(1.5)) {
   .agent-chat__input .slash-menu.slash-menu {
-    border-radius: calc(20px * var(--openclaw-corner-radius-scale));
+    border-radius: var(--composer-radius);
     corner-shape: superellipse(1.5);
   }
 }
@@ -1457,6 +1446,39 @@
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
+
+  > .chat-selection-annotations__chip.chat-attachment-thumb {
+    --chat-attachment-radius: calc(var(--radius-md) * var(--openclaw-corner-radius-scale));
+
+    height: 30px;
+    max-width: min(216px, 100%);
+
+    .chat-attachment-file {
+      gap: 6px;
+      padding: 6px 2px 6px 8px;
+    }
+
+    .chat-attachment-preview-icon {
+      display: grid;
+      place-items: center;
+      flex: 0 0 16px;
+      width: 16px;
+      height: 16px;
+      color: var(--muted);
+    }
+
+    .chat-attachment-remove {
+      --oc-icon-button-size: 24px;
+      position: relative;
+      inset: auto;
+      margin-inline-end: 3px;
+      opacity: 1;
+    }
+
+    .chat-attachment-remove::before {
+      content: none;
+    }
+  }
 
   .chat-comment-preview {
     .chat-selection-annotations__chip.chat-attachment-thumb {
@@ -2816,7 +2838,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   gap: 10px;
   min-height: 72px;
   padding: 16px 12px;
-  border-bottom: 0;
   text-align: center;
 }
 
@@ -3184,7 +3205,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     padding-inline: 0;
   }
 
-  .agent-chat__input--mobile-toolbar .chat-controls__trigger-provider-icon {
+  .agent-chat__input--mobile-toolbar
+    .chat-controls__trigger-provider-icon:not(
+      .chat-controls__trigger-provider-icon--disambiguates
+    ) {
     display: none;
   }
 }
@@ -3371,271 +3395,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 }
 
-.agent-chat__welcome {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 10px;
-  width: min(100%, 640px);
-  margin: auto;
-  padding: clamp(20px, 4vh, 40px) 24px;
-  flex: 1;
-  min-height: 0;
-}
-
-.agent-chat__welcome h2 {
-  font-size: 24px;
-  font-weight: 600;
-  margin: 0;
-  color: var(--text);
-}
-
-.agent-chat__welcome-identity {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 18px;
-}
-
-.agent-chat__welcome-identity-copy {
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-}
-
-.agent-chat__welcome-identity-copy > :is(h2, .agent-chat__hint, .agent-chat__description) {
-  margin: 0;
-}
-
-.agent-chat__welcome--setup .agent-chat__hint {
-  max-width: 36ch;
-  margin: 0 0 6px;
-  line-height: 1.5;
-}
-
-.agent-chat__welcome-avatar {
-  width: 96px;
-  height: 96px;
-  object-fit: cover;
-}
-
-.agent-chat__welcome-avatar,
-.agent-chat__welcome-avatar .identity-avatar--agent {
-  border-radius: 50%;
-}
-
-.agent-chat__welcome-avatar .identity-avatar__text {
-  font-size: 56px;
-  line-height: 1;
-}
-
-.agent-chat__welcome-clawd {
-  width: 128px;
-  height: 112px;
-  margin-bottom: 2px;
-  display: grid;
-  place-items: center;
-  overflow: visible;
-}
-
-/* Phones (and short landscape): scale the welcome hero down so the composer
-   and recent chats fit the first screenful on the start screen and /new. */
-@media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .agent-chat__welcome {
-    gap: 8px;
-    padding: 16px 12px;
-  }
-
-  .agent-chat__welcome h2 {
-    font-size: 20px;
-  }
-
-  .agent-chat__welcome-avatar {
-    width: 64px;
-    height: 64px;
-  }
-
-  .agent-chat__welcome-avatar .identity-avatar__text {
-    font-size: 40px;
-  }
-
-  .agent-chat__welcome-clawd {
-    width: 88px;
-    height: 77px;
-  }
-
-  .agent-chat__welcome-identity {
-    gap: 12px;
-  }
-
-  .agent-chat__welcome-identity-copy {
-    gap: 6px;
-  }
-
-  .agent-chat__welcome-clawd openclaw-mascot {
-    width: 77px;
-    height: 77px;
-  }
-}
-
-.agent-chat__welcome-secondary {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  width: 100%;
-  opacity: 1;
-  filter: blur(0);
-  transform: translateY(0);
-  transition:
-    grid-template-rows 300ms var(--ease-out),
-    opacity 240ms 40ms var(--ease-out),
-    filter 240ms 40ms var(--ease-out),
-    transform 240ms 40ms var(--ease-out);
-}
-
-.agent-chat__welcome-secondary-inner {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  align-items: center;
-  overflow: hidden;
-}
-
-.agent-chat__welcome-secondary--hidden {
-  grid-template-rows: minmax(0, 0fr);
-  opacity: 0;
-  filter: blur(6px);
-  pointer-events: none;
-  transform: translateY(4px);
-  transition:
-    grid-template-rows 360ms 160ms var(--ease-out),
-    opacity 280ms var(--ease-out),
-    filter 280ms var(--ease-out),
-    transform 280ms var(--ease-out);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .agent-chat__welcome-secondary,
   .sidebar-markdown-reader {
     transition: none;
-  }
-}
-
-.agent-chat__recents {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: min(100%, 520px);
-  margin-top: 12px;
-  text-align: left;
-}
-
-.agent-chat__recents-title {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 0 0 2px 12px;
-}
-
-.agent-chat__recent {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  text-align: left;
-  transition: background 0.15s;
-}
-
-.agent-chat__recent:hover,
-.agent-chat__recent:focus-visible {
-  background: var(--surface-hover);
-}
-
-.agent-chat__recent-name,
-.agent-chat__recent-sub {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.agent-chat__recent-name {
-  font-weight: 500;
-}
-
-.agent-chat__recent-sub {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.agent-chat__recent-time {
-  /* The timestamp never yields width: the name and subtitle truncate first, so
-     every row keeps a one-line timestamp flush with the right edge. */
-  flex: none;
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: end;
-  white-space: nowrap;
-}
-
-.agent-chat__hint {
-  font-size: 13px;
-  color: var(--muted);
-  margin: 0;
-}
-
-.agent-chat__suggestions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  width: min(100%, 480px);
-  margin-top: 8px;
-}
-
-.agent-chat__suggestion {
-  min-height: 40px;
-  font-size: 13px;
-  line-height: 1.4;
-  padding: 10px 16px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--text);
-  /* Localized labels wrap to multiple lines; balance keeps the split even and
-     break-word stops long words from pushing past the chip border. */
-  text-wrap: balance;
-  overflow-wrap: break-word;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-
-.agent-chat__suggestion:hover {
-  background: var(--panel-strong);
-  border-color: var(--accent);
-}
-
-/* Must stay after the base suggestion rules: equal specificity, so source
-   order is what lets the phone layout win over the two-column default. */
-@media (max-width: 768px) {
-  .agent-chat__suggestions {
-    grid-template-columns: minmax(0, 1fr);
-    width: min(100%, 360px);
-  }
-
-  .agent-chat__suggestion {
-    min-height: 44px;
   }
 }
 
@@ -3823,12 +3585,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 600;
 }
 
-.chat-controls__model-option-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .chat-controls__provider-tab {
     transition: transform 150ms ease;
@@ -3900,13 +3656,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-auth-state .chat-controls__model-catalog-action {
   pointer-events: auto;
-  min-height: 28px;
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--accent);
   color: var(--accent-foreground);
-  border: 0;
   border-radius: min(11px, var(--radius-menu-item));
 }
 
@@ -3955,12 +3705,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 500;
   letter-spacing: normal;
   text-transform: none;
-}
-
-@media (max-width: 640px) {
-  .chat-controls__model-search-wrap {
-    height: 44px;
-  }
 }
 
 .chat-controls__model-menu .chat-controls__provider-settings svg {
@@ -4128,11 +3872,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   .chat-controls__model-option-action .chat-controls__inline-select-check {
     width: 16px;
     color: var(--accent);
-  }
-
-  .chat-controls__model-option-action .chat-controls__inline-select-check svg {
-    width: 14px;
-    height: 14px;
   }
 
   .chat-controls__model-search-empty {
@@ -4556,8 +4295,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 500;
   line-height: 18px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .chat-controls__account-popover .chat-controls__auth-meta {
@@ -4582,8 +4319,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__account-popover .chat-controls__inline-select-check svg {
-  width: 14px;
-  height: 14px;
   color: var(--accent);
 }
 

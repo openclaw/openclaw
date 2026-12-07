@@ -104,20 +104,25 @@ export function resolveSourceReplyExpectation(params: {
   if (params.scheduledAutomation) {
     return "optional";
   }
+  const provenance = params.ctx.InputProvenance;
+  if (
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === "plugins.install" || provenance.sourceTool === "mcp.authLogin") &&
+    isInternalSourceReplyChannel(params.ctx)
+  ) {
+    // A card click continues the person's chat. Require an answer, but honor an authored NO_REPLY.
+    return "required";
+  }
   const commandExpectation = resolveCommandReplyExpectation({
     cfg: params.cfg,
     sessionKey: params.ctx.SessionKey,
     messageChannel: params.ctx.Provider ?? params.ctx.Surface,
-    opts: { inputProvenance: params.ctx.InputProvenance },
+    opts: { inputProvenance: provenance },
   });
   if (commandExpectation === "result-required") {
     return commandExpectation;
   }
-  if (
-    isSyntheticSourceReplyTurn({
-      inputProvenance: params.ctx.InputProvenance,
-    })
-  ) {
+  if (isSyntheticSourceReplyTurn({ inputProvenance: provenance })) {
     return "optional";
   }
   if (isExplicitCommandTurnContext(params.ctx, params.cfg)) {
@@ -186,7 +191,7 @@ export function resolveSourceReplyVisibilityPolicy(params: {
    * Sender-independent availability for the session-stable mode. The stable
    * mode feeds CLI binding facts shared by every turn kind, so a sender-scoped
    * message-tool denial must not downgrade it while sender-less synthetic
-   * turns resolve tool-only — that hash split resets the CLI session (#121485).
+   * turns resolve tool-only — that hash split resets the CLI session.
    */
   sessionStableMessageToolAvailable?: boolean;
   defaultVisibleReplies?: "automatic" | "message_tool";

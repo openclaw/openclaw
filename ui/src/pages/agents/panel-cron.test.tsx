@@ -253,7 +253,7 @@ describe("Agent Cron native reads and actions", () => {
     await waitForSolid(() => expect(container.textContent).toContain("Job other"));
     expect(button(container, "Run now").disabled).toBe(false);
     secondRun.reject(new Error("Retired run failure"));
-    await waitForSolid(() => expect(previous.cronBusy).toBe(false));
+    await waitForSolid(() => expect(previous.cronMutations.size).toBe(0));
     expect(container.textContent).not.toContain("Retired run failure");
     expect(runs).toBe(2);
   });

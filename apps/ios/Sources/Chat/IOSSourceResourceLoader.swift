@@ -64,6 +64,30 @@ actor IOSSourceResourceLoader {
         return AgentIdentityPresentation.image(data: data)?.pngData()
     }
 
+    /// A plugin's artwork from the route the Control UI Plugins page reads it from. The Gateway
+    /// serves a PNG of at most 256 px for bundled and installed plugins.
+    func pluginIcon(pluginID: String, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), !pluginID.isEmpty, pluginID != ".", pluginID != "..",
+              let id = pluginID.addingPercentEncoding(
+                  withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "__openclaw__/plugin-icon/" + id,
+                  queryItems: []),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: Self.maximumPluginIconBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true,
+              !data.isEmpty
+        else { return nil }
+        return data
+    }
+
+    static let maximumPluginIconBytes = 512 * 1024
+
     /// A user's upload from the route the Control UI reads it from, with the same accepted socket
     /// bearer and pinned TLS as the avatars above: the thumbnail, or the original for the viewer.
     func loadInboundImage(
@@ -92,6 +116,118 @@ actor IOSSourceResourceLoader {
               !data.isEmpty
         else { return nil }
         return OpenClawChatMediaData(data: data, mimeType: mimeType)
+    }
+
+    func supportsVideoUpload(_ route: GatewayNodeSessionRoute) async -> Bool {
+        guard let connection = await connectionProvider(),
+              connection.config.url.scheme?.lowercased() == "wss" else { return false }
+        return await self.isCurrent(connection: connection, route: route)
+    }
+
+    /// Keep the temporary file private and alive until the pinned HTTP request finishes. The
+    /// durable outbox, not the photo picker's expiring URL, owns the original across retries.
+    func uploadVideo(
+        _ video: OpenClawChatOutboxAttachment,
+        index: Int,
+        sessionKey: String,
+        agentID: String?,
+        commandID: String,
+        route: GatewayNodeSessionRoute) async throws -> String
+    {
+        struct Receipt: Decodable {
+            let id: String
+            let ticket: String?
+        }
+        guard let connection = await connectionProvider(), await isCurrent(connection: connection, route: route),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "api/chat/video-upload",
+                  queryItems: [])
+        else { throw OpenClawChatTransportSendError.notDispatched }
+        guard url.scheme == "https", let tls = await gateway.httpResourceAuthorization(ifCurrentRoute: route),
+              tls.url == connection.config.url else { throw OpenClawChatTransportSendError.notDispatched }
+        var params: [String: Any] = [
+            "sessionKey": sessionKey,
+            "idempotencyKey": commandID,
+            "size": video.data.count,
+            "index": index,
+        ]
+        params["agentId"] = agentID
+        let encoded = try JSONSerialization.data(withJSONObject: params)
+        guard let json = String(bytes: encoded, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+        func reserve() async throws -> Data {
+            try await self.gateway.request(method: "chat.videoUpload", paramsJSON: json, ifCurrentRoute: route)
+        }
+        let data: Data
+        do {
+            data = try await reserve()
+        } catch let error as GatewayResponseError {
+            // The advertised main chat can exist on the phone before its first Gateway row.
+            guard error.details["code"]?.stringValue == "SESSION_ACCESS_CHANGED",
+                  await self.gateway.waitForCurrentMainSessionKey(ifCurrentRoute: route) == sessionKey
+            else { throw error }
+            let historyData = try await self.gateway.request(
+                OpenClawChatGatewayRequests.history(sessionKey: sessionKey, agentID: agentID, limit: 1),
+                ifCurrentRoute: route)
+            let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: historyData)
+            guard history.sessionKey == sessionKey, history.sessionId == nil else { throw error }
+            _ = try await self.gateway.request(
+                OpenClawChatGatewayRequests.createSession(
+                    key: sessionKey,
+                    agentID: agentID,
+                    label: nil,
+                    parentSessionKey: nil,
+                    worktree: nil),
+                ifCurrentRoute: route)
+            data = try await reserve()
+        }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        if let ticket = receipt.ticket {
+            let file = try await Task.detached { try ChatDownloadedFile(data: video.data, fileName: "video") }.value
+            var request = URLRequest(url: url)
+            request.httpMethod = "PUT"
+            request.timeoutInterval = 90
+            request.setValue(String(video.data.count), forHTTPHeaderField: "Content-Length")
+            let ingress = connection.config.ingressAuthorization
+            let headers: [String: String] = if let ingress {
+                try await ingress.headers(url)
+            } else if url.scheme == "https" {
+                GatewayCustomHeaders.sanitized(connection.customHeaders)
+            } else {
+                [:]
+            }
+            for (name, value) in headers {
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+            request.setValue("Bearer " + ticket, forHTTPHeaderField: "Authorization")
+            let session = GatewayTLSPinningSession(
+                params: GatewayTLSParams(
+                    required: url.scheme == "https",
+                    expectedFingerprint: tls.tlsFingerprint ?? connection.config.tls?.expectedFingerprint,
+                    allowTOFU: false,
+                    storeKey: connection.config.tls?.storeKey),
+                allowsRedirects: false,
+                allowsStoredCredentials: false)
+            defer { session.finishTasksAndInvalidate() }
+            guard await self.isCurrent(connection: connection, route: route) else { throw CancellationError() }
+            let operation: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
+                let response = try await session.response(for: request, uploading: file.url)
+                withExtendedLifetime(file) {}
+                return (Data(), response)
+            }
+            let response: URLResponse
+            if let ingress {
+                (_, response) = try await ingress.load(request, operation)
+            } else {
+                (_, response) = try await operation(request)
+            }
+            guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 204 else {
+                throw URLError(.badServerResponse)
+            }
+            try await ingress?.checkResponse(http)
+        }
+        guard await self.isCurrent(connection: connection, route: route) else { throw CancellationError() }
+        return receipt.id
     }
 
     private func loader(ifCurrentRoute route: GatewayNodeSessionRoute) async -> OpenClawChatSourceResources? {

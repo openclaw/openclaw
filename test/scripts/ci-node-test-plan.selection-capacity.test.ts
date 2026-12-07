@@ -182,7 +182,9 @@ it("retains canonical capacity and exact scope for a compact selection", () => {
       expect(
         group.env?.OPENCLAW_VITEST_MAX_WORKERS ??
           job.env?.OPENCLAW_VITEST_MAX_WORKERS ??
-          String(group.fallbackMaxWorkers),
+          // CI gives overlapping children two workers without a serialized pin.
+          String(group.fallbackMaxWorkers ?? (job.planConcurrency === 2 ? 2 : undefined)),
+        `${job.checkName}/${group.shard_name}`,
       ).toBe("2");
     }
   }

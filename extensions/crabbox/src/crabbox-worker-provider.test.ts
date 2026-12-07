@@ -71,6 +71,21 @@ beforeEach(() => {
     );
 });
 
+it.each([
+  [undefined, "linux"],
+  ["windows/wsl2", "linux"],
+  ["windows/normal", "win32"],
+  ["macos", "darwin"],
+] as const)("resolves bootstrap OS %s locally, independently of warm images", (os, platform) => {
+  const runCommand = vi.fn<CrabboxCommandRunner>();
+  const provider = createProvider({ runCommand });
+  expect(provider.resolveNodeRuntimeTarget?.(CLASSLESS_PROFILE, undefined, os)).toEqual({
+    platform,
+  });
+  expect(runCommand).not.toHaveBeenCalled();
+  expect(ensureManagedCrabboxBinary).not.toHaveBeenCalled();
+});
+
 function inspectJson(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     id: LEASE_ID,
@@ -1144,4 +1159,3 @@ it.each([
     expect(message).not.toMatch(/[\uD800-\uDFFF]/u);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

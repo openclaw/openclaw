@@ -25,7 +25,10 @@ import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
-import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
+import {
+  hasCurrentPersonalGatewaySource,
+  resolveAuthenticatedPersonalGatewayProfileId,
+} from "./gateway-personal-caller.js";
 import { resolveVerifiedProfileLink } from "./openclaw-id-profile-link.js";
 import {
   auditRemoteAccessSetup,
@@ -377,7 +380,8 @@ async function confirmVerifiedAccountLink(
 //   `link: true`, also reports the profile link, creating a first one only for a verified
 //   email that matches this connection's own (resolveVerifiedProfileLink);
 // - link_held: the same, using a held ID token;
-// - link_status: the OpenClaw ID accounts linked to this connection's profile;
+// - link_status: the accounts linked to this personal profile, including over the tunnel;
+//   reading a saved link does not require permission to start a new device sign-in;
 // - unlink: removes them; owner devices return to the shared owner.
 async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
   const config = opts.context.getRuntimeConfig().gateway?.openclawId;
@@ -386,8 +390,9 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
     return;
   }
   const params = isRecord(opts.params) ? opts.params : {};
-  const owner = opts.client?.authenticatedUserProfile?.profileId;
-  if (resolveOpenClawIdSignInRoute(opts.client) !== "device" || !owner) {
+  const owner = resolveAuthenticatedPersonalGatewayProfileId(opts.client);
+  const route = resolveOpenClawIdSignInRoute(opts.client);
+  if (!owner || (params.action !== "link_status" && route !== "device")) {
     refuse(opts, {
       code: "not_personal_connection",
       detail: "Sign in with OpenClaw ID through a personal sign-in such as Tailscale",
@@ -441,15 +446,15 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
       return;
     }
     if (params.action === "link_status") {
+      const action = await preparePersonalProfileAction(opts);
       const { readOpenClawIdLinksOfProfile } =
         await import("../../state/user-profile-openclaw-id.js");
+      const links = await readOpenClawIdLinksOfProfile(action.owner);
+      action.assertCurrent();
       const ownerAccount = resolveOpenClawIdOwnerAccount();
       // Account IDs stay on the Gateway; the row shows each email and the claw role.
       opts.respond(true, {
-        linked: (await readOpenClawIdLinksOfProfile(owner)).map((link) => ({
-          email: link.email,
-          owner: link.accountId === ownerAccount,
-        })),
+        linked: links.map(({ email, accountId }) => ({ email, owner: accountId === ownerAccount })),
       });
       return;
     }
@@ -686,7 +691,9 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         refuse(opts, { code: "malformed", detail: "cap and a 32-byte proofKey are required" });
         return;
       }
-      const profile = decodeInviteProfile(isMemberInvite ? params.existingProfileId : undefined);
+      const profile = isMemberInvite
+        ? decodeInviteProfile(params.existingProfileId, params.placeholder)
+        : {};
       if ("ok" in profile) {
         return refuse(opts, profile);
       }
@@ -700,6 +707,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       opts.respond(true, {
         status: result.status,
         link: await linkAfterWrite(service, opts),
+        ...("profileId" in result && result.profileId ? { profileId: result.profileId } : {}),
         ...(!isMemberInvite
           ? {
               discoveryUrl:

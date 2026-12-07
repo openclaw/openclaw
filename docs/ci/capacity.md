@@ -917,8 +917,9 @@ measured source.
 Use `--runs <n>` to change the run quota, not the seven-day window.
 Use `--repo <owner/repo>` to select a repository, `--out <path>` to write elsewhere,
 or `--dry-run` to report changes without writing. The report separates main and
-release observations, including run IDs, attempts, workflow SHAs, creation dates,
-workflow conclusions, parsed profiles and timing-job counts.
+release observations, with one row per run showing its attempt range, workflow
+SHA, creation date, conclusion, combined profiles and timing-job count. Reporting
+and sample selection share that run's reduction; retries remain one observation.
 
 For a scoped repair using already downloaded main-job logs, use the same
 `refitTestTimings` reducer with verified successful job metadata and the current

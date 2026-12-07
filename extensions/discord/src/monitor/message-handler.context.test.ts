@@ -1,4 +1,8 @@
-import { withRegisteredChannelIngress } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import {
+  consumeChannelAdmissionEvidence,
+  readChannelContextAdmissionEvidence,
+  withRegisteredChannelIngress,
+} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { resolveCommandAuthorization } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -43,20 +47,30 @@ it("keeps inbound text out of verbose diagnostics while preserving the agent con
 });
 
 it.each([
-  { sourceMessageIds: ["1001"], expectedAnchor: undefined },
-  { sourceMessageIds: ["1000", "1001"], expectedAnchor: "1001" },
+  { sourceMessageIds: ["1001"], autoThread: false, expectedAnchor: undefined },
+  { sourceMessageIds: ["1000", "1001"], autoThread: false, expectedAnchor: "1001" },
+  { sourceMessageIds: ["1000", "1001"], autoThread: true, expectedAnchor: undefined },
 ])(
-  "uses a native thread reply only for a burst: $sourceMessageIds",
-  async ({ sourceMessageIds, expectedAnchor }) => {
+  "keeps live and queued native references valid: $sourceMessageIds, autoThread=$autoThread",
+  async ({ sourceMessageIds, autoThread, expectedAnchor }) => {
     const ctx = await createBaseDiscordMessageContext({
       replyToMode: "batched",
       sourceMessageIds,
-      threadChannel: { id: "c1" },
-      channelConfig: { includeThreadStarter: false },
+      threadChannel: autoThread ? null : { id: "c1" },
+      channelConfig: { autoThread, includeThreadStarter: false },
+      client: {
+        rest: {
+          get: vi.fn().mockResolvedValue({}),
+          post: vi.fn().mockResolvedValue({ id: "1001" }),
+        },
+      },
     });
     const result = await buildProcessContext({ ctx, text: "hi", mediaList: [] });
-    expect(result?.replyPlan.deliverTarget).toBe("channel:c1");
+    expect(result?.replyPlan.deliverTarget).toBe(autoThread ? "channel:1001" : "channel:c1");
     expect(result?.replyPlan.replyReference.use()).toBe(expectedAnchor);
+    expect(result?.ctxPayload.ReplyThreading).toEqual({
+      implicitCurrentMessage: expectedAnchor ? "allow" : "deny",
+    });
   },
 );
 
@@ -108,6 +122,7 @@ it("preserves bot sender scope and live owner authority through the host builder
         ctx.resolveChannelIngress = (contextBinding, conversation) =>
           resolveDiscordTextCommandAccess({
             accountId: ctx.accountId,
+            isGroupDm: false,
             cfg,
             sender: { id: senderId, authorKind: "bot" },
             ownerAllowFrom: [senderId],
@@ -133,6 +148,59 @@ it("preserves bot sender scope and live owner authority through the host builder
           commandAuthorized: true,
         });
         expect(authorization.senderIsOwner).toBe(true);
+      },
+    );
+  });
+});
+
+it("binds the sender of a group DM message to the turn", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const senderId = "123456789012345678";
+    const cfg: OpenClawConfig = { session: { store: state.path("sessions.json") } };
+    await withRegisteredChannelIngress(
+      {
+        plugin: discordPlugin,
+        config: cfg,
+        setRuntime: (runtime) => {
+          vi.spyOn(discordRuntime, "getDiscordRuntime").mockReturnValue(runtime);
+        },
+      },
+      async (runtime) => {
+        const ctx = await createBaseDiscordMessageContext(
+          {
+            cfg,
+            inboundEventKind: "user_request",
+            author: { id: senderId, username: "ada" },
+            sender: { id: senderId, label: "Ada", name: "ada", isPluralKit: false },
+            data: { guild: null },
+            isGuildMessage: false,
+            isGroupDm: true,
+            buildContext: runtime.channel.inbound.buildContext,
+          },
+          { storePath: state.path("sessions.json") },
+        );
+        ctx.resolveChannelIngress = (contextBinding, conversation) =>
+          resolveDiscordTextCommandAccess({
+            accountId: ctx.accountId,
+            cfg,
+            sender: { id: senderId, authorKind: "user" },
+            isGroupDm: true,
+            memberAccessConfigured: false,
+            memberAllowed: false,
+            allowNameMatching: false,
+            allowTextCommands: true,
+            hasControlCommand: false,
+            conversationId: ctx.messageChannelId,
+            conversationParentId: conversation?.parentId,
+            conversationThreadId: conversation?.threadId,
+            contextBinding,
+          });
+        const result = await buildProcessContext({ ctx, text: "hi", mediaList: [] });
+
+        expect(result?.ctxPayload.ChatType).toBe("group");
+        expect(
+          consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(result!.ctxPayload)),
+        ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });
       },
     );
   });

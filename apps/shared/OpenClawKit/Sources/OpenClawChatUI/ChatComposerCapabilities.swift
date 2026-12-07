@@ -79,6 +79,40 @@ public struct OpenClawChatSessionToolOverrides: Codable, Hashable, Sendable {
     }
 }
 
+struct ChatComposerAddCapabilities {
+    let catalog: OpenClawChatComposerCapabilityCatalog
+    let switches: ChatComposerCapabilitySwitches
+    let ownerID: String
+    let rows: ChatComposerAddRows?
+    let busy: Bool
+    let loading: Bool
+    let showsReset: Bool
+    let resetDisabled: Bool
+    let resetHint: String?
+}
+
+struct ChatComposerCapabilitySwitches {
+    let overrides: OpenClawChatSessionToolOverrides
+    let confirmed: OpenClawChatViewModel.ToolOverridesState?
+
+    func skillEnabled(_ skill: OpenClawChatComposerSkill) -> Bool {
+        guard skill.baseEnabled, !skill.missingDependencies, !skill.blocked else { return false }
+        return self.overrides.skills[skill.key] ?? !skill.agentFiltered
+    }
+
+    func connectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
+        self.overrides.mcpServers[connector.name] ?? connector.baseEnabled
+    }
+
+    func toolEnabled(_ tool: OpenClawChatComposerTool, server: String) -> Bool {
+        guard tool.baseEnabled else { return false }
+        if let confirmed = self.confirmed {
+            return confirmed.overrides?.mcpToolsDeny[server]?.contains(tool.name) != true
+        }
+        return !tool.sessionDenied
+    }
+}
+
 public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
     public let key: String
     public let name: String
@@ -162,11 +196,33 @@ public struct OpenClawChatComposerTool: Identifiable, Equatable, Sendable {
     }
 }
 
+public enum OpenClawChatConnectorStatus: Equatable, Sendable {
+    case notConnected, toolsPending, toolsListed, noTools, signInRequired, signInPending
+    case error(String)
+
+    public var label: String {
+        switch self {
+        case .notConnected: String(localized: "Not connected yet")
+        case .toolsPending: String(localized: "Tools pending")
+        case .toolsListed: String(localized: "Tools listed")
+        case .noTools: String(localized: "No tools")
+        case .signInRequired: String(localized: "Sign-in required")
+        case .signInPending: String(localized: "Sign-in pending")
+        case .error: String(localized: "Failing")
+        }
+    }
+}
+
 public struct OpenClawChatComposerConnector: Identifiable, Equatable, Sendable {
     public let name: String
     public let baseEnabled: Bool
     public let tools: [OpenClawChatComposerTool]
-    public let notice: String?
+    public let status: OpenClawChatConnectorStatus?
+
+    public func listLabel(allowed: Bool) -> String {
+        guard allowed else { return String(localized: "Blocked") }
+        return self.status?.label ?? String(localized: "Allowed")
+    }
 
     public var id: String {
         self.name
@@ -184,12 +240,12 @@ public struct OpenClawChatComposerConnector: Identifiable, Equatable, Sendable {
         name: String,
         baseEnabled: Bool,
         tools: [OpenClawChatComposerTool],
-        notice: String? = nil)
+        status: OpenClawChatConnectorStatus? = nil)
     {
         self.name = name
         self.baseEnabled = baseEnabled
         self.tools = tools
-        self.notice = notice
+        self.status = status
     }
 }
 
@@ -251,6 +307,25 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
     }
 }
 
+/// Only the shape of the Add menu, never permission to perform an action.
+struct ChatComposerAddRows: Equatable {
+    let skills: Bool
+    let connectors: Bool
+    let settings: Bool
+
+    init(_ catalog: OpenClawChatComposerCapabilityCatalog) {
+        self.settings = catalog.sessionSettingsAvailable
+        self.skills = self.settings && catalog.skillsAvailable && catalog.skills.contains(where: \.isUsable)
+        self.connectors = self.settings && catalog.connectorsAvailable && !catalog.connectors.isEmpty
+    }
+}
+
+extension OpenClawChatComposerSkill {
+    var isUsable: Bool {
+        self.baseEnabled && !self.missingDependencies && !self.blocked
+    }
+}
+
 @MainActor
 @Observable
 final class OpenClawChatComposerCapabilityState {
@@ -265,6 +340,7 @@ final class OpenClawChatComposerCapabilityState {
     var loadGeneration: UInt64 = 0
     var mutationGeneration: UInt64 = 0
     var phase = Phase.idle
+    var addRows: ChatComposerAddRows?
     var catalog = OpenClawChatComposerCapabilityCatalog()
     var isMutating = false
     var notice: String?

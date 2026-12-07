@@ -516,7 +516,7 @@ export async function maybeRepairLegacyCronStore(params: {
   }
   const notifyCount = rawJobs.filter((job) => job.notify === true).length;
   // Unresolved agentTurn command prompts are not auto-fixable; keep them out of the
-  // --fix preview so the repair note does not promise a fix that never lands (#94655).
+  // --fix preview so the repair note does not promise a fix that never lands.
   for (const advisory of [
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnCommandPromptJobs, "command"),
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnShellToolPromptJobs, "shell"),

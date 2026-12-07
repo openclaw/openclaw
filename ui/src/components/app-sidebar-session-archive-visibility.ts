@@ -11,6 +11,22 @@ import type {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
+// Settled child windows are replaced on membership changes. Releasing the
+// published array also releases its membership index.
+const childKeysByWindow = new WeakMap<readonly GatewaySessionRow[], ReadonlySet<string>>();
+
+function childWindowContains(rows: readonly GatewaySessionRow[] | undefined, key: string): boolean {
+  if (!rows?.length) {
+    return false;
+  }
+  let keys = childKeysByWindow.get(rows);
+  if (!keys) {
+    keys = new Set(rows.map((row) => row.key));
+    childKeysByWindow.set(rows, keys);
+  }
+  return keys.has(key);
+}
+
 /** The roster, pin descriptors and adopted catalog rows share one visibility policy. */
 export function projectSidebarAgentVisibility(
   host: {
@@ -40,7 +56,7 @@ export function projectSidebarAgentVisibility(
   });
 }
 
-export function projectSidebarArchiveVisibility(input: {
+function projectSidebarArchiveVisibility(input: {
   sessionData: Pick<
     SessionDataOwner,
     | "childSessionRowsByParent"
@@ -92,9 +108,13 @@ export function projectSidebarArchiveVisibility(input: {
   );
   const isChildSessionVisible = (parentKey: string, childKey: string, row?: GatewaySessionRow) => {
     const known = row ?? knownRows.get(childKey);
+    // A categorized child loaded on expansion must honor the same Active filter as its group root.
     if (
       known
-        ? isSessionHidden(known)
+        ? isSessionHidden(known) ||
+          (input.statusFilter === "active" &&
+            known.archived === true &&
+            Boolean(known.category?.trim()))
         : input.statusFilter === "snoozed" ||
           isLifecycleHidden(childKey) ||
           // Child windows omit publication custody rows, so their reserved key is the only evidence.
@@ -109,9 +129,7 @@ export function projectSidebarArchiveVisibility(input: {
       (input.statusFilter !== "active" && input.statusFilter !== "snoozed") ||
       !input.sessionData.loadedChildSessionKeys.has(parentKey) ||
       input.sessionData.childSessionErrorsByParent.has(parentKey) ||
-      input.sessionData.childSessionRowsByParent[parentKey]?.some(
-        (child) => child.key === childKey,
-      ) === true
+      childWindowContains(input.sessionData.childSessionRowsByParent[parentKey], childKey)
     );
   };
   return { childSessionRowsByParent, isSessionHidden, isChildSessionVisible, rows };

@@ -20,7 +20,7 @@ import type {
   UsageCivilDays,
 } from "./session-cost-usage.types.js";
 
-const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
+export const MAX_LATENCY_MS = 12 * 60 * 60 * 1000;
 const MAX_LATENCY_CENTROIDS = 64;
 const ERROR_STOP_REASONS = new Set(["error", "aborted", "timeout"]);
 
@@ -62,7 +62,7 @@ export type SessionUsageRollupData = {
   untimestamped: SessionUsageUntimestampedRollup;
 };
 
-type SessionUsageRollupContribution = {
+export type SessionUsageRollupContribution = {
   timestamp?: number;
   role?: "user" | "assistant";
   durationMs?: number;
@@ -72,9 +72,9 @@ type SessionUsageRollupContribution = {
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
-  /** True when the scan resolved canonical navigation and owns the cursor. */
+  /** True when this row already carries its timing, even without a user turn. */
   navigated?: boolean;
-  /** This row's own user turn on its canonical path, when navigation named one. */
+  /** This row's own user turn, resolved by navigation or the file-order cursor. */
   userTimestamp?: number;
 };
 
@@ -195,8 +195,22 @@ function mergeModels(target: Map<string, SessionModelUsage>, models: SessionMode
 export function appendSessionUsageRollupContribution(
   rollup: SessionUsageRollupData,
   contribution: SessionUsageRollupContribution,
+  sink?: (contribution: SessionUsageRollupContribution) => void,
 ): void {
   const timestamp = contribution.timestamp;
+  const userTimestamp = contribution.navigated
+    ? contribution.userTimestamp
+    : rollup.lastUserTimestamp;
+  if (!contribution.navigated && contribution.role === "user" && timestamp !== undefined) {
+    rollup.lastUserTimestamp = timestamp;
+  }
+  if (sink) {
+    // Resolve file-order timing before a sink filters or sorts the contributions.
+    contribution.navigated = true;
+    contribution.userTimestamp = userTimestamp;
+    sink(contribution);
+    return;
+  }
   const timedBucket =
     timestamp === undefined
       ? undefined
@@ -245,28 +259,14 @@ export function appendSessionUsageRollupContribution(
     return;
   }
   if (contribution.role === "assistant") {
-    // Latency follows the turn this reply answers: its own canonical user ancestor,
-    // whichever branch it belongs to. A flat transcript and an appended tail have
-    // no navigation to resolve, so they measure from the running cursor.
-    const sourceUserTimestamp =
-      contribution.durationMs !== undefined
-        ? undefined
-        : contribution.navigated === true
-          ? contribution.userTimestamp
-          : rollup.lastUserTimestamp;
     const latencyMs =
       contribution.durationMs ??
-      (sourceUserTimestamp !== undefined
-        ? Math.max(0, timedBucket.timestampMs - sourceUserTimestamp)
+      (userTimestamp !== undefined
+        ? Math.max(0, timedBucket.timestampMs - userTimestamp)
         : undefined);
     if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs <= MAX_LATENCY_MS) {
       addLatencyValue(timedBucket.latency, latencyMs, contribution.usageTotals);
     }
-  }
-  if (contribution.role === "user" && contribution.navigated !== true) {
-    // Without navigation facts the file order is the branch; a navigated scan
-    // publishes the active path's own cursor once it has read every row.
-    rollup.lastUserTimestamp = timedBucket.timestampMs;
   }
 }
 
@@ -449,10 +449,18 @@ function mergeMessageCountSummaries(
   return counts;
 }
 
+type LatencyFields = Omit<SessionLatencyStats, "p95Ms"> & { p95Ms?: number };
+
+// Daily rows carry no p95, so their merge has none either.
 function mergeLatencyStats(
   left: SessionLatencyStats | undefined,
   right: SessionLatencyStats | undefined,
-): SessionLatencyStats | undefined {
+): SessionLatencyStats | undefined;
+function mergeLatencyStats(left: LatencyFields, right: LatencyFields): LatencyFields;
+function mergeLatencyStats(
+  left: LatencyFields | undefined,
+  right: LatencyFields | undefined,
+): LatencyFields | undefined {
   if (!left && !right) {
     return undefined;
   }
@@ -463,7 +471,9 @@ function mergeLatencyStats(
     count,
     avgMs:
       count > 0 ? ((left?.avgMs ?? 0) * leftCount + (right?.avgMs ?? 0) * rightCount) / count : 0,
-    p95Ms: Math.max(left?.p95Ms ?? 0, right?.p95Ms ?? 0),
+    ...(left?.p95Ms === undefined && right?.p95Ms === undefined
+      ? {}
+      : { p95Ms: Math.max(left?.p95Ms ?? 0, right?.p95Ms ?? 0) }),
     minMs: Math.min(
       left?.minMs ?? Number.POSITIVE_INFINITY,
       right?.minMs ?? Number.POSITIVE_INFINITY,
@@ -650,7 +660,11 @@ export function buildSessionCostSummaryFromRollup(params: {
 
   const dailyLatency = Array.from(dailyLatencies, ([date, aggregate]) => {
     const stats = computeLatencyStats(aggregate);
-    return stats ? Object.assign({ date }, stats) : null;
+    if (!stats) {
+      return null;
+    }
+    const { p95Ms: _p95Ms, ...daily } = stats;
+    return Object.assign({ date }, daily);
   })
     .filter((entry): entry is SessionDailyLatency => entry !== null)
     .toSorted((a, b) => a.date.localeCompare(b.date));

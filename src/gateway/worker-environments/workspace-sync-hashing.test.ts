@@ -102,8 +102,16 @@ it("hashes concurrently within four readers and preserves manifest and memo orde
     }
     memo = response.memo;
     manifestRef = response.manifestRef;
-    expect(audit).toMatchObject({ atResult: { active: 0 }, closed: true, opened: entries.length });
-    expect(audit.maximum).toBeGreaterThan(1);
+    expect(audit).toMatchObject({
+      atResult: { active: 0 },
+      closed: true,
+      opened: cached ? 0 : entries.length,
+    });
+    if (cached) {
+      expect(audit.maximum).toBe(0);
+    } else {
+      expect(audit.maximum).toBeGreaterThan(1);
+    }
     expect(audit.maximum).toBeLessThanOrEqual(4);
   }
 });

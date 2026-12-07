@@ -18,12 +18,13 @@ Invalid option values are reported by the argument parser before a run starts.
 | Command                                             | Purpose                                                                                                                                                                                                                                                             |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `qa run`                                            | Bundled QA self-check without `--qa-profile`; taxonomy-backed maturity profile runner with `--qa-profile smoke-ci`, `--qa-profile release`, or `--qa-profile all`.                                                                                                  |
-| `qa suite`                                          | Run repo-backed scenarios against the QA gateway lane. `--runner multipass` uses a disposable Linux VM instead of the host.                                                                                                                                         |
+| `qa suite`                                          | Run repo-backed scenarios against the QA gateway lane. Use `--token-efficiency` to collect a configured runtime pair. `--runner multipass` uses a disposable Linux VM instead of the host.                                                                          |
 | `qa coverage`                                       | Print the YAML scenario-coverage inventory (`--json` for machine output; `--match <query>` to find scenarios for a touched behavior; `--tools` for runtime tool fixture coverage).                                                                                  |
 | `qa parity-report`                                  | Compare two `qa-suite-summary.json` files for a model-axis parity gate, or use `--runtime-axis --token-efficiency` to write Codex-vs-OpenClaw runtime parity and token-efficiency reports.                                                                          |
+| `qa differential --candidate <tarball>`             | Compare packaged update, onboarding, and Doctor journeys with the last release.                                                                                                                                                                                     |
 | `qa confidence-report`                              | Classify QA proof artifacts against a manifest into a zero-unknown confidence report.                                                                                                                                                                               |
 | `qa confidence-self-test`                           | Write seeded negative-control canaries proving the confidence gate detects drift.                                                                                                                                                                                   |
-| `qa jsonl-replay`                                   | Replay curated JSONL transcripts through the runtime parity replay harness.                                                                                                                                                                                         |
+| `qa jsonl-replay`                                   | List curated JSONL transcripts and user turns. Neither runtime runs, and the command exits with status `1` after writing the inventory.                                                                                                                             |
 | `qa character-eval`                                 | Run the character QA scenario across multiple live models with a judged report. See [Reporting](/concepts/qa-e2e-automation/qa-reporting#reporting).                                                                                                                |
 | `qa manual`                                         | Run a one-off prompt against the selected provider/model lane.                                                                                                                                                                                                      |
 | `qa ui`                                             | Start the QA debugger UI and local QA bus (alias: `pnpm qa:lab:ui`).                                                                                                                                                                                                |
@@ -40,6 +41,29 @@ Invalid option values are reported by the argument parser before a run starts.
 | `qa telegram`                                       | Live transport lane against a real private Telegram group.                                                                                                                                                                                                          |
 | `qa whatsapp`                                       | Live transport lane against real WhatsApp Web accounts.                                                                                                                                                                                                             |
 | `qa mantis`                                         | Before/after verification runner for live transport bugs, with Discord status-reactions evidence, Crabbox desktop/browser smoke, and Slack-in-VNC smoke. See [Mantis](/concepts/mantis) and [Mantis Slack Desktop Runbook](/concepts/mantis-slack-desktop-runbook). |
+
+### Compare a candidate with the last release
+
+From the trusted harness checkout on a disposable test machine with Docker, run:
+
+```bash
+pnpm openclaw qa differential --candidate ./openclaw-candidate.tgz
+```
+
+This runs the same update, onboarding, and Doctor journeys with each package in fresh state.
+The reference is the npm `latest` release, resolved once. The summary records both package
+versions and SHA-256 digests. For a historical replay, use `--baseline <version>` or
+`--baseline ./known-good.tgz`. A bug shared by the release and the candidate is not a regression
+against that release. To validate detection, compare the known-bad package against a fixed build. Update starts both journeys from the reference release’s published predecessor;
+use `--driver-version <version>` when the incident started on a different updater.
+Use `--lane update`, `--lane onboard`, or `--lane doctor` to replay just that journey.
+
+Read `differential.json` in the printed artifact directory. It keeps both sides of each observation:
+step exits, changed values, new error signatures, and steps taking at least twice as long. A change
+fails the check for review, even if intentional; compare it with the release notes. An incomplete
+run or a failing reference is inconclusive, even when both commands exit zero. For example, if
+neither build can find the indexed note, that is not a passing search comparison. Timings refer to product steps, not package
+installation. Use the same host class and platform on both sides of a timing investigation.
 
 ### Profile-backed `qa run`
 

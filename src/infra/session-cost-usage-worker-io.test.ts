@@ -39,9 +39,11 @@ import {
 import {
   createUsageTranscriptEntry as assistantEntry,
   encodeOversizedUsageRollup,
+  overviewRows,
 } from "./session-cost-usage-fixtures.test-support.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
+import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
 import { observeUsageWorkerReads } from "./session-cost-usage-worker-io.test-support.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
@@ -50,6 +52,7 @@ import {
   loadCostUsageSummaryFromCache,
   loadSessionCostSummary,
   loadSessionCostSummariesFromCache as loadCached,
+  loadSessionUsageOverviewFromCache,
 } from "./session-cost-usage.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -132,6 +135,55 @@ it("refuses unvalidated legacy session keys before assigning usage ownership", a
     await expect(discoverAllSessions({ agentId: "main" })).rejects.toThrow("openclaw doctor --fix");
   });
 });
+
+it("summarizes a SQLite transcript with an oversized legacy tool result", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const agentId = "main";
+    const database = openOpenClawAgentDatabase({ agentId });
+    const scope = resolveSqliteTranscriptScope({
+      agentId,
+      sessionKey: "agent:main:oversized-usage",
+      sessionId: "oversized-usage",
+      storePath: database.path,
+    });
+    const sessionFile = formatSqliteSessionFileMarker({ ...scope, storePath: database.path });
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        writeSessionEntry(owner, scope.sessionKey, { sessionId: scope.sessionId, updatedAt: 1 });
+        appendTranscriptEventsInTransaction(
+          owner,
+          scope,
+          [
+            { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+            { type: "message", id: "tool", parentId: null, message: { role: "toolResult" } },
+            { ...assistantEntry(7, { cost: 0.125 }), id: "reply", parentId: "tool" },
+          ],
+          { scheduleProjectionReconcile: false },
+        );
+        // Legacy imports can carry identity TEXT larger than the compression limit. The
+        // array is about 54 MiB on disk and expands to millions of JS objects if parsed.
+        owner.db
+          .prepare(`
+          UPDATE transcript_events
+          SET event_json = json_set(event_json, '$.message.details', json(
+            '[' || rtrim(replace(hex(zeroblob(?)), '00', '[],') , ',') || ']'
+          )), event_utf8_bytes = NULL
+          WHERE session_id = ? AND seq = 1
+        `)
+          .run(18 * 1024 * 1024, scope.sessionId);
+      },
+      { agentId, path: database.path },
+    );
+    await refreshUsage({ agentId, sessionFiles: [sessionFile] });
+    expect(
+      await loadCached({ agentId, sessions: [{ sessionFile }], requestRefresh: false }),
+    ).toMatchObject({
+      summaries: [{ totalTokens: 7, totalCost: 0.125, messageCounts: { toolResults: 1 } }],
+      cacheStatus: { status: "fresh" },
+    });
+  });
+}, 30_000);
 
 it("reads recorded usage across append, rewrite, and rollup replacement without transcript scans", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -275,6 +327,120 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
       );
       await refresh();
       expect(await cached()).toMatchObject({ summaries: [{ totalTokens: 19 }] });
+    });
+  });
+});
+
+it("reads overview freshness for SQLite transcripts in the report snapshot", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const probe = await observeUsageWorkerReads(state.stateDir, []);
+    await probe.run(async () => {
+      const database = openOpenClawAgentDatabase({ agentId: "main" });
+      const scope = resolveSqliteTranscriptScope({
+        agentId: "main",
+        sessionKey: "agent:main:usage-overview-freshness",
+        sessionId: "usage-overview-freshness",
+        storePath: database.path,
+      });
+      const sessionFile = formatSqliteSessionFileMarker({ ...scope, storePath: database.path });
+      const transact = <T>(write: (owner: typeof database) => T) =>
+        runOpenClawAgentWriteTransaction(write, { agentId: scope.agentId, path: database.path });
+      const message = (id: string, parentId: string | null, tokens: number) => ({
+        ...assistantEntry(tokens, { cost: tokens, timestamp: "2026-09-18T10:00:00Z" }),
+        id,
+        parentId,
+      });
+      const append = (owner: typeof database, events: unknown[]) =>
+        appendTranscriptEventsInTransaction(
+          owner,
+          scope,
+          events as Parameters<typeof appendTranscriptEventsInTransaction>[2],
+          { scheduleProjectionReconcile: false },
+        );
+      const first = message("first", null, 1);
+      transact((owner) => {
+        writeSessionEntry(owner, scope.sessionKey, { sessionId: scope.sessionId, updatedAt: 1 });
+        append(owner, [
+          { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+          first,
+          message("second", "first", 2),
+        ]);
+      });
+      await refreshUsage({ agentId: "main", sessionFiles: [sessionFile] });
+      const overview = async () =>
+        overviewRows(
+          await loadSessionUsageOverviewFromCache({
+            agentId: "main",
+            families: [[{ sessionFile }]],
+            startMs: Date.UTC(2026, 8, 18),
+            endMs: Date.UTC(2026, 8, 19) - 1,
+            dayBucket: utcBucket,
+          }),
+        );
+      await probe.clear();
+      expect(await overview()).toMatchObject({
+        rows: [{ totalTokens: 3 }],
+        computing: [false],
+        cacheStatus: { status: "fresh" },
+      });
+      // Report rows answer without the rollup envelope or a transcript read.
+      const reads = await probe.read();
+      expect(reads.filter((read) => read.kind === "cache-row" && read.valueBytes > 0)).toEqual([]);
+      expect(reads.filter((read) => read.kind === "transcript-stats")).toEqual([]);
+
+      // An append keeps the counted prefix and marks it stale.
+      transact((owner) => append(owner, [message("third", "second", 4)]));
+      expect(await overview()).toMatchObject({
+        rows: [{ totalTokens: 3, staleSince: expect.any(Number) }],
+        computing: [false],
+      });
+      await refreshUsage({ agentId: "main", sessionFiles: [sessionFile] });
+      expect(await overview()).toMatchObject({ rows: [{ totalTokens: 7 }], computing: [false] });
+
+      const envelopeReads = async () =>
+        (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
+          .length;
+      // A build without the fact columns rewrites the rollup and upserts its source: the stamp
+      // no longer matches, and the rollup envelope answers with the same usage.
+      database.db.exec(`UPDATE cache_entries SET updated_at = updated_at + 1
+        WHERE scope = '${USAGE_COST_ROLLUP_SCOPE}';
+        UPDATE session_usage_sources SET rollup_updated_at = rollup_updated_at + 1;`);
+      await probe.clear();
+      expect(await overview()).toMatchObject({ rows: [{ totalTokens: 7 }], computing: [false] });
+      expect(await envelopeReads()).toBeGreaterThan(0);
+
+      // Tables from before the fact columns: the next write adds and fills them, and SQL
+      // answers again without reading the envelope.
+      database.db.exec(
+        [
+          "facts_updated_at",
+          "session_id",
+          "checkpoint_mtime_ms",
+          "checkpoint_generation",
+          "timed",
+          "scanned_at",
+        ]
+          .map((column) => `ALTER TABLE session_usage_sources DROP COLUMN ${column};`)
+          .join("\n"),
+      );
+      expect(await overview()).toMatchObject({ rows: [{ totalTokens: 7 }], computing: [false] });
+      transact((owner) => append(owner, [message("fourth", "third", 5)]));
+      await refreshUsage({ agentId: "main", sessionFiles: [sessionFile] });
+      await probe.clear();
+      expect(await overview()).toMatchObject({
+        rows: [{ totalTokens: 12 }],
+        computing: [false],
+        cacheStatus: { status: "fresh" },
+      });
+      expect(await envelopeReads()).toBe(0);
+
+      // A rewrite changes the generation: the stored usage no longer describes the transcript.
+      transact((owner) =>
+        rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
+          { seq: 1, expectedEventJson: JSON.stringify(first), event: message("first", null, 8) },
+        ]),
+      );
+      expect(await overview()).toMatchObject({ rows: [null], computing: [true] });
     });
   });
 });

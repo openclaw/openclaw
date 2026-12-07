@@ -255,7 +255,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const seededMemberRoles = await startupTrace.measure("openclaw-id.member-roles", () =>
     memberRolePresets.reconcile(
       isOpenClawIdEnabled(startupConfigLoad.snapshot.config.gateway?.openclawId),
-      startupConfigLoad.snapshot.config,
     ),
   );
   if (seededMemberRoles) {
@@ -310,6 +309,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   };
   const { createRuntimeSecretsActivator } = await startupConfigModulePromise;
   const activateRuntimeSecrets = createRuntimeSecretsActivator({
+    ambientEnvTriggers,
     logSecrets,
     emitStateEvent: emitSecretsStateEvent,
     beforeSnapshotPublication: async (config) => {

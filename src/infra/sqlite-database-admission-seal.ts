@@ -13,8 +13,8 @@ import {
   SqliteDatabaseGenerationSlot,
   readSqliteDatabaseAdmissionIdentity as identity,
   readSqliteDatabaseFactRevision,
-  readSqliteDatabaseGeneration,
   isSqliteDatabaseAdmissionFactCurrent as valid,
+  isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type SqliteDatabaseDescriptorCustody,
   type AdmissionFactValue,
@@ -152,6 +152,7 @@ export class SqliteDatabaseCleanCloseSeals {
     prepared?: {
       seal: ReturnType<typeof readSqliteCleanCloseSeal>;
       refusal?: import("./sqlite-clean-close-seal.js").SqliteCleanCloseSealRefusal;
+      checkpointedSchemaVersion?: number;
     },
   ): void {
     // Only descriptor custody can admit restart proof. Workers consume the host's
@@ -239,6 +240,27 @@ export class SqliteDatabaseCleanCloseSeals {
             : policyChanged
               ? "policy-mismatch"
               : "feature-mismatch";
+          // A version migration checks every relation it changes. The seal reader already
+          // matched this descriptor's file, empty journals and expiry, so the untouched pages
+          // keep their full verification time. Same-version catalog changes do not.
+          const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
+          if (
+            !policyChanged &&
+            !featuresChanged &&
+            expected.version !== undefined &&
+            catalog.userVersion < expected.version &&
+            facts.some(
+              ([name, , value]) =>
+                name === integrityVerificationKey.name && value === seal.verifiedAt,
+            )
+          ) {
+            this.publishFact(
+              record,
+              integrityVerificationKey,
+              { value: seal.verifiedAt },
+              readSqliteDatabaseFactRevision(record, false),
+            );
+          }
           return;
         }
       } else if (seal.schemaIdentity !== expected.schemaIdentity) {
@@ -251,10 +273,11 @@ export class SqliteDatabaseCleanCloseSeals {
       if (!(schema.tableSql instanceof Map)) {
         return;
       }
-      if (
-        !matchesCheckpointedCatalog(record.descriptor, schema) ||
-        hasPendingAgentStartupColumns(schema.tableSql)
-      ) {
+      const matchesCatalog = prepared
+        ? typeof prepared.checkpointedSchemaVersion === "number" &&
+          prepared.checkpointedSchemaVersion === schema.schemaVersion
+        : matchesCheckpointedCatalog(record.descriptor, schema);
+      if (!matchesCatalog || hasPendingAgentStartupColumns(schema.tableSql)) {
         record.cleanCloseRefusal = "schema-mismatch";
         return;
       }
@@ -334,7 +357,7 @@ export class SqliteDatabaseCleanCloseSeals {
     return () => {
       if (
         database.isOpen ||
-        readSqliteDatabaseGeneration(record, "retired") !== 0 ||
+        isRetired(record) ||
         facts.some(
           ([, fact]) =>
             Atomics.load(new Int32Array(fact.current), 0) !== 1 ||

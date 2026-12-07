@@ -208,7 +208,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         },
       );
       if (!actorFacts) {
-        while (projection.needsMembershipPreparation()) {
+        if (projection.needsMembershipPreparation()) {
           await projection.prepareMembership();
         }
       }

@@ -19,8 +19,6 @@ import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normal
 import { OPEN_CODE_TRANSPORTS } from "./opencode-offer.js";
 import { CLAWROUTER_ROUTE_METADATA_KEY } from "./provider-policy-api.js";
 
-export { selectOpenCodeProxyOffer } from "./opencode-offer.js";
-
 const NATIVE_SESSION = "x-opencode-session";
 const ROUTER_SESSION = "x-clawrouter-session-id";
 const SESSION_HEADERS = new Set([
