@@ -46,9 +46,7 @@ async function verifyCustody(page: Page) {
   await page.locator('[data-test-id="send-shortcut-enter"]').click();
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   const composer = page.locator(".agent-chat__input textarea");
-  const stop = page
-    .locator(".agent-chat__input")
-    .getByRole("button", { name: "Stop", exact: true });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
   await stop.waitFor();
   await gateway.emitGatewayEvent("chat", {
     sessionKey,

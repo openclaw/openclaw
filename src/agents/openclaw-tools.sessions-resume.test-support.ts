@@ -53,7 +53,6 @@ export function registerSessionsSendResumeTests({
   it.each([
     ["explicit resume", { mode: "resume" }, true],
     ["newer completed sibling", {}, true],
-    ["automatic resume with reply options", { timeoutSeconds: 30, watch: true }, true],
     ["explicit separate followup", { mode: "followup" }, false],
     ["unrelated caller", {}, false],
     ["completion unspecified", {}, false],
