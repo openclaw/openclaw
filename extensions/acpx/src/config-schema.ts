@@ -39,6 +39,10 @@ export type AcpxNonInteractivePermissionPolicy = (typeof ACPX_NON_INTERACTIVE_PO
 
 /** Default timeout for ACPX startup and control operations. */
 export const DEFAULT_ACPX_TIMEOUT_SECONDS = 120;
+/** Default idle timeout before reaping retained persistent ACP worker processes (0 disables). */
+export const DEFAULT_ACPX_IDLE_WORKER_TIMEOUT_SECONDS = 900;
+/** Default maximum number of idle retained persistent ACP worker processes kept warm (0 disables). */
+export const DEFAULT_ACPX_MAX_RETAINED_WORKERS = 4;
 
 /** Raw MCP server command config accepted from plugin configuration. */
 export type McpServerConfig = z.output<typeof McpServerConfigSchema>;
@@ -53,6 +57,8 @@ export type ResolvedAcpxPluginConfig = {
   pluginToolsMcpBridge: boolean;
   openClawToolsMcpBridge: boolean;
   timeoutSeconds?: number;
+  idleWorkerTimeoutSeconds: number;
+  maxRetainedWorkers: number;
   agentProcessEnvAllow?: string[];
   agentProcessEnvBlock?: string[];
   mcpServers: Record<string, McpServerConfig>;
@@ -115,6 +121,15 @@ export const AcpxPluginConfigSchema = z.strictObject({
     .number({ error: "timeoutSeconds must be a number >= 0.001" })
     .min(0.001, { error: "timeoutSeconds must be a number >= 0.001" })
     .default(DEFAULT_ACPX_TIMEOUT_SECONDS),
+  idleWorkerTimeoutSeconds: z
+    .number({ error: "idleWorkerTimeoutSeconds must be a number >= 0" })
+    .min(0, { error: "idleWorkerTimeoutSeconds must be a number >= 0" })
+    .default(DEFAULT_ACPX_IDLE_WORKER_TIMEOUT_SECONDS),
+  maxRetainedWorkers: z
+    .number({ error: "maxRetainedWorkers must be an integer >= 0" })
+    .int({ error: "maxRetainedWorkers must be an integer >= 0" })
+    .min(0, { error: "maxRetainedWorkers must be an integer >= 0" })
+    .default(DEFAULT_ACPX_MAX_RETAINED_WORKERS),
   agentProcessEnvAllow: envNameListSchema("agentProcessEnvAllow"),
   agentProcessEnvBlock: envNameListSchema("agentProcessEnvBlock"),
   piSessionCatalog: z

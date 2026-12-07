@@ -239,6 +239,8 @@ export function resolveAcpxPluginConfig(params: {
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
     timeoutSeconds: normalized.timeoutSeconds,
+    idleWorkerTimeoutSeconds: normalized.idleWorkerTimeoutSeconds,
+    maxRetainedWorkers: normalized.maxRetainedWorkers,
     agentProcessEnvAllow: normalized.agentProcessEnvAllow,
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,
     mcpServers,

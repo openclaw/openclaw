@@ -54,6 +54,7 @@ import {
   isOpenClawLeaseAwareAcpxProcessCommand,
 } from "./process-reaper.js";
 import { AcpxGenerationRegistry } from "./runtime-generations.js";
+import { AcpxIdleWorkerReaper, type AcpxIdleWorkerReaperLogger } from "./runtime-idle-reaper.js";
 import { AcpxRuntimeProbe } from "./runtime-probe.js";
 import { prepareAcpxProcessCleanup } from "./runtime-process-cleanup.js";
 import type { CompleteAcpRuntime, CompleteAcpRuntimeTurn } from "./runtime-proxy.js";
@@ -85,6 +86,10 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
   openclawProcessLeaseStore?: AcpxProcessLeaseStore;
   pluginToolsMcpBridgeEnabled?: boolean;
   openclawToolsMcpBridgeEnabled?: boolean;
+  idleWorkerTimeoutMs?: number;
+  maxRetainedWorkers?: number;
+  idleReaperIntervalMs?: number;
+  logger?: AcpxIdleWorkerReaperLogger;
 };
 type OpenClawRuntimeTurnInput = Parameters<NonNullable<AcpRuntime["startTurn"]>>[0] &
   Pick<Parameters<BaseAcpxRuntime["startTurn"]>[0], "onPermissionRequest" | "assertActive">;
@@ -354,6 +359,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
   private readonly launchLeaseScope = new AsyncLocalStorage<AcpxLaunchLeaseContext | undefined>();
   private readonly cwd: string;
+  private readonly idleReaper: AcpxIdleWorkerReaper;
 
   constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
     this.legacyBareSessionKeys = new Set(options.openclawLegacyBareSessionKeys);
@@ -482,6 +488,15 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       this.delegate,
       createBase,
     );
+    this.idleReaper = new AcpxIdleWorkerReaper({
+      listDelegates: () => this.generationRegistry.listDelegates(),
+      isStopping: () => this.generationRegistry.isStopping,
+      idleTimeoutMs: options.idleWorkerTimeoutMs ?? 0,
+      maxRetainedWorkers: options.maxRetainedWorkers ?? 0,
+      intervalMs: options.idleReaperIntervalMs,
+      logger: options.logger,
+    });
+    this.idleReaper.start();
     this.probe = new AcpxRuntimeProbe({
       getAgent: () =>
         normalizeAgentName(options.getProbeAgent?.() ?? options.probeAgent) ?? "codex",
@@ -853,6 +868,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   }
 
   async shutdown(): Promise<void> {
+    this.idleReaper.stop();
     const [sessions] = await Promise.allSettled([
       this.generationRegistry.shutdown(),
       this.probe.shutdown(),
@@ -889,6 +905,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           });
         }
         this.generationRegistry.assertCurrentGeneration(generation);
+        this.idleReaper.touch(handle.acpxRecordId ?? generation.resource);
         return handle;
       }),
     );
@@ -1026,17 +1043,24 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       return this.sessionScope.run(resolveBridgeSession(input.handle), () =>
         acpxOperationScope.run({ generation }, () =>
           withTurnDiagnostics(command, async () => {
+            const activeRecordId =
+              snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource;
+            this.idleReaper.touch(activeRecordId);
             const release = this.generationRegistry.retainGenerationOperation(
               generation,
-              snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource,
+              activeRecordId,
             );
+            const onFinish = () => {
+              this.idleReaper.touch(activeRecordId);
+              release();
+            };
             try {
               const turn = delegate.startTurn({
                 ...toAcpxResourceInput(input),
                 // OpenClaw owns deadlines; ACPX must not complete partial output.
                 timeoutMs: 0,
               });
-              void turn.result.then(release, release);
+              void turn.result.then(onFinish, onFinish);
               return { command, turn };
             } catch (error) {
               release();

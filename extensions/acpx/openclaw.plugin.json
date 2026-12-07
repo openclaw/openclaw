@@ -51,6 +51,8 @@
         "probeAgent",
         "agents",
         "timeoutSeconds",
+        "idleWorkerTimeoutSeconds",
+        "maxRetainedWorkers",
         "nativeAgents",
         "agentProcessEnvAllow",
         "agentProcessEnvBlock"
@@ -109,6 +111,16 @@
         "type": "number",
         "minimum": 0.001,
         "default": 120
+      },
+      "idleWorkerTimeoutSeconds": {
+        "type": "number",
+        "minimum": 0,
+        "default": 900
+      },
+      "maxRetainedWorkers": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 4
       },
       "agentProcessEnvAllow": {
         "type": "array",
@@ -216,6 +228,16 @@
     "timeoutSeconds": {
       "label": "Runtime Operation Timeout Seconds",
       "help": "Timeout for embedded ACP runtime startup and control operations. ACP turns use OpenClaw agent/run timeouts.",
+      "advanced": true
+    },
+    "idleWorkerTimeoutSeconds": {
+      "label": "Idle Worker Timeout Seconds",
+      "help": "Idle timeout in seconds before closing retained persistent ACP worker processes (0 disables idle reaping). Persisted session records stay open so follow-up turns resume automatically.",
+      "advanced": true
+    },
+    "maxRetainedWorkers": {
+      "label": "Max Retained Idle Workers",
+      "help": "Maximum number of idle retained persistent ACP worker processes kept warm in memory across sessions (0 disables the LRU cap).",
       "advanced": true
     },
     "agentProcessEnvAllow": {
