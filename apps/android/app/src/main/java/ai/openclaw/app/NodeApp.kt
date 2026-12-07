@@ -10,6 +10,7 @@ import ai.openclaw.app.wear.WearRealtimeChannelRegistry
 import android.app.Application
 import android.content.res.Configuration
 import android.os.StrictMode
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +32,19 @@ class NodeApp : Application() {
   internal val chatShareDraftSeq = AtomicLong()
   internal val chatShareDraftQueue = ChatShareDraftQueue()
   internal val conversationNotificationLaunchStore = ConversationNotificationLaunchStore()
+
+  // Talk control by other apps. Process-owned so the STOP_TALK broadcast and the Activity actions
+  // share one pending start and one toggle guard; it never creates a runtime on its own.
+  internal val externalTalkControl =
+    ExternalTalkControl(
+      controlEnabled = { prefs.talkExternalControlEnabled.value },
+      deviceLocked = { isDeviceLockedForExternalTalk(this) },
+      talkActive = { peekRuntime()?.isTalkRunningOrStarting() == true },
+      stopTalk = { peekRuntime()?.setTalkModeEnabled(false) },
+      showDisabledHint = { showExternalTalkControlDisabledHint(this) },
+      log = ::logExternalTalkControl,
+      nowMs = SystemClock::elapsedRealtime,
+    )
   internal val permissionRequester by lazy { PermissionRequester(this) }
 
   private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

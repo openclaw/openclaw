@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import android.content.ComponentName
 import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,5 +64,51 @@ class AssistantLaunchTest {
   @Test
   fun ignoresUnrelatedIntents() {
     assertNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VIEW)))
+  }
+
+  @Test
+  fun parsesTalkControlActions() {
+    assertEquals(TalkLaunchCommand.Start, parseTalkLaunchIntent(Intent(actionStartTalk)))
+    assertEquals(TalkLaunchCommand.Stop, parseTalkLaunchIntent(Intent(actionStopTalk)))
+    assertEquals(TalkLaunchCommand.Toggle, parseTalkLaunchIntent(Intent(actionToggleTalk)))
+    assertNull(parseTalkLaunchIntent(Intent(Intent.ACTION_ASSIST)))
+    assertNull(parseTalkLaunchIntent(Intent()))
+    assertNull(parseTalkLaunchIntent(null))
+  }
+
+  @Test
+  fun talkControlActionsSentStraightToMainActivityMeanNothing() {
+    // MainActivity is exported without a permission and only uses these two parsers for actions.
+    val mainActivity = ComponentName("ai.openclaw.app", "ai.openclaw.app.MainActivity")
+
+    for (action in listOf(actionStartTalk, actionStopTalk, actionToggleTalk)) {
+      val intent = Intent(action).setComponent(mainActivity)
+      assertNull(parseAssistantLaunchIntent(intent))
+      assertNull(parseHomeDestinationIntent(intent))
+    }
+  }
+
+  @Test
+  fun ignoresTalkControlActionsReplayedFromRecents() {
+    val replayed = Intent(actionStartTalk).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+
+    assertNull(parseTalkLaunchIntent(replayed))
+    assertEquals(TalkLaunchCommand.Start, parseTalkLaunchIntent(Intent(actionStartTalk).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+  }
+
+  @Test
+  fun externalTalkStartExpiresWhenChatDoesNotTakeItOverInTime() {
+    assertTrue(isExternalTalkStartFresh(requestedAtMs = 1_000, nowMs = 1_000 + EXTERNAL_TALK_START_MAX_WAIT_MS))
+    assertFalse(isExternalTalkStartFresh(requestedAtMs = 1_000, nowMs = 1_001 + EXTERNAL_TALK_START_MAX_WAIT_MS))
+  }
+
+  @Test
+  fun externalTalkStartWaitsForTheGatewayAfterColdStart() {
+    // Cold start: chat is composed while the Gateway connection is still being handed off.
+    assertFalse(canTakeExternalTalkStart(pending = true, gatewayConnected = false, gatewayHandoffPending = true))
+    assertFalse(canTakeExternalTalkStart(pending = true, gatewayConnected = false, gatewayHandoffPending = false))
+    assertFalse(canTakeExternalTalkStart(pending = true, gatewayConnected = true, gatewayHandoffPending = true))
+    assertTrue(canTakeExternalTalkStart(pending = true, gatewayConnected = true, gatewayHandoffPending = false))
+    assertFalse(canTakeExternalTalkStart(pending = false, gatewayConnected = true, gatewayHandoffPending = false))
   }
 }

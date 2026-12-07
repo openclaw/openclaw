@@ -117,6 +117,7 @@ class SecurePrefs(
     private const val preferredAudioInputDeviceKey = "voice.preferredAudioInputDevice"
     private const val voiceWakeEnabledKey = "voiceWake.enabled"
     private const val voiceWakeWordsKey = "voiceWake.triggerWords"
+    private const val talkExternalControlEnabledKey = "talk.externalControl.enabled"
     private const val appearanceTextScaleKey = "appearance.textScale"
     private const val appearanceThemeModeKey = "appearance.themeMode"
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
@@ -186,6 +187,11 @@ class SecurePrefs(
 
   private val _preventSleep = MutableStateFlow(plainPrefs.getBoolean("screen.preventSleep", true))
   val preventSleep: StateFlow<Boolean> = _preventSleep
+
+  // Off by default: other apps holding the Talk control permission can only act once the user opts in here.
+  private val _talkExternalControlEnabled =
+    MutableStateFlow(plainPrefs.getBoolean(talkExternalControlEnabledKey, false))
+  val talkExternalControlEnabled: StateFlow<Boolean> = _talkExternalControlEnabled
 
   private val _manualHost =
     MutableStateFlow(plainPrefs.getString("gateway.manual.host", "") ?: "")
@@ -324,6 +330,8 @@ class SecurePrefs(
   fun setLocationPreciseEnabled(value: Boolean) = _locationPreciseEnabled.persistBoolean("location.preciseEnabled", value)
 
   fun setPreventSleep(value: Boolean) = _preventSleep.persistBoolean("screen.preventSleep", value)
+
+  fun setTalkExternalControlEnabled(value: Boolean) = _talkExternalControlEnabled.persistBoolean(talkExternalControlEnabledKey, value)
 
   fun setManualEnabled(value: Boolean) = plainPrefs.edit { putBoolean("gateway.manual.enabled", value) }
 

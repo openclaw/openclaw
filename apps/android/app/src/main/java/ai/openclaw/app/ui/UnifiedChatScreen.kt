@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.canTakeExternalTalkStart
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.rememberChatRealtimeTalkLauncher
 import ai.openclaw.app.ui.design.ClawScaffold
@@ -28,6 +29,16 @@ internal fun UnifiedChatShellScreen(
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
   val startTalk = rememberChatRealtimeTalkLauncher(viewModel)
   LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
+  val pendingExternalTalkStart by viewModel.pendingExternalTalkStart.collectAsState()
+  val gatewayConnected by viewModel.isConnected.collectAsState()
+  val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
+  // External START_TALK/TOGGLE_TALK (for example from a car integration) uses the same launcher as
+  // the Talk button, including the microphone permission and setup prompts. It waits for the Gateway
+  // connection; see canTakeExternalTalkStart.
+  LaunchedEffect(pendingExternalTalkStart, gatewayConnected, gatewayHandoff.pending) {
+    if (!canTakeExternalTalkStart(pendingExternalTalkStart, gatewayConnected, gatewayHandoff.pending)) return@LaunchedEffect
+    if (viewModel.consumePendingExternalTalkStart() && !talkModeEnabled) startTalk()
+  }
 
   ClawScaffold(
     contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),

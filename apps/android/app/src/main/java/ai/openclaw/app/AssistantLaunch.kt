@@ -12,6 +12,15 @@ const val actionAskOpenClaw = "ai.openclaw.app.action.ASK_OPENCLAW"
 /** Debug action that opens the Voice tab directly for Android E2E automation. */
 val actionOpenVoiceE2e = "${BuildConfig.APPLICATION_ID}.OPEN_VOICE_E2E"
 
+/** Starts Realtime Talk in chat. Only [TalkControlActivity], guarded by the Talk control permission, accepts it. */
+const val actionStartTalk = "ai.openclaw.app.action.START_TALK"
+
+/** Stops an active Realtime Talk session. Also handled by [TalkControlReceiver] without opening UI. */
+const val actionStopTalk = "ai.openclaw.app.action.STOP_TALK"
+
+/** Starts Talk when idle, stops it when active, so one external button can do both. */
+const val actionToggleTalk = "ai.openclaw.app.action.TOGGLE_TALK"
+
 /** Intent extra that carries an optional assistant prompt for app actions. */
 const val extraAssistantPrompt = "prompt"
 
@@ -23,6 +32,13 @@ enum class HomeDestination {
   Chat,
   Voice,
   Settings,
+}
+
+/** External Talk control request. */
+enum class TalkLaunchCommand {
+  Start,
+  Stop,
+  Toggle,
 }
 
 /**
@@ -77,6 +93,24 @@ fun parseHomeDestinationIntent(intent: Intent?): HomeDestination? {
   val action = intent?.action ?: return null
   // Debug-only shortcut keeps E2E navigation out of release builds.
   return if (BuildConfig.DEBUG && action == actionOpenVoiceE2e) HomeDestination.Voice else null
+}
+
+/**
+ * Parses external Talk control actions for [TalkControlActivity]. MainActivity must never call
+ * this: it is exported without a permission, so a talk action sent straight to it has to stay
+ * without effect.
+ *
+ * An intent replayed from Recents is not a new request from the controlling app, so it is ignored.
+ */
+fun parseTalkLaunchIntent(intent: Intent?): TalkLaunchCommand? {
+  val action = intent?.action ?: return null
+  if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+  return when (action) {
+    actionStartTalk -> TalkLaunchCommand.Start
+    actionStopTalk -> TalkLaunchCommand.Stop
+    actionToggleTalk -> TalkLaunchCommand.Toggle
+    else -> null
+  }
 }
 
 /**

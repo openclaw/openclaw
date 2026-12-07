@@ -20,6 +20,21 @@ class SecurePrefsTest {
     )
 
   @Test
+  fun talkControlByOtherAppsIsOffByDefaultAndPersists() {
+    val context = RuntimeEnvironment.getApplication()
+    val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+    plainPrefs.edit().clear().commit()
+    val prefs = testPrefs(context)
+    assertFalse(prefs.talkExternalControlEnabled.value)
+
+    prefs.setTalkExternalControlEnabled(true)
+    assertTrue(testPrefs(context).talkExternalControlEnabled.value)
+
+    prefs.setTalkExternalControlEnabled(false)
+    assertFalse(testPrefs(context).talkExternalControlEnabled.value)
+  }
+
+  @Test
   fun textSizeDefaultsTo100AndEveryWebStopSurvivesReconstruction() {
     val context = RuntimeEnvironment.getApplication()
     val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)

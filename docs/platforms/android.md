@@ -670,6 +670,29 @@ This uses Android **App Actions** (`shortcuts.xml` capability) declared in the a
 App Actions availability depends on the device, Google Play Services version, and whether the user has set OpenClaw as the default assistant app.
 </Note>
 
+### Talk control from other apps
+
+Another app on the phone, for example a car integration, can start and stop Talk with intents. Two things must be in place, and both are off by default:
+
+1. Turn on **Settings > Voice > Allow other apps to control Talk** in OpenClaw. OpenClaw asks you to confirm first: an app with the permission below can turn the microphone on, and what is said during Talk goes to your agent, which can act on it with its tools.
+2. The calling app declares `<uses-permission android:name="ai.openclaw.app.permission.CONTROL_TALK" />` and you grant it that permission; Android shows the request as **control OpenClaw Talk**. Debug builds use their own application ID in the permission name (`ai.openclaw.app.debug.permission.CONTROL_TALK`).
+
+Without the permission, Android rejects the intents. With the permission but the setting off, OpenClaw ignores them, stays in the background, and shows a short hint that names the setting.
+
+| Action                               | Sent as                                   | Effect                                                            |
+| ------------------------------------ | ----------------------------------------- | ----------------------------------------------------------------- |
+| `ai.openclaw.app.action.START_TALK`  | Activity intent to `.TalkControlActivity` | Opens chat and starts Talk, like tapping the Talk button.         |
+| `ai.openclaw.app.action.TOGGLE_TALK` | Activity intent to `.TalkControlActivity` | Starts Talk when idle, ends it when active.                       |
+| `ai.openclaw.app.action.STOP_TALK`   | Broadcast to `.TalkControlReceiver`       | Ends Talk, or a start still in progress, without opening the app. |
+
+Starting Talk always brings OpenClaw to the foreground and follows the same microphone permission and Talk setup checks as the Talk button. A request that is ignored, or that only ends Talk, does not open OpenClaw. The same actions sent directly to the main activity are ignored. `START_TALK` and `STOP_TALK` are idempotent: a second start while Talk runs, or a stop when no Talk is running, does nothing. `STOP_TALK` can also be sent as an activity intent. Send the activity intents with `FLAG_ACTIVITY_NEW_TASK`: without it, Android puts OpenClaw's entry activity into the calling app's task and brings that app back to the front. Android's background activity start limits apply to the calling app.
+
+- **Locked phone:** a start (including `TOGGLE_TALK` that would start) is dropped while the phone is locked, and it is not kept for later, so nothing opens after unlock. OpenClaw checks this again right before Talk starts. `STOP_TALK` works while the phone is locked.
+- **`TOGGLE_TALK` after an external start:** for 15 seconds after another app started Talk, `TOGGLE_TALK` only stops Talk (or does nothing). It never starts a second session, even while the first start is still waiting for the Gateway or the microphone prompt. Once `TOGGLE_TALK` or `STOP_TALK` has ended that Talk, the next `TOGGLE_TALK` starts again right away, so one button can start, stop, and start again.
+- **Setting off:** the hint appears at most once every 10 seconds, however often an app retries.
+
+After a cold start, a start request waits until the Gateway connection is up and lapses after 15 seconds. Talk still ends when OpenClaw leaves the foreground (another app in front, or the screen turns off), as it does after a tap on the Talk button.
+
 ## Notification forwarding
 
 Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`). In a single-agent setup, that is your agent.

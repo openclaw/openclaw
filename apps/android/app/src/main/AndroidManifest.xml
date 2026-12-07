@@ -1,5 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      Lets a user-approved app (for example a car integration) start or stop Talk.
+      The name follows the application ID: Android refuses to install two differently signed
+      packages (release next to debug) that declare the same permission.
+    -->
+    <permission
+        android:name="${applicationId}.permission.CONTROL_TALK"
+        android:description="@string/permission_control_talk_description"
+        android:label="@string/permission_control_talk_label"
+        android:protectionLevel="dangerous" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
@@ -177,5 +187,33 @@
                 <data android:mimeType="text/markdown" />
             </intent-filter>
         </activity>
+        <!--
+          Talk control for other apps. The permission guard lives here, not on MainActivity.
+          No UI and no task affinity: an ignored or stop-only request must not bring OpenClaw's
+          task to the front.
+        -->
+        <activity
+            android:name=".TalkControlActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="${applicationId}.permission.CONTROL_TALK"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="ai.openclaw.app.action.START_TALK" />
+                <action android:name="ai.openclaw.app.action.STOP_TALK" />
+                <action android:name="ai.openclaw.app.action.TOGGLE_TALK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name=".TalkControlReceiver"
+            android:exported="true"
+            android:permission="${applicationId}.permission.CONTROL_TALK">
+            <intent-filter>
+                <action android:name="ai.openclaw.app.action.STOP_TALK" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

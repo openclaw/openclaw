@@ -121,6 +121,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -662,6 +663,8 @@ private fun VoiceSettingsScreen(
   val voiceWakeLastCommand by viewModel.voiceWakeLastTriggeredCommand.collectAsState()
   val voiceWakeWordsSaving by viewModel.voiceWakeWordsSaving.collectAsState()
   val voiceWakeWordsNoticeText by viewModel.voiceWakeWordsNoticeText.collectAsState()
+  val talkExternalControlEnabled by viewModel.talkExternalControlEnabled.collectAsState()
+  var showTalkExternalControlWarning by rememberSaveable { mutableStateOf(false) }
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   var wakeWordDrafts by remember(activeGatewayStableId, voiceWakeWords) {
     mutableStateOf(voiceWakeWords)
@@ -776,6 +779,26 @@ private fun VoiceSettingsScreen(
       }
       Text(text = nativeString("Talk Provider Setup"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupReadinessRow(title = nativeString("Realtime Talk"), state = talkSetupReadiness.realtimeTalk, icon = Icons.Default.GraphicEq)
+      Text(text = nativeString("Other Apps"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+      SettingsTogglePanel(
+        rows =
+          listOf(
+            SettingsToggleRow(
+              title = nativeString("Allow other apps to control Talk"),
+              subtitle =
+                if (talkExternalControlEnabled) {
+                  nativeString("Apps you gave the Talk control permission can start and stop Talk while this phone is unlocked.")
+                } else {
+                  nativeString("Off. Other apps cannot start or stop Talk, even with the Talk control permission.")
+                },
+              icon = Icons.Default.Apps,
+              checked = talkExternalControlEnabled,
+              onCheckedChange = { checked ->
+                if (checked) showTalkExternalControlWarning = true else viewModel.setTalkExternalControlEnabled(false)
+              },
+            ),
+          ),
+      )
       Text(text = nativeString("Microphone"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupActionRow(
         title = nativeString("Dictation"),
@@ -809,6 +832,43 @@ private fun VoiceSettingsScreen(
       ClawPrimaryButton(text = nativeString("Done"), onClick = onBack, modifier = Modifier.fillMaxWidth(), icon = Icons.Default.GraphicEq)
     }
   }
+
+  if (showTalkExternalControlWarning) {
+    TalkExternalControlWarningDialog(
+      onDismiss = { showTalkExternalControlWarning = false },
+      onAllow = {
+        showTalkExternalControlWarning = false
+        viewModel.setTalkExternalControlEnabled(true)
+      },
+    )
+  }
+}
+
+/** Shown before the user lets other apps control Talk; the setting stays off unless they confirm. */
+@Composable
+private fun TalkExternalControlWarningDialog(
+  onDismiss: () -> Unit,
+  onAllow: () -> Unit,
+) {
+  AppConfirmationDialog(
+    onDismiss = onDismiss,
+    title = nativeString("Allow other apps to control Talk?"),
+    confirmLabel = nativeString("Allow"),
+    onConfirm = onAllow,
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+        Text(
+          nativeString("Apps with the Talk control permission can start and stop Talk, and with it the microphone."),
+        )
+        Text(
+          nativeString("What is said during Talk goes to your agent, which can act on it with all of its tools."),
+        )
+        Text(
+          nativeString("Only turn this on if you trust every app you gave this permission."),
+        )
+      }
+    },
+  )
 }
 
 @Composable

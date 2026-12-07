@@ -772,6 +772,14 @@ class MainViewModel internal constructor(
 
   fun setPreventSleep(value: Boolean): Unit = prefs.setPreventSleep(value)
 
+  /** Whether apps holding the Talk control permission may start and stop Talk. Off by default. */
+  val talkExternalControlEnabled: StateFlow<Boolean> = prefs.talkExternalControlEnabled
+
+  fun setTalkExternalControlEnabled(value: Boolean) {
+    prefs.setTalkExternalControlEnabled(value)
+    if (!value) nodeApp.externalTalkControl.cancelPendingStart()
+  }
+
   /** Auth replacement retires the old gateway identity, including every retained composer owner. */
   internal suspend fun clearChatComposerGateway(stableId: String) {
     val gateway = stableId.trim()
@@ -994,6 +1002,23 @@ class MainViewModel internal constructor(
   ): Boolean = ensureRuntime().setNotificationForwardingQuietHours(enabled = enabled, start = start, end = end)
 
   fun setVoiceScreenActive(active: Boolean): Unit = ensureRuntime().setVoiceScreenActive(active)
+
+  /** True while an external START_TALK/TOGGLE_TALK waits for the chat screen to run the Talk launcher. */
+  val pendingExternalTalkStart: StateFlow<Boolean> = nodeApp.externalTalkControl.pendingStart
+
+  init {
+    // An accepted external start runs through the chat screen's Talk launcher, so the microphone
+    // permission and Talk setup prompts behave exactly like a tap on the Talk button. Open the chat
+    // for it; the rules and the state live in [ExternalTalkControl].
+    viewModelScope.launch {
+      pendingExternalTalkStart.collect { pending ->
+        if (pending) _requestedHomeDestination.value = HomeDestination.Chat
+      }
+    }
+  }
+
+  /** Called by the chat screen to take over a pending external Talk start; false when none is due. */
+  fun consumePendingExternalTalkStart(): Boolean = nodeApp.externalTalkControl.takePendingStart()
 
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
   fun handleAssistantLaunch(request: AssistantLaunchRequest) {
