@@ -411,11 +411,6 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           ? { ...request.providerOverrides, ...overrides.providerOverrides }
           : request.providerOverrides,
       };
-      // A provider may wrap the transcript in instructions. Cutting that opaque text can
-      // leave only the instructions, so refuse an oversized rewrite instead of speaking it.
-      if (params.isTalk && prepared.text.length > config.maxTextLength) {
-        throw new Error(`Prepared speech text exceeds tts.maxTextLength (${config.maxTextLength})`);
-      }
       const synthesis = await operation.synthesize({
         text: prepared.text,
         cfg,

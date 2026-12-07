@@ -5,29 +5,8 @@ import {
   applyMarkdownTextEdits,
   type MarkdownTextEdit,
 } from "../../../packages/markdown-core/src/ir-spans.js";
-import {
-  countMarkdownFencedCodeChars,
-  markdownToBoundedBulletIR,
-  markdownToIR,
-  type MarkdownIR,
-  type MarkdownParseOptions,
-} from "../../../packages/markdown-core/src/ir.js";
-import { MarkdownProjectionBudget } from "../../../packages/markdown-core/src/projection-budget.js";
+import { markdownToIR, type MarkdownIR } from "../../../packages/markdown-core/src/ir.js";
 import { stripHtmlFromMarkdown } from "../../../packages/markdown-core/src/strip-html.js";
-
-export { MarkdownProjectionLimitError } from "../../../packages/markdown-core/src/projection-budget.js";
-
-const MAX_SPEECH_MARKDOWN_WORK_UNITS = 65_536;
-
-const PLAIN_TEXT_PARSE_OPTIONS = {
-  autolink: false,
-  blockquotePrefix: "",
-  headingStyle: "none",
-  horizontalRuleText: "",
-  linkify: false,
-  preserveSourceBlockSpacing: true,
-  tableMode: "bullets",
-} satisfies MarkdownParseOptions;
 
 type StripMarkdownOptions = {
   /** Mark parsed assistant transcript-role headers in transports without rich text. */
@@ -82,36 +61,6 @@ function cleanSpeechText(text: string): string {
     .trim();
 }
 
-/** Bound synchronous speech preparation independently of the provider's final transcript cap. */
-export function projectBoundedSpeechMarkdown(
-  text: string,
-  options: { fencedCodeFallback?: { minRatio: number; text: string }; maxWorkUnits?: number } = {},
-): string {
-  // A fixed allowance leaves room to normalize ordinary replies larger than the default
-  // transcript cap without allowing a large provider setting to unbound the parser.
-  const budget = new MarkdownProjectionBudget(
-    Math.min(
-      options.maxWorkUnits ?? MAX_SPEECH_MARKDOWN_WORK_UNITS,
-      MAX_SPEECH_MARKDOWN_WORK_UNITS,
-    ),
-  );
-  budget.check(text.length); // before trimming, scanning fences, or invoking markdown-it
-  const source = text.trim();
-  if (!source) {
-    return "";
-  }
-  const fallback = options.fencedCodeFallback;
-  if (
-    fallback &&
-    countMarkdownFencedCodeChars(source, budget) / source.length >= fallback.minRatio
-  ) {
-    return fallback.text;
-  }
-  // Speech uses label-only links, no capability profile and no role-header insertions.
-  const ir = markdownToBoundedBulletIR(source, PLAIN_TEXT_PARSE_OPTIONS, budget);
-  return cleanSpeechText(ir.text.trim());
-}
-
 /** Parse Markdown, then protect role headers exposed by the final plain-text projection. */
 export function stripMarkdown(
   text: string,
@@ -122,10 +71,16 @@ export function stripMarkdown(
   // plain-text projection can still append explicit destinations. Direct rich
   // renderers suppress overlapping active links later at their own boundary.
   const ir = markdownToIR(options.stripHtml ? stripHtmlFromMarkdown(text) : text, {
-    ...PLAIN_TEXT_PARSE_OPTIONS,
     assistantTranscriptRoleHeaders: options.assistantTranscriptRoleHeaders,
+    autolink: false,
+    blockquotePrefix: "",
     enableHtmlUnderline: profile !== undefined,
     enableTaskLists: profile !== undefined,
+    headingStyle: "none",
+    horizontalRuleText: "",
+    linkify: false,
+    preserveSourceBlockSpacing: true,
+    tableMode: "bullets",
   });
   // Detect against the exact leading boundary transports receive. String.trim
   // removes Unicode whitespace that the transcript header grammar intentionally
