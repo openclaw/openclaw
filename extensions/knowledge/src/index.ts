@@ -58,6 +58,28 @@ const entry = definePluginEntry({
   ...feature,
   reload,
   configSchema: buildJsonPluginConfigSchema({ ...configSchema }),
+  register(api) {
+    feature.register({
+      ...api,
+      registerTool(factory, options) {
+        if (typeof factory !== "function") {
+          api.registerTool(factory, options);
+          return;
+        }
+        api.registerTool((context) => {
+          const registered = factory(context);
+          const scribe = context.toolBindings?.knowledge_scribe;
+          if (registered && (scribe === "memory" || scribe === "conversations")) {
+            // Grouped-operation policy metadata belongs to the original tool object.
+            for (const tool of Array.isArray(registered) ? registered : [registered]) {
+              tool.catalogMode = "direct-only";
+            }
+          }
+          return registered;
+        }, options);
+      },
+    });
+  },
 });
 Object.defineProperty(entry, toolPluginMetadataSymbol, {
   value: { ...getToolPluginMetadata(feature), configSchema },
