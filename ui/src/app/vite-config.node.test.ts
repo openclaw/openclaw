@@ -382,21 +382,21 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   }
 });
 
-it("precompresses deferred assets starting at 16 KiB only when the encoding saves bytes", async () => {
-  await expectEncodings("assets/small.js", "x".repeat(16 * 1024 - 1));
-  const boundary = "é".repeat(8 * 1024);
+it("precompresses deferred assets starting at 18 KiB only when the encoding saves bytes", async () => {
+  await expectEncodings("assets/small.js", "x".repeat(18 * 1024 - 1));
+  const boundary = "é".repeat(9 * 1024);
   const variants = await expectEncodings("assets/boundary.js", boundary, ["br", "gz"]);
   for (const variant of variants) {
     expect(variant.source.byteLength).toBeLessThan(Buffer.byteLength(boundary));
   }
   const incompressible = Buffer.concat(
-    Array.from({ length: 512 }, (_, index) => createHash("sha256").update(String(index)).digest()),
+    Array.from({ length: 576 }, (_, index) => createHash("sha256").update(String(index)).digest()),
   );
   await expectEncodings("assets/random.wasm", incompressible);
-  // These tails produce an exactly 16 KiB Brotli or gzip output, respectively.
-  incompressible.fill(0, 16 * 1024 - 19);
+  // These tails produce an exactly 18 KiB Brotli or gzip output, respectively.
+  incompressible.fill(0, incompressible.length - 17);
   await expectEncodings("assets/equal-br.wasm", incompressible);
-  incompressible.fill(0, 16 * 1024 - 62);
+  incompressible.fill(0, incompressible.length - 59);
   await expectEncodings("assets/equal-gzip.wasm", incompressible, ["br"]);
 });
 

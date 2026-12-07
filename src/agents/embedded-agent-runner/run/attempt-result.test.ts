@@ -9,6 +9,7 @@ import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
@@ -20,7 +21,9 @@ import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
 import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { buildPayloads } from "./payloads.test-helpers.js";
 import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
-import { makeTerminalInput } from "./terminal-resolution.test-support.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
+import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
+import { expectComplete, makeTerminalInput } from "./terminal-resolution.test-support.js";
 import type { EmbeddedRunAttemptResult, EmbeddedRunAttemptTrajectoryRecorder } from "./types.js";
 
 const TEST_OPERATIONAL_RUN_INSTANCE = { runId: "run-1" };
@@ -45,6 +48,7 @@ type ResultInput = {
   finalPresentation?: EmbeddedRunAttemptResult["finalPresentation"];
   allowedToolNames?: string[];
   capabilityToolNames?: string[];
+  lastReplyScrubbedEndingToolName?: string;
 };
 
 function createResultFixture(params: ResultInput = {}) {
@@ -59,7 +63,6 @@ function createResultFixture(params: ResultInput = {}) {
     successfulNestedToolNames: params?.successfulNestedToolNames ?? [],
   });
   const prompt: ResultOwner[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     sessionIdUsed: settled.sessionIdUsed,
@@ -122,6 +125,7 @@ function createResultFixture(params: ResultInput = {}) {
             : undefined,
       },
       cache: {},
+      lastReplyScrubbedEndingToolName: () => params.lastReplyScrubbedEndingToolName,
     },
   };
   return { input, state, settled, prompt, hookRunner };
@@ -217,6 +221,95 @@ describe("attempt result projection", () => {
           toolMetas: [{ toolName: "read", replaySafe: true, isError: false }],
         }).textToolCallAttempt,
       ).toBe(expected);
+    },
+  );
+
+  it.each([undefined, "read", "unoffered"])(
+    "flags a reply whose text call was scrubbed away: %s",
+    (scrubbed) => {
+      expect(
+        completeResult({
+          currentAttemptCompletedAssistant: textAssistant("Let me check the notes file first."),
+          allowedToolNames: ["read"],
+          lastReplyScrubbedEndingToolName: scrubbed,
+        }).textToolCallName,
+      ).toBe(scrubbed === "read" ? "read" : undefined);
+    },
+  );
+
+  it.each([
+    [
+      "a call after prose on one line",
+      "Let me check <function=read><parameter=path>notes.txt</parameter></function>",
+      true,
+    ],
+    [
+      "a wrapped call after prose on one line",
+      "Let me check <tool_call><function=read><parameter=path>notes.txt</parameter></function></tool_call>",
+      true,
+    ],
+    [
+      "a reply cut off inside the call",
+      "Let me check <tool_call><function=read><parameter=path>notes",
+      true,
+    ],
+    ["a reply cut off at a wrapped opener", "Let me check <tool_call><function=read>", true],
+    [
+      "an answer that ends by naming the tag",
+      "To read a file the model writes <function=read>",
+      false,
+    ],
+    ["an answer that ends by naming the wrapper", "Qwen wraps its calls in <tool_call>", false],
+    [
+      "prose after the call",
+      "Use <function=read><parameter=path>a</parameter></function> to read files.",
+      false,
+    ],
+    ["prose after the opener", "The <function=read> tag reads files.", false],
+    ["inline code", "The tag is `<function=read>`", false],
+    ["an unknown tool", "Let me check <function=frobnicate>", false],
+  ] as const)("flags a reply that ends in an inline text call: %s", (_name, text, expected) => {
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(text),
+        allowedToolNames: ["read"],
+      }).textToolCallName,
+    ).toBe(expected ? "read" : undefined);
+  });
+
+  it.each([
+    { name: "read", paired: false, offered: ["read"], correctable: true },
+    { name: "read", paired: true, offered: ["read"], correctable: true },
+    { name: "fs.read", paired: true, offered: ["read"], correctable: false },
+    { name: "read", paired: true, offered: [], correctable: false },
+  ])(
+    "does not complete a printed $name call (paired=$paired, offered=$offered)",
+    async ({ name, paired, offered, correctable }) => {
+      const text =
+        `[tool call id=fixture name=${name}] {"path":"notes.txt"}` +
+        (paired ? `\n[tool result id=fixture name=${name}] Invented contents.` : "");
+      const assistant = textAssistant(text);
+      const attempt = completeResult({
+        currentAttemptCompletedAssistant: assistant,
+        allowedToolNames: offered,
+        assistantTexts: [text],
+      });
+      const input = makeTerminalInput({ attempt, payloadsWithToolMedia: [{ text }] });
+      const first = await resolveEmbeddedRunTerminal(input);
+      if (correctable) {
+        expect(first.action).toBe("retry");
+        expect(input.retryState.pendingTextToolCallName).toBe("read");
+      }
+      const end = correctable ? await resolveEmbeddedRunTerminal(input) : first;
+      expectComplete(end);
+      expect(end.result.meta.error?.kind).toBe("incomplete_turn");
+      expect(end.result.payloads).toEqual([
+        { isError: true, text: expect.stringContaining("No tool ran for that call") },
+      ]);
+      expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledTimes(
+        Number(correctable),
+      );
+      expect(assistant.content).toEqual([{ type: "text", text }]);
     },
   );
 
@@ -352,6 +445,65 @@ describe("attempt result projection", () => {
           refresh.request();
           refresh.stopAtStep();
         }
+        completeFixture(fixture);
+      });
+
+      expect(output).toHaveBeenCalledTimes(outputs);
+    },
+  );
+
+  it.each([
+    { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
+    {
+      name: "retry cap exhausted",
+      retries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
+      activeCount: 0,
+      outputs: 1,
+    },
+    { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
+  ])(
+    "defers llm_output only when supersession recovery will continue ($name)",
+    ({ retries, activeCount, outputs }) => {
+      const toolAssistant = makeAssistantMessageFixture({
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "call_1", name: "write", arguments: {} }],
+      });
+      const supersededAssistant = makeAssistantMessageFixture({
+        stopReason: "error",
+        content: [],
+        errorCode: new PreparedModelRuntimePublicationSupersededError().code,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+      });
+      const fixture = createResultFixture({
+        hasSuccessfulModelResponse: true,
+        currentAttemptCompletedAssistant: supersededAssistant,
+        messagesSnapshot: [
+          { role: "user", content: "finish work", timestamp: 1 } as never,
+          toolAssistant,
+          {
+            role: "toolResult",
+            toolCallId: "call_1",
+            toolName: "write",
+            content: [{ type: "text", text: "ok" }],
+            isError: false,
+            timestamp: 2,
+          } as never,
+          supersededAssistant,
+        ],
+        toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
+      });
+      vi.spyOn(
+        fixture.input.preparedStreamRuntime.stream.subscription,
+        "getItemLifecycle",
+      ).mockReturnValue({
+        startedCount: 1,
+        completedCount: 1 - activeCount,
+        activeCount,
+      });
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      createAgentPluginRuntimeRefresh({ getSupersededRuntimeRetries: () => retries }).run(() => {
         completeFixture(fixture);
       });
 

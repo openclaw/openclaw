@@ -4,6 +4,7 @@ import type { ExecHostCommandParams } from "./bash-tools.exec-types.js";
 export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
   workdir: string | undefined;
   executionContext?: SystemRunExecutionContext;
+  pty?: boolean;
   requestedNode?: string;
   boundNode?: string;
   /** Warnings that apply only when the command runs inline, never while approval is pending. */

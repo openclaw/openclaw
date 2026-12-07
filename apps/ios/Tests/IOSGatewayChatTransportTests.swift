@@ -350,10 +350,10 @@ struct IOSGatewayChatTransportTests {
             try await first.setActiveSessionKey(key)
             try await other.setActiveSessionKey(key)
             await first.releaseActiveSessionSubscription()
-            let retained = await recorder.all()
+            let retained = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
             await other.releaseActiveSessionSubscription()
-            let released = await recorder.all()
+            let released = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
             #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }
@@ -587,6 +587,34 @@ struct IOSGatewayChatTransportTests {
         #expect(tools.map(\.name) == ["create_issue"])
         #expect(tools.first?.baseEnabled == true)
         #expect(tools.first?.sessionDenied == true)
+    }
+
+    @Test func connectorLabelsDistinguishPolicyFromDiscovery() {
+        func label(
+            _ id: String? = nil, server: String = "docs", listed: Bool = false,
+            auth: String? = nil, allowed: Bool = true, loaded: Bool = true) -> String
+        {
+            let notice = id.map { ToolsEffectiveNotice(
+                id: $0, severity: AnyCodable("info"), message: "fixture", servers: [server]) }
+            let catalog = ToolsEffectiveResult(
+                agentid: "main", profile: "default", groups: [], notices: notice.map { [$0] })
+            let status = IOSGatewayChatTransport.composerConnectorStatus(
+                server: "docs", catalog: loaded ? catalog : nil, hasTools: listed, auth: auth)
+            return OpenClawChatComposerConnector(name: "docs", baseEnabled: true, tools: [], status: status)
+                .listLabel(allowed: allowed)
+        }
+        #expect(label("mcp-not-yet-connected") == "Not connected yet")
+        #expect(label("mcp-not-yet-listed") == "Tools pending")
+        #expect(label("mcp-stale-catalog") == "Tools pending")
+        #expect(label(listed: true) == "Tools listed")
+        #expect(label("mcp-server-diagnostic:docs", listed: true) == "Failing")
+        #expect(label("mcp-server-diagnostic:other", server: "other", listed: true) == "Tools listed")
+        #expect(label(auth: "unauthenticated") == "Sign-in required")
+        #expect(label(listed: true, auth: "requires-authorization") == "Sign-in required")
+        #expect(label(auth: "pending-authorization") == "Sign-in pending")
+        #expect(label(auth: "authorized") == "No tools")
+        #expect(label(loaded: false) == "Allowed")
+        #expect(label(listed: true, allowed: false) == "Blocked")
     }
 
     @Test func `model patch result decodes authoritative Luna thinking state`() throws {

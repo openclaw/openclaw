@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Compare fully prepared source revisions with one installed UI toolchain.
+// Compare fully prepared source revisions with their own locked dependencies.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -8,11 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createControlUiPrecompressedAssetVariants } from "../ui/vite.config.ts";
 import { createControlUiBuildInputs } from "./lib/control-ui-build-inputs.mts";
+import { copyWorkerNativeArchiveCache } from "./lib/fs-safe-worker-native-assets.mts";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
-import { isRecord } from "./lib/record-shared.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const require = createRequire(path.join(repoRoot, "ui/package.json"));
 const COMPARISON_BUILD_ENV = {
   GIT_BRANCH: "ci/control-ui-performance",
   GIT_COMMIT: "0123456789abcdef0123456789abcdef01234567",
@@ -58,78 +57,15 @@ function resolveCommit(ref: string): string {
   return result.stdout.trim();
 }
 
-function declaredDependencyNames(root: string): string[] {
-  const file = path.join(root, "package.json");
-  if (!fs.existsSync(file)) {
-    return [];
-  }
-  const manifest: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-  if (!isRecord(manifest)) {
-    throw new Error(`Invalid package manifest: ${file}`);
-  }
-  const names: string[] = [];
-  for (const key of ["dependencies", "devDependencies", "optionalDependencies"]) {
-    const entries = manifest[key];
-    if (entries === undefined) {
-      continue;
-    }
-    if (!isRecord(entries)) {
-      throw new Error(`Invalid ${key} in package manifest: ${file}`);
-    }
-    names.push(...Object.keys(entries));
-  }
-  return names;
-}
-
-function linkDependencies(baseRoot: string): void {
-  const roots = ["", "ui"];
-  for (const parent of ["packages", "extensions"]) {
-    for (const entry of fs.readdirSync(path.join(repoRoot, parent), { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        roots.push(path.join(parent, entry.name));
-      }
-    }
-  }
-  if (
-    roots.some((root) => {
-      const candidate = new Set(declaredDependencyNames(path.join(repoRoot, root)));
-      return declaredDependencyNames(path.join(baseRoot, root)).some(
-        (name) => !candidate.has(name),
-      );
-    })
-  ) {
-    // A removal must not make the historical source unbuildable. Materialize
-    // its lockfile in this private archive without running historical hooks.
-    run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], baseRoot);
-  }
-  const workspaceRoots = new Map(
-    roots.map((root) => [fs.realpathSync(path.join(repoRoot, root)), root]),
-  );
-  for (const root of roots) {
-    const dependencies = path.join(repoRoot, root, "node_modules");
-    const destinationRoot = path.join(baseRoot, root);
-    if (fs.existsSync(dependencies) && fs.existsSync(destinationRoot)) {
-      // An outer node_modules link resolves workspace packages back into the candidate.
-      // Share installed third-party packages, but keep workspace source in the archived tree.
-      const packages = fs.readdirSync(dependencies).flatMap((name) => {
-        if (name.startsWith(".") && name !== ".bin") {
-          return [];
-        }
-        return name.startsWith("@")
-          ? fs.readdirSync(path.join(dependencies, name)).map((child) => path.join(name, child))
-          : [name];
-      });
-      for (const name of packages) {
-        const installed = fs.realpathSync(path.join(dependencies, name));
-        const workspace = workspaceRoots.get(installed);
-        const target = workspace === undefined ? installed : path.join(baseRoot, workspace);
-        const destination = path.join(destinationRoot, "node_modules", name);
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        fs.rmSync(destination, { recursive: true, force: true });
-        fs.symlinkSync(target, destination, "junction");
-      }
-    }
-  }
+function viteBuildArgs(uiRoot: string): string[] {
+  const require = createRequire(path.join(uiRoot, "package.json"));
+  const vite = require.resolve("vite/package.json");
+  return [
+    path.join(path.dirname(vite), "bin/vite.js"),
+    "build",
+    "--config",
+    path.join(uiRoot, "vite.config.ts"),
+  ];
 }
 
 async function main(): Promise<void> {
@@ -141,13 +77,13 @@ async function main(): Promise<void> {
   const head = resolveCommit("HEAD");
   assertRealOutputRoot(path.join(repoRoot, "dist"));
   assertRealOutputRoot(path.join(repoRoot, "dist/control-ui"));
+  const require = createRequire(path.join(repoRoot, "ui/package.json"));
   const vitePackagePath = require.resolve("vite/package.json");
   const viteVersion = (JSON.parse(fs.readFileSync(vitePackagePath, "utf8")) as { version: string })
     .version;
   const pakoVersion = (
     JSON.parse(fs.readFileSync(require.resolve("pako/package.json"), "utf8")) as { version: string }
   ).version;
-  const viteBin = path.join(path.dirname(vitePackagePath), "bin/vite.js");
   console.log(
     `Control UI comparison: working-tree head ${head}; base ${base}; Node ${process.version}; Vite ${viteVersion}; Pako ${pakoVersion}`,
   );
@@ -168,16 +104,41 @@ async function main(): Promise<void> {
     fs.mkdirSync(baseRoot);
     run("git", ["archive", "--format=tar.gz", "-1", "--output", archive, base]);
     run("tar", ["-xzf", archive, "-C", baseRoot]);
-    linkDependencies(baseRoot);
     const candidateEnv = { ...buildEnv, OPENCLAW_DEV_SOURCE_ROOT: repoRoot };
-    const baseEnv = { ...buildEnv, OPENCLAW_DEV_SOURCE_ROOT: baseRoot };
+    const baseEnv = {
+      ...buildEnv,
+      OPENCLAW_DEV_SOURCE_ROOT: baseRoot,
+      // A runner may redirect modules to its candidate cache. Share only the package store.
+      PNPM_CONFIG_MODULES_DIR: "node_modules",
+      PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(baseRoot, "node_modules/.pnpm"),
+    };
+    // Install failures are not historical build failures: never fall back to absolute budgets.
+    run(
+      "pnpm",
+      ["install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"],
+      baseRoot,
+      baseEnv,
+    );
     // Ignored plugin distributions are source inputs too. Each revision must
     // produce its own assets before Vite or input equality can compare them.
+    let basePreparationPassed = true;
     for (const [sourceRoot, env] of [
       [repoRoot, candidateEnv],
       [baseRoot, baseEnv],
     ] as const) {
-      run(
+      if (sourceRoot === baseRoot) {
+        // Candidate preparation produces the pinned archives excluded by git archive.
+        // Missing historical cache inputs still leave qualification to the real build.
+        await copyWorkerNativeArchiveCache(
+          repoRoot,
+          baseRoot,
+          path.join(baseRoot, "node_modules/@openclaw/fs-safe/package.json"),
+          {
+            optional: true,
+          },
+        );
+      }
+      const prepared = run(
         process.execPath,
         [
           "--import",
@@ -187,42 +148,41 @@ async function main(): Promise<void> {
         ],
         sourceRoot,
         env,
+        sourceRoot === baseRoot,
       );
+      if (sourceRoot === baseRoot) {
+        basePreparationPassed = prepared;
+      }
     }
 
-    // Both builds use the candidate's toolchain and shared dependencies; only
-    // base-only dependencies come from its lockfile. Calling Vite directly
-    // keeps historical policy out; one identity isolates source bytes.
+    // Run each locked Vite directly, leaving budget policy with the candidate.
     const candidateUiRoot = path.join(repoRoot, "ui");
     const baseUiRoot = path.join(baseRoot, "ui");
-    const candidateBuildArgs = [
-      viteBin,
-      "build",
-      "--config",
-      path.join(candidateUiRoot, "vite.config.ts"),
-    ];
-    const baseBuildArgs = [viteBin, "build", "--config", path.join(baseUiRoot, "vite.config.ts")];
-    run(process.execPath, candidateBuildArgs, candidateUiRoot, candidateEnv);
+    run(process.execPath, viteBuildArgs(candidateUiRoot), candidateUiRoot, candidateEnv);
     const candidateDist = path.join(repoRoot, "dist/control-ui");
     let identicalInputs = false;
-    try {
-      const consumedInputs: string[] = JSON.parse(
-        fs.readFileSync(path.join(candidateDist, ".build-inputs.json"), "utf8"),
-      );
-      const candidateInputs = await createControlUiBuildInputs(repoRoot, candidateEnv, ["build"]);
-      const baseInputs = await createControlUiBuildInputs(baseRoot, baseEnv, ["build"]);
-      identicalInputs =
-        candidateInputs.inputSignature(consumedInputs) ===
-        baseInputs.inputSignature(consumedInputs);
-    } catch {
-      // Historical input capture may be unavailable. The existing base build
-      // owns that outcome and its absolute-budget fallback below.
+    if (basePreparationPassed) {
+      try {
+        const consumedInputs: string[] = JSON.parse(
+          fs.readFileSync(path.join(candidateDist, ".build-inputs.json"), "utf8"),
+        );
+        const candidateInputs = await createControlUiBuildInputs(repoRoot, candidateEnv, ["build"]);
+        const baseInputs = await createControlUiBuildInputs(baseRoot, baseEnv, ["build"]);
+        identicalInputs =
+          candidateInputs.inputSignature(consumedInputs) ===
+          baseInputs.inputSignature(consumedInputs);
+      } catch {
+        // Historical input capture may be unavailable. The existing base build
+        // owns that outcome and its absolute-budget fallback below.
+      }
     }
     if (identicalInputs) {
       console.log("Control UI comparison: identical build inputs; reusing candidate as base.");
     }
     const baseBuildPassed =
-      identicalInputs || run(process.execPath, baseBuildArgs, baseUiRoot, baseEnv, true);
+      basePreparationPassed &&
+      (identicalInputs ||
+        run(process.execPath, viteBuildArgs(baseUiRoot), baseUiRoot, baseEnv, true));
     const loader = path.join(repoRoot, "scripts/tsx.mjs");
     run(process.execPath, [
       "--import",
@@ -231,15 +191,14 @@ async function main(): Promise<void> {
     ]);
     if (!baseBuildPassed) {
       console.warn(
-        "Base Control UI source does not build with the candidate toolchain; enforcing candidate absolute budgets without a differential comparison.",
+        "Base Control UI source does not build; enforcing candidate absolute budgets without a differential comparison.",
       );
       run(process.execPath, ["--import", loader, "scripts/check-control-ui-performance.mts"]);
       return;
     }
     const baseDist = identicalInputs ? candidateDist : path.join(baseRoot, "dist/control-ui");
     const baseAssets = path.join(baseDist, "assets");
-    // Normalize historical CSS with the candidate's canonical compressor too:
-    // dependency sharing alone cannot pin options embedded in the old config.
+    // Measure both CSS outputs with the candidate's canonical compressor.
     for (const entry of identicalInputs
       ? []
       : fs.readdirSync(baseAssets, { withFileTypes: true })) {

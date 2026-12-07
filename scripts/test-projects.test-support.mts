@@ -184,6 +184,7 @@ type ChangedTestTargetOptions = {
   aggressive?: {
     maxDirectImporters: number;
     maxDirectoryTests: number;
+    preferNamedTestFamilies?: boolean;
     /** Owners whose behavior tests sit many imports away also select importers in their directory. */
     transitiveOwners?: RegExp;
   };
@@ -680,6 +681,10 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
       "src/plugins/contracts/core-extension-facade-boundary.test.ts",
       "src/plugins/contracts/tts.contract.test.ts",
     ],
+  ],
+  [
+    "extensions/line/src/gateway.ts",
+    ["extensions/line/src/gateway.test.ts", "test/line-question-gateway.test.ts"],
   ],
   [
     "extensions/slack/src/monitor/enterprise-install.ts",
@@ -3770,17 +3775,13 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^\.github\/workflows\/security-review\.yml$/u,
     ["security-review-workflow", "security-review-event", "security-review-script", workflowGuards],
   ],
-  [
-    /^scripts\/github\/(?:security-review|security-review-rollout)\.mjs$/u,
-    ["security-review-script", "security-review-rollout"],
-  ],
+  [/^scripts\/github\/security-review\.mjs$/u, ["security-review-script"]],
   [
     /^scripts\/(?:github\/(?:dependency-manifests|guard-review|security-review-policy)|lib\/release-version)\.mjs$/u,
     [
       "dependency-guard-script",
       "security-sensitive-guard-script",
       "security-review-script",
-      "security-review-rollout",
       "security-review-admission",
       "security-review-workflow",
       "pr-merge-prior-ci",
@@ -4095,7 +4096,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [/^scripts\/e2e\/Dockerfile\.qr-import$/u, [dockerCache, dockerDigests, dockerBuild]],
   [
     /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
     [dockerDigests, dockerBuild, dockerE2e],
@@ -4639,14 +4639,15 @@ function isDeletedChangedTestTarget(changedPath: string, cwd: string) {
 function resolveConventionalChangedOwnerTargets(
   changedPath: string,
   cwd: string,
-  maxDirectoryTests?: number,
+  aggressive?: ChangedTestTargetOptions["aggressive"],
 ) {
   if (!isRoutableChangedTarget(changedPath) || changedPath.endsWith(".live.test.ts")) {
     return [];
   }
   const stem = changedPath.replace(/\.[cm]?[jt]sx?$/u, "");
   const files = listImportGraphFilesForCwd(cwd, { tooling: true });
-  if (maxDirectoryTests !== undefined) {
+  if (aggressive) {
+    const { maxDirectoryTests, preferNamedTestFamilies } = aggressive;
     const directory = path.posix.dirname(changedPath);
     const adjacent = files.filter(
       (file) =>
@@ -4654,9 +4655,24 @@ function resolveConventionalChangedOwnerTargets(
         isTestFileTarget(file) &&
         !file.endsWith(".live.test.ts"),
     );
-    return adjacent.length <= maxDirectoryTests
-      ? adjacent
-      : adjacent.filter((file) => file.startsWith(stem));
+    if (adjacent.length > maxDirectoryTests) {
+      return adjacent.filter((file) => file.startsWith(stem));
+    }
+    // Production modules with a named test family do not need neighboring
+    // families as a fallback. Import consumers are collected independently.
+    if (
+      preferNamedTestFamilies &&
+      TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => changedPath.endsWith(ext)) &&
+      !isTestOnlyPath(changedPath)
+    ) {
+      const family = adjacent.filter(
+        (file) => file.startsWith(`${stem}.`) || file.startsWith(`${stem}-`),
+      );
+      if (family.length > 0) {
+        return family;
+      }
+    }
+    return adjacent;
   }
   const siblings = files.filter(
     (file) =>
@@ -4845,23 +4861,19 @@ function resolveBoundedChangedTestTargetPlan(
       !RUNNABLE_VITEST_CONFIG_TARGETS.has(target) &&
       !isExistingDirectoryTarget(target, cwd) &&
       isLikelyFileTarget(target)
-        ? resolveConventionalChangedOwnerTargets(target, cwd, options.aggressive?.maxDirectoryTests)
+        ? resolveConventionalChangedOwnerTargets(target, cwd, options.aggressive)
         : [target],
     );
     const pluginPackageOwner =
       getChangedPathFacts(changedPath).surface === "extension" &&
       path.posix.basename(changedPath) === "package.json"
-        ? resolveConventionalChangedOwnerTargets(
-            changedPath,
-            cwd,
-            options.aggressive?.maxDirectoryTests,
-          )
+        ? resolveConventionalChangedOwnerTargets(changedPath, cwd, options.aggressive)
         : [];
     const explicitOwners = uniqueOrdered([...(mappedOwners ?? []), ...pluginPackageOwner]);
     const conventionalCandidates = resolveConventionalChangedOwnerTargets(
       changedPath,
       cwd,
-      options.aggressive?.maxDirectoryTests,
+      options.aggressive,
     );
     const conventionalOwners = adaptiveMarkdown(conventionalCandidates);
     const retainedConventional = new Set(conventionalOwners);
@@ -4907,8 +4919,8 @@ function resolveBoundedChangedTestTargetPlan(
           : 1;
       affectedTests = walkAffectedTestsFromImportGraph([changedPath], graph, depth);
       if (options.aggressive?.transitiveOwners?.test(changedPath)) {
-        // Every transitive importer in the owner's own directory; a package root reaches its
-        // whole package, so it relies on the declared behavior set instead.
+        // Every transitive importer in the owner's own directory, unless that
+        // directory is the entire package.
         const directory = path.posix.dirname(changedPath);
         const packageRoot = /^(?:src|packages|extensions)\/[^/]+(?:\/src)?$/u.test(directory);
         if (!packageRoot) {

@@ -40,6 +40,8 @@ For npm installs, `install.sh` and `install.ps1` query the selected package’s 
 
 On a fresh host, the installers provision Node/npm first, then query the requested package's engine requirement before installing it. `install.sh --beta` preserves the beta request through that bootstrap, selects the beta once npm is available, and checks that beta's engines. If the beta tag cannot be resolved after npm is available, it falls back to `latest` with a warning.
 
+The shell installers use your user, global, and environment npm settings for registry lookups. A project `.npmrc` does not select the registry. Automatically resolved targets must be published versions. You can still choose an explicit package archive or URL with `--version`.
+
 On macOS, a failed Homebrew bootstrap stops `install.sh` before Node provisioning. Quiet and verbose modes preserve the bootstrap's exit status and error output; neither reports Homebrew success after a failure.
 
 Before changing packages, every installer checks the exact npm executable it will use. npm 11.15 and earlier installs normally; npm 11.16 and later, including npm 12, receives `--allow-scripts` for only the npm-resolved OpenClaw candidate identity. An unreadable npm version stops before package mutation. A remaining `.openclaw-lifecycle-pending` marker or legacy `dist/openclaw-install-guard` makes the install fail instead of reporting a lifecycle-skipped package as successful.
@@ -163,7 +165,7 @@ checks also default to five minutes.
     Installs Git if missing using the detected package manager, including Homebrew on macOS and apk on Alpine.
   </Step>
   <Step title="Install OpenClaw">
-    - `npm` method (default): global npm install
+    - `npm` method (default): global npm install. On macOS, npm prepares the new package in a temporary directory while the running Gateway keeps its old files. Publication switches the package path to the new release before the service restarts. Volumes that support swap-renaming switch atomically. On other volumes the package path is briefly absent between two renames. If publication fails, the installer restores the previous package or reports where to recover it.
     - `git` method: clone/update repo, install deps with pnpm, build, then install wrapper at `~/.local/bin/openclaw`
 
   </Step>
@@ -172,8 +174,10 @@ checks also default to five minutes.
     - If its bin directory was missing from the caller's original `PATH`, the final summary keeps the shell setup step visible, prints a shell-specific PATH repair, and uses the quoted executable path for immediate commands. A piped installer cannot change its parent shell's environment.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
-    - For a configured install, refreshes and restarts a loaded gateway service best-effort and runs repair Doctor. Upgrade repair failures are fatal; plugin update failures remain warnings.
-    - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
+    - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
+    - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
+    - After refreshing a running macOS or Linux service, the installer uses `openclaw gateway start` to wait for readiness before Doctor. This does not add another restart. Doctor and the final restart keep their normal maintenance waits.
+    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
 
   </Step>
 </Steps>
@@ -199,7 +203,7 @@ A mismatched packaged pin fails verification. Published releases that omit
 that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
 Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins an
-existing Gateway service without resetting configuration.
+existing Gateway service without resetting configuration. A stopped Linux service is re-pinned without starting it if the installed CLI supports file-only refresh.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
@@ -286,7 +290,9 @@ replace the requested commit. `--no-git-update` skips rebasing local `main` onto
 `origin/main`, but the installer still fetches `origin/main` when selecting
 that branch. Other branch and tag selectors still contact `origin`, and a
 missing requested commit is still fetched. The install fails if the requested
-object is unavailable or cannot resolve to a commit.
+object is unavailable or cannot resolve to a commit. A commit-pinned install
+also stops if the checkout has local changes, including untracked files. Commit
+or stash those files, or choose a clean checkout with `--git-dir`, then retry.
 
 ### Examples (install.sh)
 
@@ -340,7 +346,7 @@ object is unavailable or cannot resolve to a commit.
 | `--no-prompt`                           | Disable prompts                                                         |
 | `--no-onboard`                          | Skip onboarding                                                         |
 | `--onboard`                             | Enable onboarding                                                       |
-| `--verify`                              | Run a post-install smoke verify (`--version`, gateway health if loaded) |
+| `--verify`                              | Check the installed version and the health of a configured Gateway unit |
 | `--dry-run`                             | Print actions without applying changes                                  |
 | `--verbose`                             | Enable debug output (`set -x`, npm notice-level logs)                   |
 | `--help \| -h`                          | Show usage                                                              |
@@ -571,7 +577,7 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded gateway service best-effort (`openclaw gateway install --force`, then restart)
+    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

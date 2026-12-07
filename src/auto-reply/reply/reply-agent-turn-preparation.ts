@@ -10,8 +10,6 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import type { TypingMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
-import { logVerbose } from "../../globals.js";
-import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import {
   getInProcessGatewayRequestContext,
@@ -28,19 +26,12 @@ import {
   releaseSessionControllerClaim,
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
-import { readPendingUserTurnTranscriptAdmission } from "../../sessions/user-turn-transcript-admission.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
-import { normalizeVerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
-import { runMemoryFlushIfNeeded, runSessionCompactionIfNeeded } from "./agent-runner-memory.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
-import {
-  shouldNotifyUserAboutCompaction,
-  type CompactionNoticePhase,
-} from "./compaction-notice.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
@@ -56,7 +47,6 @@ import {
   type InternalFollowupRun,
 } from "./queue/types.js";
 import {
-  admitReplyMaintenance,
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
   prepareReplyCommandOwnerAuthority,
@@ -93,7 +83,6 @@ export type AdmittedFollowupTurn = {
   sessionStore?: Record<string, SessionEntry>;
   sendPolicy: "allow" | "deny";
   preflightCompactionApplied: boolean;
-  memoryFlushAttempted?: boolean;
   preflightFailurePayload?: ReplyPayload;
   preflightError?: Error;
   releaseSourceAdmission?: () => Promise<void>;
@@ -111,12 +100,6 @@ type PrepareReplyAgentTurnParams<TConfigured> = {
   onOperationOwned?: (operation: ReplyOperation) => boolean | void;
   configure?: (config: OpenClawConfig) => Promise<TConfigured> | TConfigured;
   signalRunStart?: () => Promise<void>;
-  trace?: <T>(phase: string, run: () => Promise<T>) => Promise<T>;
-  onCompactionNotice?: (
-    phase: CompactionNoticePhase,
-    text: string | undefined,
-    turn: AdmittedFollowupTurn,
-  ) => Promise<void>;
 };
 
 type PreparedReplyAgentTurn<TConfigured> =
@@ -197,6 +180,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           sessionEntry: initialEntry,
         }
       : await admitReplyTurn({
+          operatorAuthority,
           mailboxClaim,
           rotationEvidence: params.rotationEvidence,
           runId: params.queued.controllerInput?.protocolRunId,
@@ -221,6 +205,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               config,
               provider: selected.provider,
               model: selected.model,
+              preparedModelProfile: selected.preparedModelProfile,
               requestedRouteResolution: selected.requestedRouteResolution,
               hasAutoFallbackProvenance: selected.hasAutoFallbackProvenance,
               autoFallbackPrimaryProbe: selected.autoFallbackPrimaryProbe
@@ -386,6 +371,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
         entry: admittedSelectionEntry,
         sessionKey: replySessionKey,
       });
+      const profileContext = run.preparedModelProfile?.modelProfile.resolved.context;
+      if (
+        profileContext &&
+        (profileContext.providerId !== run.provider ||
+          profileContext.canonicalModelId !== run.model)
+      ) {
+        // Detached admission has no selected provider generation. The actual
+        // candidate prepares this new selection before using thinking defaults.
+        delete run.preparedModelProfile;
+      }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
@@ -437,15 +432,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
         sendPolicy: resolveTurnSendPolicy(activeEntry),
         preflightCompactionApplied: false,
       };
-      const readNoticeSessionEntry = async () =>
-        replySessionKey && params.defaults.storePath
-          ? await readSessionEntryInWorker({
-              storePath: params.defaults.storePath,
-              sessionKey: replySessionKey,
-            })
-          : replySessionKey && params.defaults.sessionStore
-            ? params.defaults.sessionStore[replySessionKey]
-            : session.current();
       const refreshTurnSessionState = (
         entry: SessionEntry | undefined,
         previousEntry: SessionEntry | undefined,
@@ -479,34 +465,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
         return generationRotated;
       };
       const previousCompactionCount = activeEntry?.compactionCount ?? 0;
-      let pendingTerminalCompactionNotice:
-        | { phase: Exclude<CompactionNoticePhase, "start">; text?: string }
-        | undefined;
-      const notifyPreflightCompaction =
-        turn.sendPolicy === "allow" && queued.currentInboundEventKind !== "room_event"
-          ? async (phase: CompactionNoticePhase, text?: string) => {
-              if (
-                phase !== "context_bounded" &&
-                phase !== "degraded" &&
-                !shouldNotifyUserAboutCompaction(config)
-              ) {
-                return;
-              }
-              if (
-                kind === "queued_followup" &&
-                phase !== "start" &&
-                phase !== "memory_flush_degraded"
-              ) {
-                pendingTerminalCompactionNotice = { phase, text };
-                return;
-              }
-              const noticeEntry = await readNoticeSessionEntry();
-              if (resolveTurnSendPolicy(noticeEntry, turn.queued) === "deny") {
-                return;
-              }
-              await params.onCompactionNotice?.(phase, text, turn);
-            }
-          : undefined;
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,
@@ -529,86 +487,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
         await params.signalRunStart?.();
-        const resolvedVerboseLevel =
-          normalizeVerboseLevel(
-            turn.queued.run.verboseLevelOverride ??
-              activeEntry?.verboseLevel ??
-              turn.queued.run.verboseLevel,
-          ) ?? "off";
-        const preparation = {
-          cfg: config,
-          followupRun: turn.queued,
-          promptForEstimate: turn.queued.prompt,
-          defaultModel: params.defaults.defaultModel,
-          sessionEntry: activeEntry,
-          sessionStore,
-          sessionKey: replySessionKey,
-          storePath: params.defaults.storePath,
-          opts: { ...params.defaults.opts, runId: turn.runId },
-          resolvedVerboseLevel,
-          runtimePolicySessionKey: turn.queued.run.runtimePolicySessionKey,
-          onCompactionNotice: notifyPreflightCompaction,
-        };
-        const preflightAdmission = readPendingUserTurnTranscriptAdmission(
-          preparation.followupRun.userTurnTranscriptRecorder,
-        );
-        const trace = params.trace;
-        const tracePhase = <T>(phase: string, runPhase: () => Promise<T>) =>
-          trace ? trace(phase, runPhase) : runPhase();
-        try {
-          activeEntry = await tracePhase("reply.preflight_compaction", () =>
-            runSessionCompactionIfNeeded({
-              ...preparation,
-              replyOperation: operation,
-              pendingUserEntryId: preflightAdmission?.entryId,
-              abortSignal: operation.abortSignal,
-              // Compaction decides whether work is needed, then replans from the
-              // checkpoint result. A queued source must not bypass this memory write.
-              beforeCompaction: async (entry) => {
-                await admitReplyMaintenance(turn, replySessionKey, assertAdmissionCurrent);
-                const flushed = await tracePhase("reply.memory_flush", () =>
-                  runMemoryFlushIfNeeded({
-                    ...preparation,
-                    preflightAdmission,
-                    replyOperation: operation,
-                    abortSignal: operation.abortSignal,
-                    sessionEntry: entry,
-                  }),
-                );
-                turn.memoryFlushAttempted ||= flushed.outcome !== "skipped";
-                session.publish(flushed.sessionEntry);
-                operation.abortSignal.throwIfAborted();
-                if (flushed.outcome === "exhausted") {
-                  await preparation.onCompactionNotice?.("memory_flush_degraded");
-                }
-                return flushed.sessionEntry;
-              },
-              onCompactionStart: () => operation.setPhase("preflight_compacting"),
-              onSessionIdChanged: (sessionId) => operation.updateSessionId(sessionId),
-            }),
-          );
-        } catch (error) {
-          const recorder = preparation.followupRun.userTurnTranscriptRecorder;
-          if (recorder && buildPreflightCompactionFailureText(formatErrorMessage(error)) !== null) {
-            try {
-              // Keep approved input after failed maintenance without claiming a recovery turn.
-              await recorder.persistApproved({
-                expectedSessionId: operation.sessionId,
-                beforeFreshMessageCommit: () => {
-                  operation.abortSignal.throwIfAborted();
-                  if (operation.lifecycleGeneration) {
-                    assertAgentRunLifecycleGenerationCurrent(operation.lifecycleGeneration);
-                  }
-                },
-              });
-            } catch (persistError) {
-              logVerbose(
-                `user turn not kept after failed preflight: ${formatErrorMessage(persistError)}`,
-              );
-            }
-          }
-          throw error;
-        }
         if (activeEntry) {
           session.publish(activeEntry);
           activeEntry = session.current() ?? activeEntry;
@@ -635,20 +513,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
           });
         if (text) {
           turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
-        }
-      }
-      if (
-        pendingTerminalCompactionNotice &&
-        turn.sendPolicy === "allow" &&
-        turn.queued.currentInboundEventKind !== "room_event"
-      ) {
-        const noticeEntry = await readNoticeSessionEntry();
-        if (resolveTurnSendPolicy(noticeEntry, turn.queued) === "allow") {
-          await params.onCompactionNotice?.(
-            pendingTerminalCompactionNotice.phase,
-            pendingTerminalCompactionNotice.text,
-            turn,
-          );
         }
       }
       if (automaticSuccessor) {
@@ -691,7 +555,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
     } finally {
       try {
         if (queuedFollowupAdmitted) {
-          await settleQueuedFollowupPresentation(params.defaults.opts?.onQueuedFollowupSettled);
+          await settleQueuedFollowupPresentation(
+            params.defaults.opts?.onQueuedFollowupSettled,
+            admissionFailed ? "failed" : "aborted",
+          );
         }
       } finally {
         try {

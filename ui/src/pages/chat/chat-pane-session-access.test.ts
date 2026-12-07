@@ -16,7 +16,6 @@ import {
 } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import {
   createPaneHeaderWorkspaceFixture,
   createTestChatPane,
@@ -396,10 +395,10 @@ it.each(["FORBIDDEN", "UNAVAILABLE"])(
     pane.headerPresentation.renameValue = "A new title";
     pane.commitHeaderRename();
     await vi.waitFor(() => expect(state.lastError).toBe("Mutation rejected"));
-    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? EXPECTED_CHAT_REFUSAL : failure);
+    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
     state.lastError = null;
     await pane.restoreArchivedSession(state.sessionKey, "session-a");
     expect(state.lastError).toBe("Mutation rejected");
-    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? EXPECTED_CHAT_REFUSAL : failure);
+    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
   },
 );

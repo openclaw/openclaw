@@ -218,14 +218,14 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
             </div>
           ) : undefined}
         </fieldset>
+        {props.editingJob && props.canManage ? (
+          <CronScratchEditor
+            jobId={props.editingJob.id}
+            gateway={props.gateway}
+            getRetired={props.getActionRetired}
+          />
+        ) : undefined}
       </div>
-      {props.editingJob && props.canManage ? (
-        <CronScratchEditor
-          jobId={props.editingJob.id}
-          gateway={props.gateway}
-          getRetired={props.getActionRetired}
-        />
-      ) : undefined}
       {props.mode === "create" && props.canManage ? (
         <EditorActions {...props} onCancel={() => props.onClosePanel()} />
       ) : props.mode === "job" && props.phoneLayout && props.editingJob ? (
@@ -330,7 +330,7 @@ function PromptBlock(
   return (
     <div class="cron-prompt cron-prompt--editing">
       <div class="cron-prompt__sheet">
-        <Show when={props.mode === "job" || props.cloning}>
+        <Show when={(props.mode === "job" && props.canManage) || props.cloning}>
           <textarea
             id={inputIdForField("name")}
             class="cron-prompt__name"

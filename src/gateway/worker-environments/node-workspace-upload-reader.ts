@@ -273,14 +273,14 @@ export async function readNodeWorkspaceUpload(params: {
       );
     });
     stagingRoot = await fsp.mkdtemp(path.join(params.temporaryRoot, "upload-"));
-    for (const entry of transferEntries) {
-      try {
+    try {
+      const symlinks: { destination: string; target: string }[] = [];
+      for (const entry of transferEntries) {
         const destination = nodeWorkspaceTransferEntryPath(stagingRoot, entry.path);
         await fsp.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
         assertCurrent();
         if (entry.type === "symlink") {
-          await fsp.symlink(entry.target, destination);
-          assertCurrent();
+          symlinks.push({ destination, target: entry.target });
         } else {
           const handle = await fsp.open(destination, "wx", entry.mode);
           try {
@@ -290,19 +290,24 @@ export async function readNodeWorkspaceUpload(params: {
           }
           assertCurrent();
         }
-      } catch (error) {
-        if (error instanceof NodeWorkspaceTransferInvalidError) {
-          throw error;
-        }
-        if (params.signal.aborted || !params.isAuthorized()) {
-          throw error;
-        }
-        throw new NodeWorkspaceTransferInvalidError(
-          "staging",
-          "Workspace transfer payload could not be staged",
-          { cause: error },
-        );
       }
+      // No parent-directory or file writes may follow an uploaded symlink.
+      for (const { destination, target } of symlinks) {
+        await fsp.symlink(target, destination);
+        assertCurrent();
+      }
+    } catch (error) {
+      if (error instanceof NodeWorkspaceTransferInvalidError) {
+        throw error;
+      }
+      if (params.signal.aborted || !params.isAuthorized()) {
+        throw error;
+      }
+      throw new NodeWorkspaceTransferInvalidError(
+        "staging",
+        "Workspace transfer payload could not be staged",
+        { cause: error },
+      );
     }
     let gitHistory: WorkerWorkspaceGitHistory | undefined;
     let gitPackPath: string | undefined;
@@ -369,7 +374,6 @@ export async function readNodeWorkspaceUpload(params: {
     try {
       await assertWorkspaceMatchesManifest({
         root: stagingRoot,
-        manifest: current,
         entries: transferEntries,
       });
     } catch (error) {

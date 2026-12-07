@@ -304,9 +304,11 @@ export async function buildBrowserGatewayConnectPlan({
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
           "inline-widgets",
+          "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
           "question-form-message",
+          "question-requester-session",
           ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",

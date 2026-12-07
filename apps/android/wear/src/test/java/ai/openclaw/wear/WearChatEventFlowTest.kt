@@ -749,6 +749,51 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun silentFinalAcrossSequenceGapAllowsFollowUpInSameChat() =
+    withFlow { flow ->
+      flow.send()
+      assertEquals(flow.runId, flow.state.pendingReply?.runId)
+      flow.historyMessages = """[{"role":"user","content":"Hello"}]"""
+      // The phone skipped event 1. History covers final 2 but has no silent assistant row.
+      flow.emit("final", eventSequence = 2)
+      assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
+      flow.vm.sendReply("Follow-up")
+      flow.idle()
+      assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+    }
+
+  @Test
+  fun lostTerminalWithoutAssistantTextAllowsFollowUpInSameChat() {
+    val terminals =
+      listOf(
+        "completedRunId" to WearReplyOutcome.Final,
+        "abortedRunId" to WearReplyOutcome.Aborted,
+        "failedRunId" to WearReplyOutcome.Error,
+      )
+    for ((field, outcome) in terminals) {
+      withFlow { flow ->
+        flow.historyTerminal = field to "earlier-run"
+        flow.send()
+        assertEquals(flow.runId, flow.state.pendingReply?.runId)
+        flow.historyMessages = """[{"role":"user","content":"Hello","idempotencyKey":"${flow.runId}:user"}]"""
+        flow.dropTerminal(field)
+        if (outcome == WearReplyOutcome.Aborted) {
+          flow.abortAccepted = false
+          flow.vm.abort()
+        } else {
+          flow.vm.refresh()
+        }
+        flow.idle()
+        assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
+        assertEquals(outcome, flow.state.replyTerminal?.outcome)
+        flow.vm.sendReply("Follow-up")
+        flow.idle()
+        assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+      }
+    }
+  }
+
+  @Test
   fun terminalOnlyFinalCanFinishAfterHistoryConfirmsNoAssistantReply() =
     withFlow { flow ->
       flow.send()
@@ -1699,6 +1744,51 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun retryOfCancelledInputSendsTheSameTextOnceWithAFreshKey() =
+    withFlow { flow ->
+      flow.sendFails = true
+      flow.send()
+      val cancelled = flow.runId
+      flow.sendErrorCode = "chat-input-cancelled"
+      val rejection = CompletableDeferred<Unit>()
+      flow.sendGate = rejection
+      flow.send()
+      flow.sendFails = false
+      rejection.complete(Unit)
+      flow.idle()
+      assertTrue(flow.runId != cancelled)
+      assertEquals(listOf(cancelled, cancelled, flow.runId), flow.sentRunIds)
+      assertEquals(listOf("Hello", "Hello", "Hello"), flow.sentMessages)
+      assertEquals(flow.runId, flow.state.pendingReply?.runId)
+      assertNull(flow.state.failure)
+    }
+
+  @Test
+  fun stopDuringCancelledReplayNeverStartsAReplacement() {
+    for (stopAnswersFirst in listOf(false, true)) {
+      withFlow { flow ->
+        flow.sendFails = true
+        flow.send()
+        val cancelled = flow.runId
+        flow.sendErrorCode = "chat-input-cancelled"
+        flow.sendGate = CompletableDeferred()
+        flow.send()
+        flow.abortAccepted = !stopAnswersFirst
+        if (!stopAnswersFirst) flow.abortGate = CompletableDeferred()
+        flow.vm.abort()
+        flow.idle()
+        flow.sendGate?.complete(Unit)
+        flow.idle()
+        flow.abortGate?.complete(Unit)
+        flow.idle()
+        assertEquals(listOf(cancelled, cancelled), flow.sentRunIds)
+        assertNull(flow.vm.drafts.value[flow.state.draftTarget])
+        assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+      }
+    }
+  }
+
+  @Test
   fun rejectedRetryPreservesUncertainDeliveryAcrossFailureAndRediscovery() {
     for (code in listOf("INVALID_REQUEST", "invalid_request")) {
       for (disconnected in listOf(false, true)) {
@@ -2084,6 +2174,44 @@ class WearChatEventFlowTest {
       flow.idle()
       assertEquals(listOf(oldRun, oldRun), flow.sentRunIds)
       assertEquals("Edited message", checkNotNull(flow.vm.drafts.value[target]).text)
+    }
+
+  @Test
+  fun completedRetryWithoutAnAssistantMessageAllowsFollowUp() =
+    withFlow { flow ->
+      flow.sendFails = true
+      flow.send()
+      flow.sendFails = false
+      flow.sendAck =
+        buildJsonObject {
+          put("runId", flow.runId)
+          put("status", "ok")
+        }
+      flow.send()
+      assertTrue(flow.vm.sendReply("Follow-up"))
+    }
+
+  @Test
+  fun retryAfterThePhoneDisconnectsAndAnotherClientStopsTheRunAllowsFollowUp() =
+    withFlow { flow ->
+      val firstAck = CompletableDeferred<Unit>()
+      flow.sendGate = firstAck
+      flow.send()
+      val original = flow.sentRunIds.single()
+      flow.changeReachablePhone(null)
+      firstAck.cancel()
+      flow.idle()
+      // Another client stops the run before any assistant text. The phone forwards runId and status.
+      flow.sendAck =
+        buildJsonObject {
+          put("runId", original)
+          put("status", "timeout")
+        }
+      flow.changeReachablePhone("phone-a")
+      flow.sendGate = null
+      flow.send()
+      assertEquals(listOf(original, original), flow.sentRunIds)
+      assertTrue("A stopped retry must allow the next message without reopening the chat", flow.vm.sendReply("Follow-up"))
     }
 
   @Test
@@ -3343,6 +3471,7 @@ class WearChatEventFlowTest {
     val sentMessages = mutableListOf<String>()
     var historyMessages = "[]"
     var historyRun: JsonObject? = null
+    var historyTerminal: Pair<String, String>? = null
     var historyGate: CompletableDeferred<Unit>? = null
     var historyFails = false
     var sendGate: CompletableDeferred<Unit>? = null
@@ -3676,6 +3805,7 @@ class WearChatEventFlowTest {
                 put("sessionKey", request.params.getValue("sessionKey"))
                 put("messages", Json.parseToJsonElement(historyMessages))
                 historyRun?.let { put("inFlightRun", it) }
+                historyTerminal?.let { (field, id) -> put(field, id) }
               }
             historyGate?.await()
             snapshot
@@ -3761,6 +3891,11 @@ class WearChatEventFlowTest {
         )
       }
       idle()
+    }
+
+    fun dropTerminal(field: String) {
+      sequence += 1
+      historyTerminal = field to runId
     }
 
     fun emit(

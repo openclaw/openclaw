@@ -2,7 +2,6 @@ import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
-  AgentCompactionMaxSummaryCharsSchema,
   AgentModelMapSchema,
   AgentModelPolicySchema,
   WorkspaceFileModeSchema,
@@ -142,49 +141,15 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     .strictObject({
       /** Enable embedded proactive auto-compaction. Default: true. */
       enabled: z.boolean().optional(),
-      mode: z.union([z.literal("default"), z.literal("safeguard")]).optional(),
       /**
-       * Id of a registered compaction provider plugin.
-       * When set, the provider's summarize() is called instead of the
-       * built-in summary request. Falls back to built-in on failure.
+       * Precompute a summary while an idle session's prompt cache is still warm and apply it
+       * only if the session returns after the cache expired. Default: false.
        */
-      provider: z.string().optional(),
-      /** Thinking level for embedded OpenClaw compaction summaries. Default: low. */
-      thinkingLevel: z.union([AgentThinkingLevelSchema, z.literal("inherit")]).optional(),
+      idle: z.boolean().optional(),
       /** Embedded OpenClaw keepRecentTokens budget used for cut-point selection. */
       keepRecentTokens: z.number().int().positive().optional(),
-      /** Maximum persisted client-side summary characters. Default: 16000. */
-      maxSummaryChars: AgentCompactionMaxSummaryCharsSchema.optional(),
-      /** Identifier-preservation instruction policy for compaction summaries. */
-      identifierPolicy: z.union([z.literal("strict"), z.literal("off")]).optional(),
-      /** Preserve this many most-recent user/assistant turns verbatim in compaction summary context. */
-      recentTurnsPreserve: z.number().int().min(0).max(12).optional(),
-      /** Optional quality-audit retries for safeguard compaction summaries. */
-      qualityGuard: z
-        .strictObject({
-          /** Enable compaction summary quality audits and regeneration retries. Default: false. */
-          enabled: z.boolean().optional(),
-          /** Maximum regeneration retries after a failed quality audit. Default: 1 when enabled. */
-          maxRetries: z.number().int().nonnegative().optional(),
-        })
-        .optional(),
-      /** Optional estimated-pressure threshold; hard window admission remains active. */
-      midTurnPrecheck: z
-        .strictObject({
-          /**
-           * Reserve compaction headroom against estimated tool-loop pressure. Default: false.
-           */
-          enabled: z.boolean().optional(),
-        })
-        .optional(),
       /** Post-compaction session memory index sync mode. */
       postIndexSync: z.enum(["off", "async", "await"]).optional(),
-      /** H2/H3 section names from AGENTS.md to inject after compaction. */
-      postCompactionSections: z.array(z.string()).optional(),
-      /** Optional provider/model or configured bare alias for compaction summarization.
-       * When set, compaction uses this model instead of the agent's primary model.
-       * Falls back to the primary model when unset. */
-      model: z.string().optional(),
       /** Safety window in seconds for each built-in compaction model request (default: 180). */
       timeoutSeconds: z.number().int().positive().optional(),
       /** Pre-compaction memory flush (agentic turn). Default: enabled. */
@@ -202,9 +167,9 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         })
         .optional(),
       /**
-       * Byte threshold for normal preflight local compaction (bytes, or a byte-size
-       * string like "20mb"). Set to 0 or leave unset to disable. Also caps Codex
-       * app-server native rollouts; oversized native threads restart fresh.
+       * History seed bound for runtimes that start a fresh thread from OpenClaw
+       * history (bytes, or a byte-size string like "20mb"). Set to 0 or leave
+       * unset to disable.
        */
       maxActiveTranscriptBytes: NonNegativeByteSizeSchema.optional(),
       /**

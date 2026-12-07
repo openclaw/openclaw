@@ -10,6 +10,7 @@ import {
 import { waitForFast } from "../../test/wait-for.ts";
 import {
   type AgentPicker,
+  openTestPopover,
   createWorkboardView,
   buttonByLabel,
   requireButton,
@@ -31,6 +32,9 @@ describe("WorkboardView", () => {
       renderView({ client });
       const loading = loadWorkboard({ host, client });
       renderView({ client });
+      // Unknown and zero are different even when the user actually opens the menus.
+      openTestPopover(requireButton(container, "Filters"));
+      openTestPopover(requireButton(container, "Status: All work"));
       const resultContent =
         ".workboard-empty-state, .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
       expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
@@ -448,9 +452,9 @@ describe("WorkboardView", () => {
   });
 
   it.each(["board", "agent"] as const)("filters cards through the %s picker", (kind) => {
-    const onBoardFilterChange = vi.fn();
+    const onNavigate = vi.fn();
     const { state, container, renderView } = createWorkboardView({
-      ...(kind === "board" ? { onBoardFilterChange } : {}),
+      ...(kind === "board" ? { onNavigate } : {}),
       agentsList:
         kind === "agent"
           ? {
@@ -524,7 +528,7 @@ describe("WorkboardView", () => {
     expect(container.textContent).not.toContain(hiddenTitle);
     expect(container.textContent).toContain("Ops work");
     if (kind === "board") {
-      expect(onBoardFilterChange).toHaveBeenCalledWith("ops");
+      expect(onNavigate).toHaveBeenCalledWith("ops");
     } else {
       expect(state.agentFilter).toBe("ops");
       filterPicker(container, "Agent").onSelect("workboard-dispatcher");

@@ -208,9 +208,9 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
-      messageToolAvailable: toolBridge.availableTools.some((tool) => tool.name === "message"),
+      messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
-      sessionStatusAvailable: toolBridge.availableTools.some(
+      sessionStatusAvailable: toolBridge.callableTools.some(
         (tool) => tool.name === "session_status",
       ),
     });

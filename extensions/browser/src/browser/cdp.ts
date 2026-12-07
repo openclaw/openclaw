@@ -115,6 +115,9 @@ export async function captureScreenshot(opts: {
 export async function createTargetViaCdp(opts: {
   cdpUrl: string;
   url: string;
+  /** The profile's CDP policy for the endpoint and its discovery. */
+  cdpPolicy: SsrFPolicy;
+  /** The page navigation policy for `url`. */
   ssrfPolicy?: SsrFPolicy;
   timeouts?: CdpActionTimeouts;
   signal?: AbortSignal;
@@ -129,8 +132,8 @@ export async function createTargetViaCdp(opts: {
       allowOperatorPages: opts.allowOperatorPages,
     }),
   });
-  const configuredCdpPin = await assertCdpEndpointAllowed(opts.cdpUrl, opts.ssrfPolicy);
-  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.ssrfPolicy);
+  const configuredCdpPin = await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
+  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
 
   const endpoint = await resolveCdpWebSocketDiscovery(opts.cdpUrl, async (discoveryUrl) => {
     let version: { webSocketDebuggerUrl?: string } | null = null;

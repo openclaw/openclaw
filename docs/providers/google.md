@@ -192,6 +192,18 @@ billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gem
 OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
 but keeps configured refs unchanged; choose a replacement model yourself.
 
+<a id="mid-conversation-instructions" />
+
+## Runtime context
+
+OpenClaw sends runtime context as user-side content on both Interactions and
+GenerateContent. Each later request preserves the same content and position,
+including tool-result continuations, retries, and later turns.
+
+Interactions keeps `store: false` full-history replay without chaining interaction
+IDs. OpenClaw does not promote runtime context to a position-dependent
+`system_input` step.
+
 ## Capabilities
 
 | Capability             | Supported                     |

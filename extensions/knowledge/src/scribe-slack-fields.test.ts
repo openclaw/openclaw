@@ -5,20 +5,12 @@ import { openStartDialog, pluginButton } from "./scribe-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
 import { defaultOptions, runPrompt, scribeById, scribeSetup } from "./scribes-catalog.js";
 import type { PluginReadiness, ScribeDetection, ScribeJob } from "./scribes-state.js";
-import { fixture } from "./scribes-view.test-support.js";
+import { buttonNamed, fixture, installScribeDialogStub } from "./scribes-view.test-support.js";
 
 const slack = scribeById("slack")!;
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-// HTMLDialogElement is incomplete in jsdom.
-Object.assign(HTMLDialogElement.prototype, {
-  showModal(this: HTMLDialogElement) {
-    this.open = true;
-  },
-  close(this: HTMLDialogElement) {
-    this.open = false;
-  },
-});
+installScribeDialogStub();
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -39,8 +31,6 @@ const open = (
   });
 const box = (dialog: HTMLDialogElement, id: string) =>
   dialog.querySelector<HTMLInputElement>(`#${id}`)!;
-const startButton = (dialog: HTMLDialogElement) =>
-  [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Start")!;
 
 it("offers the Slack user token only when the account has one, and DMs on request", () => {
   const without = open({ bot: true, user: false });
@@ -66,7 +56,7 @@ it("offers the Slack user token only when the account has one, and DMs on reques
       ),
     ),
   );
-  expect(startButton(withToken).disabled).toBe(false);
+  expect(buttonNamed(withToken, "Start").disabled).toBe(false);
 });
 
 it("asks the owner to turn on the user token when the Slack account has no bot token", () => {
@@ -74,9 +64,9 @@ it("asks the owner to turn on the user token when the Slack account has no bot t
   expect(dialog.textContent).toContain("This Slack account has no bot token");
   const tokenBox = box(dialog, "scribe-slack-user-token");
   expect(tokenBox.checked).toBe(false);
-  expect(startButton(dialog).disabled).toBe(true);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(true);
   tokenBox.click();
-  expect(startButton(dialog).disabled).toBe(false);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(false);
   expect(dialog.querySelector("textarea")!.value).toContain(
     "- Slack user token: also read every channel the owner's Slack user token can access",
   );
@@ -87,7 +77,7 @@ it("blocks starting until the Slack account runs, and connects it on the Channel
   expect(dialog.textContent).toContain(
     "Slack plugin installed, not connected to your Slack account",
   );
-  expect(startButton(dialog).disabled).toBe(true);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(true);
   const assign = vi.fn();
   vi.stubGlobal("location", { assign });
   pluginButton("/ui", slack.plugin!, "needs-sign-in").click();

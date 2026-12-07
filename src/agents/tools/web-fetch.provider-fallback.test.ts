@@ -265,8 +265,8 @@ describe("web_fetch", () => {
   it("keeps cached host spill files scoped to the writer's exact session", async () => {
     failDirectFetch();
     setProvider(async () => ({ text: "host spill content ".repeat(500) }));
-    const owner = { agentId: "main", sessionKey: randomUUID() };
-    const other = { ...owner, sessionKey: randomUUID() };
+    const owner = { agentId: "main", sessionId: randomUUID() };
+    const other = { ...owner, sessionId: randomUUID() };
     const firstTool = fallbackTool({ maxChars: 800 }, owner);
     const first = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
     const cached = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
@@ -398,6 +398,56 @@ describe("web_fetch", () => {
     expect(secondDetails.cached).toBeUndefined();
   });
 
+  it.each([
+    ["download", "application/pdf", "%PDF-1.6"],
+    ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
+    ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
+    [
+      "asset-id",
+      "application/octet-stream",
+      "%PDF-1.6",
+      { "content-disposition": "attachment; filename=report.pdf" },
+    ],
+  ])("reads document %s", async (path, type, body, extra?: Record<string, string>) => {
+    const headers = { "content-type": type, ...extra };
+    global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+    await expect(execute(tool, path)).rejects.toThrow(/document/i);
+    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+    expect((await execute(tool, path)).details).toMatchObject({
+      text: expect.stringContaining("Quarterly revenue: 42"),
+    });
+  });
+
+  it.each(["/download/42", "/download.php?id=42"])(
+    "reads a document redirected to %s",
+    async (location) => {
+      const server = createServer((request, response) => {
+        if (request.url === "/report.pdf") {
+          response.writeHead(302, { location });
+          response.end();
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end("%PDF-1.6");
+      });
+      try {
+        const url = `${await listenLoopback(server)}/report.pdf`;
+        const tool = fallbackTool({
+          cacheTtlMinutes: 0,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        })!;
+        await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
+        setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+        expect((await tool.execute("read-document", { url })).details).toMatchObject({
+          text: expect.stringContaining("Quarterly revenue: 42"),
+        });
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
+
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
@@ -412,6 +462,35 @@ describe("web_fetch", () => {
       extractMode: "markdown",
       maxChars: 20_000,
     });
+  });
+
+  it.each([
+    ["blocked hostnames", { ssrfPolicy: { blockedHostnames: ["blocked.example"] } }, undefined],
+    ["a hostname allowlist", {}, ["example.com"]],
+  ])(
+    "returns the direct-fetch error without the provider under %s",
+    async (_policy, fetch: FetchConfig, hostnameAllowlist) => {
+      failDirectFetch();
+      const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
+      setProvider(providerExecute);
+      const tool = createWebFetchTool({
+        config: { tools: { web: { fetch } } },
+        sandboxed: false,
+        hostnameAllowlistRef: { value: hostnameAllowlist },
+      });
+
+      await expect(execute(tool, "host-policy")).rejects.toThrow("network failed");
+      expect(providerExecute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a provider result whose final URL is on a private host", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "private body", finalUrl: "http://127.0.0.1:8082/" }));
+
+    await expect(execute(fallbackTool(), "private-final-url")).rejects.toThrow(
+      "private/internal/special-use",
+    );
   });
 
   it("cancels an unread error response when provider fallback throws", async () => {
@@ -602,6 +681,17 @@ describe("web_fetch", () => {
       vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation(
         fetchWithWebToolsNetworkGuardMock,
       );
+    });
+
+    it("returns CSV rows when the server labels the download as Excel", async () => {
+      const csv = "region,revenue\nNorth,42";
+      mockHttpResponse(csv, {
+        headers: {
+          "content-type": "application/vnd.ms-excel",
+          "content-disposition": 'attachment; filename="report.csv"',
+        },
+      });
+      expect((await fetchContract("download")).text).toContain(csv);
     });
 
     it("preserves literal HTML text in HTTP failure diagnostics", async () => {

@@ -15,6 +15,7 @@ import { onTrustedMessageAuditEvent } from "../audit/message-audit-events.js";
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { resolveSessionLifecycleTerminal } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   type AgentEventRuntimePayload,
@@ -29,6 +30,7 @@ import {
 import { captureAgentRunTerminalPersistence } from "../infra/agent-run-terminal-writes.js";
 import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import {
   onGatewaySuspendAdmissionChange,
   retainGatewayRootWorkAdmissionContinuation,
@@ -38,6 +40,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import {
@@ -45,6 +48,10 @@ import {
   onSessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import {
+  isProviderRefusalNoticeText,
+  resolvePublicLifecycleErrorNotice,
+} from "../shared/assistant-error-format.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -74,15 +81,31 @@ import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-pers
 import { sessionObserverScopeKey } from "./session-observer-model.js";
 import { createSessionObserver } from "./session-observer.js";
 import {
+  tryResolveRunLookupAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
 
 /** Register gateway runtime event subscriptions and return unsubscribe handles. */
 export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionParams) {
   const getScopedRpcSource = (runId: string) =>
     getRpcSourceForGateway(runId, params.resolveGatewayContext);
+  const sessionEventPublication = {
+    sessionEventSubscribers: params.sessionEventSubscribers,
+    sessionMessageSubscribers: params.sessionMessageSubscribers,
+    getSessionRowProjection: params.getSessionRowProjection,
+    resolveGatewayContext: params.resolveGatewayContext,
+    broadcast: (...args: Parameters<typeof params.broadcast>) =>
+      runWithMainThreadTask("gateway:session-event", () => params.broadcast(...args), "publish"),
+    broadcastToConnIds: (...args: Parameters<typeof params.broadcastToConnIds>) =>
+      runWithMainThreadTask(
+        "gateway:session-event",
+        () => params.broadcastToConnIds(...args),
+        "publish",
+      ),
+  };
   // Collection changes gate new work; the writer retains accepted work and maintenance.
   const auditRecorder = createAuditEventRecorder({
     getConfig: getRuntimeConfig,
@@ -124,7 +147,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       // Accepted notifications outlive their producer's scope. agentUnsub joins
       // them before clients and the row projection close.
       const publication = runWithRetainedGatewayRootWork(() =>
-        runOutsideAsyncWorkScope(() => broadcastSessionActivitySummary(target, params)),
+        runOutsideAsyncWorkScope(() =>
+          broadcastSessionActivitySummary(target, sessionEventPublication),
+        ),
       ).catch((error: unknown) =>
         params.log.warn("Activity summary publication failed", { error }),
       );
@@ -247,6 +272,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 ? { row: null }
                 : {
                     ...snapshot,
+                    withholdEventFailure:
+                      event !== undefined && record?.facts?.pendingFailure(event.runId) === event,
                     ...(record ? { storePath: record.storeTarget.storePath } : {}),
                   };
             },
@@ -262,9 +289,13 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             clearTrackedActiveRun,
             settleTrackedTerminal,
             trackTrackedRunTerminalPersistence,
-            delegateChatError: (runId) => {
+            delegateChatError: (runId, event, linked) => {
               const entry = getScopedRpcSource(runId);
-              if (!entry || entry.adapter.kind === "agent") {
+              const presentation = entry?.adapter.chatFailurePresentation;
+              if (presentation?.event === event) {
+                return presentation.promise;
+              }
+              if (linked || !entry || entry.adapter.kind === "agent") {
                 return false;
               }
               // Source dispatch owns this response while native terminal persistence settles.
@@ -303,14 +334,16 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const transcriptPublications = new Map<Promise<false | void>, Promise<boolean>>();
   const getTranscriptUpdateHandler = createLazyRuntimeSurface(
     getSessionEvents,
-    ({ createTranscriptUpdateBroadcastHandler }) => createTranscriptUpdateBroadcastHandler(params),
+    ({ createTranscriptUpdateBroadcastHandler }) =>
+      createTranscriptUpdateBroadcastHandler(sessionEventPublication),
   );
   const getLifecycleEvents = createLazyRuntimeModule(
     () => import("./server-session-lifecycle-events.js"),
   );
   const getLifecycleEventHandler = createLazyRuntimeSurface(
     getLifecycleEvents,
-    ({ createLifecycleEventBroadcastHandler }) => createLifecycleEventBroadcastHandler(params),
+    ({ createLifecycleEventBroadcastHandler }) =>
+      createLifecycleEventBroadcastHandler(sessionEventPublication),
   );
 
   const isNonLifecycleDeliveryCurrent = () => true;
@@ -377,7 +410,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !lifecycleGeneration ||
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
-          entry.adapter.projectSessionTerminalPending = terminal;
+          setRpcSourceTerminalProjection(entry, terminal);
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&
@@ -407,6 +440,17 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           evt.sessionKey ??
           trackedIdentity?.sessionKey ??
           runContext?.sessionKey;
+        // A terminal without a run or a lookup owner has no session to persist or notify.
+        if (
+          terminal &&
+          !knownSessionKey &&
+          !sessionAgentId &&
+          !runContext &&
+          !trackedEntry &&
+          !tryResolveRunLookupAgentId(getRuntimeConfig())
+        ) {
+          return;
+        }
         const trackedLifecycleGeneration = trackedEntry
           ? getRpcSourceLifecycleGeneration(trackedEntry)
           : undefined;
@@ -433,6 +477,34 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           ? (evt.terminalPersistence ?? captureAgentRunTerminalPersistence(evt.runId))
           : {};
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
+          const presentation = trackedEntry?.adapter.chatFailurePresentation;
+          if (
+            presentation &&
+            definitiveTerminal &&
+            terminalOwnerCurrent &&
+            trackedIdentity?.storePath &&
+            getScopedRpcSource(clientRunId) === trackedEntry &&
+            getRpcSourceForGateway(
+              evt.runId,
+              params.resolveGatewayContext,
+              captureRuntimeSessionTarget(
+                {
+                  storePath: trackedIdentity.storePath,
+                  physicalPaths: params.getSessionRowProjection?.()?.physicalPaths,
+                },
+                { sessionKey, agentId },
+              ),
+            ) === trackedEntry &&
+            resolveSessionLifecycleTerminal(evt).status === "failed" &&
+            evt.data.suppressErrorNotice !== true &&
+            evt.data.errorKind !== "state_contention" &&
+            resolvePublicLifecycleErrorNotice(evt.data)?.source !== "policy" &&
+            ![evt.data.error, evt.data.errorNotice].some(
+              (text) => typeof text === "string" && isProviderRefusalNoticeText(text),
+            )
+          ) {
+            presentation.event = evt;
+          }
           const persistence = sessionLifecyclePersistence.observe({
             sessionKey,
             ...(agentId ? { agentId } : {}),
