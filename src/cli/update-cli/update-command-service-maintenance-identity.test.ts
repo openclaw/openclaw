@@ -316,16 +316,21 @@ describe("service fingerprint", () => {
     };
   }
 
-  it.each(["command", "state"])(
-    "keeps the blocking Gateway's %s profile and recovery action through failure normalization",
+  it.each(["command", "state", "loaded launchd label"])(
+    "keeps the blocking Gateway's %s and recovery action through failure normalization",
     (profileSource) =>
       withServiceHome(async (home) => {
-        mockProcessPlatform("linux");
+        const launchd = profileSource === "loaded launchd label";
+        mockProcessPlatform(launchd ? "darwin" : "linux");
         const unit = "custom-sibling.service";
-        const env = { HOME: home, OPENCLAW_SYSTEMD_UNIT: unit };
+        const env = {
+          HOME: home,
+          OPENCLAW_SYSTEMD_UNIT: unit,
+          OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.discovered",
+        };
         const service = mockMaintenanceService(home);
         vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([{ env }]);
-        vi.spyOn(gatewayService, "readGatewayServiceState").mockResolvedValue({
+        const state: GatewayServiceState = {
           installed: true,
           loadState: { status: "loaded" },
           running: true,
@@ -338,7 +343,23 @@ describe("service fingerprint", () => {
             },
           },
           runtime: { status: "running", pid: fixtureGatewayPid, systemd: { unit } },
-        });
+        };
+        const target = "gui/501/ai.openclaw.loaded";
+        const sourcePath = path.join(home, "retained.plist");
+        if (launchd) {
+          vi.spyOn(gatewayBindings, "readManagedGatewayBindingState").mockResolvedValue({
+            ...state,
+            launchAgent: {
+              target,
+              sourcePath,
+              program: "/usr/local/bin/node",
+              programArguments: gatewayCommand(home).programArguments,
+              environment: {},
+            },
+          });
+        } else {
+          vi.spyOn(gatewayService, "readGatewayServiceState").mockResolvedValue(state);
+        }
         const failure = await publish({ HOME: home, OPENCLAW_PROFILE: "selected" }).then(
           () => {
             throw new Error("Expected shared-install refusal");
@@ -355,25 +376,42 @@ describe("service fingerprint", () => {
           exitCode: 1,
           failureFacts: failure.failureFacts.map((fact) => createUpdateFailureFact(fact)),
         };
-        const summary = renderUpdateRunSummary({
-          status: "failed",
+        const run = {
+          status: "failed" as const,
           reason: failure.reason,
+          origin: { nextAction: "Run `openclaw triage` to diagnose and repair the failed update." },
           steps: [
             {
               step: step.name,
-              status: "failed",
+              status: "failed" as const,
               exitCode: step.exitCode,
               detail: summarizeUpdateStepFailure(step),
               failureFacts: step.failureFacts,
             },
           ],
-        });
+        };
+        const summary = renderUpdateRunSummary(run);
         expect(failure.reason).toBe("runtime-artifact-publication");
-        expect(summary).toMatch(/Gateway ["“]?rescue["”]? still uses this installation/);
+        expect(summary).toContain(
+          launchd ? 'Gateway "ai.openclaw.loaded" still uses' : 'Gateway "rescue" still uses',
+        );
         expect(summary).toMatch(/Stop that Gateway.*retry the update.*start it/);
-        for (const diagnostic of [root, unit, "runtime-artifact-publication", "selected"]) {
+        for (const diagnostic of [
+          root,
+          unit,
+          target,
+          sourcePath,
+          env.OPENCLAW_LAUNCHD_LABEL,
+          "runtime-artifact-publication",
+          "selected",
+          "openclaw triage",
+        ]) {
           expect(summary).not.toContain(diagnostic);
         }
+        const manualCommand = "openclaw --profile selected update";
+        expect(renderUpdateRunSummary(run, { manualCommand })).toContain(
+          `run \`${manualCommand}\` in your terminal`,
+        );
         expect(isUpdateRunTerminalNoticeText(summary)).toBe(true);
         expectNoServiceCalls(service.stop, service.start, service.restart, service.install);
       }),

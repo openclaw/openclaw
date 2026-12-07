@@ -306,7 +306,7 @@ export async function assertManagedGatewayArtifactPublication(params: {
         state.command?.environment?.OPENCLAW_PROFILE?.trim() ||
         state.env.OPENCLAW_PROFILE?.trim() ||
         (state.launchAgent
-          ? resolveLaunchAgentLabel(binding.env)
+          ? path.posix.basename(state.launchAgent.target)
           : binding.windowsStartupEntry
             ? path.win32.parse(binding.windowsStartupEntry).name
             : process.platform === "win32"
@@ -319,7 +319,7 @@ export async function assertManagedGatewayArtifactPublication(params: {
       throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
         nextAction,
         failureFacts: [message, nextAction].map((message) => ({
-          check: "runtime-artifact-publication",
+          check: "shared-install-gateway",
           code: "runtime-artifact-publication",
           message,
         })),

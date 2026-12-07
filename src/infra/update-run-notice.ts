@@ -213,12 +213,19 @@ export function renderUpdateRunSummary(
           : keptServing && run.verification.serviceRunning
             ? run.verification.runningVersion
             : undefined);
-    const artifactBlocker = selected
-      .flatMap((step) => step.failureFacts ?? [])
-      .filter((fact) => fact.code === "runtime-artifact-publication")
-      .map((fact) => fact.message)
-      .filter(Boolean)
-      .join(" ");
+    const sharedGatewayBlocker =
+      run.reason === "runtime-artifact-publication"
+        ? selected
+            .flatMap((step) => step.failureFacts ?? [])
+            .filter(
+              (fact) =>
+                fact.check === "shared-install-gateway" &&
+                fact.code === "runtime-artifact-publication",
+            )
+            .map((fact) => fact.message)
+            .filter(Boolean)
+            .join(" ")
+        : "";
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,
@@ -229,10 +236,10 @@ export function renderUpdateRunSummary(
               : `The previous version (${serving}) is still serving.`,
           ]
         : []),
-      artifactBlocker
-        ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${artifactBlocker}`
+      sharedGatewayBlocker
+        ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
         : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
-      artifactBlocker && !options.manualCommand && !run.origin?.nextAction
+      sharedGatewayBlocker && !options.manualCommand
         ? UPDATE_RUN_DETAILS
         : run.origin?.nextAction && !options.manualCommand
           ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
