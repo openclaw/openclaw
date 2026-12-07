@@ -12,6 +12,7 @@ const enUpdateHistory = {
       none: "No updates recorded yet.",
       loadFailed: "Couldn’t load recent updates.",
       updated: "Updated to {version}",
+      repaired: "Repaired {version}",
       rolledBack: "Update to {version} rolled back",
       failed: "Update to {version} didn’t finish",
       skipped: "Update to {version} skipped",

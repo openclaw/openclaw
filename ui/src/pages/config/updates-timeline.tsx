@@ -26,16 +26,18 @@ registerEnglishCatalog(registerUpdateActionsEnglish);
 registerEnglishCatalog(registerUpdateHistoryEnglish);
 
 const RECENT = 3;
-const STEP_PHASES = {
-  prepare: ["requested", "staging"],
-  check: ["validating", "repairing"],
-  restart: ["activating", "restarting"],
-  verify: ["verifying"],
-} satisfies Record<string, UpdateRunPhase[]>;
-type Step = keyof typeof STEP_PHASES;
-const STEPS = Object.keys(STEP_PHASES) as Step[];
-const stepOf = (phase: string) =>
-  STEPS.find((step) => (STEP_PHASES[step] as readonly string[]).includes(phase));
+const STEPS = ["prepare", "check", "restart", "verify"] as const;
+type Step = (typeof STEPS)[number];
+const STEP_OF: Partial<Record<string, Step>> = {
+  requested: "prepare",
+  staging: "prepare",
+  validating: "check",
+  repairing: "check",
+  activating: "restart",
+  restarting: "restart",
+  verifying: "verify",
+} satisfies Partial<Record<UpdateRunPhase, Step>>;
+const stepOf = (phase: string) => STEP_OF[phase];
 
 export type TimedUpdateRun = {
   run: UpdateRunRecord;
@@ -153,9 +155,7 @@ function projectSteps(run: UpdateRunRecord) {
   const timing = projectUpdateRunTiming(run);
   const current = run.status === "running" ? (stepOf(run.phase) ?? "verify") : undefined;
   const steps = STEPS.map((step) => {
-    const phases = timing.phases.filter((phase) =>
-      (STEP_PHASES[step] as readonly string[]).includes(phase.step),
-    );
+    const phases = timing.phases.filter((phase) => stepOf(phase.step) === step);
     let ms: number | undefined;
     let openAt: number | undefined;
     for (const { span } of phases) {
@@ -176,8 +176,12 @@ function projectSteps(run: UpdateRunRecord) {
           : "todo";
     return { step, status, ms, openAt };
   });
-  // A step the updater never recorded still ran when a later step did.
-  const last = steps.findLastIndex((step) => step.status !== "todo");
+  // A step the updater never recorded still ran when a later step did; a release update's
+  // launcher ready check ends the restart, so a succeeded run records no separate verify.
+  const last =
+    run.status === "succeeded" && !isUpdateRepairRun(run)
+      ? steps.length
+      : steps.findLastIndex((step) => step.status !== "todo");
   for (const [index, step] of steps.entries()) {
     if (step.status === "todo" && index < last) {
       step.status = "done";
@@ -452,7 +456,9 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
   const title = () => {
     const version = versionLabel(run());
     return {
-      succeeded: t("updates.history.updated", { version }),
+      succeeded: isUpdateRepairRun(run())
+        ? t("updates.history.repaired", { version })
+        : t("updates.history.updated", { version }),
       "rolled-back": t("updates.history.rolledBack", { version }),
       failed: t("updates.history.failed", { version }),
       skipped: t("updates.history.skipped", { version }),

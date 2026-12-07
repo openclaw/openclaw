@@ -340,6 +340,19 @@ describe("renderUpdates", () => {
     expect(beta.checked).toBe(true);
   });
 
+  it("keeps the current state and policy when the update history read fails", async () => {
+    const history = createDeferred<never>();
+    renderUpdates({ historyClient: { request: () => history.promise } as never });
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
+    history.reject(new Error("Request failed"));
+    await waitForSolid(() =>
+      expect(container.textContent).toContain("Couldn’t load recent updates."),
+    );
+    // The typical-update estimate reads the same history; its failure stays in the timeline.
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
+    expect(toggle("Automatic updates")).toBeDefined();
+  });
+
   it("reports a configless extended-stable package install by the Gateway channel and gates auto-apply", () => {
     // A direct `npm install -g openclaw@extended-stable` never writes update.channel;
     // the Gateway still resolves and publishes extended-stable as the schedule channel.
@@ -600,8 +613,9 @@ describe("renderUpdates", () => {
         },
       });
 
-      expect(container.textContent?.includes(reason)).toBe(recovery);
+      expect(container.textContent).toContain(reason);
       expect(container.textContent?.includes("Retry update")).toBe(recovery);
+      expect(container.textContent?.includes("openclaw triage")).toBe(recovery);
     },
   );
 

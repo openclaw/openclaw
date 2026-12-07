@@ -168,9 +168,12 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ) ?? null,
     { loadingValue: null },
   );
-  const checking = () =>
-    props.update.updateStatusRefreshing ||
-    (Boolean(props.statusRead) && (isPending(completion) || latest(completion) === null));
+  // A memo keeps the pending probe out of render effects that also translate copy.
+  const checking = createMemo(
+    () =>
+      props.update.updateStatusRefreshing ||
+      (Boolean(props.statusRead) && (isPending(completion) || latest(completion) === null)),
+  );
   const history = createUpdateHistory({
     get client() {
       return props.historyClient;
@@ -245,7 +248,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         : checkRequired()
           ? t("updates.page.checkRequired")
           : "";
-  // Optional context: never hold the current state or the policy controls for the ledger read.
+  // Optional context: read only under the boundaries below, so a pending or failed ledger
+  // read never holds or replaces the current state or the policy controls.
   const typical = createMemo(() => typicalUpdate(history()), { loadingValue: null });
 
   // The one state at the top of the timeline. Each state names its own next action.
@@ -574,7 +578,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               "failed";
           return (
             <UpdateEvent
-              tone={state.kind === "history" ? ("muted" as "quiet") : "danger"}
+              tone={state.kind === "history" ? "quiet" : "danger"}
               icon="alertTriangle"
               title={statusTitle().title}
             >
@@ -649,8 +653,15 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             }
             title={statusTitle().title}
           >
-            <Show when={props.update.updateStatusBanner?.tone === "info"}>
-              <p class="updates-event__body">{props.update.updateStatusBanner!.text}</p>
+            <Show when={props.update.updateStatusBanner}>
+              {(banner) => (
+                <p
+                  class="updates-event__body"
+                  role={banner().tone === "info" ? undefined : "status"}
+                >
+                  {banner().text}
+                </p>
+              )}
             </Show>
             <Show when={campaign()}>
               <p class="updates-event__body updates-countdown" role="timer" aria-live="off">
@@ -705,9 +716,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                     </Show>
                   </p>
                 </Show>
-                <Show when={typicalText()}>
-                  <p>{typicalText()}</p>
-                </Show>
                 <div class="updates-actions">
                   <Show when={props.canUpdate}>
                     <UpdateButton
@@ -732,6 +740,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                     </button>
                   </Show>
                 </div>
+                <Errored fallback={null}>
+                  <Show when={typicalText()}>
+                    <p class="muted">{typicalText()}</p>
+                  </Show>
+                </Errored>
               </div>
             </Show>
           </UpdateEvent>
@@ -832,7 +845,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 )}
               >
                 <Loading
-                  fallback={<li class="updates-more muted">{t("updates.page.checking")}</li>}
+                  fallback={
+                    <li class="updates-more muted" data-loading>
+                      {t("updates.page.checking")}
+                    </li>
+                  }
                 >
                   <PastUpdates
                     history={history}
@@ -958,34 +975,36 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 />
               </Show>
             </Show>
-            <Show when={typical()}>
-              {(value) => (
-                <SettingsRow
-                  info
-                  title={t("updates.history.facts.typical")}
-                  description={t("updates.history.facts.typicalHint", {
-                    count: String(value().count),
-                  })}
-                  control={
-                    <span>
-                      {t("updates.history.facts.typicalValue", {
-                        total: formatUpdateRunDuration(value().totalMs),
-                      })}
-                      <Show when={value().downtimeMs}>
-                        {(ms) => (
-                          <span class="muted">
-                            {" · "}
-                            {t("updates.history.facts.typicalOffline", {
-                              downtime: formatUpdateRunDuration(ms()),
-                            })}
-                          </span>
-                        )}
-                      </Show>
-                    </span>
-                  }
-                />
-              )}
-            </Show>
+            <Errored fallback={null}>
+              <Show when={typical()}>
+                {(value) => (
+                  <SettingsRow
+                    info
+                    title={t("updates.history.facts.typical")}
+                    description={t("updates.history.facts.typicalHint", {
+                      count: String(value().count),
+                    })}
+                    control={
+                      <span>
+                        {t("updates.history.facts.typicalValue", {
+                          total: formatUpdateRunDuration(value().totalMs),
+                        })}
+                        <Show when={value().downtimeMs}>
+                          {(ms) => (
+                            <span class="muted">
+                              {" · "}
+                              {t("updates.history.facts.typicalOffline", {
+                                downtime: formatUpdateRunDuration(ms()),
+                              })}
+                            </span>
+                          )}
+                        </Show>
+                      </span>
+                    }
+                  />
+                )}
+              </Show>
+            </Errored>
           </div>
           <div class="updates-facts__links">
             <Show when={props.update.updateStatusCheckBanner || now().kind === "status"}>

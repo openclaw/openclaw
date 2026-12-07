@@ -326,7 +326,7 @@
   overflow-wrap: anywhere;
 }
 
-.updates-steps__step[data-step="restart"] .updates-steps__detail {
+.updates-steps__step[data-step="restart"]:not([data-status="todo"]) .updates-steps__detail {
   color: var(--warn);
 }
 
@@ -422,6 +422,11 @@
 
   .updates-layout__facts {
     position: static;
+  }
+
+  /* Below the timeline, the facts would jump when past updates arrive; show them once. */
+  .updates-layout:has(.updates-more[data-loading]) .updates-layout__facts {
+    display: none;
   }
 }
 
