@@ -139,12 +139,22 @@ describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
           notifyOnExit: false,
         });
         const result = await tool.execute("gateway-identity-probe", {
-          command: `${probe}; openclaw; OPENCLAW_STATE_DIR=${quoteCliArg(path.join(root, "scratch"))} openclaw`,
+          command: `${probe}; openclaw; OPENCLAW_STATE_DIR=${quoteCliArg(path.join(root, "scratch"))} openclaw; OPENCLAW_GATEWAY_PORT=18810 openclaw`,
           yieldMs: 120_000,
         });
-        return readExecText(result);
+        clearGatewayAgentCliShim();
+        const local = resolvePreparedExecEnvironment({
+          execParams: { command: "openclaw status" },
+          host: "gateway",
+          defaultPathPrepend: [],
+          warnings: [],
+        });
+        return `${readExecText(result)}${local.env.OPENCLAW_GATEWAY_PORT}`;
       });
-      expect(output).toBe(",,;synthetic-gateway-token,18809,ai.openclaw.custom;,,;");
+      // Shell, own state, scratch state, explicit port, then a local run with no launcher to grant it back.
+      expect(output).toBe(
+        ",,;synthetic-gateway-token,18809,ai.openclaw.custom;,,;synthetic-gateway-token,18810,ai.openclaw.custom;18809",
+      );
     }));
 
   it("renders an upgrade-stable Homebrew interpreter into the launcher", () =>

@@ -61,10 +61,20 @@ export async function prepareGatewayAgentCliShim(): Promise<void> {
     );
   const environment = render(Object.entries(invocation.env ?? {}));
   // Exec children do not inherit Gateway identity. Grant it back only while the caller
-  // still selects this Gateway's state, so a scratch state never reaches this Gateway.
-  const identity = render(
-    GATEWAY_IDENTITY_ENV_KEYS.flatMap((key) => (env[key] ? [[key, env[key]]] : [])),
-  );
+  // still selects this Gateway's state, so a scratch state never reaches this Gateway;
+  // a value the caller set on purpose wins.
+  const identity = GATEWAY_IDENTITY_ENV_KEYS.flatMap((key) => {
+    const value = env[key];
+    if (!value) {
+      return [];
+    }
+    const [assignment] = render([[key, value]]);
+    return [
+      platform === "win32"
+        ? `if not defined ${key} ${assignment}`
+        : `[ -n "\${${key}+x}" ] || ${assignment}`,
+    ];
+  });
   const selectedState = `${env.OPENCLAW_STATE_DIR ?? ""}|${env.OPENCLAW_CONFIG_PATH ?? ""}`;
   const content =
     platform === "win32"
@@ -117,8 +127,11 @@ exec ${[command, ...args].map(quoteCliArg).join(" ")} "$@"
   }
 }
 
-/** Withhold Gateway identity from an exec child; the Gateway CLI launcher grants it back. */
+/** Withhold Gateway identity from an exec child once the Gateway CLI launcher can grant it back. */
 export function omitGatewayIdentityEnv(env: Record<string, string>): Record<string, string> {
+  if (!gatewayAgentCliState.binDir) {
+    return env;
+  }
   for (const key of GATEWAY_IDENTITY_ENV_KEYS) {
     delete env[key];
   }
