@@ -81,12 +81,7 @@ import {
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export type UpdateRunOutcome =
-  | {
-      status: "pending";
-      target: { version: string };
-      releaseRoot: string;
-      record?: UpdateRunRecord;
-    }
+  | { status: "pending"; record?: UpdateRunRecord }
   | ({ status: "in-place" } & HistoricalDevTarget)
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
@@ -416,7 +411,7 @@ export async function prepareUpdate(params: {
           });
         }
       } else {
-        staging = await allocateStaging({ kind: targetKind }, prefix);
+        staging = await allocateStaging({}, prefix);
         gitCheckout = targetKind === "git" && install.kind === "git" ? install.checkout : undefined;
         try {
           target = await resolveTarget({
@@ -651,8 +646,6 @@ export async function prepareUpdate(params: {
       // migrated the database beyond this CLI's reader floor.
       return {
         status: "pending",
-        target: { version: prepared.version },
-        releaseRoot,
         ...(firstSwitch ? { record } : {}),
       };
     } catch (error) {

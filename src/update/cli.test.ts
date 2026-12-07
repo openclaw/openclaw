@@ -281,7 +281,7 @@ it("prepares one first-switch run without restarting or reopening state after tr
       status: "running",
       phase: "activating",
     });
-    return { status: "pending", releaseRoot: root, target: { version: VERSION }, record };
+    return { status: "pending", record };
   });
   await runReleaseUpdateCli({
     json: true,
@@ -502,7 +502,7 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
       if (scenario === "expired-before-restart") {
         vi.setSystemTime(deadline);
       }
-      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+      return { status: "pending" };
     });
     if (scenario === "restart-unconfirmed") {
       restartReply.mockRejectedValueOnce(
