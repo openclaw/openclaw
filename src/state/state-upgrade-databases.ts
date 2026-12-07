@@ -119,7 +119,8 @@ function readVersion(
 }
 
 function hasRollbackJournal(pathname: string): boolean {
-  return (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+  const physicalPath = fs.realpathSync.native(pathname);
+  return (fs.statSync(`${physicalPath}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
 }
 
 export async function discoverDatabases(

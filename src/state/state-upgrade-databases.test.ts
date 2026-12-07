@@ -200,9 +200,14 @@ it("inventories live stores in place during the update check while a writer comm
   }
 });
 
-it.each([false, true])(
-  "still inspects a hot rollback journal through a private copy (legacy-auth scan: %s)",
-  async (legacyAuthScan) => {
+it.each([
+  { legacyAuthScan: false, symlink: false },
+  { legacyAuthScan: true, symlink: false },
+  { legacyAuthScan: false, symlink: true },
+  { legacyAuthScan: true, symlink: true },
+])(
+  "still inspects a hot rollback journal through a private copy (legacy-auth scan: $legacyAuthScan, symlink: $symlink)",
+  async ({ legacyAuthScan, symlink }) => {
     const root = dirs.make("state-boundary-hot-journal-");
     const { state, main, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
     if (legacyAuthScan) {
@@ -223,9 +228,17 @@ it.each([false, true])(
     db.exec("PRAGMA cache_size = 1; BEGIN; UPDATE rig SET b = randomblob(4096)");
     process.kill(process.pid, "SIGKILL");`;
     spawnSync(process.execPath, ["-e", crash]);
+    let journalPath = `${main.file}-journal`;
+    if (symlink) {
+      const physicalFile = path.join(dirs.make("state-boundary-hot-target-"), "physical.sqlite");
+      fs.renameSync(main.file, physicalFile);
+      fs.renameSync(journalPath, `${physicalFile}-journal`);
+      fs.symlinkSync(physicalFile, main.file);
+      journalPath = `${physicalFile}-journal`;
+    }
     const bytes = () => ({
       database: fs.readFileSync(main.file),
-      journal: fs.readFileSync(`${main.file}-journal`),
+      journal: fs.readFileSync(journalPath),
     });
     const before = bytes();
     expect(before.journal.length).toBeGreaterThan(0);
