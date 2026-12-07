@@ -71,4 +71,44 @@ describe("openai default models", () => {
       [OPENAI_DEFAULT_MODEL]: { alias: "GPT" },
     });
   });
+
+  it("allowlists both string and object-form chain fallback refs", () => {
+    const next = applyOpenAIProviderConfig({
+      agents: {
+        defaults: {
+          model: {
+            primary: "anthropic/claude-opus-4-6",
+            fallbacks: [
+              "openai/gpt-5.2",
+              { model: "anthropic/claude-sonnet-4-6@anthropic:work", thinking: "high" },
+            ],
+          },
+        },
+      },
+    } as OpenClawConfig);
+
+    expect(Object.keys(next.agents?.defaults?.models ?? {}).sort()).toEqual(
+      [
+        "anthropic/claude-opus-4-6",
+        "anthropic/claude-sonnet-4-6@anthropic:work",
+        "openai/gpt-5.2",
+        OPENAI_DEFAULT_MODEL,
+      ].sort(),
+    );
+  });
+
+  it("preserves an object-form fallback entry while filling the missing primary", () => {
+    const next = applyOpenAIConfig({
+      agents: {
+        defaults: {
+          model: { fallbacks: [{ model: "anthropic/claude-sonnet-4-6", thinking: "low" }] },
+        },
+      },
+    } as OpenClawConfig);
+
+    expect(next.agents?.defaults?.model).toEqual({
+      primary: OPENAI_DEFAULT_MODEL,
+      fallbacks: [{ model: "anthropic/claude-sonnet-4-6", thinking: "low" }],
+    });
+  });
 });
