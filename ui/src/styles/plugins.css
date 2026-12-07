@@ -2625,6 +2625,14 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     padding: 0;
   }
 
+  /* While Sign in stands in for the switch, the buttons share the row and the gear keeps its size. */
+  .settings-page.oc-app-surface
+    .plugin-catalog-detail--rail
+    .plugin-catalog-detail__actions
+    > .plugin-catalog-detail__settings {
+    flex: none;
+  }
+
   .plugin-catalog-detail--rail .plugin-catalog-detail__actions-divider {
     display: none;
   }
