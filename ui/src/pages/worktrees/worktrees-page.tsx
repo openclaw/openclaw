@@ -8,6 +8,7 @@ import {
   Loading,
   Show,
 } from "solid-js";
+import { titleForRoute } from "../../app-navigation.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -221,7 +222,13 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     <>
       <HubPageHeader<SessionHubTab>
         active="worktrees"
-        title={t("tabs.sessions")}
+        title={
+          <>
+            {t("tabs.sessions")}
+            {/* The hub keeps one visible title; the heading still names this section. */}
+            <span class="sr-only">: {titleForRoute("worktrees")}</span>
+          </>
+        }
         tabs={sessionHubTabs("worktrees", (tab) => model.context.navigate(tab))}
         docsUrl={WORKTREES_DOCS_URL}
         class="sessions-hub-header"

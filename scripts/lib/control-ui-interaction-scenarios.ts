@@ -1768,7 +1768,7 @@ async function prepareSessions(page: Page, gateway: MockGatewayControls) {
   const after = (
     await gateway.getRequests("sessions.list", { source: "sessions-page", limit: 1000 })
   ).length;
-  await filters.locator(".sessions-filter-popover__more summary").click();
+  await filters.locator(".sessions-filter-popover__more > summary").click();
   const limit = filters.getByLabel("Limit", { exact: true });
   await limit.fill("1000");
   await limit.press("Tab");

@@ -180,7 +180,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sessions-controls .sessions-new-session.btn.primary {
+.sessions-controls a.sessions-new-session.btn.primary {
   height: 36px;
   margin-inline-start: 4px;
   padding: 0 12px;
@@ -344,7 +344,7 @@
   font-weight: 700;
 }
 
-.session-row__main {
+a.session-row__main {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -997,18 +997,44 @@
 }
 
 .sessions-filter-popover__heading,
-.sessions-filter-popover__more > summary {
+.sessions-filter-popover__more > .settings-disclosure__summary {
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
 
-.sessions-filter-popover__more > summary {
+/* The shared disclosure, set as a quiet "More" heading with its chevron first. */
+.sessions-filter-popover__more > .settings-disclosure__summary {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   cursor: default;
 }
 
-.sessions-filter-popover__more > summary:focus-visible {
+.sessions-filter-popover__more > .settings-disclosure__summary .settings-row__desc {
+  color: inherit;
+  font: inherit;
+}
+
+.sessions-filter-popover__more > .settings-disclosure__summary .settings-row__control {
+  margin: 0;
+}
+
+.sessions-filter-popover__more .settings-disclosure__chevron svg {
+  width: 12px;
+  height: 12px;
+}
+
+.sessions-filter-popover__more > .settings-subrows {
+  padding: 0;
+}
+
+.sessions-filter-popover__more > .settings-disclosure__summary:focus-visible {
   outline: none;
   border-radius: var(--radius-sm);
   box-shadow: var(--focus-ring);

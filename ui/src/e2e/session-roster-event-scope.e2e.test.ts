@@ -24,7 +24,11 @@ suite.define(() => {
       let heldRequest = false;
       try {
         await page.goto(`${suite.server.baseUrl}sessions`);
-        const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+        // Refresh lives in Filters; the list itself updates live.
+        await page.getByRole("button", { name: "Filters", exact: true }).click();
+        const refresh = page
+          .locator(".sessions-filter-popover:popover-open")
+          .getByRole("button", { name: "Refresh", exact: true });
         await refresh.waitFor();
         await gateway.waitForRequest("sessions.subscribe");
         await waitForSessionRosterHydration(page);
@@ -45,7 +49,8 @@ suite.define(() => {
         await page.clock.runFor(50);
         await page.clock.resume();
 
-        expect(await refresh.getAttribute("aria-label")).toBe("Refresh");
+        expect((await refresh.textContent())?.trim()).toBe("Refresh");
+        expect(await refresh.getAttribute("aria-busy")).toBeNull();
         expect(await refresh.isEnabled()).toBe(true);
       } finally {
         if (heldRequest) {

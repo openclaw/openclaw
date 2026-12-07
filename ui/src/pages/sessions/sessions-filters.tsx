@@ -11,6 +11,7 @@ import { IconButton, iconButtonClass } from "../../components/solid/icon-button.
 import { Icon } from "../../components/solid/icon.tsx";
 import { PhoneSheet } from "../../components/solid/phone-sheet.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
@@ -327,8 +328,12 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
         ) : undefined}
       </div>
       {/* Window controls rarely change; they stay one click away. */}
-      <details class="sessions-filter-popover__more" open={advancedActive()}>
-        <summary>{t("sessionsView.moreFilters")}</summary>
+      <SettingsDisclosure
+        quiet
+        class="sessions-filter-popover__more"
+        open={advancedActive()}
+        title={t("sessionsView.moreFilters")}
+      >
         <div class="sessions-filter-popover__grid">
           <For each={filterInputs}>
             {([key, suffix, labelKey]) => {
@@ -354,7 +359,7 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
             }}
           </For>
         </div>
-      </details>
+      </SettingsDisclosure>
       <div class="sessions-filter-popover__footer">
         <button
           type="button"
