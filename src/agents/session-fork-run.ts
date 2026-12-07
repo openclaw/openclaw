@@ -48,6 +48,7 @@ import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-promp
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
+import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
   readSessionForkRequesterFromTurn,
@@ -192,6 +193,7 @@ export function resolveSessionForkModel(params: {
 /**
  * Admits a fork before any model call: every fork tool must pass the source session's policy.
  * Returns the session's durable workspace (never a throwaway worktree), or undefined to refuse.
+ * Throws for a model the fork's built-in runtime cannot call.
  */
 export async function prepareSessionFork(params: {
   config: OpenClawConfig;
@@ -206,6 +208,30 @@ export async function prepareSessionFork(params: {
   // exec is not on the owner-only list: a fork runs it only for a caller with owner authority.
   if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
+  }
+  // A fork always runs on OpenClaw's built-in runtime. A model that only a plugin agent runtime
+  // serves (an ACP agent's own models) has no provider there, so name that instead of failing
+  // the run with "Unknown model".
+  const { provider, model: modelId } = params.model;
+  if (!findNormalizedProviderValue(params.config.models?.providers, provider)) {
+    const [{ resolveProviderRefOwnership }, { resolveAgentHarnessSelectionDecision }] =
+      await Promise.all([
+        import("../plugins/providers.js"),
+        import("./harness/selection-decision.js"),
+      ]);
+    if (resolveProviderRefOwnership({ provider, config: params.config }).status === "unowned") {
+      const selection = resolveAgentHarnessSelectionDecision({
+        provider,
+        modelId,
+        config: params.config,
+        agentId: params.source.agentId,
+      });
+      if (!selection.builtIn) {
+        throw new Error(
+          `${provider}/${modelId} runs only in the ${selection.harness.label} agent runtime, so background work on this chat cannot use it. Switch the chat to a model from a configured provider and try again.`,
+        );
+      }
+    }
   }
   const { prepareConversationCapabilityProfile } =
     await import("./conversation-capability-profile.js");
