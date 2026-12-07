@@ -122,6 +122,22 @@ describe("sessions view", () => {
     expect(initial.onLoadMore).not.toHaveBeenCalled();
   });
 
+  it("renders loaded rows in steps before asking the Gateway for more", async () => {
+    const onLoadMore = vi.fn();
+    const rows = Array.from({ length: 60 }, (_, index) =>
+      createRow("agent:main:row-" + index, { updatedAt: 100 - index }),
+    );
+    const result = { ...buildMultiResult(rows), hasMore: true, nextOffset: 60 };
+    await renderSettled(result, { onLoadMore });
+    expect(queryAll(".session-row")).toHaveLength(50);
+    getButton(".sessions-load-more button")?.click();
+    flush();
+    expect(queryAll(".session-row")).toHaveLength(60);
+    expect(onLoadMore).not.toHaveBeenCalled();
+    getButton(".sessions-load-more button")?.click();
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
   it("starts each row with its agent's avatar, never the agent column", () => {
     renderView([
       createRow("agent:main:chat-one"),

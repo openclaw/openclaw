@@ -306,7 +306,11 @@
 
 /* The creator overlaps the agent; a cut ring separates them on any background. */
 .session-row__lead--creator .session-row__agent {
-  mask: radial-gradient(circle 10px at calc(100% - 6px) calc(100% - 6px), transparent 9.5px, #000 10px);
+  mask-image: radial-gradient(
+    circle 10px at calc(100% - 6px) calc(100% - 6px),
+    transparent 9.5px,
+    black 10px
+  );
 }
 
 .session-row__creator {

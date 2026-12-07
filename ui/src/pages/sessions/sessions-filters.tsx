@@ -71,14 +71,14 @@ const SESSION_GROUP_MODE_LABELS = {
 } as const satisfies Record<SessionsGroupBy, string>;
 
 /** Filters that narrow the roster; search and Active/Archived/All live in the row. */
-export function countActiveSessionFilters(props: SessionFilterValues): number {
+export function countActiveSessionFilters(values: SessionFilterValues): number {
   return [
-    props.activeMinutes.trim() !== "",
-    props.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT),
-    !props.includeGlobal,
-    props.includeUnknown,
-    props.groupFilter !== null,
-    props.ownerFilter !== null,
+    values.activeMinutes.trim() !== "",
+    values.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT),
+    !values.includeGlobal,
+    values.includeUnknown,
+    values.groupFilter !== null,
+    values.ownerFilter !== null,
   ].filter(Boolean).length;
 }
 
