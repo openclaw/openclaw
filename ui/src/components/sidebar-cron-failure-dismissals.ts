@@ -1,3 +1,4 @@
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
@@ -44,17 +45,23 @@ export async function importCronFailureDismissals(
     }
     const at = deferred.get(id);
     try {
-      const result = await client.request<{ acknowledgedAtMs: number | null }>(
-        "cron.acknowledgeFailure",
-        at === undefined ? { id, adopt: true } : { id, failedAtMs: at },
-      );
+      const shouldRetire = await client
+        .request<{ acknowledgedAtMs: number | null }>(
+          "cron.acknowledgeFailure",
+          at === undefined ? { id, adopt: true } : { id, failedAtMs: at },
+        )
+        .then(
+          (result) => at !== undefined || typeof result.acknowledgedAtMs === "number",
+          (error: unknown) => readCronJobNotFoundError(error)?.jobId === id,
+        );
       if (!isCurrent()) {
         return;
       }
+      if (!shouldRetire) {
+        continue;
+      }
       if (at === undefined) {
-        if (typeof result.acknowledgedAtMs === "number") {
-          retireLegacyCronDismissal(key, id);
-        }
+        retireLegacyCronDismissal(key, id);
       } else {
         const storage = getSafeLocalStorage();
         const pendingKey = deferredCronFailurePrefix(key) + id;

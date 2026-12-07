@@ -3,6 +3,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -385,6 +386,46 @@ describe("sidebar attention source publication", () => {
 
     await waitForFast(() => expect(localStorage.getItem(deferredKey)).toBeNull());
     expect(loadDismissals(key)).toEqual({ openClawIdRecoveryUse: ["existing"] });
+  });
+
+  it("retries temporary automation errors but retires missing jobs across connections", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const retry = vi.fn();
+    const request = respond({
+      "cron.list": () => cronPage("archive"),
+      "models.authStatus": () => emptyAuth(),
+      "users.prefs.get": () => ({ status: "ok", entries: {} }),
+      "cron.acknowledgeFailure": (params) => {
+        const id = isRecord(params) ? params.id : undefined;
+        if (id === "retry") {
+          retry();
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
+        }
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Automation not found",
+          details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
+        });
+      },
+    });
+    const harness = gateway(request, true);
+    const key = resolveSidebarAttentionKey(harness.gateway)!;
+    const deferredKey = deferredCronFailurePrefix(key) + "deleted-deferred";
+    localStorage.setItem(key, JSON.stringify({ cronFailed: ["deleted-legacy", "retry"] }));
+    localStorage.setItem(deferredKey, "17");
+    store = activate(harness);
+
+    await waitForFast(() => expect(localStorage.getItem(deferredKey)).toBeNull());
+    expect(loadDismissals(key).cronFailed).toEqual(["retry"]);
+    store.dispose();
+    store = activate(harness);
+    await waitForFast(() => expect(retry).toHaveBeenCalledTimes(2));
+    expect(request.mock.calls.filter(([method]) => method === "cron.acknowledgeFailure")).toEqual([
+      ["cron.acknowledgeFailure", { id: "deleted-legacy", adopt: true }],
+      ["cron.acknowledgeFailure", { id: "retry", adopt: true }],
+      ["cron.acknowledgeFailure", { id: "deleted-deferred", failedAtMs: 17 }],
+      ["cron.acknowledgeFailure", { id: "retry", adopt: true }],
+    ]);
   });
 
   it("keeps a saved account dismissal while its auth status is unavailable", async () => {
