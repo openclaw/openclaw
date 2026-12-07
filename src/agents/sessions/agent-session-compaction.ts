@@ -351,6 +351,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Overflow recovery narrows the request budget to the window the endpoint serves,
       // which can be smaller than the catalog window.
       const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
+      // Dense content measures above the local estimate. Scale the cold history by the
+      // provider's measurement over the history it measured, so history and output fit.
+      const measured = estimateContextTokens(this.agent.state.messages);
+      const measuredScale =
+        measured.lastUsageIndex === null
+          ? 1
+          : measured.usageTokens /
+            (fixedTokens +
+              estimateCompactionHistoryTokens(
+                this.agent.state.messages.slice(0, measured.lastUsageIndex + 1),
+              ));
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -386,8 +397,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             systemPrompt,
             tools,
             options: coldOptions,
-            // Dense content measures above the estimate; the measured context scales the
-            // estimate so the history plus the summary output fit the serving window.
             promptTokens: servingWindow
               ? Math.floor(
                   ((servingWindow -
@@ -399,11 +408,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                         coldOptions.reasoning,
                       ),
                     )) /
-                    Math.max(
-                      1,
-                      preparation.tokensBefore /
-                        (fixedTokens + estimateCompactionHistoryTokens(this.agent.state.messages)),
-                    ) -
+                    Math.max(1, measuredScale) -
                     fixedTokens) /
                     SAFETY_MARGIN,
                 )
