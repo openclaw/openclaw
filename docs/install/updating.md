@@ -462,7 +462,9 @@ keep these invariants. Implementation details and rationale are
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
   The rollback reason lists the last startup phase the launcher observed for each
-  candidate attempt, or `unknown` if it saw no matching phase. When available,
+  candidate attempt, or `unknown` if it saw no matching phase. A candidate the
+  launcher stops before it is ready also names its failing readiness checks; the
+  recorded startup output lists every startup phase still open. When available,
   it includes the child PID, elapsed time, and exit code or signal. Find these
   details in the launcher log, `openclaw update status`, or `openclaw doctor`.
   The app alert explains the rollback and how to retry instead.
