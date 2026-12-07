@@ -396,20 +396,12 @@ export async function buildClaudeCliFallbackContextPrelude(params: {
   return sections.join("\n");
 }
 
-/** Claude CLI context prelude for a fallback retry that moves off claude-cli. */
+/** Claude CLI context prelude for a fallback retry the caller moved off claude-cli. */
 export async function resolveClaudeCliFallbackPrelude(
-  params: {
-    isFallbackRetry: boolean;
-    originalProvider: string;
-    providerOverride: string;
-    sessionEntry: SessionEntry | undefined;
-  },
+  params: { isFallbackRetry: boolean; sessionEntry: SessionEntry | undefined },
   isRawModelRun: boolean,
 ): Promise<string> {
-  return !isRawModelRun &&
-    params.isFallbackRetry &&
-    isClaudeCliProvider(params.originalProvider) &&
-    !isClaudeCliProvider(params.providerOverride)
+  return !isRawModelRun && params.isFallbackRetry
     ? await buildClaudeCliFallbackContextPrelude({
         cliSessionId: getCliSessionBinding(params.sessionEntry, "claude-cli")?.sessionId,
       })

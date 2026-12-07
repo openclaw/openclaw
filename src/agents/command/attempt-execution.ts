@@ -164,7 +164,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     completionToolPolicies !== undefined &&
     isToolAllowedByPolicies("message", Object.values(completionToolPolicies)) &&
     isRuntimeToolAllowed("message", params.opts.toolsAllow);
-  const claudeCliFallbackPrelude = await resolveClaudeCliFallbackPrelude(params, isRawModelRun);
+  const claudeCliFallbackPrelude =
+    isClaudeCliProvider(params.originalProvider) && !isClaudeCliProvider(params.providerOverride)
+      ? await resolveClaudeCliFallbackPrelude(params, isRawModelRun)
+      : "";
   const resolvedPrompt = resolveFallbackRetryPrompt({
     body: params.body,
     isFallbackRetry: params.isFallbackRetry,
