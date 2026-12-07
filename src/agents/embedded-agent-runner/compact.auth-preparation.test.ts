@@ -259,6 +259,8 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
         provider: "primary",
         modelId: "model",
         harnessId: "openclaw",
+        sessionAuthProfileId: sessionPin ? "primary:default" : undefined,
+        sessionAuthProfileSource: sessionPin ? "user" : undefined,
         authProfileStore: { ...authStore, usageStats: {} },
         env: {},
       }).plan
