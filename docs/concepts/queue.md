@@ -311,6 +311,12 @@ Queued channel input is adopted only after the session owner accepts durable
 input and recovery custody. Preparation failures before acceptance keep ingress retryable;
 failures after acceptance produce a terminal error reply without replaying the
 input. Entering the session controller alone does not complete ingress.
+One exception covers a busy native thread: when the agent harness certifies that it
+refused before sending a native turn because another run still holds the session's
+thread, and no attempt in the run has reached native work, the same run waits and
+retries (2 seconds, doubling up to 60 seconds, for at most 10 minutes). The input is
+then answered once the thread frees. Stop ends the wait. If the thread stays busy,
+the reply says the message was not processed so the sender can send it again.
 Repeated preparation errors stop renewing the waiting heartbeat, allowing the
 existing ingress watchdog to apply its retry and dead-letter policy. Normal
 capacity waits keep their heartbeat.

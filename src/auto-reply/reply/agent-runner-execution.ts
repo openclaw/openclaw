@@ -49,7 +49,11 @@ import {
   clearRecoveredAutoFallbackPrimaryProbeSelection,
   resolveRunAfterAutoFallbackPrimaryProbeRecheck,
 } from "./agent-runner-auto-fallback.js";
-import { handleAgentExecutionError } from "./agent-runner-error-handler.js";
+import {
+  handleAgentExecutionError,
+  isNativeWorkExecutionPhase,
+  type ThreadBusyRetryState,
+} from "./agent-runner-error-handler.js";
 import {
   applyMcpAppModelContext,
   type AppContextTurnParams,
@@ -244,6 +248,9 @@ async function executeAgentTurnInternalLoop(
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
   // Failed candidates cannot lend prepared facts or late callbacks to their successor.
   let toolExecutionStarted = false;
+  // Whole-run fact, including late callbacks from failed candidates: once any attempt
+  // reached native work, a later busy refusal can no longer be replayed safely.
+  let nativeWorkObserved = false;
   const createAgentRunStartCallbacks = () => {
     let active = true;
     let preparedTranscriptStart: PreparedReplyTranscriptStart | null | undefined =
@@ -305,6 +312,9 @@ async function executeAgentTurnInternalLoop(
     const signalExecutionPhaseForTyping = (
       info: Parameters<NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>>[0],
     ) => {
+      if (isNativeWorkExecutionPhase(info.phase)) {
+        nativeWorkObserved = true;
+      }
       if (!active) {
         return;
       }
@@ -370,6 +380,7 @@ async function executeAgentTurnInternalLoop(
   const notifyUserAboutCompaction = shouldNotifyUserAboutCompaction(runtimeConfig);
   let cycle: AgentFallbackCycleResult;
   let liveModelSwitchRetries = 0;
+  const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
     deferredLifecycle,
     lifecycleGeneration,
@@ -457,6 +468,8 @@ async function executeAgentTurnInternalLoop(
         runId,
         state: fallbackCycleState,
         liveModelSwitchRetries,
+        threadBusyRetry,
+        nativeWorkStarted: nativeWorkObserved || didNotifyAgentRunStart || toolExecutionStarted,
         shouldSurfaceToControlUi,
         timing: agentTurnTiming,
         modelPatch,

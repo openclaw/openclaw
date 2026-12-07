@@ -104,6 +104,17 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
   }
 }
 
+/**
+ * Owner-issued code: the native thread was busy with other work, and this attempt
+ * refused before it sent a native turn. Core may retry the same admitted run after
+ * a bounded wait, but only while the whole run has observed no native work.
+ */
+export const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarnessPreflightError {
+  return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_BUSY_CODE;
+}
+
 // The host records the selected harness where the attempt runs. Plugins can opt
 // into harness-local fallback, but cannot suppress candidates by naming an owner.
 const agentHarnessPreflightOwners = new WeakMap<AgentHarnessPreflightError, string>();

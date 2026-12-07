@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "../../../packages/retry/src/index.js";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import {
   classifyOAuthRefreshFailure,
@@ -5,6 +6,7 @@ import {
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import { CONTEXT_OVERFLOW_REPLY_CAUSE } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
@@ -15,6 +17,7 @@ import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-f
 import {
   AgentHarnessToolPolicyError,
   isAgentHarnessPreflightError,
+  isAgentHarnessThreadBusyRefusal,
 } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import {
@@ -58,6 +61,37 @@ import {
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 
 const MAX_LIVE_SWITCH_RETRIES = 2;
+// Busy native threads usually free within seconds, but cron turns and subagent work
+// can hold one for minutes. Stop still cancels the wait at any point.
+const THREAD_BUSY_RETRY_BASE_DELAY_MS = 2_000;
+const THREAD_BUSY_RETRY_MAX_DELAY_MS = 60_000;
+const THREAD_BUSY_RETRY_BUDGET_MS = 10 * 60_000;
+export const THREAD_BUSY_EXHAUSTED_TEXT =
+  "⚠️ The agent was still busy with earlier work, so this message was not processed. Send it again once that work finishes.";
+
+/** Run-scoped bookkeeping for bounded retries of certified busy-thread refusals. */
+export type ThreadBusyRetryState = { attempts: number; firstRefusedAtMs?: number };
+
+/** Phases after which an attempt may have sent native work, so its run cannot be replayed. */
+export function isNativeWorkExecutionPhase(phase: EmbeddedAgentExecutionPhase): boolean {
+  return (
+    phase === "before_agent_reply" ||
+    phase === "turn_accepted" ||
+    phase === "process_spawned" ||
+    phase === "model_call_started" ||
+    phase === "tool_execution_started" ||
+    phase === "assistant_output_started"
+  );
+}
+
+function resolveThreadBusyRetryDelayMs(state: ThreadBusyRetryState, nowMs: number) {
+  const firstRefusedAtMs = (state.firstRefusedAtMs ??= nowMs);
+  const delayMs = Math.min(
+    THREAD_BUSY_RETRY_BASE_DELAY_MS * 2 ** state.attempts,
+    THREAD_BUSY_RETRY_MAX_DELAY_MS,
+  );
+  return nowMs + delayMs - firstRefusedAtMs <= THREAD_BUSY_RETRY_BUDGET_MS ? delayMs : undefined;
+}
 
 type ErrorAction =
   | { kind: "retry"; liveModelSwitchError?: LiveSessionModelSwitchError }
@@ -71,6 +105,9 @@ export async function handleAgentExecutionError(params: {
   runId: string;
   state: AgentFallbackCycleState;
   liveModelSwitchRetries: number;
+  threadBusyRetry: ThreadBusyRetryState;
+  /** Whether any attempt in this run reached native work, including failed candidates. */
+  nativeWorkStarted: boolean;
   shouldSurfaceToControlUi: boolean;
   timing: AgentTurnTimingTracker;
   resolveVisibleReplyDelivery: () => Promise<boolean>;
@@ -263,6 +300,32 @@ export async function handleAgentExecutionError(params: {
     outcome: "error",
     error: message,
   });
+  // The harness certified that this attempt sent no native turn because another run
+  // held the thread; the host adds that no attempt in this run reached native work.
+  // Only then does the same admitted run retry, so the input is answered at most once.
+  if (isAgentHarnessThreadBusyRefusal(err) && !params.nativeWorkStarted) {
+    const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now());
+    if (delayMs === undefined) {
+      defaultRuntime.error(
+        `Agent thread stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
+      );
+      return await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT });
+    }
+    params.threadBusyRetry.attempts += 1;
+    defaultRuntime.log(
+      `Agent thread busy before any native turn; retrying run ${params.runId} in ${delayMs}ms (retry ${params.threadBusyRetry.attempts}): ${message}`,
+    );
+    try {
+      await sleepWithAbort(delayMs, turn.replyOperation?.abortSignal ?? turn.opts?.abortSignal);
+    } catch (abortError) {
+      return (
+        resolveReplyOperationAbortAction(abortError) ??
+        (await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT }))
+      );
+    }
+    params.state.pendingLifecycleTerminal = undefined;
+    return { kind: "retry" };
+  }
   // The exhausted preflight is deliberate, even if its diagnostic cause looks
   // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
   if (isAgentHarnessPreflightError(err)) {
