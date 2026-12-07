@@ -365,8 +365,16 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
   return parsed.parent_tool_use_id != null;
 }
 
-// Weekly windows are the longest plan limits; a later reset is not one of them.
-const MAX_CLAUDE_PLAN_WINDOW_MS = 8 * 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+// A reset further away than its own window is not that window's reset.
+const CLAUDE_PLAN_WINDOW_MS = new Map<unknown, number>([
+  ["five_hour", 5 * HOUR_MS],
+  ["seven_day", 7 * 24 * HOUR_MS],
+  ["seven_day_opus", 7 * 24 * HOUR_MS],
+  ["seven_day_sonnet", 7 * 24 * HOUR_MS],
+  ["seven_day_overage_included", 7 * 24 * HOUR_MS],
+]);
+const CLAUDE_PLAN_CLOCK_SKEW_MS = HOUR_MS;
 
 /** Reset time (epoch ms) of a plan limit that Claude Code reports as refusing requests. */
 export function readClaudePlanLimitResetAt(
@@ -374,22 +382,25 @@ export function readClaudePlanLimitResetAt(
   nowMs = Date.now(),
 ): number | undefined {
   const info = event.rate_limit_info;
+  if (!isRecord(info) || info.status !== "rejected" || typeof info.resetsAt !== "number") {
+    return undefined;
+  }
+  const windowMs = CLAUDE_PLAN_WINDOW_MS.get(info.rateLimitType);
   if (
-    !isRecord(info) ||
-    info.status !== "rejected" ||
-    // Spend caps ("overage") are billing state, not a plan window.
-    typeof info.rateLimitType !== "string" ||
-    !/^(?:five_hour|seven_day)/.test(info.rateLimitType) ||
+    windowMs === undefined ||
+    // Missing credits and spend caps are billing state; no plan reset clears them.
+    info.errorCode != null ||
+    info.limitScope != null ||
     // Extra usage keeps serving requests past the plan window.
     info.isUsingOverage === true ||
+    info.overageInUse === true ||
     info.overageStatus === "allowed" ||
-    info.overageStatus === "allowed_warning" ||
-    typeof info.resetsAt !== "number"
+    info.overageStatus === "allowed_warning"
   ) {
     return undefined;
   }
   const resetAtMs = info.resetsAt * 1000;
-  return resetAtMs > nowMs && resetAtMs <= nowMs + MAX_CLAUDE_PLAN_WINDOW_MS
+  return resetAtMs > nowMs && resetAtMs <= nowMs + windowMs + CLAUDE_PLAN_CLOCK_SKEW_MS
     ? resetAtMs
     : undefined;
 }

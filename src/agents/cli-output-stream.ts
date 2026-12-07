@@ -377,6 +377,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       // Subagent requests report here too, unmarked; the next served request replaces theirs.
       planLimitResetAt = readClaudePlanLimitResetAt(parsed);
     }
+    const resultPlanLimitResetAt =
+      parsed.openclaw_interim_result === true ? undefined : planLimitResetAt;
+    if (parsed.type === "result") {
+      // A refusal before this result says nothing about the requests after it.
+      planLimitResetAt = undefined;
+    }
     ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     if (
       parsed.type === "assistant" &&
@@ -465,7 +471,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         delete result.errorText;
         delete result.terminalFailure;
       } else if (result.errorText) {
-        output = { ...result, ...(planLimitResetAt ? { planLimitResetAt } : {}) };
+        output = {
+          ...result,
+          ...(resultPlanLimitResetAt ? { planLimitResetAt: resultPlanLimitResetAt } : {}),
+        };
         return;
       }
       if (claudeStreamJson && result.text) {

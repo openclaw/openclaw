@@ -89,15 +89,16 @@ export function recordCliStreamRefusalToolEffects(
 // retries, which can run on the next account before this one resets.
 const planLimitResets = new WeakMap<FailoverError, number>();
 
-/** Keeps the plan reset when this failure is itself a usage-limit notice, not another 429. */
+/** Keeps the plan reset when the failed result is itself a usage-limit notice, not another 429. */
 export function recordCliPlanLimitReset(
   error: FailoverError,
-  output: Pick<CliOutput, "planLimitResetAt"> | null | undefined,
+  output: Pick<CliOutput, "errorText" | "planLimitResetAt"> | null | undefined,
 ): FailoverError {
   if (
     output?.planLimitResetAt !== undefined &&
     error.reason === "rate_limit" &&
-    isPeriodicUsageLimitErrorMessage(error.message)
+    // On a failed exit the error message can come from stderr instead of this result.
+    isPeriodicUsageLimitErrorMessage(output.errorText ?? "")
   ) {
     planLimitResets.set(error, output.planLimitResetAt);
   }
@@ -106,7 +107,8 @@ export function recordCliPlanLimitReset(
 
 export function readCliPlanLimitRetryAfterMs(error: unknown): number | undefined {
   const resetAt = error instanceof FailoverError ? planLimitResets.get(error) : undefined;
-  return resetAt === undefined ? undefined : resetAt - Date.now();
+  const retryAfterMs = (resetAt ?? 0) - Date.now();
+  return retryAfterMs > 0 ? retryAfterMs : undefined;
 }
 
 export function resolveCliResumeAtError(

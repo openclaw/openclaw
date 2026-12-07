@@ -80,11 +80,12 @@ function createAccounts() {
     clearRuntimeAuthProfileStoreSnapshots();
     return ensureAuthProfileStore(agentDir);
   };
-  const runTurn = async (records: unknown[], exitCode = 0) => {
+  const runTurn = async (records: unknown[], exitCode = 0, stderr = "") => {
     supervisorSpawnMock.mockResolvedValueOnce(
       createManagedRun({
         ...createSuccessfulProcessExit(),
         exitCode,
+        stderr,
         stdout: records.map((record) => `${JSON.stringify(record)}\n`).join(""),
       }),
     );
@@ -133,6 +134,22 @@ it.each([
   { name: "extra usage in use", records: [limitEvent({ isUsingOverage: true }), failed()] },
   { name: "extra usage allowed", records: [limitEvent({ overageStatus: "allowed" }), failed()] },
   { name: "a spend cap", records: [limitEvent({ rateLimitType: "overage" }), failed()] },
+  { name: "extra usage reported in use", records: [limitEvent({ overageInUse: true }), failed()] },
+  { name: "missing credits", records: [limitEvent({ errorCode: "credits_required" }), failed()] },
+  { name: "a pooled spend cap", records: [limitEvent({ limitScope: "group_pool" }), failed()] },
+  { name: "an unknown window", records: [limitEvent({ rateLimitType: "five_hour_x" }), failed()] },
+  {
+    name: "a 5-hour reset days away",
+    records: [limitEvent({ resetsAt: RESET_SECONDS + 5 * 24 * 60 * 60 }), failed()],
+  },
+  {
+    name: "a refusal before an interim result",
+    records: [
+      limitEvent({ rateLimitType: "seven_day_opus" }),
+      { ...served, openclaw_interim_result: true },
+      failed(),
+    ],
+  },
   { name: "a missing reset", records: [limitEvent({ resetsAt: undefined }), failed()] },
   { name: "a past reset", records: [limitEvent({ resetsAt: 1_787_034_600 }), failed()] },
   {
@@ -162,6 +179,34 @@ it.each([
   const stats = readStore().usageStats?.[ACCOUNT_A];
   expect(stats?.lastRateLimitAt).toEqual(expect.any(Number));
   expect(stats?.cooldownUntil).toBeUndefined();
+});
+
+it("does not pair a usage-limit notice on stderr with another failure's event", async () => {
+  const { readStore, runTurn } = createAccounts();
+  const stderr = JSON.stringify(failed());
+
+  const error = await runTurn(
+    [limitEvent(), failed("API Error: 429 Too many requests")],
+    1,
+    stderr,
+  );
+
+  expect(error).toMatchObject({ reason: "rate_limit", message: NOTICE });
+  expect(readStore().usageStats?.[ACCOUNT_A]?.cooldownUntil).toBeUndefined();
+});
+
+it("accepts a weekly reset days away", async () => {
+  const { readStore, runTurn } = createAccounts();
+  const resetsAt = RESET_SECONDS + 5 * 24 * 60 * 60;
+
+  await runTurn([
+    limitEvent({ rateLimitType: "seven_day_opus", resetsAt }),
+    failed("You've hit your Opus limit · resets Dec 12, 4pm (UTC)"),
+  ]);
+
+  expect(readStore().usageStats?.[ACCOUNT_A]?.cooldownUntil).toBeGreaterThanOrEqual(
+    resetsAt * 1000,
+  );
 });
 
 it("does not carry a served turn's event into the next turn", async () => {
