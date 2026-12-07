@@ -346,6 +346,9 @@ it("publishes plan progress only from the run's own plan", async () => {
   await addToolNotes(harness);
   await advance(12_000);
   expect(completeModel).toHaveBeenCalledTimes(2);
+  const nextRequest = JSON.parse(String(harness.completeModel.mock.calls[1]?.[0]?.prompt));
+  expect(nextRequest.previousDigest).not.toHaveProperty("planProgress");
+  expect(nextRequest.planProgress).toEqual({ completed: 1, total: 3 });
   expect(lastDigest(harness)?.planProgress).toEqual({ completed: 1, total: 3 });
 });
 
