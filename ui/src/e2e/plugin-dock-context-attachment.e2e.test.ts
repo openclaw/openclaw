@@ -8,11 +8,22 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
+import {
+  dispatchOpenAiTalkEvent,
+  installOpenAiTalkFixture,
+  videoTalkCatalog,
+} from "./browser-talk-start-stop.fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalog } from "./native-plugin-ui.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "Plugin dock context attachment" });
+const suite = createControlUiE2eSuite({
+  name: "Plugin dock context attachment",
+  browserLaunchOptions: {
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+  },
+});
+const pageOptions = { locale: "en-US", viewport: { width: 1280, height: 860 } };
 const card = { page: "proof", title: "Welcome email", detail: { cardId: "card-1" } };
 const pluginModule = (sessionKey: string) => `export default {
   id: "ui-fixture",
@@ -41,8 +52,123 @@ const gatewayOptions = {
 };
 
 suite.define(() => {
+  it("sends the plugin reference once through browser Realtime Talk and restores a refused handoff", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          ...gatewayOptions,
+          deferredMethods: ["talk.client.toolCall"],
+          methodResponses: {
+            ...gatewayOptions.methodResponses,
+            "talk.catalog": videoTalkCatalog("openai"),
+            "talk.client.create": {
+              provider: "openai",
+              transport: "webrtc",
+              clientSecret: "synthetic-key",
+              voiceSessionId: "voice-context-proof",
+            },
+          },
+        });
+        await installOpenAiTalkFixture(page);
+        await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: "text/javascript",
+            body: pluginModule("agent:main:main"),
+          }),
+        );
+        await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
+        await page.getByRole("button", { name: "Open card", exact: true }).click();
+        const dock = page.locator("openclaw-assistant-panel");
+        const chip = dock.locator(".chat-attachment-thumb", { hasText: card.title });
+        await chip.waitFor();
+        const talk = dock.getByRole("button", { name: "Tap to talk", exact: true });
+        await expect.poll(() => talk.isEnabled()).toBe(true);
+        await talk.click();
+        await gateway.waitForRequest("talk.client.create");
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              Boolean(
+                (
+                  window as Window & {
+                    openclawVideoTalkE2e?: { peer: { remoteDescription: unknown } };
+                  }
+                ).openclawVideoTalkE2e?.peer.remoteDescription,
+              ),
+            ),
+          )
+          .toBe(true);
+        let sequence = 0;
+        const speak = async () => {
+          const id = String(++sequence);
+          const before = (await gateway.getRequests("talk.client.toolCall")).length;
+          await dispatchOpenAiTalkEvent(page, {
+            type: "input_audio_buffer.speech_started",
+            item_id: id,
+          });
+          await dispatchOpenAiTalkEvent(page, {
+            type: "input_audio_buffer.committed",
+            item_id: id,
+          });
+          await dispatchOpenAiTalkEvent(page, {
+            type: "conversation.item.input_audio_transcription.completed",
+            item_id: id,
+            transcript: "Draft a reply to the attached item.",
+          });
+          await dispatchOpenAiTalkEvent(page, { type: "response.created", response: { id } });
+          await dispatchOpenAiTalkEvent(page, {
+            type: "response.done",
+            response: {
+              id,
+              status: "completed",
+              output: [
+                {
+                  type: "function_call",
+                  call_id: id,
+                  name: "openclaw_agent_consult",
+                  arguments: JSON.stringify({ question: "Draft a reply to the attached item." }),
+                },
+              ],
+            },
+          });
+          return (await gateway.waitForRequest("talk.client.toolCall", { after: before })).params;
+        };
+        expect(await speak()).toMatchObject({ workContext: card });
+        await chip.waitFor({ state: "detached" });
+        await gateway.rejectDeferred("talk.client.toolCall", {
+          code: "INVALID_REQUEST",
+          message: "Synthetic refusal",
+        });
+        await chip.waitFor();
+        await gateway.deferNext("talk.client.toolCall");
+        expect(await speak()).toMatchObject({ workContext: card });
+        await chip.waitFor({ state: "detached" });
+        await gateway.resolveDeferred("talk.client.toolCall", {
+          runId: "voice-reference-run",
+          agentId: "main",
+          agentSessionKey: "agent:main:main",
+          idempotencyKey: "voice-reference-run",
+        });
+        await gateway.emitGatewayEvent("chat", {
+          runId: "voice-reference-run",
+          sessionKey: "agent:main:main",
+          state: "final",
+          message: { role: "assistant", content: [{ type: "text", text: "Reply prepared." }] },
+        });
+        expect(await speak()).not.toHaveProperty("workContext");
+        await page.getByRole("button", { name: "Open card", exact: true }).click();
+        await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
+        expect(await speak()).not.toHaveProperty("workContext");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await dock.getByRole("button", { name: "Stop voice input", exact: true }).click();
+      },
+    );
+  });
+
   it("attaches a plugin reference to the dock composer for one accepted send", async () => {
-    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
+    await suite.withPage(pageOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         ...gatewayOptions,
         deferredMethods: ["chat.send"],
@@ -118,7 +244,7 @@ suite.define(() => {
   });
 
   it("adds the reference to a saved dock draft after a reload", async () => {
-    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
+    await suite.withPage(pageOptions, async ({ page }) => {
       await installMockGateway(page, gatewayOptions);
       await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
         route.fulfill({

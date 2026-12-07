@@ -1,9 +1,11 @@
 import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
+import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../src/talk/provider-types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings, type UiSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
@@ -25,6 +27,9 @@ export type ChatRealtimeState = {
   settings: UiSettings;
   sessionKey: string;
   chatMessages: unknown[];
+  chatAttachments?: ChatAttachment[];
+  getWorkContext?: () => ChatWorkContext | undefined;
+  composerDraftChanged?: () => void;
   lastError?: string | null;
   chatError?: string | null;
   realtimeTalk: ChatRealtimeOwner;

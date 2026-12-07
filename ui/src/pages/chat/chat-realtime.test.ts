@@ -125,6 +125,76 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("claims a captured plugin reference once, retaining a newer attachment", async () => {
+  const first = {
+    id: "reference-a",
+    mimeType: "application/x-openclaw-context",
+    workContext: { page: "example", detail: { itemId: "item-a" } },
+  };
+  state.chatAttachments = [first];
+  const { callbacks } = await start();
+  const captured = callbacks.captureWorkContext?.();
+  const competing = callbacks.captureWorkContext?.();
+  first.workContext.detail.itemId = "mutated-after-speech";
+  expect(captured?.take()).toEqual({ page: "example", detail: { itemId: "item-a" } });
+  expect(state.chatAttachments).toEqual([]);
+  expect(competing?.take()).toBeUndefined();
+  competing?.settle(false);
+  const second = {
+    ...first,
+    id: "reference-b",
+    workContext: { page: "example", detail: { itemId: "item-b" } },
+  };
+  state.chatAttachments = [second];
+  captured?.settle(true);
+  expect(state.chatAttachments).toEqual([second]);
+  expect(callbacks.captureWorkContext?.()?.take()).toEqual(second.workContext);
+});
+
+it("retains an unsubmitted reference and restores one rejected by the consult", async () => {
+  const attachment = {
+    id: "reference",
+    mimeType: "application/x-openclaw-context",
+    workContext: { page: "example" },
+  };
+  state.chatAttachments = [attachment];
+  const { callbacks } = await start();
+  callbacks.captureWorkContext?.();
+  expect(state.chatAttachments).toEqual([attachment]);
+  const captured = callbacks.captureWorkContext?.();
+  expect(captured?.take()).toEqual({ page: "example" });
+  captured?.settle(false);
+  expect(state.chatAttachments).toEqual([attachment]);
+  expect(captured?.take()).toEqual({ page: "example" });
+  captured?.settle(true);
+  expect(state.chatAttachments).toEqual([]);
+  expect(callbacks.captureWorkContext?.()).toBeUndefined();
+});
+
+it("does not resurrect a removed reference or attach it to a different session", async () => {
+  state.chatAttachments = [
+    {
+      id: "reference",
+      mimeType: "application/x-openclaw-context",
+      workContext: { page: "example" },
+    },
+  ];
+  const { callbacks } = await start();
+  const removed = callbacks.captureWorkContext?.();
+  state.chatAttachments = [];
+  expect(removed?.take()).toBeUndefined();
+  removed?.settle(false);
+  expect(state.chatAttachments).toEqual([]);
+  state.chatAttachments = [
+    { id: "next", mimeType: "application/x-openclaw-context", workContext: { page: "next" } },
+  ];
+  const oldSession = callbacks.captureWorkContext?.();
+  state.sessionKey = "another-session";
+  expect(oldSession?.take()).toBeUndefined();
+  oldSession?.settle(false);
+  expect(state.chatAttachments[0]?.workContext).toEqual({ page: "next" });
+});
+
 it.each([false, true])(
   "changes only audio while retaining captions and effective microphone (default recovery: %s)",
   async (useSystemDefault) => {

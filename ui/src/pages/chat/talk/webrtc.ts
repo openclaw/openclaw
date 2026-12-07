@@ -30,6 +30,7 @@ import {
   type RealtimeServerEvent,
   type RealtimeTalkCompletedToolCall,
 } from "./webrtc-support.ts";
+import { RealtimeTalkWorkContexts } from "./webrtc-work-context.ts";
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
 // Realtime defines no replay window, so evicting terminal IDs could execute a
@@ -48,6 +49,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private responseCreatePending = false;
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
+  );
+  private readonly workContexts = new RealtimeTalkWorkContexts(() =>
+    this.ctx.callbacks.captureWorkContext?.(),
   );
   private readonly completedToolCallIds = new Set<string>();
   private readonly offerExchange = new RealtimeTalkWebRtcOfferExchange();
@@ -239,6 +243,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.consultAbortControllers.clear();
       this.completedToolCallIds.clear();
       this.responseOutcomes.reset();
+      this.workContexts.reset();
       this.responseState = "idle";
       this.responseCreatePending = false;
     }
@@ -277,6 +282,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     } catch {
       return;
     }
+    this.workContexts.event(event);
     const transcriptItem = realtimeTalkTranscriptItem(event);
     if (transcriptItem) {
       this.ctx.callbacks.onTranscriptItem?.(transcriptItem);
@@ -469,6 +475,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
 
   private handleCompletedResponse(event: RealtimeServerEvent): void {
     for (const call of realtimeTalkCompletedToolCalls(event)) {
+      call.workContext = this.workContexts.forResponse(event.response?.id);
       const { callId, name, args } = call;
       if (
         name !== REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME &&
@@ -487,7 +494,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.completedToolCallIds.add(callId);
       if (utf8Encoder.encode(args).byteLength > MAX_REALTIME_TOOL_ARGUMENT_BYTES) {
         const message = "Realtime tool arguments exceed the 256000-byte UTF-8 limit";
-        this.submitToolResult(callId, { error: message });
+        this.submitToolResult(callId, { error: message }, call.workContext);
         continue;
       }
       void this.handleToolCall(call).catch((error: unknown) => {
@@ -507,12 +514,12 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         callId,
         args,
         signal: this.controlAbortController.signal,
-        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result, call.workContext),
       });
       return;
     }
     if (name === REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME) {
-      await this.handleDescribeViewToolCall(callId);
+      await this.handleDescribeViewToolCall(call);
       return;
     }
     if (name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
@@ -527,16 +534,18 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         args,
         signal: abortController.signal,
         detachSignal: this.consultDetachController.signal,
-        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+        workContext: call.workContext,
+        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result, call.workContext),
       });
     } finally {
       this.consultAbortControllers.delete(abortController);
     }
   }
 
-  private async handleDescribeViewToolCall(callId: string): Promise<void> {
+  private async handleDescribeViewToolCall(call: RealtimeTalkCompletedToolCall): Promise<void> {
+    const { callId } = call;
     const failCapture = (message: string) => {
-      this.submitToolResult(callId, { ok: false, error: message });
+      this.submitToolResult(callId, { ok: false, error: message }, call.workContext);
     };
     if (!this.camera.hasLiveTrack()) {
       failCapture("camera is off");
@@ -558,7 +567,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         return;
       }
       this.send(realtimeTalkImageEvent(frame));
-      this.submitToolResult(callId, { ok: true, frameAttached: true });
+      this.submitToolResult(callId, { ok: true, frameAttached: true }, call.workContext);
     } catch (error) {
       if (!this.closed) {
         failCapture(formatUiError(error));
@@ -566,7 +575,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private submitToolResult(callId: string, result: unknown): void {
+  private submitToolResult(
+    callId: string,
+    result: unknown,
+    context?: RealtimeTalkCompletedToolCall["workContext"],
+  ): void {
     if (this.closed) {
       return;
     }
@@ -578,6 +591,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         output: JSON.stringify(result),
       },
     });
+    this.workContexts.continue(context);
     this.requestResponseCreate();
   }
 
@@ -588,6 +602,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     this.responseCreatePending = false;
     this.responseState = "requested";
-    this.send({ type: "response.create" });
+    this.send({ type: "response.create", response: this.workContexts.request() });
   }
 }

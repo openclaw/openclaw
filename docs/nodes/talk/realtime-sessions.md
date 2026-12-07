@@ -73,6 +73,16 @@ Status and list are read-only. Setting a voice requires the message-channel owne
 
 Client-owned realtime Talk normally forwards provider tool calls through `talk.client.toolCall` instead of calling `chat.send` directly. GPT-Live WebRTC sessions delegate on a Gateway-owned sideband, and the Gateway binds each delegation to the browser or Gateway-relay Talk session that owns it. Backend WebSocket bridges use the normal relay consult path. While a realtime consult is active, clients can call `talk.client.steer` or `talk.session.steer` to classify spoken input as `status`, `steer`, `cancel`, or `followup`; this includes GPT-Live delegations. Accepted steering enters the active session turn; rejected steering returns a reason such as `no_active_run` or `injection_unavailable`. A newer GPT-Live spoken task also supersedes the running delegation.
 
+For client-owned OpenAI browser WebRTC consults, the Control UI captures the
+current page reference when speech starts. An attached plugin reference is used
+once, when that input submits an agent consult. Removing the attachment before
+submission prevents it from being sent; a refused handoff restores it if no newer
+reference is attached. Follow-up inputs need an explicitly reattached plugin
+reference. Tool continuations keep the original input's reference, even if the
+page changes. Ambiguous overlapping inputs are sent without a guessed reference.
+This does not add page-context forwarding to Gateway-owned sideband delegation,
+Gateway relay, provider WebSocket, or native clients.
+
 Thin audio clients can request `gateway-control-v1` in
 `talk.client.create.capabilities`. OpenAI GA Realtime requires a Platform API
 key for this mode. The released GPT-Live route keeps its existing ChatGPT OAuth

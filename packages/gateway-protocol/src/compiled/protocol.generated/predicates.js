@@ -959,7 +959,7 @@ var External = [
     /(^provider$|^transport$|^voiceSessionId$|^roomUrl$|^token$|^model$|^voice$|^expiresAt$)/u,
     /(^sessionKey$|^voiceSessionId$)/u,
     /(^ok$)/u,
-    /(^sessionKey$|^voiceSessionId$|^callId$|^name$|^args$|^relaySessionId$)/u,
+    /(^workContext$|^sessionKey$|^voiceSessionId$|^callId$|^name$|^args$|^relaySessionId$)/u,
     /(^runId$|^idempotencyKey$|^agentId$|^agentSessionKey$)/u,
     /(^sessionKey$|^voiceSessionId$|^entryId$|^role$|^text$|^timestamp$)/u,
     /(^sessionKey$|^voiceSessionId$|^text$)/u,
@@ -7696,6 +7696,7 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_652, unique_653) => External[336].test(unique_652) || check_2(value[unique_652]),
     ) &&
+    (value.workContext === void 0 || !("workContext" in value) || check_877(value.workContext)) &&
     check_6(value.sessionKey) &&
     (value.voiceSessionId === void 0 ||
       !("voiceSessionId" in value) ||

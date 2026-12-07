@@ -21,7 +21,18 @@ type AttachmentAdmission = {
   signatures: ReadonlySet<string>;
   isCurrent(): boolean;
 };
-const pendingAttachmentAdmissions = new WeakMap<ChatHost, Set<AttachmentAdmission>>();
+const pendingAttachmentAdmissions = new WeakMap<object, Set<AttachmentAdmission>>();
+
+/** A voice input must not take a reference already admitted by a text submission. */
+export function hasPendingChatAttachmentAdmission(
+  host: object,
+  attachment: ChatAttachment,
+): boolean {
+  const signature = chatAttachmentDraftSignature("", [attachment]);
+  return [...(pendingAttachmentAdmissions.get(host) ?? [])].some(
+    (claim) => claim.isCurrent() && claim.signatures.has(signature),
+  );
+}
 
 export type ChatSubmitGuard = {
   releaseAttachments(): void;

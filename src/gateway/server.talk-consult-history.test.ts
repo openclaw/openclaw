@@ -472,6 +472,22 @@ it.each([
   }
 });
 
+it("delivers a bounded client voice reference to the agent without changing its target", async () => {
+  const ack = await rpc("talk.client.toolCall", {
+    sessionKey,
+    voiceSessionId,
+    callId: "with-page-reference",
+    name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+    args: { question: "Inspect the attached item." },
+    workContext: { page: "example", agentId: "reference-only", detail: { itemId: "item-a" } },
+  });
+  expect(ack.runId).toBeTruthy();
+  await modelStarted.promise;
+  const run = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "consult model invocation");
+  expect(run.prompt).toContain('"itemId":"item-a"');
+  expect(run.agentId).toBe("main");
+});
+
 it("does not turn a generated stop question into cancellation of the active consult", async () => {
   const first = await startHeldConsult();
   const ack = await consult("/stop", "literal-stop-during-task");
