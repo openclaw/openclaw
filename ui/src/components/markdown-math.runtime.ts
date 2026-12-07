@@ -134,6 +134,12 @@ export function renderMarkdownMath(source: string, displayMode: boolean): Docume
   return sanitizer.sanitize(renderMath(source, displayMode), sanitizeOptions);
 }
 
+export function renderMarkdownMathText(source: string, displayMode: boolean): string {
+  return (
+    renderMarkdownMath(source, displayMode).querySelector(".katex-html")?.textContent ?? source
+  );
+}
+
 export function typesetMarkdownMath(element: HTMLElement, literal: string, displayMode: boolean) {
   const bracketed = displayMode && literal.startsWith("\\[");
   const open = bracketed ? "\\[" : displayMode ? "$$" : "\\(";

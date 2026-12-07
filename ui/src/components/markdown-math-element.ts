@@ -1,13 +1,23 @@
 // Share settled failures as well, so multiple leaves do not start retry storms.
 let runtime: ReturnType<typeof loadMath> | undefined;
+let loadedRuntime: typeof import("./markdown-math.runtime.ts") | undefined;
 const renderedSources = new WeakMap<Node, { source: string; literal: string }>();
 
 async function loadMath() {
   try {
-    return (await import("./markdown-math.runtime.ts")).typesetMarkdownMath;
+    loadedRuntime = await import("./markdown-math.runtime.ts");
+    return loadedRuntime;
   } catch {
     return null;
   }
+}
+
+export function loadMarkdownMath() {
+  return (runtime ??= loadMath());
+}
+
+export function getLoadedMarkdownMath() {
+  return loadedRuntime;
 }
 
 export function getRenderedMarkdownMathSource(node: Node | null) {
@@ -95,9 +105,9 @@ function defineMarkdownMathElement(): void {
           return;
         }
         const displayMode = this.dataset.display === "true";
-        void (runtime ??= loadMath()).then((typesetMarkdownMath) => {
+        void loadMarkdownMath().then((math) => {
           if (generation === this.generation) {
-            typesetMarkdownMath?.(this, literal, displayMode);
+            math?.typesetMarkdownMath(this, literal, displayMode);
           }
         });
       });

@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
+import { getLoadedMarkdownMath, loadMarkdownMath } from "../../components/markdown-math-element.ts";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
@@ -21,6 +22,7 @@ import {
 
 export type TranscriptSearchQuery = {
   query: string;
+  ready?: Promise<TranscriptSearchQuery>;
   highlightMatcher?: SearchHighlightMatcher;
   matches?: (
     message: unknown,
@@ -40,6 +42,19 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
     return { query };
   }
   const phraseMatches = (text: string) => text.search(phrase) >= 0;
+  const mathReady = getLoadedMarkdownMath() ? undefined : Promise.withResolvers<void>();
+  let mathRequested = false;
+  const onMathPending = () => {
+    if (mathRequested || !mathReady) {
+      return;
+    }
+    mathRequested = true;
+    void loadMarkdownMath().then((math) => {
+      if (math) {
+        mathReady.resolve();
+      }
+    });
+  };
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   const matches: NonNullable<TranscriptSearchQuery["matches"]> = (
@@ -72,6 +87,8 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
       return (
         sourceMatches(markdown) ||
         markdownVisibleTexts(expansion, markdown, {
+          mathText: getLoadedMarkdownMath()?.renderMarkdownMathText,
+          onMathPending,
           mode: "document",
           prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
           assistant: role === "assistant",
@@ -84,6 +101,8 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
     }
     const prepared = prepareChatMessageRender(message);
     return markdownVisibleTexts(message, prepared.displayMarkdown, {
+      mathText: getLoadedMarkdownMath()?.renderMarkdownMathText,
+      onMathPending,
       prepared,
       assistant: prepared.normalizedMessage.role === "assistant",
       userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
@@ -91,6 +110,7 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
   };
   return {
     query,
+    ready: mathReady?.promise.then(() => compileTranscriptSearch(query)),
     highlightMatcher: createSearchHighlightMatcher(phrase),
     matches,
     matchesStreams: (items, prepare) =>

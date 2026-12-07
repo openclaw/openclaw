@@ -1,7 +1,13 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
 
 type SearchTarget = Text | HTMLElement;
-type BlockText = { text: string; nodes: SearchTarget[]; starts: number[]; ends: number[] };
+type BlockText = {
+  text: string;
+  nodes: SearchTarget[];
+  starts: number[];
+  ends: number[];
+  source?: BlockText;
+};
 export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
 type Match = { from: number; to: number; range?: Range };
 type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
@@ -33,7 +39,11 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
+function readBlock(
+  container: HTMLElement,
+  acceptNode = readableNode,
+  mathSource = false,
+): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -44,6 +54,7 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
   const ends: number[] = [];
   const parts: string[] = [];
   let length = 0;
+  let hasMath = false;
   let block: Element | null | undefined;
   const append = (text: string) => {
     parts.push(text);
@@ -58,8 +69,9 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       target = node;
       text = node.data;
     } else if (math && node instanceof HTMLElement) {
+      hasMath = true;
       target = node;
-      text = math.source;
+      text = mathSource ? math.source : readMathGlyphs(node).text;
     } else {
       append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
       continue;
@@ -74,7 +86,23 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     append(text);
     ends.push(length);
   }
-  return { text: parts.join(""), nodes, starts, ends };
+  return {
+    text: parts.join(""),
+    nodes,
+    starts,
+    ends,
+    source: hasMath && !mathSource ? readBlock(container, acceptNode, true) : undefined,
+  };
+}
+
+function readMathGlyphs(node: HTMLElement): BlockText {
+  // Match visible text, not the duplicate accessibility MathML.
+  return readBlock(node, (child) => {
+    if (child instanceof Text) {
+      return NodeFilter.FILTER_ACCEPT;
+    }
+    return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+  });
 }
 
 function textViewportBounds(
@@ -226,13 +254,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     if (!(node instanceof HTMLElement)) {
       return entry;
     }
-    // Match visible text, not the duplicate accessibility MathML.
-    const glyphs = readBlock(node, (child) => {
-      if (child instanceof Text) {
-        return NodeFilter.FILTER_ACCEPT;
-      }
-      return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-    });
+    const glyphs = readMathGlyphs(node);
     const rendered = matchText(glyphs, pattern, reveal);
     if (rendered.length) {
       for (const part of rendered) {
@@ -253,14 +275,49 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
       pendingMatch = callback;
     },
     firstMatch(element: HTMLElement) {
-      const range = element.ownerDocument.createRange();
-      const [first] = matchesFor(readBlock(element), pattern, range);
+      const content = readBlock(element);
+      let range = element.ownerDocument.createRange();
+      let [first] = matchesFor(content, pattern, range);
+      if (content.source) {
+        const sourceRange = element.ownerDocument.createRange();
+        const [sourceFirst] = matchesFor(content.source, pattern, sourceRange);
+        if (
+          !sourceRange.collapsed &&
+          (range.collapsed || sourceRange.compareBoundaryPoints(Range.START_TO_START, range) < 0)
+        ) {
+          range = sourceRange;
+          first = sourceFirst;
+        }
+      }
       // Keep an unmeasurable match for the transcript's layout retry.
       return range.collapsed ? null : { range, clip: first?.clip ?? null };
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
       const nodes = matchesFor(content, pattern);
+      if (content.source) {
+        const byNode = new Map(nodes.map((entry) => [entry.node, entry]));
+        for (const entry of matchesFor(content.source, pattern)) {
+          if (
+            entry.node instanceof HTMLElement &&
+            nodes.some((rendered) => entry.node.contains(rendered.node))
+          ) {
+            continue;
+          }
+          const existing = byNode.get(entry.node);
+          if (existing) {
+            for (const match of entry.matches) {
+              if (
+                !existing.matches.some((part) => part.from === match.from && part.to === match.to)
+              ) {
+                existing.matches.push(match);
+              }
+            }
+          } else {
+            nodes.push(entry);
+          }
+        }
+      }
       if (nodes.length && pendingMatch) {
         const notify = pendingMatch;
         pendingMatch = undefined;
