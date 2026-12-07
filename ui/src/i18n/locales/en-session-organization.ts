@@ -324,6 +324,12 @@ const enSessionOrganization = {
     subagentCountOther: "{count} subagents",
     viaChannel: "via {channel}",
     viaAutomation: "via automation",
+    alsoShow: "Also show",
+    alsoShowHint: "Global: the conversation all senders share. Unknown: no identifiable sender.",
+    globalSession: "Global session",
+    unknownSender: "Unknown sender",
+    view: "View",
+    moreFilters: "More",
   },
   worktrees: {
     adminRequired: "You can view managed worktrees, but only admins can change them.",

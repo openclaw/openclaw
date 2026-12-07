@@ -86,11 +86,14 @@ suite.define(() => {
         const popover = page.locator(".sessions-filter-popover:popover-open");
         await popover.waitFor();
         await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
-        const unknown = popover.getByRole("checkbox", { name: "Unknown" });
-        const global = popover.getByRole("checkbox", { name: "Global" });
-        await browserExpect(unknown).not.toBeChecked();
-        await browserExpect(unknown.locator("..").locator("svg")).toHaveCSS("visibility", "hidden");
-        await browserExpect(global.locator("..").locator("svg")).toBeVisible();
+        await browserExpect(
+          popover.getByRole("checkbox", { name: "Unknown sender" }),
+        ).not.toBeChecked();
+        await browserExpect(
+          popover.getByRole("checkbox", { name: "Global session" }),
+        ).toBeChecked();
+        // Window settings stay folded under More until changed.
+        await browserExpect(popover.getByLabel("Limit", { exact: true })).toBeHidden();
         await popover.getByRole("button", { name: "Refresh" }).waitFor();
         await page.keyboard.press("Escape");
         await create.click();
@@ -145,12 +148,13 @@ suite.define(() => {
         for (const [label, value] of [
           ["Group by", "Agent"],
           ["Sort", "Session"],
-          ["Direction", "Ascending"],
         ]) {
           const choice = sheet.getByRole("combobox", { name: label, exact: true });
           await choice.selectOption({ label: value });
           await expect.poll(() => choice.locator("option:checked").textContent()).toBe(value);
         }
+        await sheet.getByRole("button", { name: "Descending", exact: true }).click();
+        await sheet.getByRole("button", { name: "Ascending", exact: true }).waitFor();
         await sheet.getByRole("button", { name: "Close" }).last().click();
         await sheet.waitFor({ state: "hidden" });
 
