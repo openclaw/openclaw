@@ -238,13 +238,9 @@ describe("setupChannels", () => {
       );
       const prompter = createPrompter({
         select: vi.fn(async ({ message, options }: Parameters<WizardPrompter["select"]>[0]) => {
-          if (message === "Set up administration from your own chat account?") {
-            const label = configureOwner ? "Set up my operator account" : "Skip for now";
-            const option = options.find((entry) => entry.label === label);
-            if (!option) {
-              throw new Error(`missing owner setup choice: ${label}`);
-            }
-            return option.value;
+          const value = configureOwner ? "setup" : "skip";
+          if (options.some((entry) => entry.value === value)) {
+            return value;
           }
           throw new Error(`unexpected selection: ${message}`);
         }) as WizardPrompter["select"],
@@ -267,12 +263,10 @@ describe("setupChannels", () => {
       if (!owners) {
         const setupPrompt = vi
           .mocked(prompter.select)
-          .mock.calls.find(
-            ([prompt]) => prompt.message === "Set up administration from your own chat account?",
+          .mock.calls.find(([prompt]) =>
+            prompt.options.some(({ value }) => value === "setup"),
           )?.[0];
-        expect(
-          setupPrompt?.options.find((option) => option.value === setupPrompt.initialValue)?.label,
-        ).toBe("Skip for now");
+        expect(setupPrompt?.initialValue).toBe("skip");
       }
       if (owners || !configureOwner) {
         expect(prompter.text).not.toHaveBeenCalled();
@@ -352,14 +346,14 @@ describe("setupChannels", () => {
       ];
       const prompter = createPrompter({
         select: vi.fn(async ({ message, options }: Parameters<WizardPrompter["select"]>[0]) => {
-          if (message === "Select a channel") {
+          if (options.some(({ value }) => value === "__done__")) {
             return choices.shift();
           }
-          if (message === "Discord already configured. What do you want to do?") {
+          if (options.some(({ value }) => value === "update")) {
             return outcome === "removed" ? "delete" : "disable";
           }
-          if (message === "Set up administration from your own chat account?") {
-            return options.find((option) => option.label === "Set up my operator account")?.value;
+          if (options.some(({ value }) => value === "setup")) {
+            return "setup";
           }
           throw new Error(`unexpected selection: ${message}`);
         }) as WizardPrompter["select"],
@@ -412,17 +406,15 @@ describe("setupChannels", () => {
           },
         ]),
       );
-      const select = vi.fn(
-        async ({ message, options }: Parameters<WizardPrompter["select"]>[0]) => {
-          if (message === "Discord account") {
-            return "default";
-          }
-          if (message === "Discord already configured. What do you want to do?") {
-            return "update";
-          }
-          return options.find((option) => option.label === "Skip for now")?.value ?? "__done__";
-        },
-      ) as WizardPrompter["select"];
+      const select = vi.fn(async ({ options }: Parameters<WizardPrompter["select"]>[0]) => {
+        if (options.some(({ value }) => value === "default")) {
+          return "default";
+        }
+        if (options.some(({ value }) => value === "update")) {
+          return "update";
+        }
+        return options.find((option) => option.value === "skip")?.value ?? "__done__";
+      }) as WizardPrompter["select"];
       const prompter = createPrompter({ select });
 
       await runSetupChannels({ channels: { discord } }, prompter, {
@@ -434,7 +426,7 @@ describe("setupChannels", () => {
 
       const accountPrompts = vi
         .mocked(select)
-        .mock.calls.filter(([prompt]) => prompt.message === "Discord account");
+        .mock.calls.filter(([prompt]) => prompt.options.some(({ value }) => value === "default"));
       expect(accountPrompts).toHaveLength(expectAccountPrompt ? 1 : 0);
     },
   );
@@ -443,16 +435,14 @@ describe("setupChannels", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
     catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([createMSTeamsCatalogEntry()]);
     mockMSTeamsRegistrySnapshot();
-    const select = vi.fn(async ({ message, options }: { message: string; options: unknown[] }) => {
-      if (message === "Select a channel") {
-        const entries = options as Array<{ value: string; hint?: string }>;
-        const msteams = entries.find((entry) => entry.value === "external-chat");
+    const select = vi.fn(async ({ options }: Parameters<WizardPrompter["select"]>[0]) => {
+      if (options.some(({ value }) => value === "__done__")) {
+        const msteams = options.find((entry) => entry.value === "external-chat");
         if (msteams === undefined) {
           throw new Error("expected Teams catalog entry");
         }
         expect(msteams.hint ?? "").not.toContain("plugin");
         expect(msteams.hint ?? "").not.toContain("install");
-        return "__done__";
       }
       return "__done__";
     });
@@ -495,8 +485,8 @@ describe("setupChannels", () => {
     catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([createMSTeamsCatalogEntry()]);
 
     let channelSelectionCount = 0;
-    const select = vi.fn(async ({ message }: { message: string }) => {
-      if (message === "Select a channel") {
+    const select = vi.fn(async ({ options }: Parameters<WizardPrompter["select"]>[0]) => {
+      if (options.some(({ value }) => value === "__done__")) {
         channelSelectionCount += 1;
         return channelSelectionCount === 1 ? "external-chat" : "__done__";
       }

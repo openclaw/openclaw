@@ -1052,7 +1052,7 @@ extension OpenClawChatViewModel {
             preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
-            if let errorDescription = history.errorDescription { self.reportChatLoadFailure(errorDescription) }
+            if let error = history.error { self.reportChatLoadFailure(error) }
             return
         }
         _ = await branchRefresh

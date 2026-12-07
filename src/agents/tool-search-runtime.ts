@@ -87,6 +87,10 @@ import type {
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
 import { ToolInputError } from "./tools/common.js";
+import {
+  readComputerFrameDelivery,
+  type ComputerFrameDelivery,
+} from "./tools/computer-tool-shared.js";
 
 function findEntry(
   catalog: ToolSearchCatalogSession,
@@ -234,6 +238,10 @@ export class ToolSearchRuntime {
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly recalledMemory = new Set<string>();
   private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
+  private readonly valueDeliveryImages: {
+    images: AgentToolResult<unknown>["content"];
+    bindFrame?: ComputerFrameDelivery;
+  }[] = [];
 
   constructor(
     private readonly ctx: ToolSearchToolContext,
@@ -326,10 +334,6 @@ export class ToolSearchRuntime {
     if (entry.source !== "openclaw" && options?.parentToolCallId) {
       this.observeNetworkContent(options.parentToolCallId);
     }
-    // Looking up an on-demand tool loads it, so the model can call it by name next.
-    if (entry.onDemand) {
-      this.ctx.catalogRef?.loadOnDemandTool?.(entry.name);
-    }
     return describeToolSearchCatalogEntry(entry);
   };
 
@@ -348,6 +352,20 @@ export class ToolSearchRuntime {
       (await this.callEntry(id, input, options, "value", "exact-id")).result,
     );
   };
+
+  /** A suspended cell keeps its runtime; each exec/wait row takes only new accepted images. */
+  drainValueDeliveryImages(toolCallId: string): AgentToolResult<unknown>["content"] | undefined {
+    if (this.valueDeliveryImages.length === 0) {
+      return undefined;
+    }
+    const images: AgentToolResult<unknown>["content"] = [];
+    for (const delivery of this.valueDeliveryImages) {
+      images.push(...delivery.images);
+      delivery.bindFrame?.(toolCallId, delivery.images);
+    }
+    this.valueDeliveryImages.length = 0;
+    return images;
+  }
 
   observeNetworkContent(parentToolCallId: string): void {
     const state = this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false };
@@ -395,16 +413,6 @@ export class ToolSearchRuntime {
       { ...options, codeModeSkills: this.ctx.codeModeSkills },
       match,
     );
-    // Bridges serialize results and cannot carry a turn handoff; the direct call can.
-    if (entry.onDemand) {
-      const loader = this.ctx.catalogRef?.loadOnDemandTool;
-      loader?.(entry.name);
-      throw new ToolInputError(
-        loader
-          ? `${entry.name} is now loaded as a top-level tool for this session. Call ${entry.name} directly by name with its parameters, not through dispatch_action or exec.`
-          : `${entry.name} runs only as its own top-level tool call. Call ${entry.name} directly by name with its parameters, not through dispatch_action or exec.`,
-      );
-    }
     return runScheduledToolSearchCall({
       ctx: this.ctx,
       entry,
@@ -515,7 +523,9 @@ export class ToolSearchRuntime {
     let excludeNetworkContent = false;
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
+    let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
+      frameDelivery ??= readComputerFrameDelivery(rawResult);
       const source = getInternalToolResultContentSource(rawResult);
       if (source === "network") {
         this.observeNetworkContent(parentToolCallId);
@@ -676,6 +686,19 @@ export class ToolSearchRuntime {
           this.terminalTargetBatchByParent.get(options.parentToolCallId) !== false &&
             acceptedResult.terminate === true,
         );
+      }
+      if (delivery === "value") {
+        let images: AgentToolResult<unknown>["content"] | undefined;
+        for (const block of acceptedResult.content) {
+          if (block.type === "image") {
+            (images ??= []).push(block);
+          }
+        }
+        if (images) {
+          this.valueDeliveryImages.push({ images, bindFrame: frameDelivery });
+        }
+      } else {
+        frameDelivery?.(parentToolCallId, acceptedResult.content);
       }
       return {
         tool: compactToolSearchCatalogEntry(entry),

@@ -565,6 +565,9 @@ async function createWorkerEnvironmentStoreOwner(options: {
     refreshPreparedProject({ assertCurrent, ...input }: Input<"refreshPreparedProject">) {
       return mutate("workerEnvironments.refreshPreparedProject", { input }, assertCurrent);
     },
+    refreshIdlePreparedProject({ assertCurrent, ...input }: Input<"refreshIdlePreparedProject">) {
+      return mutate("workerEnvironments.refreshIdlePreparedProject", { input }, assertCurrent);
+    },
     requestPreparedDestroy({ assertCurrent, ...input }: Input<"requestPreparedDestroy">) {
       return mutate("workerEnvironments.requestPreparedDestroy", { input }, assertCurrent);
     },

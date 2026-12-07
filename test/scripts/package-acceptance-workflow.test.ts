@@ -219,6 +219,7 @@ const frozenAdmissionClosure = [
   "scripts/lib/frozen-target-compat.sh",
   "scripts/lib/trusted-native-typescript.mjs",
   "scripts/lib/native-typescript.mts",
+  "scripts/lib/local-check-runtime.mts",
   "scripts/resolve-frozen-codex-live-suite.mjs",
   "scripts/resolve-fs-safe-native-contract.mjs",
   "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -8789,6 +8790,12 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(dockerAcceptanceRegistry.if).toBe(
       "inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'existing-only'",
     );
+    expect(parsedWorkflow).toHaveProperty("cache-mode", "read");
+    for (const job of Object.values(parsedWorkflow.jobs ?? {})) {
+      if ("cache-mode" in job) {
+        expect(["read", "none"]).toContain(job["cache-mode"]);
+      }
+    }
     expect(parsedWorkflow.permissions).toEqual({
       actions: "read",
       contents: "read",

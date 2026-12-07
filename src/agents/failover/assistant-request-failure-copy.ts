@@ -79,6 +79,8 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
 
+export const CONTEXT_OVERFLOW_REPLY_CAUSE =
+  "Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.";
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
 const API_KEY_EXPIRED_USER_TEXT =
   "This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key.";
@@ -112,6 +114,100 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
   unclassified: "",
   unknown: "",
 } satisfies Record<FailoverReason, string>;
+
+/** A shared room has no private recovery action, even when the Gateway owner starts the turn. */
+export function renderSharedProviderFailureCopy(params: {
+  reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
+  owner: boolean;
+  retryAt?: string;
+  checkWork?: boolean;
+}): string | undefined {
+  const { owner, reason, retryAt, checkWork } = params;
+  const retry = checkWork
+    ? undefined
+    : retryAt
+      ? `Try again after ${retryAt}.`
+      : "Try again later.";
+  const models = "The Gateway owner can check the connection under Models in the OpenClaw app.";
+  const switchModel =
+    "The Gateway owner can choose another model under Models in the OpenClaw app.";
+  let cause: string;
+  let action: string | undefined;
+  switch (reason) {
+    case "missing_auth":
+      cause = "This assistant can’t reply because its AI service connection isn’t set up.";
+      action = owner ? models : undefined;
+      break;
+    case "expired_key":
+      cause = "The key this assistant uses for the AI service has expired.";
+      action = owner
+        ? "The Gateway owner can replace the expired key for this connection."
+        : undefined;
+      break;
+    case "login_refresh":
+      cause = "This assistant couldn’t renew its sign-in to the AI service.";
+      action = owner ? models : undefined;
+      break;
+    case "auth":
+    case "auth_permanent":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner ? models : undefined;
+      break;
+    case "billing":
+      cause = "The AI service reported a billing problem with the account this assistant uses.";
+      action = owner
+        ? "The Gateway owner can check that account’s billing with the AI service."
+        : undefined;
+      break;
+    case "rate_limit":
+    case "overloaded":
+      cause =
+        reason === "rate_limit"
+          ? "The AI service is rate limiting this assistant."
+          : "This assistant’s AI service is busy.";
+      action = reason === "overloaded" && owner && checkWork ? switchModel : retry;
+      break;
+    case "session_expired":
+      cause = "The previous AI conversation is no longer available.";
+      action = owner
+        ? "The Gateway owner can start a new conversation with /new and check Models in the OpenClaw app if this happens again."
+        : "Someone with permission to reset this chat can start a new conversation with /new.";
+      break;
+    case "context_overflow":
+      cause = CONTEXT_OVERFLOW_REPLY_CAUSE;
+      break;
+    case "timeout":
+      if (!checkWork) {
+        return undefined;
+      }
+      cause = "The request to this assistant’s AI service timed out.";
+      break;
+    case "server_error":
+      cause = "This assistant’s AI service couldn’t complete the request.";
+      action = owner ? switchModel : retry;
+      break;
+    case "route_unavailable":
+      cause = "The AI service can’t serve the model this assistant uses right now.";
+      action = owner ? switchModel : undefined;
+      break;
+    case "model_not_found":
+      cause = "The AI service couldn’t find the model this assistant uses.";
+      action = owner ? switchModel : undefined;
+      break;
+    case "tls_certificate":
+      cause = "This assistant couldn’t connect securely to the AI service.";
+      action = owner
+        ? "The Gateway owner can check the certificate for that connection."
+        : undefined;
+      break;
+    default:
+      return undefined;
+  }
+  const status = checkWork
+    ? ` Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`
+    : "";
+  return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
+}
 
 /** Plain storage copy for length-limited surfaces such as session rows. */
 export function renderStorageFailureSummary(

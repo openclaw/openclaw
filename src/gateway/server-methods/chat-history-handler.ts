@@ -51,7 +51,7 @@ import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
+import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
@@ -149,14 +149,8 @@ export async function handleChatHistoryRequest({
     return;
   }
   const readSelectedHistory = async () => {
-    const {
-      selectedSession,
-      entry,
-      queries,
-      readCurrentSharing,
-      readTranscriptOwner,
-      rowProjection,
-    } = selection;
+    const { selectedSession, entry, readCurrentSharing, readTranscriptOwner, rowProjection } =
+      selection;
     const { cfg, agentId: sessionAgentId, storePath, canonicalKey } = selectedSession;
     const readStartupProjection = () =>
       measureDiagnosticsTimelineSpan(
@@ -489,7 +483,7 @@ export async function handleChatHistoryRequest({
             respondChatHistoryReadError(method, respond, error);
             return undefined;
           }
-          return withReadySessionRows(rowProjection, queries, (publicationRead) => {
+          return selection.readRows((publicationRead) => {
             const publicationSharing = readCurrentSharing(publicationRead);
             if (!publicationSharing) {
               return undefined;
@@ -653,7 +647,7 @@ export async function handleChatHistoryRequest({
     };
     const presentPage = (page: PreparedPage) =>
       measureDiagnosticsTimelineSpan(`gateway.${method}.projection_final`, () =>
-        withReadySessionRows(rowProjection, queries, (read) => presentRead(read, page)),
+        selection.readRows((read) => presentRead(read, page)),
       );
     let publish = await presentPage(initialPage);
     if (preambleReserve) {

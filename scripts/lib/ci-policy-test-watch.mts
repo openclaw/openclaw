@@ -188,6 +188,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       "{scripts,packages}/**",
       "src/{cli,daemon,infra,logging,plugins,process,security,shared,state,utils}/**",
+      "src/pairing/join-code.ts",
       "src/test-utils/node-process.ts",
       "test/scripts/ci-workflow.test-support.ts",
       "test/vitest/**",
@@ -371,6 +372,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state.worker.ts",
     ],
   })),
+  {
+    testFile: "test/scripts/crabbox-staging-build.test.ts",
+    watchGlobs: ["scripts/crabbox-*", "tsdown.config.ts"],
+  },
   {
     testFile: "test/scripts/crabbox-wrapper.test.ts",
     watchGlobs: [

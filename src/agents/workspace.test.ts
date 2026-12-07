@@ -14,6 +14,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -186,6 +187,31 @@ it("keeps warm workspace setup off synchronous filesystem existence checks", asy
   const stat = vi.spyOn(fsSync, "statSync");
   await expect(ensureWorkspace()).resolves.toMatchObject({ bootstrapPending: true });
   expect(stat).not.toHaveBeenCalled();
+});
+
+it("attributes whole-file workspace evidence reads", async () => {
+  await ensureWorkspace();
+  await writeWorkspaceFile(AGENTS, "Synthetic workspace instructions\n".repeat(32_768));
+  const agentsPath = workspacePath(AGENTS);
+  const originalRead = fs.readFile;
+  const tasks: Array<string | undefined> = [];
+  const monitor = createMainThreadStallMonitor();
+  const spy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
+    const task = getMainThreadTaskName();
+    const content = await originalRead(filePath, options);
+    if (filePath === agentsPath) {
+      tasks.push(task, getMainThreadTaskName());
+    }
+    return content;
+  });
+  try {
+    await ensureWorkspace();
+    expect(tasks.length).toBeGreaterThan(0);
+    expect(new Set(tasks)).toEqual(new Set(["workspace:bootstrap:read-evidence"]));
+  } finally {
+    spy.mockRestore();
+    monitor.stop();
+  }
 });
 
 it("refuses to re-seed a future-attested workspace after only generated remnants survive", async () => {

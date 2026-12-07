@@ -350,7 +350,7 @@ export function resolveOperatorRolePolicy(
     }
   }
   if (actor?.kind === "system") {
-    return undefined;
+    return client?.internal?.scheduledRequesterCeiling?.role;
   }
   if (actor?.kind === "operator" && authority) {
     assertAdmittedRunOperatorAuthority(authority);
