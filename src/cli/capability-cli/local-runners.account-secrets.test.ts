@@ -155,7 +155,7 @@ it("transcribes with the pinned audio model's bearer SecretRef without resolving
   withOpenClawTestState(
     { env: { [envKey]: apiKey, UNSET_AUDIO_TEST_TOKEN: undefined } },
     async (state) => {
-      const model = (name: string, id: string) => ({
+      const audioModel = (name: string, id: string) => ({
         provider: "openai",
         model: name,
         capabilities: ["audio" as const],
@@ -170,7 +170,10 @@ it("transcribes with the pinned audio model's bearer SecretRef without resolving
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
         tools: {
           media: {
-            models: [model("unused", "UNSET_AUDIO_TEST_TOKEN"), model("whisper-1", envKey)],
+            models: [
+              audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"),
+              audioModel("whisper-1", envKey),
+            ],
           },
         },
       };
@@ -203,7 +206,7 @@ it("transcribes with the pinned audio model's bearer SecretRef without resolving
         "--model",
         "openai/whisper-1",
       ]);
-      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
         expect.objectContaining({
           ok: true,
           outputs: [{ path: file, text: "fixture transcript", kind: "audio.transcription" }],

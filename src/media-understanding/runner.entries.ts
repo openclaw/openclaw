@@ -330,17 +330,22 @@ export async function runProviderEntry(params: {
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
     const { configuredModelIndex } = params;
-    const auth = entry.request?.auth;
+    const entryRequestAuth = entry.request?.auth;
     const resolveToken = params.request?.resolveModelBearerToken;
     const transport = resolveProviderRequestContext({
       ...params,
       entry:
-        auth?.mode === "authorization-bearer" && resolveToken && configuredModelIndex !== undefined
+        entryRequestAuth?.mode === "authorization-bearer" &&
+        resolveToken &&
+        configuredModelIndex !== undefined
           ? {
               ...entry,
               request: {
                 ...entry.request,
-                auth: { ...auth, token: await resolveToken(auth.token, configuredModelIndex) },
+                auth: {
+                  ...entryRequestAuth,
+                  token: await resolveToken(entryRequestAuth.token, configuredModelIndex),
+                },
               },
             }
           : entry,
