@@ -27,6 +27,10 @@ function mount(
     actions: Record<string, unknown>;
     page: { sessions: unknown[]; hasMore: boolean };
     roster: unknown[];
+    /** Agent the sidebar has selected; the harness defaults to "main". */
+    selectedAgent?: string;
+    /** Answers for operator-proxied calls, keyed by the inner operation name. */
+    proxied?: Record<string, unknown>;
   },
 ) {
   const calls: string[] = [];
@@ -45,6 +49,12 @@ function mount(
           : method === "sessions.list" && !params?.search && fixture
             ? fixture.page
             : { sessions: [] };
+      }
+      if ((name === "agent_query" || name === "agent_action") && fixture?.proxied) {
+        const { operation } = params!.payload as { operation: string };
+        return operation in fixture.proxied && !failing.includes(operation)
+          ? { ok: true, result: fixture.proxied[operation] }
+          : { ok: false, error: `${operation} failed` };
       }
       return name in actionAnswers && !failing.includes(name)
         ? { ok: true, result: actionAnswers[name] }
@@ -66,7 +76,10 @@ function mount(
         return roster();
       },
     },
-    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main" },
+    agents: {
+      rows: [{ id: "main", name: "Main" }],
+      selectedId: fixture?.selectedAgent ?? "main",
+    },
     navigation: { openPage: vi.fn() },
     ui: { registerPage, registerNavigation: () => () => {}, registerPanel: () => () => {} },
   } as unknown as UI.ControlUiHost;
@@ -190,6 +203,86 @@ it.each([true, false])(
     ).toMatchObject({ sessionKey: cold, access: "none" });
   },
 );
+
+// A fleet with a default agent and a supported sidebar selection, as reported in the
+// Knowledge navigation bug: the sidebar click must open the selected agent's store.
+const multiAgentFleet = {
+  actions: {
+    stores_snapshot: {
+      defaultAgent: "main",
+      agents: [
+        { id: "main", supported: true },
+        { id: "research", supported: true },
+      ],
+      stores: [],
+    },
+  },
+  page: { sessions: [], hasMore: false },
+  roster: [],
+};
+const researchStore = {
+  status: { agent: "research", vault: "vault-1", scope: "private", store: "ready", snapshot: "s1" },
+  recent: { items: [], upperSequence: 0, nextBefore: null },
+  ontology: { view: "catalog", nextOffset: null, definitions: [] },
+};
+const agentSelect = () =>
+  document.querySelector<HTMLSelectElement>(".knowledge-agent-select select")!;
+const proxiedStatus = (request: { mock: { calls: unknown[][] } }) =>
+  request.mock.calls.find(
+    ([, params]) =>
+      (params as { actionId?: string })?.actionId === "agent_query" &&
+      (params as { payload?: { operation?: string } }).payload?.operation === "status",
+  )?.[1] as { payload: { agent: string; operation: string } };
+
+it("opens the sidebar-selected agent even when a default agent exists", async () => {
+  const { request } = mount(
+    [],
+    [],
+    {},
+    {
+      ...multiAgentFleet,
+      selectedAgent: "research",
+      proxied: researchStore,
+    },
+  );
+  await shows("No recent activity");
+  expect(agentSelect().value).toBe("research");
+  expect(proxiedStatus(request)?.payload).toMatchObject({ agent: "research", operation: "status" });
+});
+
+it("keeps the default agent when the sidebar selection is not a supported store", async () => {
+  const { request } = mount(
+    [],
+    [],
+    {},
+    {
+      ...multiAgentFleet,
+      selectedAgent: "ghost",
+    },
+  );
+  await shows("No recent activity");
+  expect(agentSelect().value).toBe("main");
+  expect(proxiedStatus(request)).toBeUndefined();
+  expect(
+    request.mock.calls.filter(([, params]) => params?.actionId === "status").length,
+  ).toBeGreaterThan(0);
+});
+
+it("keeps an explicit agent link above the sidebar selection", async () => {
+  const { request } = mount(
+    [],
+    [],
+    { agent: "research" },
+    {
+      ...multiAgentFleet,
+      selectedAgent: "main",
+      proxied: researchStore,
+    },
+  );
+  await shows("No recent activity");
+  expect(agentSelect().value).toBe("research");
+  expect(proxiedStatus(request)?.payload).toMatchObject({ agent: "research", operation: "status" });
+});
 
 it("checks status beside store facts and shows both tab counts at once", async () => {
   const { calls, release, request } = mount(["stores_snapshot", "status", "scribes"]);

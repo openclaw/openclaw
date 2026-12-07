@@ -125,10 +125,19 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     }
     if (stores) {
       s.storesSnapshot = stores;
-      if (!s.viewing && !stores.defaultAgent) {
+      if (!s.viewing) {
+        // Sidebar navigation opens the operator's selected agent: its selection names
+        // the agent to read even when the fleet also has a default agent. Without a
+        // supported selection, keep the ordinary default routing: the backend default
+        // when one exists, otherwise start alongside the facts on the first supported agent.
         const supported = stores.agents.filter((a) => a.supported),
-          selected = s.context.host.agents.selectedId;
-        s.viewing = (supported.find((a) => a.id === selected)?.id ?? supported[0]?.id)!;
+          selected = s.context.host.agents.selectedId,
+          chosen = supported.find((a) => a.id === selected)?.id;
+        if (chosen) {
+          s.viewing = chosen;
+        } else if (!stores.defaultAgent && supported[0]) {
+          s.viewing = supported[0].id;
+        }
       }
       renderStoreContext();
     }
