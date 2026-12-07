@@ -3,7 +3,7 @@ import {
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "../agents/model-selection-resolve.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -192,6 +192,7 @@ async function runImageGeneration(
         }
         // Providers receive only supported overrides. Ignored/normalized values
         // are returned to callers so user-facing replies can explain adjustments.
+        const primary = params.agentId ? resolveDefaultModelForAgent(params) : undefined;
         const result: ImageGenerationResult = await provider.generateImage({
           provider: candidate.provider,
           model: candidate.model,
@@ -200,7 +201,7 @@ async function runImageGeneration(
           agent: params.agentId
             ? {
                 id: params.agentId,
-                primary: resolveNativeModelPrimary(params.cfg, params.agentId),
+                primary: primary ? `${primary.provider}/${primary.model}` : undefined,
                 fallbacks: resolveConfiguredModelFallbacks(params),
               }
             : undefined,
