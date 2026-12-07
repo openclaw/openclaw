@@ -120,6 +120,8 @@ export type HookOutcome =
   | {
       blocked: false;
       params: unknown;
+      /** A prepared placement call can wait for other tools before its source starts. */
+      assertAdmissionCurrent?: () => void;
       ownerDecision?: true;
       approvalResolution?: PluginApprovalResolution;
       deferredApproval?: DeferredPluginToolApproval;

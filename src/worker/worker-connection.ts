@@ -32,6 +32,7 @@ import {
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
@@ -68,7 +69,6 @@ const DEFAULT_RECONNECT_BACKOFF: BackoffPolicy = {
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-const WORKER_TOOL_ADMISSION_TIMEOUT_MS = 10 * 60_000;
 
 export class WorkerConnection {
   readonly rpc: Pick<
@@ -234,10 +234,13 @@ export class WorkerConnection {
 
   private captureFeatureAuthority(feature: string, operation: string): () => void {
     const readyState = this.stateValue;
+    const socket = this.socket;
     const assertCurrent = () => {
       if (
         readyState.kind !== "ready" ||
         this.stateValue !== readyState ||
+        this.socket !== socket ||
+        socket?.readyState !== WebSocket.OPEN ||
         !readyState.hello.protocolFeatures.includes(feature)
       ) {
         throw new WorkerConnectionInterruptedError(
@@ -270,7 +273,7 @@ export class WorkerConnection {
 
   admitToolCall(
     params: WorkerToolAdmissionParams,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal } = {},
   ): Promise<WorkerToolAdmissionResponseFrame> {
     // Tool admission is non-replayable across connection replacement to avoid duplicate hooks.
     const assertAuthority = this.captureToolAdmissionAuthority();
@@ -282,7 +285,9 @@ export class WorkerConnection {
           "tool-admission",
           params,
           undefined,
-          Math.max(this.requestTimeoutMs, options.timeoutMs ?? WORKER_TOOL_ADMISSION_TIMEOUT_MS),
+          // The Gateway ends just this operation. Leave a transport window for its reply.
+          WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
+          options.signal,
         );
       }),
       options.signal,

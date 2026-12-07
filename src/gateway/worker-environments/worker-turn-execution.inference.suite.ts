@@ -317,6 +317,7 @@ export function registerWorkerTurnInferenceTests(): void {
 
   it.each([
     { matcher: undefined, expectStale: true },
+    { matcher: "exec", expectStale: true },
     { matcher: "sessions_spawn", expectStale: false },
   ])(
     "fails closed with StaleWorkerBuildError only when a before_tool_call hook matches worker placement tools (%j)",
@@ -339,6 +340,13 @@ export function registerWorkerTurnInferenceTests(): void {
         hookName: "before_tool_call",
         ...(matcher ? { matcher: [matcher] } : {}),
         handler: () => undefined,
+      });
+      const narrowPrompt = vi.fn(async () => ({ toolsAllow: ["sessions_spawn"] }));
+      addTestHook({
+        registry,
+        pluginId: "worker-stale-check",
+        hookName: "before_prompt_build",
+        handler: narrowPrompt,
       });
       initializeGlobalHookRunner(registry);
       const environment = attachedEnvironment();
@@ -376,6 +384,7 @@ export function registerWorkerTurnInferenceTests(): void {
             vi.fn(),
           ),
         ).rejects.toBeInstanceOf(expectStale ? StaleWorkerBuildError : WorkerRunnerCapacityError);
+        expect(narrowPrompt).toHaveBeenCalledTimes(expectStale ? 0 : 1);
         expect(reconcileActivePlacement).toHaveBeenCalledTimes(expectStale ? 1 : 0);
         expect(launchTurn).toHaveBeenCalledTimes(expectStale ? 0 : 1);
       } finally {

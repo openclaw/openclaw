@@ -2,6 +2,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { closedObject } from "./closed-object.js";
 import {
+  WorkerFrameIdSchema,
   WorkerIdentifierSchema,
   WorkerProviderIdSchema,
   checkWorkerProtocolJson,
@@ -10,6 +11,7 @@ import {
 
 export const WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE = "worker-tool-admission-v1";
 export const WORKER_TOOL_ADMISSION_METHOD = "worker.tool.admit";
+export const WORKER_TOOL_ADMISSION_CANCEL_METHOD = "worker.tool.admit.cancel";
 // Allows large write/edit/apply_patch parameters while bounding worst-case
 // concurrent frames (4 * 4 MiB = 16 MiB) strictly below MAX_QUEUED_WORKER_BYTES (32 MiB).
 export const WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES = 4 * 1024 * 1024;
@@ -45,6 +47,15 @@ const WorkerToolAdmissionParamsSchema = closedObject({
   attemptId: Type.Optional(WorkerIdentifierSchema),
   params: Type.Optional(WorkerToolAdmissionObjectSchema),
 });
+
+const CancelParams = closedObject({ requestId: WorkerFrameIdSchema });
+export type WorkerToolAdmissionCancelParams = Static<typeof CancelParams>;
+
+export function validateWorkerToolAdmissionCancelParams(
+  data: unknown,
+): data is WorkerToolAdmissionCancelParams {
+  return Value.Check(CancelParams, data);
+}
 
 const WorkerToolAdmissionResultSchema = Type.Union([
   closedObject({

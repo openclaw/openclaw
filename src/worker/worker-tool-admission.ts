@@ -19,7 +19,7 @@ type WorkerToolAdmissionClient = {
   captureToolAdmissionAuthority(): () => void;
   admitToolCall(
     params: WorkerToolAdmissionParams,
-    options?: { signal?: AbortSignal; timeoutMs?: number },
+    options?: { signal?: AbortSignal },
   ): Promise<WorkerToolAdmissionResponseFrame>;
 };
 
@@ -118,7 +118,11 @@ export function createWorkerToolAdmission(
       if (payload.outcome === "failure") {
         return fail(payload.reason, payload.disposition, request.params, payload.deniedReason);
       }
-      return { blocked: false, params: payload.params ?? request.params };
+      return {
+        blocked: false,
+        params: payload.params ?? request.params,
+        assertAdmissionCurrent: assertAuthority,
+      };
     } catch (error) {
       const reason = formatErrorMessage(error);
       const disposition = request.signal?.aborted

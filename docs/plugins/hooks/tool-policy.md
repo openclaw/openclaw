@@ -307,6 +307,23 @@ rewrites, update the transforming hook to request separate approval. The first
 approval does not authorize the replacement arguments. This inline boundary
 does not change the narrower native-relay contracts described above.
 
+### Worker placement tools
+
+When a trusted policy or a `before_tool_call` hook matches a tool that runs
+on a worker, the worker asks the Gateway for a decision before starting that
+call. The Gateway runs the policy and approval flow for the originating turn.
+If the policy changes the arguments, the worker must use the approved arguments.
+A cancelled call or a lost connection invalidates its pending admission. The
+worker cannot reuse that decision after reconnecting.
+
+Use an updated worker with `worker-tool-admission-v1` for these turns. The
+Gateway checks compatibility before running prompt hooks so a worker refresh
+does not repeat those hooks. An older worker can therefore need an update even
+if a later prompt restriction would have removed the matching tool.
+
+This check relies on the worker to request and honor the decision. Keep worker
+hosts inside the trusted execution boundary.
+
 ### Tool call observation
 
 `after_tool_call` observes a tool call that has already run. It is the other

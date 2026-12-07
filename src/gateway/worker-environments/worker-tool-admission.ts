@@ -36,6 +36,7 @@ import {
   getWorkerTurnToolAdmission,
   type WorkerTurnExecutionIdentityStore,
 } from "./placement-turn-claim-events.js";
+import { workerApprovalTurnSource } from "./worker-exec-approval-contract.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
@@ -112,6 +113,11 @@ function prepareWorkerToolAdmission(params: {
   const runInTurnContext = AsyncLocalStorage.snapshot();
   const requester = buildHarnessHostRequester(params.turn);
   const trace = getActiveDiagnosticTraceContext();
+  const turnSource = workerApprovalTurnSource(params.turn);
+  const callerSource = {
+    ...turnSource,
+    gatewayUiCommandTarget: params.turn.gatewayUiCommandTarget,
+  };
   const baseHookContext = Object.freeze({
     agentId: params.placement.agentId,
     config: params.runtime.config,
@@ -126,10 +132,7 @@ function prepareWorkerToolAdmission(params: {
     ...(trace ? { trace } : {}),
     trigger: params.turn.trigger,
     approvalReviewerDeviceId: params.turn.approvalReviewerDeviceId,
-    turnSourceChannel: params.turn.messageChannel ?? params.turn.messageProvider,
-    turnSourceTo: params.turn.currentMessagingTarget ?? params.turn.currentChannelId,
-    turnSourceAccountId: params.turn.agentAccountId,
-    turnSourceThreadId: params.turn.currentThreadTs,
+    ...turnSource,
   });
   const seenAttemptIds = new Set<string>();
 
@@ -139,7 +142,7 @@ function prepareWorkerToolAdmission(params: {
     admit(request, authority): Promise<WorkerToolAdmissionResult> {
       // Restore turn context first so the RPC caller identity stays innermost.
       return runInTurnContext(() =>
-        authority.runWithCaller(async (operationalRunInstance) => {
+        authority.runWithCaller(callerSource, async (operationalRunInstance) => {
           const signal = authority.signal
             ? AbortSignal.any([params.signal, authority.signal])
             : params.signal;
@@ -168,7 +171,9 @@ function prepareWorkerToolAdmission(params: {
             runBeforeToolCallHookForRun(
               {
                 toolName,
-                params: inputParams,
+                // A trusted policy can edit even nested arguments in place. Keep the
+                // original wire input intact to decide whether the worker needs a rewrite.
+                params: structuredClone(inputParams),
                 toolCallId: request.toolCallId,
                 ...(request.attemptId ? { attemptId: request.attemptId } : {}),
                 ctx: toolOwnerPluginId
@@ -208,14 +213,21 @@ function prepareWorkerToolAdmission(params: {
               "Rewritten tool parameters are not representable over the worker protocol",
             );
           }
-          const rewritten: WorkerToolAdmissionResult = { outcome: "allow", params: outcome.params };
+          const encoded = JSON.stringify({ outcome: "allow", params: outcome.params });
           if (
-            Buffer.byteLength(JSON.stringify(rewritten), "utf8") >
-            WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES
+            Buffer.byteLength(encoded, "utf8") > WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES
           ) {
             return blockedFailure("Rewritten tool parameters exceed worker protocol limits");
           }
-          return rewritten;
+          const rewritten: unknown = JSON.parse(encoded);
+          if (
+            !isPlainObject(rewritten) ||
+            !isPlainObject(rewritten.params) ||
+            !isDeepStrictEqual(outcome.params, rewritten.params)
+          ) {
+            return blockedFailure("Rewritten tool parameters change during JSON serialization");
+          }
+          return { outcome: "allow", params: rewritten.params };
         }),
       );
     },
@@ -268,11 +280,7 @@ export function bindWorkerTurnPlacementToolAdmission(
 
 export function createWorkerToolAdmissionRpc(
   options: Pick<WorkerTurnRpcOptions, "placementStore" | "resolveGatewayContext">,
-  validate: (
-    identity: WorkerConnectionIdentity,
-    epoch: number,
-    req: { kind: "session-tool" },
-  ) => { ok: boolean },
+  validate: (identity: WorkerConnectionIdentity, request: WorkerToolAdmissionParams) => boolean,
 ) {
   return async (
     identity: WorkerConnectionIdentity,
@@ -286,9 +294,8 @@ export function createWorkerToolAdmissionRpc(
     const normalizedToolName = normalizeToolPolicyName(request.toolName);
     const assertCurrent = () => {
       signal?.throwIfAborted();
-      const current = validate(identity, identity.ownerEpoch, { kind: "session-tool" });
       if (
-        !current.ok ||
+        !validate(identity, request) ||
         !source ||
         !toolAdmission ||
         getWorkerTurnToolAdmission(identity) !== toolAdmission ||
@@ -305,11 +312,12 @@ export function createWorkerToolAdmissionRpc(
       throw new Error("Worker tool admission owner is unavailable");
     }
     const result = await toolAdmission.admit(request, {
-      runWithCaller: (run) =>
+      runWithCaller: (turnSource, run) =>
         source.run((owner) =>
           withGatewayToolCallerIdentity(
             {
               ...owner,
+              ...turnSource,
               gatewayContextResolver: options.resolveGatewayContext,
               approvalAuthority: owner.delegatedAuthority,
               receiptAuthority: assertCurrent,

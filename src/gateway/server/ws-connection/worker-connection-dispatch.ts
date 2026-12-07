@@ -39,6 +39,8 @@ import {
   validateWorkerModelObservation,
 } from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import {
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+  validateWorkerToolAdmissionCancelParams,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   validateWorkerToolAdmissionParams,
@@ -107,6 +109,7 @@ export async function dispatchWorkerRequest(params: {
   service: WorkerConnectionService | undefined;
   send: (frame: unknown) => void;
   respond: WorkerRespond;
+  cancelToolAdmission?: (requestId: string) => boolean;
   close(code: number, reason: WorkerProtocolCloseReason): void;
   warn(message: string): void;
   signal?: AbortSignal;
@@ -164,6 +167,21 @@ export async function dispatchWorkerRequest(params: {
     ok: false as const,
     closeReason: "method-not-allowed" as const,
   });
+  if (params.request.method === WORKER_TOOL_ADMISSION_CANCEL_METHOD) {
+    if (
+      !params.identity.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE) ||
+      !params.cancelToolAdmission
+    ) {
+      reject("method-not-allowed");
+    } else if (!validateWorkerToolAdmissionCancelParams(params.request.params)) {
+      params.respond(false, undefined, workerProtocolError("invalid-frame"));
+    } else {
+      params.respond(true, {
+        cancelled: params.cancelToolAdmission(params.request.params.requestId),
+      });
+    }
+    return;
+  }
   if (params.request.method === WORKER_TOOL_ADMISSION_METHOD) {
     const operation = service.admitTool;
     try {

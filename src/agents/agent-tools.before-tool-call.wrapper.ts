@@ -30,6 +30,7 @@ import {
   runWithBoundAgentToolSourceExecutionScope,
 } from "./agent-tool-source-execution-guard.js";
 import {
+  markToolDecisionRecorded,
   recordGenericToolActionDecision,
   runWithGenericToolActionDecision,
 } from "./agent-tools.before-tool-call.decision.js";
@@ -486,6 +487,17 @@ export function wrapToolWithBeforeToolCallHook(
               // Charge the invocation after the source read, at the effect boundary.
               signal?.throwIfAborted();
               assertAgentPluginRuntimeCurrent();
+              try {
+                outcome.assertAdmissionCurrent?.();
+              } catch (error) {
+                recordPreExecutionBlockedToolCall(toolCallId, ctx?.runId);
+                // The generic decision scope would otherwise attribute an allowed call.
+                markToolDecisionRecorded();
+                recordGenericToolActionDecision(tool, toolCallId, "suppressed");
+                const failure = tagBeforeToolCallFailure(error, signal, "before_tool_call");
+                registerTrustedToolNoStartError(failure);
+                throw failure;
+              }
               assertGatewayToolPolicy(executeParams);
               admitExecution?.();
               onImplementationStart?.();

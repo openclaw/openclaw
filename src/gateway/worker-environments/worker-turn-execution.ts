@@ -478,6 +478,8 @@ export async function executeWorkerTurn(
           contextEngineAdmission.contextEngineLogicalTurnLease.effectiveEnginePluginId,
         assertCurrent: assertActive,
       };
+      // Stale-worker recovery may retry preparation. Check compatibility before running prompt
+      // hooks, even when a later prompt restriction could remove the last matching tool.
       bindWorkerTurnPlacementToolAdmission(params, promptPreparation, runPrepared, signal);
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();

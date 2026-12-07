@@ -25,9 +25,10 @@ import {
   getWorkerTurnExecApproval,
   assertWorkerTurnInputAdmitted,
 } from "./placement-turn-claim-events.js";
-import type {
-  WorkerExecApprovalOwner,
-  WorkerExecApprovalTurnSource,
+import {
+  workerApprovalTurnSource,
+  type WorkerExecApprovalOwner,
+  type WorkerApprovalTurnSource,
 } from "./worker-exec-approval-contract.js";
 import type { WorkerTurnRpcOptions } from "./worker-turn-rpc.types.js";
 
@@ -41,7 +42,7 @@ export function createWorkerExecApprovalOwner(params: {
   agentId: string;
   signal: AbortSignal;
   transcript: () => ExecAutoReviewTranscript;
-  turnSource?: WorkerExecApprovalTurnSource;
+  turnSource?: WorkerApprovalTurnSource;
 }): WorkerExecApprovalOwner {
   const pending = new Map<string, { binding: string; toolCallId: string }>();
   params.signal.addEventListener("abort", () => pending.clear(), { once: true });
@@ -171,12 +172,7 @@ export function prepareWorkerExecApproval(params: {
     signal,
     transcript: () =>
       buildExecAutoReviewTranscript({ messages: manager.buildSessionContext().messages }),
-    turnSource: {
-      turnSourceChannel: turn.messageChannel ?? turn.messageProvider,
-      turnSourceTo: turn.currentMessagingTarget ?? turn.currentChannelId,
-      turnSourceAccountId: turn.agentAccountId,
-      turnSourceThreadId: turn.currentThreadTs,
-    },
+    turnSource: workerApprovalTurnSource(turn),
   });
 }
 
@@ -238,7 +234,7 @@ export function createWorkerExecApprovalRpc(
             call: async <T>(
               method: "exec.approval.request" | "exec.approval.waitDecision",
               params: Record<string, unknown>,
-              turnSource: WorkerExecApprovalTurnSource | undefined,
+              turnSource: WorkerApprovalTurnSource | undefined,
             ) => {
               assertCurrent();
               if (!options.resolveGatewayContext?.()) {

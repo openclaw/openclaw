@@ -41,6 +41,8 @@ import {
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
   WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+  type WorkerToolAdmissionCancelParams,
   type WorkerToolAdmissionParams,
 } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import {
@@ -79,6 +81,11 @@ const WORKER_REQUEST_SPECS = {
   "tool-admission": {
     method: WORKER_TOOL_ADMISSION_METHOD,
     validateResponse: validateWorkerToolAdmissionResponseFrame,
+  },
+  "tool-admission-cancel": {
+    method: WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+    // Both cancellation methods acknowledge the same { cancelled } payload.
+    validateResponse: validateWorkerGatewayToolCancelResponseFrame,
   },
   "turn-admission": {
     method: WORKER_TURN_ADMISSION_METHOD,
@@ -122,6 +129,7 @@ type WorkerRequestKind = keyof typeof WORKER_REQUEST_SPECS;
 type WorkerRequestParams = {
   "exec-approval": WorkerExecApprovalParams;
   "tool-admission": WorkerToolAdmissionParams;
+  "tool-admission-cancel": WorkerToolAdmissionCancelParams;
   "turn-admission": WorkerTurnAdmissionParams;
   "gateway-tool": WorkerGatewayToolInvokeParams;
   "gateway-tool-cancel": WorkerGatewayToolCancelParams;
@@ -289,6 +297,7 @@ export class WorkerConnectionFrameDispatcher {
     params: WorkerRequestParams[K],
     beforeResolve?: (frame: WorkerResponseFrames[K]) => void,
     timeoutMs?: number,
+    admissionSignal?: AbortSignal,
   ): Promise<WorkerResponseFrames[K]> {
     const id = randomUUID();
     const spec = WORKER_REQUEST_SPECS[kind];
@@ -329,7 +338,19 @@ export class WorkerConnectionFrameDispatcher {
     if (Buffer.byteLength(encoded, "utf8") > payloadLimit) {
       return Promise.reject(new Error("worker request exceeds the protocol payload limit"));
     }
+    // Keep the original request pending until its terminal response. A late allow
+    // must still correlate, even though the cancelled caller has stopped waiting.
+    const cancel = () => {
+      if (this.options.socket() === readySocket && readySocket.readyState === WebSocket.OPEN) {
+        void this.request("tool-admission-cancel", { requestId: id }).catch(() => {
+          // Socket loss settles the original request. Never replay cancellation.
+        });
+      }
+    };
     const pending = this.pending.add(id, {
+      dispose: admissionSignal
+        ? () => admissionSignal.removeEventListener("abort", cancel)
+        : undefined,
       value: {
         kind,
         beforeResolve: beforeResolve
@@ -343,6 +364,7 @@ export class WorkerConnectionFrameDispatcher {
     if (!pending) {
       return Promise.reject(new Error("worker request id collision"));
     }
+    admissionSignal?.addEventListener("abort", cancel, { once: true });
     try {
       if (kind === "inference-start" && log.isEnabled("debug")) {
         log.debug("worker inference send", {

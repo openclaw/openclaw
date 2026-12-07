@@ -4,6 +4,7 @@ import net from "node:net";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import {
   WebSocket,
   WebSocketServer,
@@ -25,6 +26,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { PRESENCE_QUERY_TIMEOUT_MS } from "../agents/tools/presence-tool-contract.js";
 import {
   WorkerAdmissionDeadlineExceededError,
@@ -38,6 +40,7 @@ import { WorkerConnectionEndpointError } from "./worker-connection-endpoint.js";
 import { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
 import { registerWorkerGatewayToolTransportTests } from "./worker-connection-gateway-tools.suite.js";
 import { createWorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 const FRAME_CONNECT_PARAMS: WorkerConnectParams = {
   minProtocol: 1,
@@ -172,6 +175,81 @@ function interruptReadyPeer(
   return changed.promise;
 }
 
+it.each(["open", "closing", "replaced"] as const)(
+  "starts a prepared placement tool only on the admitting socket (%s)",
+  async (state) => {
+    const { server, endpoint } = await listen();
+    const admitted = acceptHello(server);
+    let socket: WebSocket | undefined;
+    const connection = makeConnection({
+      endpoint,
+      reconnectBackoff: { initialMs: 1, maxMs: 1, factor: 1, jitter: 0 },
+      createSocket: (url) => (socket = new WebSocket(url)),
+    });
+    const [peer] = await Promise.all([admitted, connection.start()]);
+    const requests: string[] = [];
+    peer.on("message", (data) => {
+      const frame = JSON.parse(rawDataToString(data));
+      requests.push(frame.method);
+      reply(peer, frame.id, { outcome: "allow", params: { command: "approved" } });
+    });
+    const execute = vi.fn(async (_id: string, _args: unknown) => ({ content: [], details: {} }));
+    const reportToolAttempt = vi.fn();
+    const tool = wrapToolWithBeforeToolCallHook(
+      {
+        name: "exec",
+        label: "Exec",
+        description: "Execute a command",
+        parameters: { type: "object", properties: { command: { type: "string" } } },
+        execute,
+      },
+      {
+        runId: "run-1",
+        sessionId: "session-1",
+        sessionKey: "worker:session-1",
+        reportToolAttempt,
+        admitToolCall: createWorkerToolAdmission(connection, { runId: "run-1" }),
+      },
+    );
+    const prepared = await getInternalToolExecutionPreparer(tool)!({
+      toolCallId: "prepared",
+      args: { command: "original" },
+    });
+    if (prepared.kind !== "ready") {
+      throw new Error("Expected a prepared placement tool");
+    }
+    const started = vi.fn();
+    try {
+      if (state === "closing") {
+        socket!.close();
+        expect(socket!.readyState).toBe(WebSocket.CLOSING);
+        expect(connection.state.kind).toBe("ready");
+      } else if (state === "replaced") {
+        const replacement = acceptHello(server);
+        await interruptReadyPeer(connection, peer);
+        await Promise.all([replacement, connection.waitForReady()]);
+      }
+      if (state === "open") {
+        await prepared.execute(started);
+        expect(started).toHaveBeenCalledOnce();
+        expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]?.[1]).toEqual({ command: "approved" });
+      } else {
+        await expect(prepared.execute(started)).rejects.toMatchObject({
+          name: "BeforeToolCallFailureError",
+          disposition: "failed",
+        });
+        expect(started).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        expect(reportToolAttempt).not.toHaveBeenCalled();
+      }
+      expect(requests).toEqual(["worker.tool.admit"]);
+    } finally {
+      prepared.dispose();
+    }
+  },
+);
+
 it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
   const { server, endpoint } = await listen();
   const admitted = acceptHello(server);
@@ -207,6 +285,71 @@ it("bounds unacknowledged observations while normal RPCs continue on the same so
   await expect(heartbeat()).resolves.toMatchObject({ ok: true });
   expect(frames).toHaveLength(9);
   expect(connection.state.kind).toBe("ready");
+});
+
+it("cancels only the dispatched admissions and keeps the socket available for later tools", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  const full = createDeferred();
+  const calls: string[] = [];
+  const cancelled: string[] = [];
+  const ids = new Map<string, string>();
+  peer.on("message", (data) => {
+    const { method, id, params } = JSON.parse(rawDataToString(data));
+    if (method === "worker.tool.admit.cancel") {
+      cancelled.push(ids.get(params.requestId)!);
+      reply(peer, id, { cancelled: true });
+      // The original request still gets a terminal reply, even if it raced cancellation.
+      reply(peer, params.requestId, { outcome: "allow" });
+    } else if (method === "worker.tool.admit") {
+      calls.push(params.toolCallId);
+      ids.set(id, params.toolCallId);
+      if (calls.length === 4) {
+        full.resolve();
+      } else if (params.toolCallId === "next") {
+        reply(peer, id, { outcome: "allow" });
+      }
+    } else if (method === "worker.heartbeat") {
+      reply(peer, id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    }
+  });
+  const request = (toolCallId: string, signal?: AbortSignal) =>
+    connection.admitToolCall({ runId: "run-1", toolName: "exec", toolCallId }, { signal });
+  const running = new AbortController();
+  const pending = Promise.allSettled(["a", "b", "c", "d"].map((id) => request(id, running.signal)));
+  await full.promise;
+  const queued = new AbortController();
+  const abandoned = request("queued", queued.signal);
+  queued.abort();
+  await expect(abandoned).rejects.toThrow();
+  running.abort();
+  expect((await pending).every((result) => result.status === "rejected")).toBe(true);
+  await connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+  expect(cancelled).toEqual(["a", "b", "c", "d"]);
+  await expect(request("next")).resolves.toMatchObject({ ok: true });
+  expect(calls).toEqual(["a", "b", "c", "d", "next"]);
+  expect(connection.state.kind).toBe("ready");
+});
+
+it("allows the trusted and regular policy approvals their separate wait windows", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const received = once(peer, "message");
+  const pending = connection.admitToolCall({
+    runId: "run-1",
+    toolName: "exec",
+    toolCallId: "slow",
+  });
+  const result = pending.catch((error: unknown) => error);
+  const [data] = await received;
+  await vi.advanceTimersByTimeAsync(2 * 310_000);
+  reply(peer, JSON.parse(rawDataToString(data)).id, { outcome: "allow" });
+  expect(await result).toMatchObject({ ok: true, payload: { outcome: "allow" } });
 });
 
 it("keeps a presence read pending through both cold geolocation download windows", async () => {
