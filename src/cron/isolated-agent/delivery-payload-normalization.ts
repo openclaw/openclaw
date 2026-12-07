@@ -2,6 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 
 type CronChannelTransform = {
@@ -26,10 +27,13 @@ export function normalizeDirectCronDeliveryPayloads(params: {
     normalizeOptionalString(params.outputText) ??
     normalizeOptionalString(params.summary) ??
     normalizeOptionalString(params.synthesizedText);
-  const candidates = params.deliveryPayloads.filter((payload) =>
-    hasReplyPayloadContent(payload, { trimText: true }),
-  );
-  if (candidates.length === 0 && fallbackText) {
+  const hasContent = (payload: ReplyPayload) =>
+    hasReplyPayloadContent(
+      { ...payload, text: payload.text ? parseReplyDirectives(payload.text).text : payload.text },
+      { trimText: true },
+    );
+  const candidates = params.deliveryPayloads.filter(hasContent);
+  if (candidates.length === 0 && fallbackText && hasContent({ text: fallbackText })) {
     candidates.push({ text: fallbackText });
   }
   const fallbackIndex = fallbackText

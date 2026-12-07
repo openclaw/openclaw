@@ -73,6 +73,18 @@ it("keeps admitted isolated reasoning in the physical notification", async () =>
   });
 });
 
+it("does not deliver or count a directive-only report", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { common, send } = fixture();
+    const params = notificationParams(common.deps);
+    params.deliveryPayloads = [{ text: "[[reply_to:42]]" }];
+    params.summary = params.outputText = "[[reply_to:42]]";
+    const result = await dispatchCronDelivery(params);
+    expect(result.delivered).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
 it("keeps raw notifications on their reasoning and directive normalization path", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { common, send } = fixture();
