@@ -40,6 +40,7 @@ type ParsedMediaOutputSegment =
     };
 
 const FILE_URL_PREFIX_RE = /^file:(?:\/\/)?/i;
+const INLINE_FILE_LINK_PREFILTER_RE = /(?:file:|sandbox:\/)/i;
 
 // Classify spelling only; preserve file URLs in output so native loaders own decoding and access.
 function normalizeMediaSource(src: string): string {
@@ -389,7 +390,8 @@ export function splitMediaOutput(
   const extractMediaDirectives = options.extractMediaDirectives !== false;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
   const mayContainInlineMedia =
-    extractInlineMedia && (trimmedRaw.includes("![") || /file:/i.test(trimmedRaw));
+    extractInlineMedia &&
+    (trimmedRaw.includes("![") || INLINE_FILE_LINK_PREFILTER_RE.test(trimmedRaw));
   const mayContainAudioTag = trimmedRaw.includes("[[");
   if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
     return { text: trimmedRaw };
@@ -433,7 +435,7 @@ export function splitMediaOutput(
     lines.some(
       (line) =>
         line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        (line.includes("![") || /file:/i.test(line)),
+        (line.includes("![") || INLINE_FILE_LINK_PREFILTER_RE.test(line)),
     )
       ? inlineExtraction.scan(trimmedRaw)
       : [];

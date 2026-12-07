@@ -35,6 +35,7 @@ vi.mock("../../media/read-capability.js", () => ({
   resolveAgentScopedHostOutboundMediaAccess,
 }));
 
+import { normalizeReplyPayloadDirectives } from "./reply-delivery.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
@@ -387,6 +388,29 @@ it("does not promote a Markdown file link outside the sandbox into a host read",
   const result = await createTestReplyMediaNormalizer()(
     parseReplyDirectives("[Download ZIP](file:///private/other-session/final.zip)"),
   );
+  expectNoMedia(result);
+  expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
+});
+
+it("maps an explicit sandbox:/path Markdown link through auto directive parsing and sandbox reading", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "[Download CSV](sandbox:/workspace/output/orders.csv)" },
+    parseMode: "auto",
+  });
+  const result = await createTestReplyMediaNormalizer()(payload);
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/orders.csv"));
+  expect(result.mediaUrl).toBeDefined();
+  expect(result.text ?? "").not.toContain("sandbox:");
+});
+
+it("does not promote a sandbox:/path Markdown link outside the sandbox into a host read", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "[Download CSV](sandbox:/private/other-session/orders.csv)" },
+    parseMode: "auto",
+  });
+  const result = await createTestReplyMediaNormalizer()(payload);
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
 });

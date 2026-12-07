@@ -8,6 +8,20 @@ type PositionedMarkdownNode = {
   children?: PositionedMarkdownNode[];
 };
 
+const EXPLICIT_FILE_LINK_PREFILTER_RE = /(?:file:|sandbox:\/)/i;
+const EXPLICIT_SANDBOX_FILE_LINK_RE = /^sandbox:(\/(?!\/).+)/i;
+
+function normalizeExplicitFileLinkDestination(url: string): string | undefined {
+  if (/^file:/i.test(url)) {
+    return url;
+  }
+  const sandboxMatch = EXPLICIT_SANDBOX_FILE_LINK_RE.exec(url);
+  if (sandboxMatch) {
+    return `file://${sandboxMatch[1]}`;
+  }
+  return undefined;
+}
+
 /** Returns parser-owned source spans for links, images, and reference definitions. */
 export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
@@ -42,7 +56,7 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
   end: number;
   destination: string;
 }> {
-  if (!/file:/i.test(markdown)) {
+  if (!EXPLICIT_FILE_LINK_PREFILTER_RE.test(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
@@ -58,11 +72,13 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
     while ((node.type === "strong" || node.type === "emphasis") && node.children?.length === 1) {
       node = expectDefined(node.children[0], "Sole emphasis child");
     }
-    if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
+    const destination =
+      node.type === "link" && node.url ? normalizeExplicitFileLinkDestination(node.url) : undefined;
+    if (destination) {
       const start = span.position?.start?.offset;
       const end = span.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
-        links.push({ start, end, destination: node.url });
+        links.push({ start, end, destination });
       }
     } else {
       pending.push(...(node.children ?? []));

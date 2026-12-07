@@ -944,6 +944,17 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
+  it("lifts an explicit sandbox:/path link into the same file attachment path", () => {
+    expect(
+      splitMediaFromOutput(
+        "Saved [orders.csv](sandbox:/workspace/reports/orders.csv) at `reports/orders.csv`.",
+      ),
+    ).toMatchObject({
+      text: "Saved at `reports/orders.csv`.",
+      mediaUrls: ["file:///workspace/reports/orders.csv"],
+    });
+  });
+
   it.each([
     "`[ZIP](file:///workspace/output/final.zip)`",
     "```md\n[ZIP](file:///workspace/output/final.zip)\n```",
@@ -951,6 +962,10 @@ describe("explicit Markdown file attachments", () => {
     "\\[ZIP](file:///workspace/output/final.zip)",
     "![image](file:///workspace/output/final.png)",
     "[ZIP](https://example.com/final.zip)",
+    "[orders.csv](sandbox:reports/orders.csv)",
+    "[orders.csv](sandbox://host/workspace/orders.csv)",
+    "![image](sandbox:/workspace/output/final.png)",
+    "[secret](sandbox:/workspace/../../etc/passwd)",
   ])("preserves non-attachment text: %s", (text) => {
     expect(splitMediaFromOutput(text)).toMatchObject({ text });
     expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();

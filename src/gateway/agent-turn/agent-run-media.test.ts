@@ -570,3 +570,39 @@ it("publishes a Markdown file-link ZIP as a managed download and retains the aut
     );
     expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("file://");
   }));
+
+it("publishes a Markdown sandbox:/path link CSV as a managed download and retains the authored transcript", () =>
+  withOpenClawTestState({ label: "agent-sandbox-link" }, async (state) => {
+    const csvPath = path.join(state.workspaceDir, "orders.csv");
+    const csv = Buffer.from("order_id,status\n1001,cancelled\n", "utf8");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(csvPath, csv);
+    const text = `[Download orders.csv](sandbox:${csvPath})`;
+    const authored = assistantText(text);
+    const turn = await runMediaTurn(state, authored, { payloads: [{ text }] });
+    expectSuccess(turn);
+    expect(turn.message?.content).toEqual(authored.content);
+    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
+    expect(records).toHaveLength(1);
+    const record = records[0]?.record;
+    assert(record);
+    expect(await fs.readFile(resolveManagedImageOriginalPath(record))).toEqual(csv);
+    await fs.unlink(csvPath);
+    assert(Array.isArray(turn.messageAtFinal?.openclawDisplayContent));
+    const block = turn.messageAtFinal.openclawDisplayContent
+      .map(asOptionalRecord)
+      .find((item) => item?.type === "attachment");
+    const attachment = asOptionalRecord(block?.attachment);
+    assert(typeof attachment?.artifactId === "string");
+    await expect(
+      resolveManagedOutgoingMediaArtifactDownload({
+        sessionKey: turn.sessionKey,
+        agentId: "main",
+        artifactId: attachment.artifactId,
+      }),
+    ).resolves.toMatchObject({ mimeType: "text/csv", sizeBytes: csv.length });
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).toContain(
+      "/api/chat/media/outgoing/",
+    );
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("sandbox:");
+  }));
