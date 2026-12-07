@@ -15,7 +15,7 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
-  hasUsageCountedTranscriptFiles,
+  listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
@@ -278,6 +278,10 @@ export async function executeUsageCostWorker(
         }
       }),
     );
+  const isCacheStore = (marker: SqliteSessionFileMarker) => {
+    const database = target(marker.agentId, marker.storePath);
+    return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+  };
   if (operation.kind === "latency") {
     // Turns live in the agent's session store, which a custom store path keeps apart from the cache.
     return readCacheOrEmpty(
@@ -291,8 +295,8 @@ export async function executeUsageCostWorker(
     return readUsageOverviewSqlInWorker({
       operation,
       agentId: location.agentId,
-      hasFileSources: () =>
-        hasUsageCountedTranscriptFiles(location.agentId, {
+      listFiles: () =>
+        listUsageCountedTranscriptFiles(location.agentId, {
           ...access,
           storePath: location.storePath,
           minMtimeMs: operation.startMs,
@@ -300,6 +304,7 @@ export async function executeUsageCostWorker(
       sessionFileOf: (sessionId) =>
         formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
       readCache: readCacheOrEmpty,
+      isCacheStore,
     });
   }
   const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
@@ -326,10 +331,7 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
-      isCacheStore: (marker) => {
-        const database = target(marker.agentId, marker.storePath);
-        return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
-      },
+      isCacheStore,
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,
@@ -635,6 +637,7 @@ export async function executeUsageCostWorker(
           : await scanUsageCostRollupInWorker({
               file,
               previous,
+              sqliteRollup: { kind: "quarters" },
               pricingFingerprint: operation.pricingFingerprint,
               resolveCosts,
               readGeneration,

@@ -23,6 +23,7 @@ export function createDedicatedNodeLeaseAttestations(
     string,
     { binding: WorkerNodeCarrierBinding; provider: WorkerProvider; controller: AbortController }
   >();
+  const preparedInspections = new Map<string, AbortController>();
   const retireDedicatedNodeLease = (environmentId: string) => {
     const proof = dedicatedNodeLeases.get(environmentId);
     dedicatedNodeLeases.delete(environmentId);
@@ -86,6 +87,18 @@ export function createDedicatedNodeLeaseAttestations(
   });
 
   return {
+    yieldPreparedInspection(environmentId: string, provider: WorkerProvider) {
+      if (getDedicatedNodeLeaseSignal(environmentId, provider)) {
+        preparedInspections.get(environmentId)?.abort();
+      }
+    },
+    attach: (previous: WorkerEnvironmentRecord, attached: WorkerEnvironmentRecord) => {
+      const proof = dedicatedNodeLeases.get(previous.environmentId);
+      // Attachment rotates execution authority while retaining the provider-owned lease.
+      if (proof && isWorkerNodeCarrierBindingCurrent(previous, proof.binding)) {
+        noteDedicatedNodeLease(attached, true, proof.provider);
+      }
+    },
     async reconcileSharedHost(
       initialRecord: WorkerEnvironmentRecord,
       provider: WorkerProvider,
@@ -118,6 +131,19 @@ export function createDedicatedNodeLeaseAttestations(
       // Observations can stop at drain; provider mutations retain their settlement owner.
       signal?.throwIfAborted();
       getGatewayRestartDrainSignal().throwIfAborted();
+      const prepared =
+        record.state === "ready" &&
+        record.preparation?.consumedAtMs === null &&
+        getDedicatedNodeLeaseSignal(record.environmentId, provider)
+          ? new AbortController()
+          : undefined;
+      if (prepared) {
+        // A claim may have committed while maintenance prepared its installation.
+        if (store.get(record.environmentId)?.preparation?.consumedAtMs !== null) {
+          return undefined;
+        }
+        preparedInspections.set(record.environmentId, prepared);
+      }
       const timeout = new AbortController();
       const timer = setTimeout(
         () => timeout.abort(new Error("Worker provider inspection exceeded its 15s budget")),
@@ -128,6 +154,7 @@ export function createDedicatedNodeLeaseAttestations(
         timeout.signal,
         getGatewayRestartDrainSignal(),
         ...(signal ? [signal] : []),
+        ...(prepared ? [prepared.signal] : []),
       ]);
       const inspection = await options
         .callProvider(
@@ -153,12 +180,23 @@ export function createDedicatedNodeLeaseAttestations(
           };
         })
         .catch(async (error: unknown) => {
+          if (prepared?.signal.aborted) {
+            return undefined;
+          }
           signal?.throwIfAborted();
           getGatewayRestartDrainSignal().throwIfAborted();
           await options.saveError(record, error);
           return undefined;
         })
-        .finally(() => clearTimeout(timer));
+        .finally(() => {
+          clearTimeout(timer);
+          if (preparedInspections.get(record.environmentId) === prepared) {
+            preparedInspections.delete(record.environmentId);
+          }
+        });
+      if (timeout.signal.aborted || prepared?.signal.aborted) {
+        return undefined;
+      }
       inspectionSignal.throwIfAborted();
       if (inspection) {
         assertCurrent(record);

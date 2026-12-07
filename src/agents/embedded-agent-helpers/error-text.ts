@@ -46,6 +46,7 @@ import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import {
+  ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
   AUTH_INVALID_TOKEN_USER_TEXT,
   OAUTH_REFRESH_CONTENTION_USER_TEXT,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
@@ -144,6 +145,9 @@ export function formatAssistantErrorText(
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
+  }
+  if (msg.errorCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
+    return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
   }
   const providerRefusalText = formatProviderRefusalText(msg);
   if (providerRefusalText) {

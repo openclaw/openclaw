@@ -1013,6 +1013,129 @@ NODE
     expect(tool.stdout).toBe(expected ? "--allow-scripts=pnpm@12.0.0" : "");
   });
 
+  it.runIf(process.platform === "darwin")(
+    "keeps the old npm package intact until the replacement finishes installing",
+    () => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OS=macos
+      export npm_config_offline=true npm_config_cache="$HOME/cache" npm_config_prefix="$HOME/prefix"
+      export LIVE="$npm_config_prefix/lib/node_modules/openclaw"
+      mkdir -p "$LIVE" "$HOME/package/dist" "$npm_config_prefix/bin" "$HOME/shims"
+      ln -s "$(node -p 'process.execPath')" "$HOME/selected-node"
+      printf '#!/bin/sh\\nexec "$HOME/selected-node" "$@"\\n' > "$HOME/shims/node"
+      chmod +x "$HOME/shims/node"; export PATH="$HOME/shims:$PATH"
+      foreign="../other/lib/node_modules/openclaw/openclaw.mjs"
+      ln -s "$foreign" "$npm_config_prefix/bin/openclaw"
+      echo '{"buildId":"candidate-build"}' > "$HOME/package/dist/build-info.json"
+      echo '{"name":"openclaw","version":"1.0.0"}' > "$LIVE/package.json"
+      touch "$LIVE/previous-release" "$HOME/gateway-running"
+      cat > "$LIVE/openclaw.mjs" <<'CLI'
+#!/usr/bin/env node
+import fs from "node:fs";
+const loaded = fs.existsSync(process.env.HOME + "/gateway-running");
+console.log(JSON.stringify({ service: { loaded, runtime: { status: loaded ? "running" : "stopped" }, layout: { packageRootReal: fs.realpathSync(process.env.LIVE) } } }));
+CLI
+      chmod +x "$LIVE/openclaw.mjs"
+      cat > "$HOME/package/package.json" <<'JSON'
+{"name":"openclaw","version":"2.0.0","bin":{"openclaw":"openclaw.mjs"},"scripts":{"postinstall":"node check.cjs"}}
+JSON
+      echo 'require("node:fs").accessSync(process.env.LIVE + "/previous-release")' > "$HOME/package/check.cjs"
+      cat > "$HOME/package/openclaw.mjs" <<'CLI'
+#!/bin/sh
+case "$1" in
+  --version) echo 2.0.0 ;;
+  --help) exec node "$(dirname "$0")/dist/entry.js" --help ;;
+  gateway) printf '{"rpc":{"ok":true,"server":{"version":"display-override","buildId":"%s"}}}' "$SERVING_BUILD" ;;
+esac
+CLI
+      chmod +x "$HOME/package/openclaw.mjs"
+      cd "$HOME" && tar -czf broken.tgz package
+      if run_verified_npm_global_install "$HOME/broken.tgz" "$HOME/broken.log"; then exit 1; fi
+      [[ -f "$LIVE/previous-release" ]] || exit 1
+      echo 'require("node:fs").unlinkSync(process.env.HOME + "/gateway-running")' >> package/check.cjs
+      echo 'process.stdout.write("CLI help")' > package/dist/entry.js
+      tar -czf candidate.tgz package
+      OPENCLAW_VERSION=candidate.tgz
+      install_openclaw || exit 1
+      OPENCLAW_BIN="$npm_config_prefix/bin/openclaw"
+      "$OPENCLAW_BIN" --version
+      export SERVING_BUILD=previous-build
+      verify_installation false || exit 1
+      if verify_installation true; then exit 1; fi
+      SERVING_BUILD=candidate-build verify_installation true || exit 1
+      commit_openclaw_bin_backup
+      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$foreign" ]] || exit 1
+      rm "$OPENCLAW_BIN"
+      printf '#!/bin/sh\\nexec "%s" --verbose "$@"\\n' "$LIVE/openclaw.mjs" > "$OPENCLAW_BIN"
+      cp "$OPENCLAW_BIN" "$HOME/wrapper"
+      ensure_openclaw_bin_link "$LIVE/openclaw.mjs" && restore_openclaw_bin_backup &&
+        cmp "$OPENCLAW_BIN" "$HOME/wrapper"
+    `);
+      expect(result.status, result.stderr + result.stdout).toBe(0);
+      expect(result.stdout).toMatch(/^2\.0\.0$/m);
+      expect(result.stdout + result.stderr).toContain(
+        "Could not verify that the Gateway is running the installed OpenClaw release",
+      );
+    },
+  );
+
+  it("requires a legacy Gateway listener to belong to the replacement service", () => {
+    const root = tempDirs.make("openclaw-legacy-listener-");
+    const { dev, ino } = statSync(root, { bigint: true });
+    const status = (ppid: number) =>
+      JSON.stringify({
+        rpc: { ok: true, url: "ws://127.0.0.1:18789" },
+        service: {
+          loaded: true,
+          targetRole: "target",
+          runtime: { status: "running", pid: 202 },
+          layout: { packageRootReal: root },
+        },
+        port: {
+          port: 18789,
+          listeners: [
+            { pid: 303, ppid, address: "127.0.0.1:18789" },
+            { pid: 404, ppid: 1, address: "192.0.2.7:18789" },
+          ],
+        },
+      });
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; NPM_GATEWAY_RELEASE="$EXPECTED"
+      claw() { if [[ "$1" == --version ]]; then echo 2.0.0; else echo "$ANSWER"; fi; }
+      if ANSWER="$FOREIGN" verify_installation true; then exit 9; fi
+      ANSWER="$MANAGED" verify_installation true
+    `,
+      {
+        EXPECTED: JSON.stringify({ directory: `${dev}:${ino}`, pid: 100, listeners: [101] }),
+        FOREIGN: status(1),
+        MANAGED: status(202),
+      },
+    );
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "publishes a complete directory without swap support and restores it on a failed rename",
+    () => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      function /usr/bin/osascript {
+        if [[ "$4" == *NSURLVolumeSupportsSwapRenamingKey* ]]; then echo unsupported
+        else command /usr/bin/osascript "$@"; fi
+      }
+      mkdir -p "$HOME/live" "$HOME/staged"
+      touch "$HOME/staged/new-release"
+      publish_macos_npm_package "$HOME/staged" "$HOME/live" || exit 1
+      if publish_macos_npm_package "$HOME/missing" "$HOME/live"; then exit 1; fi
+      [[ -f "$HOME/live/new-release" ]]
+    `);
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
+
   it("fails before npm mutation on invalid versions and rejects a remaining guard", () => {
     const tmp = tempDirs.make("openclaw-install-lifecycle-fail-");
     const npm = join(tmp, "npm");
@@ -1826,6 +1949,13 @@ EOF
       const packageDir = join(tmp, "lib", "node_modules", "openclaw");
       mkdirSync(join(packageDir, "dist"), { recursive: true });
       mkdirSync(bin, { recursive: true });
+      if (launcher === "valid") {
+        writeFileSync(
+          join(bin, "openclaw"),
+          '#!/bin/sh\nexec "$(dirname "$0")/../lib/node_modules/openclaw/openclaw.mjs" "$@"\n',
+          { mode: 0o755 },
+        );
+      }
       if (launcher !== "invalid") {
         writeFileSync(
           join(packageDir, "dist", "entry.js"),
@@ -3122,7 +3252,9 @@ esac
 
   it.runIf(process.platform === "linux").each([
     { loaded: false, runtime: { state: "active" } },
+    { loaded: false, runtime: { state: "failed", subState: "failed" } },
     { loaded: true, runtime: { state: "activating", subState: "auto-restart" } },
+    { loaded: false, runtime: { state: "activating", subState: "auto-restart" } },
   ])("verifies the Gateway without activating it: %j", (service) => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"

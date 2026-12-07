@@ -201,7 +201,6 @@ it.each([
     if (admit) {
       expect(outcome).toMatchObject({
         status: "pending",
-        releaseRoot,
         record: { runId, phase: "activating" },
       });
       expect(trial).toMatchObject({
@@ -579,10 +578,7 @@ describe("preparing the selected Git release", () => {
         return;
       }
       expect(result.status).toBe("pending");
-      if (result.status !== "pending") {
-        throw new Error("Expected a prepared Git release");
-      }
-      const release = result.releaseRoot;
+      const release = path.resolve(resolvePrefix(), (await readTrial())!.target);
       expect(await fs.readFile(path.join(release, "dist", "combined"), "utf8")).toBe(
         selection === "merge" ? "upstream change + side + merge only" : "upstream change",
       );

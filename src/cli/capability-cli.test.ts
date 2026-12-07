@@ -1116,6 +1116,12 @@ describe("capability cli", () => {
       }),
     );
     expect(mocks.prepareImageDescriptionInput).toHaveBeenCalledTimes(1);
+    expect(firstImagePrepareCall()).toMatchObject({
+      modelCandidates: [
+        { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
+        { provider: "openrouter", model: "google/gemma-4-31b-it" },
+      ],
+    });
     const calls = mocks.describePreparedImageWithModel.mock.calls;
     expect(calls.map(([call]) => `${call.provider}/${call.model}`)).toEqual([
       "openrouter/google/gemma-4-31b-it:free",
@@ -1740,7 +1746,7 @@ describe("capability cli", () => {
       expect(firstGatewayCall()?.params?.voiceId).toBe("alloy");
       if (mode === "normal") {
         expect(firstJsonOutput()).toMatchObject({
-          outputs: [{ path: fixture.outputPath, format: "wav" }],
+          outputs: [{ path: fixture.outputPath, mimeType: "audio/wav", size: 64, format: "wav" }],
         });
         expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
       } else {

@@ -50,6 +50,12 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+An explicitly selected compatible release can have a lower version than the
+config's recorded writer. Only that launcher's selected trial may pass the
+writer-version startup check. After handoff, the target validates and writes
+the config through its normal writer, preserving the original for rollback.
+Ordinary older-binary startup and incompatible database schemas still refuse.
+
 On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an installed
 release instead of the resident launcher, the update refuses before it builds or
 stages anything. Restore the launcher path shown in the error in the unit or its
@@ -756,8 +762,10 @@ rollback; successful checks defer migration to the fresh post-core updater.
 Managed-service inspection is best effort. If the service manager is unavailable,
 including Linux hosts without systemd, the update continues and records a warning.
 It leaves unverified service definitions unchanged and skips their automatic
-restart. Restart the Gateway you launched manually after the update, or use its
-actual supervisor. Doctor still checks for active state writers before migrations.
+restart. If an update rolls back and leaves your terminal Gateway stopped, retry
+the same update before starting it again with `openclaw gateway`. For a supervised
+Gateway, use its actual supervisor. Doctor still checks for active state writers
+before migrations.
 
 Git updates also check persisted Gateway ownership before replacing checkout or
 runtime files. When native service discovery misses a live or unverifiable owner,

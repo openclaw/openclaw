@@ -3353,6 +3353,15 @@ describe("right-click Reply", () => {
         document.querySelector('.chat-reply-context-menu [aria-label="Reply to message"] svg'),
       ).toBeNull();
 
+      // Another session's message uses the peer bubble but is not this viewer's prompt.
+      group.className = "chat-group user chat-group--peer chat-group--inter-session";
+      dispatchContextMenu(bubble);
+      expect(
+        [...document.querySelectorAll(".chat-reply-context-menu button")].map((button) =>
+          button.textContent?.trim(),
+        ),
+      ).toEqual(["Reply", "Copy as markdown"]);
+
       dispatchContextMenu(bubble);
       getContextMenuAction("Copy as markdown").click();
       expect(onCopy).toHaveBeenCalledOnce();

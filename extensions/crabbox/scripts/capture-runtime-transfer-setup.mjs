@@ -20,6 +20,7 @@ const { values } = parseArgs({
     output: { type: "string" },
     "seed-output": { type: "string" },
     install: { type: "string", default: "bundle" },
+    "node-only": { type: "boolean", default: false },
   },
 });
 for (const key of ["older", "newer", "output"]) {
@@ -53,6 +54,15 @@ const nodeBootstrap = {
   install: values.install,
   enabledPluginIds: [],
 };
+if (values.install === "npm") {
+  const lock = await read(values.newer, "lock");
+  nodeBootstrap.installLock = {
+    url: "http://127.0.0.1:1/lock",
+    token: "synthetic-lock-token",
+    sha256: lock.tarballSha256,
+    bytes: lock.tarballBytes,
+  };
+}
 const workerBundle = {
   url: "http://127.0.0.1:1/worker",
   token: "synthetic-worker-token",
@@ -62,7 +72,7 @@ const workerBundle = {
 };
 const setup = createCrabboxNodeRuntimeSetup({
   nodeBootstrap,
-  workerBundle,
+  workerBundle: values["node-only"] ? undefined : workerBundle,
   leaseId: "cbx_synthetic_delta_measure",
   target,
 });

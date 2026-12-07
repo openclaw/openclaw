@@ -46,7 +46,9 @@ import {
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
+import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
   readSessionForkRequesterFromTurn,
@@ -191,6 +193,7 @@ export function resolveSessionForkModel(params: {
 /**
  * Admits a fork before any model call: every fork tool must pass the source session's policy.
  * Returns the session's durable workspace (never a throwaway worktree), or undefined to refuse.
+ * Throws for a model the fork's built-in runtime cannot call.
  */
 export async function prepareSessionFork(params: {
   config: OpenClawConfig;
@@ -205,6 +208,30 @@ export async function prepareSessionFork(params: {
   // exec is not on the owner-only list: a fork runs it only for a caller with owner authority.
   if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
+  }
+  // A fork always runs on OpenClaw's built-in runtime. A model that only a plugin agent runtime
+  // serves (an ACP agent's own models) has no provider there, so name that instead of failing
+  // the run with "Unknown model".
+  const { provider, model: modelId } = params.model;
+  if (!findNormalizedProviderValue(params.config.models?.providers, provider)) {
+    const [{ resolveProviderRefOwnership }, { resolveAgentHarnessSelectionDecision }] =
+      await Promise.all([
+        import("../plugins/providers.js"),
+        import("./harness/selection-decision.js"),
+      ]);
+    if (resolveProviderRefOwnership({ provider, config: params.config }).status === "unowned") {
+      const selection = resolveAgentHarnessSelectionDecision({
+        provider,
+        modelId,
+        config: params.config,
+        agentId: params.source.agentId,
+      });
+      if (!selection.builtIn) {
+        throw new Error(
+          `${provider}/${modelId} runs only in the ${selection.harness.label} agent runtime, so background work on this chat cannot use it. Switch the chat to a model from a configured provider and try again.`,
+        );
+      }
+    }
   }
   const { prepareConversationCapabilityProfile } =
     await import("./conversation-capability-profile.js");
@@ -299,7 +326,12 @@ async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  return { prefix: data.prefix, tools };
+  return {
+    prefix: data.prefix,
+    tools,
+    sessionId: scope.sessionId,
+    boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
+  };
 }
 
 /**
@@ -585,6 +617,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         }) ?? workspaceDir)
       : workspaceDir;
 
+  const fastModeState = resolveFastModeState({
+    cfg: config,
+    provider: params.model.provider,
+    model: params.model.model,
+    agentId,
+    sessionEntry: entry,
+  });
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
@@ -667,8 +706,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
-      // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
+      // Thinking and fast-mode service tier affect prompt-cache routing; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
+      fastMode: fastModeState.requestMode,
+      fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
       silentExpected: true,

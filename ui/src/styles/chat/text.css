@@ -40,15 +40,6 @@
   overflow: hidden;
 }
 
-.chat-message-disclosure--forwarded:not(.is-expanded) > .chat-message-disclosure__content,
-.chat-message-disclosure--description:not(.is-expanded) > .chat-message-disclosure__content {
-  display: -webkit-box;
-  max-height: none;
-  overflow: clip;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
 .chat-message-disclosure:not(.is-expanded):not(.chat-message-disclosure--description):has(
     > .chat-message-disclosure__toggle:not([hidden])
   )
@@ -104,7 +95,9 @@
 }
 
 /* Forwarded assistant cards have 13px padding instead of the user's 16px. */
-.chat-group.assistant .chat-message-disclosure--forwarded > .chat-message-disclosure__toggle {
+.chat-group.assistant.chat-group--forwarded
+  .chat-message-disclosure
+  > .chat-message-disclosure__toggle {
   top: 4.5px;
 }
 
@@ -1233,17 +1226,15 @@
   margin-top: 0;
 }
 
-:is(.chat-text, .sidebar-markdown) .markdown-external-image {
+:where(.chat-text, .sidebar-markdown) .markdown-external-image {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.35em 0.75em;
   width: 100%;
-  max-width: 100%;
   margin-top: 0.75em;
   padding: 0.7em 0.8em;
-  border: 0;
   background: var(--bg-muted);
   color: var(--muted);
 }
@@ -1605,8 +1596,7 @@
 
 /* Only top-level blocks share message rhythm; list/quote interiors keep their
    own spacing. Reset edge margins so a first or last block adds no extra gap. */
-.chat-text > *,
-.chat-text > .markdown-external-image {
+.chat-text > * {
   margin-block: 0;
 }
 
@@ -1654,18 +1644,20 @@
   margin-block-start: inherit;
 }
 
-.chat-text > :where(:not(:first-child)),
-.chat-text > .markdown-external-image:where(:not(:first-child)) {
-  margin-block-start: var(--chat-block-gap);
+/* Put the gap on the preceding block. A heading + * selector can invalidate
+   the entire document when an unrelated tooltip is removed during streaming. */
+.chat-text > :where(:not(:last-child)) {
+  margin-block-end: var(--chat-block-gap);
 }
 
-.chat-text > :where(h1, h2, h3, h4, h5, h6):where(:not(:first-child)) {
-  margin-block-start: calc(var(--chat-block-gap) * 1.5);
+.chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
+  margin-block-end: calc(var(--chat-block-gap) * 1.5);
 }
 
-/* A heading sits close to what it introduces, including a sub-heading. */
-.chat-text > :where(h1, h2, h3, h4, h5, h6) + * {
-  margin-block-start: calc(var(--chat-block-gap) * 0.4);
+/* A heading introduces even another heading; image cards keep a full gap. */
+.chat-text
+  > :where(h1, h2, h3, h4, h5, h6):where(:not(:last-child, :has(+ .markdown-external-image))) {
+  margin-block-end: calc(var(--chat-block-gap) * 0.4);
 }
 
 .chat-text :where(h1, h2, h3, h4, h5, h6) {

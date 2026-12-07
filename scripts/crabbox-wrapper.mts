@@ -52,6 +52,7 @@ import {
 import { remoteSourceBootstrap } from "./crabbox-source-receiver.mts";
 import { preserveCrabboxArtifacts } from "./crabbox-staging-artifacts.mts";
 import { captureClaimNamespace } from "./crabbox-staging-claims.mts";
+import { prepareStagingWriter } from "./crabbox-staging-writer.mts";
 import { createStaging, type StagingHandle } from "./crabbox-staging.mts";
 import {
   canonicalProviderName,
@@ -4070,6 +4071,7 @@ let stopFullCheckoutKeepalive = () => {};
 let cleanupSucceeded: boolean | undefined;
 let sourceCapsule: CrabboxSourceCapsule | null = null;
 let sourceStaging: StagingHandle | undefined;
+let ownedStagingWriter: Awaited<ReturnType<typeof prepareStagingWriter>>;
 let remoteChangedGateAlias = "";
 let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
@@ -4206,7 +4208,11 @@ function cleanupOnce() {
   if (!childTreeSettled) {
     failManagedCleanup();
     try {
-      sourceStaging?.hold("writers");
+      // An admitted generation stays held until its independent owner closes.
+      // Do not overwrite earlier holds, or turn a late closure into a sticky hold.
+      if (!ownedStagingWriter) {
+        sourceStaging?.hold("writers");
+      }
     } catch {
       // The earlier admission receipt remains fail-closed if this update fails.
     }
@@ -4388,20 +4394,6 @@ try {
   cleanupOnce();
   throw error;
 }
-// Persist admission before the child can observe or mutate the staged source.
-if (sourceStaging?.recorded) {
-  let namespace;
-  try {
-    namespace = captureClaimNamespace(childCwd, childEnv);
-  } catch (error) {
-    console.error(
-      "[crabbox] staging claim namespace unavailable; orphan recovery will remain protected: " +
-        (error instanceof Error ? error.message : String(error)),
-    );
-  }
-  const leaseId = optionValue(normalizedArgs, "--id");
-  sourceStaging.admitted(namespace, leaseId ? [leaseId] : undefined);
-}
 try {
   await claimManagedCleanup();
   await preparationCheckpoint();
@@ -4413,16 +4405,66 @@ try {
   cleanupOnce();
   throw error;
 }
-const child = spawnManagedChild(childInvocation.command, childInvocation.args, {
-  cwd: childCwd,
-  stdio: ["inherit", "inherit", captureLeaseTimingJSON ? "pipe" : "inherit"],
-  detached: process.platform !== "win32",
-  env: childEnv,
-  windowsVerbatimArguments: childInvocation.windowsVerbatimArguments,
-});
+if (sourceStaging?.recorded) {
+  let namespace;
+  try {
+    namespace = captureClaimNamespace(childCwd, childEnv);
+  } catch (error) {
+    console.error(
+      "[crabbox] staging claim namespace unavailable; orphan recovery will remain protected: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+  }
+  if (process.platform === "linux") {
+    try {
+      ownedStagingWriter = await prepareStagingWriter(
+        sourceStaging.root,
+        {
+          command: childInvocation.command,
+          args: childInvocation.args,
+          cwd: childCwd,
+          env: childEnv,
+        },
+        captureLeaseTimingJSON,
+        childKillGraceMs,
+      );
+    } catch (error) {
+      console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
+    }
+    if (!ownedStagingWriter) {
+      console.error(
+        "[crabbox] independent staging writer ownership unavailable; abrupt-loss recovery remains protected.",
+      );
+    }
+    await preparationCheckpoint();
+  }
+  // Persist admission before authorizing the pre-bound owner to start the writer.
+  const leaseId = optionValue(normalizedArgs, "--id");
+  try {
+    sourceStaging.admitted(
+      namespace,
+      leaseId ? [leaseId] : undefined,
+      ownedStagingWriter?.generation,
+    );
+  } catch (error) {
+    if (ownedStagingWriter?.child.connected) {
+      ownedStagingWriter.child.disconnect();
+    }
+    throw error;
+  }
+}
+const child =
+  ownedStagingWriter?.child ??
+  spawnManagedChild(childInvocation.command, childInvocation.args, {
+    cwd: childCwd,
+    stdio: ["inherit", "inherit", captureLeaseTimingJSON ? "pipe" : "inherit"],
+    detached: process.platform !== "win32",
+    env: childEnv,
+    windowsVerbatimArguments: childInvocation.windowsVerbatimArguments,
+  });
 runningChild = child;
 childTreeSettled = false;
-const childStderr = child.stderr;
+const childStderr = ownedStagingWriter ? ownedStagingWriter.stderr : child.stderr;
 if (childStderr) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
@@ -4464,18 +4506,27 @@ if (childStderr) {
       observeLeaseTimingJSONLine(pending);
     }
   });
+  childStderr.resume();
 }
 
-child.on("exit", (code, signal) => {
+function onNativeExit(code: number | null, signal: Signal | null) {
   if (childTreeShutdownStarted) {
     return;
   }
   childTreeShutdownStarted = true;
   void finishChildExit(code, signal);
-});
+}
+if (ownedStagingWriter) {
+  void ownedStagingWriter.exited.then(({ code, signal }) => onNativeExit(code, signal));
+} else {
+  child.on("exit", onNativeExit);
+}
 
 async function finishChildExit(code: number | null, signal: Signal | null) {
-  const settled = await settleChildTree(child, signal ?? undefined);
+  const settled = await settleChildTree(
+    child,
+    ownedStagingWriter ? undefined : (signal ?? undefined),
+  );
   let exitCode = code;
   const fullCheckoutAvailable =
     !fullCheckout || assertFullCheckoutAvailableBeforeExit(fullCheckout.dir);
@@ -4540,6 +4591,8 @@ child.on("error", (error) => {
   })();
 });
 
+ownedStagingWriter?.start();
+
 if (fullCheckout) {
   try {
     stopFullCheckoutKeepalive = startFullCheckoutKeepalive(fullCheckout, {
@@ -4556,25 +4609,28 @@ if (fullCheckout) {
 }
 
 function settleChildTree(childProcess: ChildProcess, signal?: Signal): Promise<boolean> {
-  return (childSettlement ??= finalizeManagedChild(childProcess, signal, {
-    platform: process.platform,
-    runTaskkill: spawnSync,
-    forceKillDelayMs: childKillGraceMs,
-    drainTimeoutMs: childKillGraceMs,
-    onTerminated: () => {
-      // Only the existing finalizer can certify writer/group/output closure.
-      // A failed receipt write keeps future recovery conservative; the live
-      // owner still completes its already-authorized normal cleanup.
-      try {
-        sourceStaging?.settled(capturedLeaseId ? [capturedLeaseId] : undefined);
-      } catch (error) {
-        console.error(
-          "[crabbox] staging settlement receipt failed: " +
-            (error instanceof Error ? error.message : String(error)),
-        );
-      }
-    },
-  }).then(
+  const recordSettlement = () => {
+    // The live producer also records the lease parsed from joined output.
+    try {
+      sourceStaging?.settled(capturedLeaseId ? [capturedLeaseId] : undefined);
+    } catch (error) {
+      console.error(
+        "[crabbox] staging settlement receipt failed: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  };
+  return (childSettlement ??= (
+    ownedStagingWriter
+      ? ownedStagingWriter.finalize(signal, recordSettlement)
+      : finalizeManagedChild(childProcess, signal, {
+          platform: process.platform,
+          runTaskkill: spawnSync,
+          forceKillDelayMs: childKillGraceMs,
+          drainTimeoutMs: childKillGraceMs,
+          onTerminated: recordSettlement,
+        })
+  ).then(
     () => {
       childTreeSettled = true;
       runningChild = undefined;

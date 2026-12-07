@@ -12,6 +12,7 @@ import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import {
   prepareRepositoryCheckpoint,
   preparedRepositoryArtifactPath,
+  readPreparedRepositoryCheckpoint,
 } from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
@@ -145,11 +146,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           },
         });
       const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
-      if (
-        !project ||
-        !("source" in project) ||
-        (!snapshot && (!record.preparation || record.preparation.consumedAtMs != null))
-      ) {
+      if (!project || !("source" in project)) {
         await register();
         return;
       }
@@ -160,8 +157,17 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           snapshot,
         );
         if (await pathEntryExists(root)) {
-          // Incomplete pairs keep ordinary startup; adoption owns their validation.
-          await register();
+          // Admit immutable Gateway artifacts alongside the serving node's
+          // mutable-tree witness, before this reserve reports READY.
+          await Promise.all([
+            register(),
+            readPreparedRepositoryCheckpoint({
+              environmentId: record.environmentId,
+              baseCommit: project.baseCommit,
+              ...workspace,
+              snapshot,
+            }),
+          ]);
           return;
         }
       }

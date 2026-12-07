@@ -421,8 +421,7 @@ const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   vault: o.vault,
   agent: o.agent,
   store: o.store,
-  // Private is the default scope; only a conversation scope is called out.
-  ...(o.scope === "private" ? {} : { scope: o.scope }),
+  scope: o.scope,
   writesEnabled: o.writesEnabled,
   records: o.records,
   ontologyFingerprint: o.ontologyFingerprint,

@@ -7,6 +7,8 @@
  * node --import ./scripts/tsx.mjs scripts/perf/runtime-artifact-overlap.mjs build --output /absolute/newer
  * node --import ./scripts/tsx.mjs scripts/perf/runtime-artifact-overlap.mjs compare \
  *   --older /absolute/older --newer /absolute/newer --output /absolute/new-comparison --compression
+ * --worker-only limits either command to sealed worker archives; build --package-root selects
+ * a prepared installation without rebuilding unrelated runtime entries.
  *
  * Counts every file by SHA-256, independently of chunk names. --compression additionally measures
  * gzip-9 and Node's zstd-3/zstd-15 against the same tar bytes; it never changes the product format.
@@ -37,6 +39,8 @@ const {
     older: { type: "string" },
     newer: { type: "string" },
     compression: { type: "boolean", default: false },
+    "worker-only": { type: "boolean", default: false },
+    "package-root": { type: "string" },
   },
 });
 assert(values.output, "--output must name a new directory");
@@ -44,9 +48,9 @@ assert(mode === "build" || mode === "compare", "Use build or compare");
 const output = path.resolve(values.output);
 await fs.mkdir(output);
 const read = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
-const kinds = ["npm", "bundle", "worker"];
+const kinds = values["worker-only"] ? ["worker"] : ["npm", "bundle", "worker"];
 if (mode === "build") {
-  const packageRoot = await fs.realpath(process.cwd());
+  const packageRoot = await fs.realpath(values["package-root"] ?? process.cwd());
   const build = await read(path.join(packageRoot, "dist/build-info.json"));
   for (const kind of kinds) {
     const temporaryRoot = path.join(output, kind);

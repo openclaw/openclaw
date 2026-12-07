@@ -1128,69 +1128,130 @@ it.each([
   },
 );
 
-it("refuses a core-valid heartbeat trial if the prompt is edited just before config publication", async () => {
-  await withOpenClawTestState({ label: "heartbeat-cutover-edit" }, async (state) => {
-    openOpenClawStateDatabase({ env: state.env });
-    await closeOpenClawStateDatabaseAsync();
-    const workspace = state.statePath("workspace");
-    fs.mkdirSync(workspace, { recursive: true });
-    const sourcePath = path.join(workspace, "HEARTBEAT.md");
-    fs.writeFileSync(sourcePath, "# Heartbeat\n\n- Review the synthetic status.\n");
-    const edited = "# Heartbeat\n\n- Review the edited synthetic status.\n";
-    const authored = JSON.stringify({
-      agents: { entries: { main: { workspace } } },
-      channels: { telegram: { heartbeat: { showOk: true } } },
-    });
-    fs.writeFileSync(state.configPath, authored);
-    const readLegacyState = await seedLegacyHeartbeatState(state);
-    const originalState = readLegacyState();
-    const prefix = resolvePrefix(state.env);
-    const target = path.join(prefix, "releases", "candidate", "openclaw");
-    fs.mkdirSync(target, { recursive: true });
-    const pending = await createTrialPending(
-      { runId: "heartbeat-cutover-edit", target, previous: state.stateDir, version: VERSION },
-      prefix,
-    );
-    const trial = { ...pending, phase: "trial" as const };
-    await writeTrial(trial, prefix);
-    const commit = automaticConfigRepair.commitAutomaticConfigRepair;
-    const edit = vi
-      .spyOn(automaticConfigRepair, "commitAutomaticConfigRepair")
-      .mockImplementationOnce((plan, snapshot, beforeWrite, assertBeforePublish) =>
-        commit(plan, snapshot, beforeWrite, () => {
-          fs.writeFileSync(sourcePath, edited);
-          assertBeforePublish?.();
-        }),
-      );
-    const lock = await acquireGatewayLock({
-      env: state.env,
-      role: "sqlite-maintenance",
-      allowInTests: true,
-    });
-    try {
-      const result = await lock?.run(() =>
-        upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
-      );
-      expect(result).toMatchObject({
-        status: "refused",
-        reason: expect.stringContaining("HEARTBEAT.md changed"),
-      });
-      expect(edit).toHaveBeenCalledOnce();
-    } finally {
-      edit.mockRestore();
-      await lock?.release();
+it.each([undefined, "9999.1.1"])(
+  "refuses a core-valid heartbeat trial if the prompt is edited just before config publication (writer %s)",
+  async (lastTouchedVersion) => {
+    await withOpenClawTestState({ label: "heartbeat-cutover-edit" }, async (state) => {
+      openOpenClawStateDatabase({ env: state.env });
       await closeOpenClawStateDatabaseAsync();
-      await closeOpenClawAgentDatabasesAsync();
-    }
-    runInNewContext(
-      `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
-      { fs, path, trial, linked: (location: string) => path.resolve(prefix, location) },
-    );
-    expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
-    expect(fs.readFileSync(sourcePath, "utf8")).toBe(edited);
-    expect(readLegacyState()).toEqual(originalState);
-  });
-});
+      const workspace = state.statePath("workspace");
+      fs.mkdirSync(workspace, { recursive: true });
+      const sourcePath = path.join(workspace, "HEARTBEAT.md");
+      fs.writeFileSync(sourcePath, "# Heartbeat\n\n- Review the synthetic status.\n");
+      const edited = "# Heartbeat\n\n- Review the edited synthetic status.\n";
+      const authored = JSON.stringify({
+        ...(lastTouchedVersion ? { meta: { lastTouchedVersion } } : {}),
+        agents: { entries: { main: { workspace } } },
+        channels: { telegram: { heartbeat: { showOk: true } } },
+      });
+      fs.writeFileSync(state.configPath, authored);
+      const original = await createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      }).readConfigFileSnapshot();
+      expect(original.valid).toBe(true);
+      expect(original.sourceConfig.meta?.lastTouchedVersion).toBe(lastTouchedVersion);
+      const readLegacyState = await seedLegacyHeartbeatState(state);
+      const originalState = readLegacyState();
+      expect(originalState).toMatchObject({
+        job: { payload_kind: "heartbeat", content: null },
+        outcome: { summary: "The synthetic backup finished." },
+      });
+      const upgrade = () =>
+        upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } });
+      const prefix = resolvePrefix(state.env);
+      const target = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const pending = await createTrialPending(
+        { runId: "heartbeat-cutover-edit", target, previous: state.stateDir, version: VERSION },
+        prefix,
+      );
+      const trial = { ...pending, phase: "trial" as const };
+      await writeTrial(trial, prefix);
+      const commit = automaticConfigRepair.commitAutomaticConfigRepair;
+      const edit = vi
+        .spyOn(automaticConfigRepair, "commitAutomaticConfigRepair")
+        .mockImplementationOnce((plan, snapshot, beforeWrite, assertBeforePublish) =>
+          commit(plan, snapshot, beforeWrite, () => {
+            fs.writeFileSync(sourcePath, edited);
+            assertBeforePublish?.();
+          }),
+        );
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        const result = await lock?.run(upgrade);
+        expect(result).toMatchObject({
+          status: "refused",
+          reason: expect.stringContaining("HEARTBEAT.md changed"),
+        });
+        expect(edit).toHaveBeenCalledOnce();
+        expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      } finally {
+        edit.mockRestore();
+        await lock?.release();
+        await closeOpenClawStateDatabaseAsync();
+        await closeOpenClawAgentDatabasesAsync();
+      }
+      runInNewContext(
+        `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
+        { fs, path, trial, linked: (location: string) => path.resolve(prefix, location) },
+      );
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      expect(fs.readFileSync(sourcePath, "utf8")).toBe(edited);
+      expect(readLegacyState()).toEqual(originalState);
+      if (!lastTouchedVersion) {
+        return;
+      }
+
+      await writeTrial({ ...pending, phase: "rolled-back" }, prefix);
+      const retryTarget = path.join(prefix, "releases", "candidate-retry", "openclaw");
+      fs.mkdirSync(retryTarget, { recursive: true });
+      const retry = await createTrialPending(
+        {
+          runId: "heartbeat-cutover-retry",
+          target: retryTarget,
+          previous: state.stateDir,
+          version: VERSION,
+        },
+        prefix,
+      );
+      await writeTrial({ ...retry, phase: "trial" }, prefix);
+      const retryLock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        expect(await retryLock?.run(upgrade)).toEqual({ status: "upgraded" });
+        const migrated = fs.readFileSync(state.configPath, "utf8");
+        const saved = JSON.parse(migrated);
+        expect(saved).toHaveProperty("meta.lastTouchedVersion", VERSION);
+        expect(saved).not.toHaveProperty("channels.telegram.heartbeat");
+        const { job, outcome } = readLegacyState();
+        expect(job).toMatchObject({ payload_kind: "agentTurn", content: edited });
+        assert(typeof job?.job_json === "string");
+        expect(JSON.parse(job.job_json)).toMatchObject({
+          id: "legacy-heartbeat-main",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 1_800_000 },
+          payload: { kind: "agentTurn" },
+        });
+        expect(outcome).toBeUndefined();
+        expect(fs.readFileSync(sourcePath, "utf8")).toBe(edited);
+        expect(await retryLock?.run(upgrade)).toEqual({ status: "current" });
+        expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
+      } finally {
+        await retryLock?.release();
+      }
+    });
+  },
+);
 
 async function seedLegacyHeartbeatState(state: OpenClawTestState, unregisteredStore?: string) {
   const { env } = state;

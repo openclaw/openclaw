@@ -28,6 +28,7 @@ export type AcpPendingPrompt = {
   sentThought?: string;
   streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
+  toolEventSeq?: Map<string, number>;
 };
 
 export type AcpPendingApprovalRelay = {
