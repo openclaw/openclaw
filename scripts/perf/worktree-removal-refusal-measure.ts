@@ -162,7 +162,7 @@ try {
           respond,
           client: null,
           isWebchatConnect: () => false,
-          get context() {
+          get context(): never {
             throw new Error("This fixture does not use the Gateway server context");
           },
         });
