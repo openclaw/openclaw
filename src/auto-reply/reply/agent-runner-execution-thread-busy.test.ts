@@ -52,7 +52,13 @@ describe("busy native thread refusals", () => {
   it("answers the queued input once after the thread frees, without a second inbound message", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     state.runEmbeddedAgentMock
-      .mockRejectedValueOnce(new ThreadBusyRefusal())
+      .mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        await params.onAgentEvent?.({
+          stream: "run_status",
+          data: { phase: "waiting_for_model", reason: "slot" },
+        });
+        throw new ThreadBusyRefusal();
+      })
       .mockRejectedValueOnce(new ThreadBusyRefusal())
       .mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase: "turn_accepted" });
