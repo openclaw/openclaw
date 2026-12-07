@@ -11,6 +11,8 @@ minimumReleaseAgeStrict: true
 
 # Trusted Codex runtimes are outside the dependency cooldown.
 minimumReleaseAgeExclude:
+  # December security fixes; remove after 2026-12-11T12:42:33.868Z.
+  - "undici@8.14.1"
   - "@openai/codex"
   - "@openai/codex-*"
   # Reviewed libterminal 0.3.11 release; remove after 2026-11-08T02:20:47.166Z.
@@ -90,6 +92,7 @@ overrides:
   ip-address: 10.7.5
   # Keep mail authentication on the corrected address parser; mailparser is already newer.
   "mailauth@7.3.1>nodemailer": 10.1.4
+  "mailauth@7.3.1>undici": 8.14.1
   minimatch: 10.2.6
   path-to-regexp: 8.4.2
   proxy-addr: 2.0.8
