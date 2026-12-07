@@ -16,7 +16,6 @@ import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/
 import {
   DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
-  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
 } from "../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -224,10 +223,8 @@ async function requestPluginToolApproval(params: PluginToolApprovalParams): Prom
   // hold the lane indefinitely while the approval is still genuinely pending.
   const deadlineMonotonicMs =
     monotonicNow() +
-    (addTimerTimeoutGraceMs(
-      resolvePluginToolApprovalTimeoutMs(params.approval),
-      PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
-    ) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS);
+    (addTimerTimeoutGraceMs(resolvePluginToolApprovalTimeoutMs(params.approval), 10_000) ??
+      DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000);
   let pending = true;
   let resolved = false;
   const release = params.ctx?.runId
@@ -256,8 +253,7 @@ async function requestPluginToolApprovalDecision(
     : undefined;
   const timeoutMs = resolvePluginToolApprovalTimeoutMs(approval);
   const gatewayTimeoutMs =
-    addTimerTimeoutGraceMs(timeoutMs, PLUGIN_APPROVAL_RESPONSE_GRACE_MS) ??
-    DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
+    addTimerTimeoutGraceMs(timeoutMs, 10_000) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000;
   const allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(approval);
   const resolveDecision = (decision: unknown): HookOutcome | undefined => {
     const resolution = resolvePermittedPluginApprovalResolution(decision, allowedDecisions);

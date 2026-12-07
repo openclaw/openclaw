@@ -1888,7 +1888,7 @@ var External = [
     /(^operation$|^binding$|^id$|^expiresAtMs$|^decision$)/u,
     /(^operation$|^binding$|^decision$|^terminalReason$)/u,
     /(^type$|^id$|^ok$|^payload$)/u,
-    /(^outcome$|^params$)/u,
+    /(^outcome$)/u,
     /(^outcome$|^reason$|^deniedReason$)/u,
     /(^outcome$|^reason$|^deniedReason$|^disposition$)/u,
   ],
@@ -23993,8 +23993,7 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_2509, unique_2510) => External[1265].test(unique_2509) || check_2(value[unique_2509]),
     ) &&
-    check_1687(value.outcome) &&
-    (value.params === void 0 || !("params" in value) || check_460(value.params)),
+    check_1687(value.outcome),
   check_3586 = (value) =>
     typeof value == "object" &&
     value !== null &&

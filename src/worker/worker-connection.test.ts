@@ -191,7 +191,7 @@ it.each(["open", "closing", "replaced"] as const)(
     peer.on("message", (data) => {
       const frame = JSON.parse(rawDataToString(data));
       requests.push(frame.method);
-      reply(peer, frame.id, { outcome: "allow", params: { command: "approved" } });
+      reply(peer, frame.id, { outcome: "allow" });
     });
     const execute = vi.fn(async (_id: string, _args: unknown) => ({ content: [], details: {} }));
     const reportToolAttempt = vi.fn();
@@ -233,7 +233,7 @@ it.each(["open", "closing", "replaced"] as const)(
         await prepared.execute(started);
         expect(started).toHaveBeenCalledOnce();
         expect(execute).toHaveBeenCalledOnce();
-        expect(execute.mock.calls[0]?.[1]).toEqual({ command: "approved" });
+        expect(execute.mock.calls[0]?.[1]).toEqual({ command: "original" });
       } else {
         await expect(prepared.execute(started)).rejects.toMatchObject({
           name: "BeforeToolCallFailureError",
@@ -285,71 +285,6 @@ it("bounds unacknowledged observations while normal RPCs continue on the same so
   await expect(heartbeat()).resolves.toMatchObject({ ok: true });
   expect(frames).toHaveLength(9);
   expect(connection.state.kind).toBe("ready");
-});
-
-it("cancels only the dispatched admissions and keeps the socket available for later tools", async () => {
-  const { server, endpoint } = await listen();
-  const admitted = acceptHello(server);
-  const connection = makeConnection({ endpoint });
-  const [peer] = await Promise.all([admitted, connection.start()]);
-  const full = createDeferred();
-  const calls: string[] = [];
-  const cancelled: string[] = [];
-  const ids = new Map<string, string>();
-  peer.on("message", (data) => {
-    const { method, id, params } = JSON.parse(rawDataToString(data));
-    if (method === "worker.tool.admit.cancel") {
-      cancelled.push(ids.get(params.requestId)!);
-      reply(peer, id, { cancelled: true });
-      // The original request still gets a terminal reply, even if it raced cancellation.
-      reply(peer, params.requestId, { outcome: "allow" });
-    } else if (method === "worker.tool.admit") {
-      calls.push(params.toolCallId);
-      ids.set(id, params.toolCallId);
-      if (calls.length === 4) {
-        full.resolve();
-      } else if (params.toolCallId === "next") {
-        reply(peer, id, { outcome: "allow" });
-      }
-    } else if (method === "worker.heartbeat") {
-      reply(peer, id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
-    }
-  });
-  const request = (toolCallId: string, signal?: AbortSignal) =>
-    connection.admitToolCall({ runId: "run-1", toolName: "exec", toolCallId }, { signal });
-  const running = new AbortController();
-  const pending = Promise.allSettled(["a", "b", "c", "d"].map((id) => request(id, running.signal)));
-  await full.promise;
-  const queued = new AbortController();
-  const abandoned = request("queued", queued.signal);
-  queued.abort();
-  await expect(abandoned).rejects.toThrow();
-  running.abort();
-  expect((await pending).every((result) => result.status === "rejected")).toBe(true);
-  await connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
-  expect(cancelled).toEqual(["a", "b", "c", "d"]);
-  await expect(request("next")).resolves.toMatchObject({ ok: true });
-  expect(calls).toEqual(["a", "b", "c", "d", "next"]);
-  expect(connection.state.kind).toBe("ready");
-});
-
-it("allows the trusted and regular policy approvals their separate wait windows", async () => {
-  const { server, endpoint } = await listen();
-  const admitted = acceptHello(server);
-  const connection = makeConnection({ endpoint });
-  const [peer] = await Promise.all([admitted, connection.start()]);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const received = once(peer, "message");
-  const pending = connection.admitToolCall({
-    runId: "run-1",
-    toolName: "exec",
-    toolCallId: "slow",
-  });
-  const result = pending.catch((error: unknown) => error);
-  const [data] = await received;
-  await vi.advanceTimersByTimeAsync(2 * 310_000);
-  reply(peer, JSON.parse(rawDataToString(data)).id, { outcome: "allow" });
-  expect(await result).toMatchObject({ ok: true, payload: { outcome: "allow" } });
 });
 
 it("keeps a presence read pending through both cold geolocation download windows", async () => {

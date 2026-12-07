@@ -331,7 +331,7 @@ export async function runTrustedToolPolicies(
         );
       }
       if ("requireApproval" in decision && decision.requireApproval && !approval) {
-        approval = { ...decision.requireApproval, pluginId };
+        approval = decision.requireApproval;
       }
     } catch {
       ctx.abortSignal?.throwIfAborted();

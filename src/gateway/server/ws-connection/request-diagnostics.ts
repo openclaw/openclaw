@@ -6,10 +6,7 @@ import { SESSION_LIST_SOURCES } from "../../../../packages/gateway-protocol/src/
 import { WORKER_PROTOCOL_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_INFERENCE_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { WORKER_MODEL_OBSERVATION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
-import {
-  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
-  WORKER_TOOL_ADMISSION_METHOD,
-} from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import { WORKER_TOOL_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { hasInternalDiagnosticEventInterest } from "../../../infra/diagnostic-event-listener-presence.js";
 import {
@@ -40,7 +37,6 @@ const workerMethods = new Set<string>([
   ...WORKER_INFERENCE_METHODS,
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_METHOD,
-  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
 ]);
 const rpcDiagnostics = channel("openclaw.gateway.rpc");
