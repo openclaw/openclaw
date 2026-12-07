@@ -53,7 +53,9 @@ const SESSIONS_SEARCH_DEFAULT_LIMIT = 10;
 const SESSIONS_SEARCH_MAX_LIMIT = 25;
 // Bounds FTS token expansion on the synchronous gateway path while leaving ample query context.
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
-const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
+// Search is a discovery surface: return enough candidates to refine the query,
+// while using the explicit `truncated` flag instead of flooding the model history.
+const SESSIONS_SEARCH_MAX_BYTES = 12 * 1024;
 const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
 export const SESSIONS_SEARCH_NO_MATCH_WARNING =
   "Whether the conversation happened: unknown. This search found no match and cannot see deleted chats. If asked whether it happened, answer “I can't tell from search,” not “no.”";
