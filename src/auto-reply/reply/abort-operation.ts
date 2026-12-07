@@ -452,7 +452,7 @@ export async function executeFastAbortRequest(
   const resolveGatewayContext =
     readChannelContextGatewayContextResolver(ctx) ??
     getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-  const cancelRetries = captureChatRetryCancellation(resolveGatewayContext?.()?.cron);
+  const cancelRetries = captureChatRetryCancellation(resolveGatewayContext?.());
   const assertCurrent = () => {
     if (params.isCommandTargetCurrent?.sessionSource) {
       params.isCommandTargetCurrent.sessionSource();

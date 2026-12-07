@@ -460,7 +460,7 @@ export async function handleChatAbortRequestWithLifecycle(
     if (!abortSession.ok) {
       throw abortSession.error;
     }
-    await captureChatRetryCancellation(context.cron)([
+    await captureChatRetryCancellation(context)([
       {
         agentId: activeIdentity?.agentId ?? workerTarget?.agentId ?? abortAgentId,
         sessionKey:

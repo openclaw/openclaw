@@ -229,7 +229,7 @@ export function abortDormantSubagentSession(
       }
     }
     if (outcome.ok && isExplicitRunStopSource(params.stopSource)) {
-      await captureChatRetryCancellation(params.context.cron)([
+      await captureChatRetryCancellation(params.context)([
         {
           agentId: params.agentId,
           sessionKey: params.sessionKey,
@@ -378,7 +378,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
   // Cancellation consumed these buffers before awaited descendant work could fail.
   await settleChatAbortPersistence(() => plan.finish(), failure);
   if (!result.unauthorized && !result.error && params.announceRunStopped) {
-    await captureChatRetryCancellation(params.context.cron)([
+    await captureChatRetryCancellation(params.context)([
       {
         agentId: params.agentId,
         sessionKey: params.sessionKey,

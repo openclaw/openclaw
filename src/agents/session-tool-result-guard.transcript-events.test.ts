@@ -474,6 +474,7 @@ describe("guardSessionManager transcript updates", () => {
 
     const entryId = guarded.appendMessage({ ...message });
     expect(guarded.appendMessage({ ...message })).toBe(entryId);
+    await recorder.waitForRuntimePersistence();
     expect(assertOriginalInputCommit).toHaveBeenCalledOnce();
     expect(admitted).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ entryId, idempotencyKey: message.idempotencyKey }),

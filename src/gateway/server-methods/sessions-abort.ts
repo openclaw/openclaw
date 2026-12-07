@@ -340,7 +340,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       if (error) {
         respond(false, undefined, error);
       } else {
-        await captureChatRetryCancellation(context.cron)([
+        await captureChatRetryCancellation(context)([
           {
             agentId: targetAgentId,
             sessionKey: canonicalKey,

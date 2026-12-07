@@ -87,9 +87,9 @@ export async function acknowledgeCommittedReplyInitialization(
   // Plain channel inputs without a recorder are accepted by this initialization.
   if (isUserInput && !params.inputOwnedByRecorder) {
     cancelSelfSnooze(target);
-    await captureChatRetryCancellation(
-      readChannelContextGatewayContextResolver(params.ctx)?.()?.cron,
-    )([target]);
+    await captureChatRetryCancellation(readChannelContextGatewayContextResolver(params.ctx)?.())([
+      target,
+    ]);
   }
   return acknowledgeReplySessionTransition(
     params.replyOperation,

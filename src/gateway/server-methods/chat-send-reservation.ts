@@ -101,7 +101,7 @@ export function createPendingChatSendReservationAccess(params: {
           sessionKey,
           storePath: params.session.storePath,
         });
-        await captureChatRetryCancellation(params.context.cron)([
+        await captureChatRetryCancellation(params.context)([
           {
             agentId: params.session.agentId,
             sessionKey,

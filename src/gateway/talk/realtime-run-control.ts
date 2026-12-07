@@ -38,9 +38,7 @@ export function createTalkRunCancel(params: {
     if (!active) {
       return false;
     }
-    const cancelRetries = captureChatRetryCancellation(
-      params.context.resolveGatewayContext?.()?.cron,
-    );
+    const cancelRetries = captureChatRetryCancellation(params.context.resolveGatewayContext?.());
     // Subagent cancellation stays off the Talk module graph until a cancel needs it.
     const { stopExactClientRun } = await import("../server-methods/chat-abort-exact-run.js");
     const stopped = await stopExactClientRun({

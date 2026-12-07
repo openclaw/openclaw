@@ -70,7 +70,7 @@ function captureAbortTarget(params: Parameters<CommandHandler>[0], abortTarget: 
 async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   const abortTarget = resolveAbortTarget(params);
   const cancelRetries = captureChatRetryCancellation(
-    readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx)?.()?.cron,
+    readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx)?.(),
   );
   const capture = captureAbortTarget(params, abortTarget);
   abortTarget.sessionId = capture.sessionId;

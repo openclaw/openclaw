@@ -1,16 +1,18 @@
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
-import type { CronServiceContract } from "./service-contract.js";
 import { isChatRetryJob } from "./service/one-shot-schedule.js";
 
 type Target = { agentId?: string; sessionKey?: string };
-type Cron = Pick<CronServiceContract, "list" | "remove">;
+type Context = Pick<GatewayRequestContext, "cron" | "localEmbedded">;
 
 /** Accepted input and Stop use their existing Gateway, never another instance's scheduler. */
-export function captureChatRetryCancellation(cron?: Cron) {
-  const scope = cron ? undefined : getPluginRuntimeGatewayRequestScope();
-  const owner =
-    cron ?? (scope?.resolveGatewayContext ? scope.resolveGatewayContext() : scope?.context)?.cron;
+export function captureChatRetryCancellation(context?: Context) {
+  const scope = context ? undefined : getPluginRuntimeGatewayRequestScope();
+  const gateway =
+    context ?? (scope?.resolveGatewayContext ? scope.resolveGatewayContext() : scope?.context);
+  // Local embedded execution has no scheduler; its cron facade rejects unsupported calls.
+  const owner = gateway?.localEmbedded ? undefined : gateway?.cron;
   return async (targets: Iterable<Target>): Promise<void> => {
     const selected = [...targets].map(({ agentId, sessionKey }) => ({ agentId, sessionKey }));
     if (!owner || !selected.length) {
