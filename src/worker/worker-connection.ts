@@ -25,6 +25,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   type WorkerToolAdmissionParams,
   type WorkerToolAdmissionResponseFrame,
@@ -32,6 +33,7 @@ import {
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
@@ -276,11 +278,27 @@ export class WorkerConnection {
   ): Promise<WorkerToolAdmissionResponseFrame> {
     // Tool admission is non-replayable across connection replacement to avoid duplicate hooks.
     const assertAuthority = this.captureToolAdmissionAuthority();
+    const interactive =
+      this.stateValue.kind === "ready" &&
+      this.stateValue.hello.admitToolCallsInteractive === true &&
+      this.stateValue.hello.protocolFeatures.includes(
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      );
     return racePromiseWithAbortSignal(
       this.toolAdmissionSlots(() => {
         options.signal?.throwIfAborted();
         assertAuthority();
-        return this.frames.request("tool-admission", params);
+        return interactive
+          ? this.frames.request(
+              "tool-admission",
+              params,
+              undefined,
+              // The Gateway ends just this operation. Leave a transport window for its reply.
+              WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
+              undefined,
+              options.signal,
+            )
+          : this.frames.request("tool-admission", params);
       }),
       options.signal,
     );

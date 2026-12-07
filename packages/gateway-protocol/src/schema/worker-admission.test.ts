@@ -39,6 +39,7 @@ import {
 } from "./worker-inference.js";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES } from "./worker-protocol-primitives.js";
 import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   WorkerToolAdmissionResponseFrameSchema as ToolAdmissionResponse,
@@ -544,6 +545,7 @@ describe("worker protocol schemas", () => {
 
   it("validates the additive worker tool admission contract", () => {
     expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE);
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE);
     expect(WORKER_TOOL_ADMISSION_METHOD).toBe("worker.tool.admit");
     const chkH = (v: unknown) => Value.Check(AdmissionResponse, v);
     const chkR = (v: unknown) => Value.Check(ToolAdmissionResponse, v);
@@ -559,7 +561,7 @@ describe("worker protocol schemas", () => {
         { runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "a1", params: { a: 1 } },
       ],
       [validateToolAdmission, { runId: "r", toolName: "read", toolCallId: "c2" }],
-      [chkR, response({ outcome: "allow" })],
+      [chkR, response({ outcome: "allow", params: { a: 1 } })],
       [chkR, response({ outcome: "veto", reason: "d", deniedReason: "plugin-before-tool-call" })],
       [chkR, response({ outcome: "failure", reason: "t", disposition: "timed_out" })],
     ] as const;
@@ -578,7 +580,6 @@ describe("worker protocol schemas", () => {
         validateToolAdmission,
         { runId: "r", toolName: "exec", toolCallId: "c1", params: { bad: Infinity } },
       ],
-      [chkR, response({ outcome: "allow", params: { a: 1 } })],
       [chkR, response({ outcome: "allow", extra: true })],
       [chkR, response({ outcome: "veto", reason: "" })],
       [chkR, response({ outcome: "failure", reason: "b", disposition: "x" })],

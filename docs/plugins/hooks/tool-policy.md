@@ -310,17 +310,22 @@ does not change the narrower native-relay contracts described above.
 ### Worker placement tools
 
 When a trusted policy or a `before_tool_call` hook matches a tool that runs
-on a worker, the worker asks the Gateway for an allow/block decision before
-starting that call. The Gateway runs the policy chain for the originating turn
-in deny-only mode: blocks, interactive approval requests, parameter rewrites,
-timeouts, cancellations, and lost connections all refuse execution (fail
-closed). A lost or replaced connection before tool start invalidates a pending
-admission so the worker cannot reuse that decision after reconnecting.
+on a worker, the worker asks the Gateway for a decision before starting that
+call. The Gateway runs the policy and approval flow for the originating turn.
+For an allowed call, the worker uses the arguments the Gateway returns. It
+reuses its prepared input only when the arguments stay unchanged. A cancelled
+call or a lost connection invalidates its pending admission. The worker cannot
+reuse that decision after reconnecting.
 
-Use an updated worker with `worker-tool-admission-v1` for these turns. The
-Gateway checks compatibility before running prompt hooks so a worker refresh
-does not repeat those hooks. An older worker can therefore need an update even
-if a later prompt restriction would have removed the matching tool.
+Use an updated worker with `worker-tool-admission-v1` (and
+`worker-tool-admission-interactive-v1` for interactive approvals, cancellation,
+and parameter rewrites) for these turns. When a worker advertises only
+`worker-tool-admission-v1`, the Gateway falls back to deny-only mode and
+refuses interactive approval requests and parameter rewrites cleanly so rolling
+upgrades do not interrupt worker connections. The Gateway checks compatibility
+before running prompt hooks so a worker refresh does not repeat those hooks. An
+older worker can therefore need an update even if a later prompt restriction
+would have removed the matching tool.
 
 This check includes inner placement tool calls invoked from Code Mode. The
 outer Code Mode control tools and placement `after_tool_call` behavior remain

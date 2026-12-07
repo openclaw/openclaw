@@ -1831,7 +1831,7 @@ var External = [
     /(^name$|^path$|^hidden$)/u,
     /(^requestId$|^agentId$)/u,
     /(^type$|^id$|^ok$|^payload$)/u,
-    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^observeToolAttempts$|^admitToolCalls$|^admitToolCallNames$|^reportExecReviewEnvOrigin$|^policy$)/u,
+    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^observeToolAttempts$|^admitToolCalls$|^admitToolCallsInteractive$|^admitToolCallNames$|^reportExecReviewEnvOrigin$|^policy$)/u,
     /(^generation$|^presentation$|^tools$|^policy$)/u,
     /(^codeMode$|^toolSearch$|^toolSearchDirectoryLean$|^forceDirectMessageTool$|^skills$)/u,
     /(^enabled$|^executor$|^mode$|^timeoutMs$|^memoryLimitBytes$|^maxOutputBytes$|^maxSnapshotBytes$|^maxPendingToolCalls$|^snapshotTtlSeconds$|^searchDefaultLimit$|^maxSearchLimit$)/u,
@@ -1888,7 +1888,7 @@ var External = [
     /(^operation$|^binding$|^id$|^expiresAtMs$|^decision$)/u,
     /(^operation$|^binding$|^decision$|^terminalReason$)/u,
     /(^type$|^id$|^ok$|^payload$)/u,
-    /(^outcome$)/u,
+    /(^outcome$|^params$)/u,
     /(^outcome$|^reason$|^deniedReason$)/u,
     /(^outcome$|^reason$|^deniedReason$|^disposition$)/u,
   ],
@@ -23029,6 +23029,9 @@ var External = [
     (value.admitToolCalls === void 0 ||
       !("admitToolCalls" in value) ||
       check_331(value.admitToolCalls)) &&
+    (value.admitToolCallsInteractive === void 0 ||
+      !("admitToolCallsInteractive" in value) ||
+      check_331(value.admitToolCallsInteractive)) &&
     (value.admitToolCallNames === void 0 ||
       !("admitToolCallNames" in value) ||
       check_3474(value.admitToolCallNames)) &&
@@ -23993,7 +23996,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_2509, unique_2510) => External[1265].test(unique_2509) || check_2(value[unique_2509]),
     ) &&
-    check_1687(value.outcome),
+    check_1687(value.outcome) &&
+    (value.params === void 0 || !("params" in value) || check_460(value.params)),
   check_3586 = (value) =>
     typeof value == "object" &&
     value !== null &&

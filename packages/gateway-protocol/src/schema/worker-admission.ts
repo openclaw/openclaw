@@ -40,7 +40,10 @@ import {
   workerRequestSchema,
   workerResponseSchema,
 } from "./worker-protocol-primitives.js";
-import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "./worker-tool-admission.js";
+import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+} from "./worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "./worker-turn-admission.js";
 
 export * from "./worker-session-tools.js";
@@ -99,6 +102,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   // Execution context is a build-bound V2 dialect. Do not advertise legacy
   // launch V2: an older gateway would adopt this worker and send the old shape.
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
@@ -206,6 +210,7 @@ const WorkerHelloOkSchema = closedObject({
   reportModelCalls: Type.Optional(Type.Literal(true)),
   observeToolAttempts: Type.Optional(Type.Literal(true)),
   admitToolCalls: Type.Optional(Type.Literal(true)),
+  admitToolCallsInteractive: Type.Optional(Type.Literal(true)),
   admitToolCallNames: Type.Optional(
     Type.Array(WorkerIdentifierSchema, {
       minItems: 1,
