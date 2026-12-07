@@ -433,21 +433,21 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
   const file = detection.memoryFile;
   const memoryNote =
     file === null
-      ? t("knowledge.scribeDialog.memory.notFound", { agent: agentName })
+      ? t("knowledge.scribeDialog.memory.savedMissingFile", { agent: agentName })
       : file?.size !== undefined
-        ? t("knowledge.scribeDialog.memory.size", {
+        ? t("knowledge.scribeDialog.memory.savedFileSize", {
             size: Math.max(1, Math.round(file.size / 1024)).toLocaleString(),
             agent: agentName,
           })
-        : t("knowledge.scribeDialog.memory.hint");
+        : t("knowledge.scribeDialog.memory.savedHint");
   const picks = el("fieldset", undefined, "knowledge-choices");
   picks.append(el("legend", t("knowledge.scribeDialog.memory.what")));
   picks.append(
     choice(
       "checkbox",
       "scribe-memory-md",
-      "MEMORY.md",
-      t("knowledge.scribeDialog.memory.withLanceDb", { file: memoryNote }),
+      t("knowledge.scribeDialog.memory.saved"),
+      memoryNote,
       false,
       toggle("memory-md"),
       true,

@@ -346,3 +346,47 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(withinBudget(invalid)).toBeTruthy();
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
+
+it("keeps workspace checkpoints usable while LanceDB is pending or unavailable", async ({
+  signal,
+}) => {
+  const f = await memoryFixture(tempDirs);
+  const digest = "a".repeat(64);
+  const legacyKey = JSON.stringify([f.vaultId, "main", "private", "MEMORY.md"]);
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: key === legacyKey ? digest : undefined })),
+    }),
+  });
+  const started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<never>();
+  const stop = () => release.reject(new Error("LanceDB unavailable"));
+  f.tool.tool.toolBindings = {
+    knowledge_memory_import_lancedb: () => {
+      started.resolve();
+      return release.promise;
+    },
+  };
+  const input = { operation: "lancedb" } as const;
+  const pending = f.service.memory_import_progress(input, f.tool);
+  const sandbox = { ...f.tool, tool: { ...f.tool.tool, sandboxed: true } };
+  await Promise.race([started.promise, pending]);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await expect(
+      f.service.memory_import_progress(
+        { operation: "check", files: [{ path: "MEMORY.md", sha256: digest }] },
+        sandbox,
+      ),
+    ).resolves.toMatchObject({ completed: ["MEMORY.md"] });
+  } finally {
+    stop();
+    signal.removeEventListener("abort", stop);
+  }
+  await expect(pending).resolves.toMatchObject({ completed: [], lanceDbStatus: "failed" });
+  await expect(f.service.memory_import_progress(input, sandbox)).resolves.toMatchObject({
+    completed: [],
+    lanceDbStatus: "unavailable",
+  });
+});

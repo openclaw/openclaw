@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
@@ -39,21 +39,19 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
+const checkedSource = Type.Object(
+  {
+    path: source,
+    sha256: Type.Optional(hash),
+    text: Type.Optional(Type.String()),
+    createdAt: Type.Optional(Type.Number()),
+  },
+  { additionalProperties: false },
+);
+export type CheckedMemorySource = Static<typeof checkedSource>;
 export const MemoryImportProgressOutput = Type.Object({
-  files: Type.Optional(
-    Type.Array(
-      Type.Object(
-        {
-          path: source,
-          sha256: Type.Optional(hash),
-          text: Type.Optional(Type.String()),
-          createdAt: Type.Optional(Type.Number()),
-        },
-        { additionalProperties: false },
-      ),
-      { maxItems: 100 },
-    ),
-  ),
+  files: Type.Optional(Type.Array(checkedSource, { maxItems: 100 })),
   completed: Type.Array(source, { maxItems: 100 }),
   nextOffset: Type.Optional(offset),
+  lanceDbStatus: Type.Optional(Type.Union([Type.Literal("unavailable"), Type.Literal("failed")])),
 });

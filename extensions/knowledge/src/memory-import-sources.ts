@@ -3,6 +3,8 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { openRootFile } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { Check } from "typebox/value";
+import { LanceDbImportPage, type CheckedMemorySource } from "./memory-import-progress-contract.js";
 
 export async function resolveMemoryImportFile(
   file: { path: string; sha256?: string },
@@ -38,4 +40,39 @@ export async function resolveMemoryImportFile(
     hash.update(bytes);
   }
   return { path: file.path, sha256: hash.digest("hex") };
+}
+
+/** Read the private source before queuing checkpoint work in the destination vault. */
+export async function listLanceDbImportSources(
+  tool: OpenClawPluginToolContext,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<{
+  files: CheckedMemorySource[];
+  nextOffset?: number;
+  lanceDbStatus?: "unavailable" | "failed";
+}> {
+  const read = tool.toolBindings?.knowledge_memory_import_lancedb;
+  if (tool.sandboxed || tool.sandbox || typeof read !== "function") {
+    return { files: [], lanceDbStatus: "unavailable" };
+  }
+  try {
+    const page: unknown = await read(offset, signal);
+    if (Check(LanceDbImportPage, page)) {
+      return {
+        files: page.entries.map(({ id, text, createdAt }) => ({
+          path: `lancedb:${id}`,
+          text,
+          createdAt,
+          sha256: createHash("sha256")
+            .update(JSON.stringify([text, createdAt]))
+            .digest("hex"),
+        })),
+        ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}),
+      };
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return { files: [], lanceDbStatus: "failed" };
 }

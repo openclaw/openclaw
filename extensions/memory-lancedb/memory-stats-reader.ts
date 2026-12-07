@@ -1,13 +1,41 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Connection, Table } from "@lancedb/lancedb";
 import { resolveLocalTablePath } from "./lancedb-custody.js";
+import { hasAgentScopeColumn } from "./lancedb-schema.js";
 
 type MemoryStatsRequest = {
+  offset?: number;
   dbPath: string;
   storageOptions?: Record<string, string>;
   tableName: string;
   predicate: string;
 };
+
+// Four full-size stored memories fit the feature tool's 256 KiB JSON response even with escaped text.
+const importPageSize = 4;
+async function readPage(table: Table, predicate: string, offset: number) {
+  const { isRecallableMemoryText } = await import("./memory-policy.js");
+  const rows = await table
+    .query()
+    .where(predicate)
+    .select(["id", "text", "createdAt"])
+    .offset(offset)
+    .limit(importPageSize + 1)
+    .toArray();
+  const entries: { id: string; text: string; createdAt: number }[] = [];
+  for (const { id, text, createdAt } of rows.slice(0, importPageSize)) {
+    if (typeof id !== "string" || typeof text !== "string" || typeof createdAt !== "number") {
+      throw new Error("A LanceDB memory is missing its ID, text, or creation date.");
+    }
+    if (isRecallableMemoryText(text)) {
+      entries.push({ id, text, createdAt });
+    }
+  }
+  return {
+    entries,
+    ...(rows.length > importPageSize ? { nextOffset: offset + importPageSize } : {}),
+  };
+}
 
 // The child owns uncancellable native calls and only reads existing memory data. It takes
 // no custody lease, so it never writes into the table directory; `ltm optimize` prunes no
@@ -18,20 +46,27 @@ export async function runMemoryStatsReader(
   const input: MemoryStatsRequest = JSON.parse(readFileSync(0, "utf8"));
   let db: Connection | undefined;
   let table: Table | undefined;
-  const result: { columns?: string[]; count?: number; error?: string } = {};
+  const result: {
+    legacy?: true;
+    count?: number;
+    page?: Awaited<ReturnType<typeof readPage>>;
+    error?: string;
+  } = input.offset === undefined ? { count: 0 } : { page: { entries: [] } };
   try {
     const localPath = resolveLocalTablePath(input.dbPath);
-    if (localPath !== null && !existsSync(localPath)) {
-      result.count = 0;
-    } else {
+    if (localPath === null || existsSync(localPath)) {
       const lancedb = await loadLanceDbModule();
       db = await lancedb.connect(input.dbPath, { storageOptions: input.storageOptions });
       if ((await db.tableNames()).includes(input.tableName)) {
         table = await db.openTable(input.tableName);
-        result.columns = (await table.schema()).fields.map((field) => field.name);
-        result.count = await table.countRows(input.predicate);
-      } else {
-        result.count = 0;
+        const schema = await table.schema();
+        if (!hasAgentScopeColumn(schema)) {
+          result.legacy = true;
+        } else if (input.offset === undefined) {
+          result.count = await table.countRows(input.predicate);
+        } else {
+          result.page = await readPage(table, input.predicate, input.offset);
+        }
       }
     }
   } catch (error) {

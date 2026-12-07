@@ -18,6 +18,7 @@ export async function readLanceDbImportPage(
   config: OpenClawConfig,
   agentId: string,
   offset: number,
+  signal?: AbortSignal,
 ) {
   const id = "memory-lancedb";
   const stateDir = resolveStateDir();
@@ -52,6 +53,7 @@ export async function readLanceDbImportPage(
           config,
           agentId,
           offset,
+          signal,
           stateDir,
           pluginRoot: plugin.rootDir,
         });

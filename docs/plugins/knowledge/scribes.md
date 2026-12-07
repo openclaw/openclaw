@@ -78,10 +78,10 @@ which can be started again.
   mail. Defaults are the last 7 days, including threads you wrote in.
 - **Learn from Memory** imports workspace notes and saved LanceDB memories into Knowledge once.
   The **Daily notes** selection includes notes written by `/new` and `/reset`.
-  Selecting **MEMORY.md** also imports the current agent’s rows from the
+  Selecting **Saved memories** imports `MEMORY.md` and the current agent’s saved rows from the
   [Memory (LanceDB) plugin](/plugins/memory-lancedb), which must be installed
   and allowed. Tables that predate agent ownership need the plugin’s existing
-  Doctor migration. The scribe saves progress after each file or row. After a Gateway restart,
+  Doctor migration. The scribe can finish workspace files when LanceDB is unavailable. It saves progress after each file or row. After a Gateway restart,
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
   it already finished and checks any unfinished or changed files. You can also

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -21,8 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { resolveMemoryImportFile } from "./memory-import-file.js";
-import { LanceDbImportPage } from "./memory-import-progress-contract.js";
+import { listLanceDbImportSources, resolveMemoryImportFile } from "./memory-import-sources.js";
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
@@ -166,9 +165,8 @@ export function createKnowledgeService(
   /** Handlers bound to one operator viewing selection. Tools always resolve
    * their store from the host audience; `agent` only applies to operators. */
   const storeHandlers = (agent?: string): StoreHandlers => {
-    // Resolve, then run inside the store's lane. Agent tools may create a
-    // never-provisioned store; operator inspection never does.
-    const use = async <T>(
+    // Agent tools may provision their store; operator inspection never does.
+    const withStore = async <T>(
       context: FeatureInvocationContext,
       mode: "read" | "write" | "progress",
       work: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
@@ -212,14 +210,19 @@ export function createKnowledgeService(
             }
           : {}),
       };
-      const result = await opened.runtime.enqueue(access.assertCurrent, () =>
-        work(opened.runtime, access),
-      );
+      const result = await work(opened.runtime, access);
       if (mode === "write" && opened.access.scope.visibility === "private") {
         opened.runtime.client.invalidate();
       }
       return result;
     };
+    const use: typeof withStore = (context, mode, work, whenEmpty) =>
+      withStore(
+        context,
+        mode,
+        (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
+        whenEmpty,
+      );
     // A plain storage call: one worker operation in the resolved store.
     const call =
       <Op extends keyof StorageOperations, I = unknown>(
@@ -359,71 +362,57 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
-        const result = await use(
+        const offset = input.operation === "lancedb" ? (input.offset ?? 0) : undefined;
+        const result = await withStore(
           context,
           input.operation === "complete" ? "progress" : "read",
           async (runtime, access) => {
-            const progress = api.runtime.state.openKeyedStoreV2<string>(
-              { namespace: "memory-import-progress", retention: "retained" },
-              { assertCurrent: access.assertCurrent },
-            );
-            const key = (path: string) =>
-              JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
-            if (input.operation === "complete") {
-              await progress.register(key(input.file.path), input.file.sha256);
-              return { completed: [input.file.path] };
+            const page =
+              offset === undefined
+                ? undefined
+                : await listLanceDbImportSources(tool, offset, context.signal);
+            if (page && !page.files.length) {
+              return { ...page, completed: [] };
             }
-            const files: { path: string; sha256?: string; text?: string; createdAt?: number }[] =
-              [];
-            let nextOffset: number | undefined;
-            if (input.operation === "lancedb") {
-              const read = tool.toolBindings?.knowledge_memory_import_lancedb;
-              if (tool.sandboxed || tool.sandbox || typeof read !== "function") {
-                throw new Error(
-                  "This conversation cannot read the agent’s private LanceDB memories.",
-                );
+            return await runtime.enqueue(access.assertCurrent, async () => {
+              const progress = api.runtime.state.openKeyedStoreV2<string>(
+                { namespace: "memory-import-progress", retention: "retained" },
+                { assertCurrent: access.assertCurrent },
+              );
+              const key = (path: string) =>
+                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+              if (input.operation === "complete") {
+                await progress.register(key(input.file.path), input.file.sha256);
+                return { completed: [input.file.path] };
               }
-              const page: unknown = await read(input.offset ?? 0);
-              if (!Check(LanceDbImportPage, page)) {
-                throw new Error("The LanceDB reader returned an invalid page of memories.");
-              }
-              nextOffset = page.nextOffset;
-              for (const { id, text, createdAt } of page.entries) {
-                files.push({
-                  path: `lancedb:${id}`,
-                  text,
-                  createdAt,
-                  sha256: createHash("sha256")
-                    .update(JSON.stringify([text, createdAt]))
-                    .digest("hex"),
-                });
-              }
-            } else {
-              for (const file of input.files) {
-                const resolved = await resolveMemoryImportFile(file, tool, context.signal);
-                if (resolved) {
-                  files.push(resolved);
+              const files = page?.files ?? [];
+              if (input.operation === "check") {
+                for (const file of input.files) {
+                  const resolved = await resolveMemoryImportFile(file, tool, context.signal);
+                  if (resolved) {
+                    files.push(resolved);
+                  }
                 }
               }
-            }
-            const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
-            const completed: string[] = [];
-            for (const [index, file] of files.entries()) {
-              const current = hashes[index]!;
-              if (!current.ok) {
-                throw current.error;
+              const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
+              const completed: string[] = [];
+              for (const [index, file] of files.entries()) {
+                const current = hashes[index]!;
+                if (!current.ok) {
+                  throw current.error;
+                }
+                if (file.sha256 !== undefined && current.value === file.sha256) {
+                  completed.push(file.path);
+                  delete file.text;
+                }
               }
-              if (file.sha256 !== undefined && current.value === file.sha256) {
-                completed.push(file.path);
-                delete file.text;
-              }
-            }
-            return { files, completed, ...(nextOffset !== undefined ? { nextOffset } : {}) };
+              return { ...page, files, completed };
+            });
           },
         );
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
-          observe(result, input.operation === "complete" ? input.file : undefined);
+          observe(result, input.operation === "complete" ? input.file : undefined, offset);
         }
         return result;
       },

@@ -1,18 +1,23 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Table } from "@lancedb/lancedb";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { withMemoryTable } from "./existing-memory-table.js";
+import { resolveExistingMemorySource } from "./existing-memory-source.js";
+import { acquireMemoryTableUsage } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
   memoryAgentPredicate,
   MEMORY_AGENT_ID_COLUMN,
+  MEMORY_TABLE_NAME,
   quoteLanceSqlString,
 } from "./lancedb-schema.js";
+
+type LanceDbModule = typeof import("@lancedb/lancedb");
+type LanceDbConnection = Awaited<ReturnType<LanceDbModule["connect"]>>;
+type LanceDbTable = Awaited<ReturnType<LanceDbConnection["openTable"]>>;
 
 const LEGACY_ENVELOPE_DELETE_BATCH_SIZE = 500;
 
@@ -65,7 +70,7 @@ function isLegacyEnvelopeContaminatedText(text: unknown): boolean {
   );
 }
 
-async function scanLegacyEnvelopeRowIds(table: Table): Promise<string[]> {
+async function scanLegacyEnvelopeRowIds(table: LanceDbTable): Promise<string[]> {
   const contaminatedIds: string[] = [];
   // Stream record batches instead of toArray(): scan holds one batch of
   // id/text at a time so large or remote tables do not materialize fully.
@@ -90,7 +95,59 @@ export function resolveMemoryLanceDbPluginRoot(moduleUrl: string): string {
 
 const DEFAULT_PLUGIN_ROOT = resolveMemoryLanceDbPluginRoot(import.meta.url);
 
+async function openMemoryTable(params: {
+  config: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  pluginRoot: string;
+  stateDir: string;
+  /**
+   * Migrations hold a usage lease. Detection takes none so it never writes into the
+   * user's table directory; `ltm optimize` prunes no versions, so its files survive.
+   */
+  custody?: true;
+}): Promise<{
+  connection: LanceDbConnection | null;
+  table: LanceDbTable | null;
+  dbPath: string;
+  usage?: Awaited<ReturnType<typeof acquireMemoryTableUsage>>;
+}> {
+  const source = resolveExistingMemorySource(params);
+  const { dbPath } = source;
+  if (!source.exists) {
+    return { connection: null, table: null, dbPath };
+  }
+  const usage = params.custody ? await acquireMemoryTableUsage(dbPath) : null;
+  let connection: LanceDbConnection | null = null;
+  try {
+    const lancedb = await import("@lancedb/lancedb");
+    const { storageOptions } = source;
+    connection = await lancedb.connect(dbPath, storageOptions ? { storageOptions } : {});
+    const table = (await connection.tableNames()).includes(MEMORY_TABLE_NAME)
+      ? await connection.openTable(MEMORY_TABLE_NAME)
+      : null;
+    return { connection, table, dbPath, usage };
+  } catch (error) {
+    connection?.close();
+    await usage?.release();
+    throw error;
+  }
+}
+
 type StateMigrationParams = Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0];
+
+async function withMemoryTable<T>(
+  params: Parameters<typeof openMemoryTable>[0],
+  run: (opened: Awaited<ReturnType<typeof openMemoryTable>>) => Promise<T>,
+): Promise<T> {
+  const opened = await openMemoryTable(params);
+  try {
+    return await run(opened);
+  } finally {
+    opened.table?.close();
+    opened.connection?.close();
+    await opened.usage?.release();
+  }
+}
 
 export function createMemoryLanceDbStateMigrations(
   pluginRoot = DEFAULT_PLUGIN_ROOT,

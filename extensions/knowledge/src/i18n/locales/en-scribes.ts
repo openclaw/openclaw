@@ -255,13 +255,14 @@ export default {
         "Every day at 3:45 AM, after maintenance links what it can. Each run uses one agent reply to review every unlinked claim, so it uses more tokens.",
     },
     memory: {
-      notFound: "Not found in {agent}’s workspace.",
-      size: "{size} KB in {agent}’s workspace.",
-      hint: "Long-term memory in the workspace.",
+      saved: "Saved memories",
+      savedMissingFile:
+        "No MEMORY.md in {agent}’s workspace. Includes saved LanceDB memories if available.",
+      savedFileSize: "MEMORY.md ({size} KB) and any saved LanceDB memories for {agent}.",
+      savedHint: "MEMORY.md and any saved LanceDB memories for this agent.",
       what: "What to bring in",
       daily: "Daily notes",
       datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",
-      withLanceDb: "{file} Also imports this agent’s saved LanceDB memories.",
       dreams: "Dreaming diary",
       dreamsHint: "DREAMS.md. Mostly summaries of the above.",
     },

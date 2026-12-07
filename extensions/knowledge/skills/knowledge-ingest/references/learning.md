@@ -108,7 +108,9 @@ checkpoint before processing any files.
    For LanceDB, call the same tool with `operation: "lancedb"`. It returns the
    text and creation time of this agent’s pending rows. Use the returned
    `lancedb:<id>` as the source citation. Follow every `nextOffset`, including
-   after a page of completed rows. Never open the database with file or shell tools.
+   after a page of completed rows. If the result has a `lanceDbStatus`, finish
+   the selected workspace files and report that LanceDB was skipped or could
+   not be read. Never open the database with file or shell tools.
 3. Read each remaining workspace file with the host file tools and take durable
    decisions, preferences, facts, commitments, and lessons. A daily note's
    date is the item's date unless the text gives another. From `DREAMS.md`,
