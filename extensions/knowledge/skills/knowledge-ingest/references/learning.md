@@ -129,5 +129,8 @@ checkpoint before processing any files.
    Finish the page before passing `nextCursor` as `cursor`. Continue even if
    a page contains only completed rows. If the tool reports a `lanceDbStatus`,
    say which memories it could not read. Never open the database with file or shell tools.
-6. Report files and rows processed or skipped and items saved or already known. End with
+6. Follow any `nextAction` returned by the progress tool. A file listing or hash
+   does not contain the note’s text. Read the exact pending path before saving
+   its facts and completing it.
+7. Report files and rows processed or skipped and items saved or already known. End with
    `done` once every selected file and row is accounted for.

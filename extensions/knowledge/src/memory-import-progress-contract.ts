@@ -54,6 +54,7 @@ export type CheckedMemorySource = Static<typeof checkedSource>;
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: 100 })),
   completed: Type.Array(source, { maxItems: 100 }),
+  nextAction: Type.Optional(Type.String()),
   nextCursor: Type.Optional(cursor),
   lanceDbStatus: Type.Optional(Type.Union([Type.Literal("unavailable"), Type.Literal("failed")])),
 });

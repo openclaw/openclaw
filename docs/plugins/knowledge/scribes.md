@@ -85,9 +85,11 @@ which can be started again.
   workspace files. It saves progress after each file or row. After a Gateway restart,
   [restart recovery](/gateway/restart-recovery#automatic-resume) continues
   eligible runs in the same session. The import skips unchanged files
-  it already finished and checks any unfinished or changed files. You can also
-  start it again with the same sources selected. The reply reports what this run
-  checked and processed.
+  it already finished and checks any unfinished or changed files. The progress
+  check tells the scribe which source to read or save next. In an OpenClaw
+  model session, a premature finish can continue in the same turn. If the
+  scribe still needs attention, you can start it again with the same sources
+  selected. The reply reports what this run checked and processed.
   Your original files and LanceDB rows stay intact.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and

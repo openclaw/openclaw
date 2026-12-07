@@ -28,8 +28,9 @@ export class MemoryScribeWork {
 
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
+  private lastContinuation?: string;
 
-  constructor(private readonly sources?: readonly MemoryScribeSource[]) {
+  constructor(readonly sources?: readonly MemoryScribeSource[]) {
     if (sources?.includes("memory-md")) {
       this.missingWorkspace.add("MEMORY.md");
     }
@@ -47,7 +48,7 @@ export class MemoryScribeWork {
     pageCursor?: string | null,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
-  ): Promise<void> => {
+  ): Promise<string | undefined> => {
     // A null cursor starts the scan. Later pages only advance the continuation they answered.
     if (
       pageCursor === null ||
@@ -101,7 +102,57 @@ export class MemoryScribeWork {
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
       }
     }
+    return this.nextAction();
   };
+
+  private nextAction(): string | undefined {
+    if (!this.sources) {
+      return undefined;
+    }
+    for (const [path, file] of this.files) {
+      if (file.state !== "unverified" || !file.sha256) {
+        continue;
+      }
+      const read = path.startsWith("lancedb:")
+        ? `Use the saved text returned for ${JSON.stringify(path)}.`
+        : `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
+      const save = path === "DREAMS.md" ? "knowledge_create_claim" : "knowledge_remember";
+      const complete = { operation: "complete", file: { path, sha256: file.sha256 } };
+      return `${read} Save new durable items from this source with ${save}. Once its items are saved or already known, call knowledge_memory_import_progress with ${JSON.stringify(complete)}.`;
+    }
+    const missing = this.missingWorkspace.values().next().value;
+    if (missing === "memory/") {
+      if (!this.dailyInventory) {
+        return 'List memory/ with ls and call knowledge_memory_import_progress with operation "check" for its dated notes, including reset notes. Check an empty list if there are none.';
+      }
+    } else if (missing) {
+      const check = { operation: "check", files: [{ path: missing }] };
+      return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
+    }
+    if (
+      this.sources.includes("memory-md") &&
+      !this.lanceDbStatus &&
+      (!this.lanceDbChecked || this.nextLanceDbCursor)
+    ) {
+      const page = { operation: "lancedb", cursor: this.nextLanceDbCursor };
+      return `Call knowledge_memory_import_progress with ${JSON.stringify(page)} to check this agent’s saved memories.`;
+    }
+    return undefined;
+  }
+
+  /** A premature completion can continue in the same turn. Stop if the same work is still pending. */
+  continueIncomplete(finalText: string): string | undefined {
+    const next = this.nextAction();
+    if (
+      !next ||
+      next === this.lastContinuation ||
+      (this.formatReport(finalText) === undefined && finalText.trim() !== this.report())
+    ) {
+      return undefined;
+    }
+    this.lastContinuation = next;
+    return next;
+  }
 
   formatReport = (text: string): string | undefined => {
     const status = text
@@ -163,7 +214,7 @@ export class MemoryScribeWork {
     } else {
       counts = [
         processed ? `Processed ${files(processed)}.` : undefined,
-        skipped ? `Skipped ${files(skipped)} that were already imported.` : undefined,
+        skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
         unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
       ]
         .filter(Boolean)

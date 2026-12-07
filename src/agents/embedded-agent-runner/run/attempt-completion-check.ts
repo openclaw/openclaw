@@ -35,11 +35,12 @@ export function prepareAttemptCompletionCheck(
     );
   }
   const scribe = state.conversationScribe;
-  if (!scribe) {
+  const memory = state.memoryScribe;
+  if (!scribe && !memory?.sources) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    scribe.observe(event.toolName, event.result, event.isError);
+    scribe?.observe(event.toolName, event.result, event.isError);
     attempt.onAgentToolResult?.(event);
   };
 
@@ -48,13 +49,15 @@ export function prepareAttemptCompletionCheck(
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining = /^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
-        ? undefined
-        : scribe.check();
+      const remaining = memory
+        ? memory.continueIncomplete(finalText)
+        : /^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
+          ? undefined
+          : scribe?.check();
       if (!remaining) {
         return undefined;
       }
-      if (scribe.failure) {
+      if (scribe?.failure) {
         return { failure: scribe.failure };
       }
       return {

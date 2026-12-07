@@ -422,13 +422,16 @@ export function createKnowledgeService(
         );
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
-          await observe(
+          const nextAction: unknown = await observe(
             result,
             input.operation === "complete" ? input.file : undefined,
             input.operation === "lancedb" ? (input.cursor ?? null) : undefined,
             requestedPaths,
             () => listDailyMemoryPaths(tool, context.signal),
           );
+          if (typeof nextAction === "string") {
+            return { ...result, nextAction };
+          }
         }
         return result;
       },
