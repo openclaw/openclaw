@@ -438,6 +438,16 @@ try {
   const globalHash = fileHash(globalManifest);
   const gateway = await startGateway("gateway");
   const positive = await startNode("node-positive", proxyUrl);
+  // Runtimes left by earlier automatic updates: activation keeps one for rollback.
+  const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
+  const seededReleases = ["2026.1.1", "2026.2.1", "2026.3.1"].map(
+    (version) => `${version}-${"0".repeat(64)}`,
+  );
+  for (const name of seededReleases) {
+    fs.mkdirSync(path.join(positiveReleases, name, "lib/node_modules/openclaw"), {
+      recursive: true,
+    });
+  }
   const stockCommand = await cli(
     "node-stock-command-preflight",
     [
@@ -548,6 +558,13 @@ try {
   }
   assert(updatedArguments.includes("--no-tls"));
   assert(updatedArguments.includes("--no-share-installed-apps"));
+  const prunedReleases = await waitFor("old node runtimes removed", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 ? names : undefined;
+  });
+  assert.equal(prunedReleases[0], seededReleases[2]);
+  assert(prunedReleases[1].startsWith(`${versions[0]}-`));
+  record("old-runtimes-pruned", { seeded: seededReleases, retained: prunedReleases });
   record("automatic-update-reconnected", {
     before: manifest.version,
     after: updated.version,
@@ -919,6 +936,7 @@ try {
       "legacy-plugin-retained-work-deferral",
       "legacy-plugin-missing-idle-hook-deferral",
       "idle-activation",
+      "old-runtimes-pruned",
       "default-plugins-idle-activation",
       "pairing-preserved",
       "launch-surface-preserved",

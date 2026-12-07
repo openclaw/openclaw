@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
-import { startNodeHostAutoUpdate } from "./auto-update.js";
+import { pruneNodeRuntimeReleases, startNodeHostAutoUpdate } from "./auto-update.js";
 import { useNodeUpdateRuntime } from "./auto-update.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -319,5 +322,53 @@ describe("node auto-update discovery runtime", () => {
     expect(mocks.fetch).toHaveBeenCalledOnce();
     await host.controller.stop();
     expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+});
+
+describe("node runtime release retention", () => {
+  const temporary = useAutoCleanupTempDirTracker(afterEach);
+  const hash = "a".repeat(64);
+  const byName = (left: string, right: string) => left.localeCompare(right);
+
+  it("keeps the running, selected, newer and rollback releases and removes the rest", async () => {
+    const stateDir = temporary.make("node-runtime-releases-");
+    const releaseDir = path.join(stateDir, "node-runtime", "releases");
+    const names = [
+      "2026.7.1",
+      "2026.8.1",
+      "2026.9.1",
+      "2026.9.2",
+      "2026.9.2-x",
+      "2026.9.17",
+      "2026.9.18",
+      "2026.10.1",
+    ].map((name) =>
+      name.endsWith("-x") ? `${name.slice(0, -2)}-${hash}-${randomUUID()}` : `${name}-${hash}`,
+    );
+    for (const name of names) {
+      await fs.mkdir(path.join(releaseDir, name, "lib", "node_modules", "openclaw"), {
+        recursive: true,
+      });
+    }
+    await fs.mkdir(path.join(releaseDir, "operator-notes"));
+    await fs.mkdir(path.join(releaseDir, ".collecting-2026.6.1-interrupted"));
+    const link = (name: string, selector: string) =>
+      fs.symlink(path.join(releaseDir, name), path.join(stateDir, "node-runtime", selector), "dir");
+    await link(`2026.9.18-${hash}`, "current");
+    await link(`2026.8.1-${hash}`, "current.previous");
+
+    const running = path.join(releaseDir, `2026.9.17-${hash}`, "lib", "node_modules", "openclaw");
+    expect((await pruneNodeRuntimeReleases(stateDir, running)).toSorted(byName)).toEqual(
+      [names[0], names[2], names[3], names[4]].toSorted(byName),
+    );
+    expect((await fs.readdir(releaseDir)).toSorted(byName)).toEqual(
+      [
+        `2026.10.1-${hash}`,
+        `2026.8.1-${hash}`,
+        `2026.9.17-${hash}`,
+        `2026.9.18-${hash}`,
+        "operator-notes",
+      ].toSorted(byName),
+    );
   });
 });
