@@ -108,8 +108,10 @@ records the security acknowledgment; Custom setup shows the full security note
 and asks for confirmation. By default, Quick start uses the agent name `main` and
 full access, leaves telemetry consent unset, and skips memory import and app
 recommendations. Custom setup keeps the telemetry choice, agent name, access mode,
-and optional setup prompts. Both lanes require an explicit provider choice before
-a live completion or any provider installation, model selection, or credential write.
+and optional setup prompts. Both lanes ask **Keep OpenClaw running in the
+background?** (step 5) before installing the background service, and both require
+an explicit provider choice before a live completion or any provider installation,
+model selection, or credential write.
 
 Quick start follows this path:
 
