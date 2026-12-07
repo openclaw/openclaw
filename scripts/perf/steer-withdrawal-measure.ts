@@ -464,7 +464,7 @@ async function measureSendNow() {
           target,
           text: message.content,
           retry: start,
-          retryWithdrawnSteer: assertCurrent !== undefined,
+          retryQueuedSteer: assertCurrent ? "captured" : undefined,
           options: { waitForTranscriptCommit: true, assertCurrent },
         });
       const admissionStart = performance.now();
