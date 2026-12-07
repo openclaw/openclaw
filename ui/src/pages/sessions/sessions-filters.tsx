@@ -1,4 +1,11 @@
 import { createMemo, For, Show } from "solid-js";
+import type { GatewayAgentRow } from "../../api/types.ts";
+import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
+import {
+  createAgentScopeChoice,
+  selectAgentScope,
+  type AgentScopeParams,
+} from "../../components/agent-scope-control.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { IconButton, iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -37,6 +44,10 @@ export type SessionFilterValues = {
 export type SessionsAdvancedFiltersProps = SessionFilterValues & {
   /** Phone width: the trigger sits inside the search field and opens a sheet. */
   phoneLayout?: boolean;
+  /** Phone width moves the header's agent picker here, on the same selection. */
+  agents?: readonly GatewayAgentRow[];
+  agentSelection?: AgentSelectionCapability;
+  agentScopeId?: string | null;
   sortColumn: "key" | "updated";
   sortDir: "asc" | "desc";
   onSortChange: (column: "key" | "updated", direction: "asc" | "desc") => void;
@@ -81,6 +92,46 @@ export function countActiveSessionFilters(values: SessionFilterValues): number {
     values.groupFilter !== null,
     values.ownerFilter !== null,
   ].filter(Boolean).length;
+}
+
+/** The header's agent picker as a Filters row: same options and the same selection owner. */
+function SessionsAgentFilter(props: {
+  agents: readonly GatewayAgentRow[];
+  selection: AgentSelectionCapability;
+  selectedId?: string | null;
+}) {
+  const params: AgentScopeParams = {
+    get agents() {
+      return props.agents;
+    },
+    get selection() {
+      return props.selection;
+    },
+    get selectedId() {
+      return props.selectedId;
+    },
+  };
+  const choice = createAgentScopeChoice(params);
+  return (
+    <Show when={choice()}>
+      {(control) => (
+        <>
+          <label class="sessions-filter-popover__label" for="sessions-filter-agent">
+            {t("agentScope.label")}
+          </label>
+          <SettingsSelect
+            id="sessions-filter-agent"
+            class="sessions-filter-popover__select"
+            value={control().selected}
+            options={control().options}
+            onChange={(event) =>
+              selectAgentScope(params, control().allowAll, event.currentTarget.value)
+            }
+          />
+        </>
+      )}
+    </Show>
+  );
 }
 
 export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JSX.Element {
@@ -155,6 +206,15 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
   const fields = () => (
     <>
       <div class="sessions-filter-popover__grid">
+        <Show when={phone() && props.agentSelection}>
+          {(selection) => (
+            <SessionsAgentFilter
+              agents={props.agents ?? []}
+              selection={selection()}
+              selectedId={props.agentScopeId}
+            />
+          )}
+        </Show>
         <Show when={groupOptions().length > 1}>
           <label class="sessions-filter-popover__label" for="sessions-filter-group">
             {t("sessionsView.group")}

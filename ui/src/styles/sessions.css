@@ -81,7 +81,8 @@
 
 /* In-field triggers stack above the search input they sit inside. */
 .sessions-controls .sessions-transcript-search__trigger,
-.sessions-controls .sessions-filter-popover__trigger {
+.sessions-controls .sessions-filter-popover__trigger,
+.sessions-controls .sessions-select--icon {
   position: relative;
   z-index: 1;
 }
@@ -1066,14 +1067,16 @@
   }
 
   /* The shell bar carries the title (kept for assistive tech, so its row has no
-     height); the picker's avatar ends the tab row and shares its hairline. */
+     height) and the agent picker moves into Filters: the tabs take the full row. */
   openclaw-sessions-page .content-header.hub-page-header--stacked {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-      "title title"
-      "tabs actions";
-    align-items: stretch;
-    column-gap: 0;
+      "title"
+      "tabs";
+  }
+
+  openclaw-sessions-page .sessions-hub-header .hub-page-header__actions {
+    display: none;
   }
 
   openclaw-sessions-page
@@ -1081,14 +1084,6 @@
     .hub-page-header__tabs {
     min-width: 0;
     margin-block-start: 0;
-  }
-
-  openclaw-sessions-page .sessions-hub-header .hub-page-header__actions {
-    display: flex;
-    align-items: center;
-    align-self: stretch;
-    padding-inline-start: 12px;
-    box-shadow: inset 0 -1px 0 var(--border);
   }
 
   openclaw-sessions-page .sessions-hub-header .hub-tabs {
@@ -1108,21 +1103,6 @@
     border-radius: 6px;
   }
 
-  openclaw-sessions-page .hub-page-header .agent-select__label,
-  openclaw-sessions-page .hub-page-header .agent-select__badge,
-  openclaw-sessions-page .hub-page-header .agent-select__chevron {
-    display: none;
-  }
-
-  /* The agent picker collapses to its avatar; it still opens the picker. */
-  openclaw-sessions-page .hub-page-header .agent-select__trigger {
-    justify-content: center;
-    width: 36px;
-    min-width: 36px;
-    height: 36px;
-    padding: 0;
-  }
-
   .sessions-controls {
     gap: 10px;
   }
@@ -1132,9 +1112,10 @@
     min-width: 0;
   }
 
+  /* Chat search, Filters and Select sit inside the field's end as 40px targets. */
   .sessions-search__input {
     height: 44px;
-    padding-inline: 40px 84px;
+    padding-inline: 40px 124px;
     border-radius: 12px;
     font-size: 16px;
   }
@@ -1146,19 +1127,20 @@
   }
 
   .sessions-controls .sessions-transcript-search__trigger {
-    width: 36px;
-    height: 36px;
-    margin-inline-start: -86px;
+    width: 40px;
+    height: 40px;
+    margin-inline-start: -132px;
   }
 
-  .sessions-controls .sessions-filter-popover__trigger {
+  .sessions-controls .sessions-filter-popover__trigger,
+  .sessions-controls .sessions-select--icon {
     order: 1;
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     margin-inline-start: -10px;
   }
 
-  /* A zero-height break gives the state set and Select a line of their own. */
+  /* A zero-height break gives the state set a line of its own. */
   .sessions-controls__fill {
     order: 2;
     flex: 0 0 100%;
@@ -1175,12 +1157,6 @@
     flex: 1 1 0;
     height: 40px;
     border-radius: 10px;
-    font-size: 15px;
-  }
-
-  .sessions-controls .sessions-select {
-    order: 4;
-    height: 40px;
     font-size: 15px;
   }
 

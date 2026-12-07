@@ -320,9 +320,27 @@ function SessionsControls(
         archivedCount={props.archivedCount}
         phoneLayout={props.phoneLayout}
       />
-      <button type="button" class="btn btn--ghost sessions-select" onClick={() => props.onSelect()}>
-        {t("sessionsView.select")}
-      </button>
+      <Show
+        when={props.phoneLayout}
+        fallback={
+          <button
+            type="button"
+            class="btn btn--ghost sessions-select"
+            onClick={() => props.onSelect()}
+          >
+            {t("sessionsView.select")}
+          </button>
+        }
+      >
+        {/* Phone: an icon inside the search field, so it does not read as a fourth state. */}
+        <IconButton
+          class="sessions-select sessions-select--icon"
+          icon="listChecks"
+          label={t("sessionsView.select")}
+          tooltip={false}
+          onClick={() => props.onSelect()}
+        />
+      </Show>
       <Show when={application}>
         {(context) => (
           <ContextNewSessionAction

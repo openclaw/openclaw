@@ -1,6 +1,9 @@
 import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { sessionRow } from "./chat-flow-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -107,7 +110,21 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width, height: 900 }, colorScheme: "dark" },
       async ({ page }) => {
-        await installMockGateway(page);
+        await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "agents.list"],
+          methodResponses: {
+            "agents.list": {
+              defaultId: "main",
+              mainKey: "main",
+              scope: "per-sender",
+              agents: ["Main", "Reviewer"].map((name) => ({
+                id: name.toLowerCase(),
+                identity: { name },
+                name,
+              })),
+            },
+          },
+        });
         await page.goto(suite.server.baseUrl + "sessions");
         const title = page
           .locator(".sessions-hub-header")
@@ -121,17 +138,45 @@ suite.define(() => {
         const searchBox = controls.getByRole("searchbox", { name: "Search sessions…" });
         const searchChats = controls.getByRole("button", { name: "Search chats" });
         const filter = controls.getByRole("button", { name: "Filters", exact: true });
-        for (const control of [searchBox, searchChats, filter]) {
+        const select = controls.getByRole("button", { name: "Select", exact: true });
+        for (const control of [searchBox, searchChats, filter, select]) {
           await control.waitFor({ state: "visible" });
         }
-        // The search takes the row; its tools sit inside the field.
-        const [well, filterBox, row] = await Promise.all([
+        // The search takes the row; chat search, Filters and Select sit inside the field
+        // as 40px targets, after the placeholder.
+        const [well, chatsBox, filterBox, selectBox, row] = await Promise.all([
           searchBox.boundingBox(),
+          searchChats.boundingBox(),
           filter.boundingBox(),
+          select.boundingBox(),
           controls.boundingBox(),
         ]);
         expect(well!.width).toBeGreaterThan(row!.width - 2);
-        expect(filterBox!.x + filterBox!.width).toBeLessThanOrEqual(well!.x + well!.width);
+        for (const tool of [chatsBox!, filterBox!, selectBox!]) {
+          expect(tool.width).toBeGreaterThanOrEqual(40);
+          expect(tool.height).toBeGreaterThanOrEqual(40);
+          expect(tool.y).toBeGreaterThanOrEqual(well!.y);
+          expect(tool.y + tool.height).toBeLessThanOrEqual(well!.y + well!.height);
+        }
+        expect(chatsBox!.x + chatsBox!.width).toBeLessThanOrEqual(filterBox!.x);
+        expect(filterBox!.x + filterBox!.width).toBeLessThanOrEqual(selectBox!.x);
+        expect(selectBox!.x + selectBox!.width).toBeLessThanOrEqual(well!.x + well!.width);
+        const placeholderEnd = await searchBox.evaluate((input) => {
+          const field = input as HTMLInputElement;
+          const style = getComputedStyle(field);
+          const context = document.createElement("canvas").getContext("2d")!;
+          context.font = style.font;
+          return (
+            field.getBoundingClientRect().left +
+            parseFloat(style.paddingLeft) +
+            context.measureText(field.placeholder).width
+          );
+        });
+        expect(placeholderEnd).toBeLessThan(chatsBox!.x);
+        // The tab row carries only the tabs; the agent picker lives in Filters.
+        const headerPicker = page.locator(".sessions-hub-header openclaw-agent-select");
+        await headerPicker.waitFor({ state: "attached" });
+        expect(await headerPicker.isVisible()).toBe(false);
         // The header's new-session action covers this one on phones.
         expect(await controls.getByRole("link", { name: "New session" }).isVisible()).toBe(false);
         await page.locator(".session-row").first().waitFor();
@@ -145,6 +190,23 @@ suite.define(() => {
         await transcriptInput.press("Escape");
         await filter.click();
         const sheet = page.locator(".sessions-filter-popover:popover-open");
+        // Same selection owner as the header picker, not a copy.
+        await sheet.getByRole("combobox", { name: "Agent", exact: true }).selectOption({
+          label: "Reviewer",
+        });
+        await expect
+          .poll(() =>
+            headerPicker.evaluate((element) => (element as HTMLElement & { value: string }).value),
+          )
+          .toBe("reviewer");
+        await sheet.getByRole("combobox", { name: "Agent", exact: true }).selectOption({
+          label: "All agents",
+        });
+        await expect
+          .poll(() =>
+            headerPicker.evaluate((element) => (element as HTMLElement & { value: string }).value),
+          )
+          .toBe("");
         for (const [label, value] of [
           ["Group by", "Agent"],
           ["Sort", "Session"],

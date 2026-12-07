@@ -1,4 +1,5 @@
 import type { GatewayAgentRow } from "../../api/types.ts";
+import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { SessionsPageOwner } from "./sessions-page-state.ts";
 
 type View = ReturnType<SessionsPageOwner["view"]>;
@@ -21,4 +22,7 @@ export type SessionsProps = Omit<
     commandPending?: boolean;
     /** Phone width moves the filter trigger into the search field. */
     phoneLayout?: boolean;
+    /** Phone width shows the header's agent picker inside Filters. */
+    agentSelection?: AgentSelectionCapability;
+    agentScopeId?: string | null;
   };
