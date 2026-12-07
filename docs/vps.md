@@ -30,9 +30,8 @@ tuning that applies everywhere.
   <Card title="Render" href="/install/render">Managed web service</Card>
   <Card title="Raspberry Pi" href="/install/raspberry-pi">ARM self-hosted</Card>
   <Card title="Upstash Box" href="/install/upstash">SSH-managed sandbox box</Card>
+  <Card title="Weeny Cloud" href="/install/weeny-cloud">VM with private HTTPS</Card>
 </CardGroup>
-
-[Deploy on Weeny.Cloud](https://weeny.cloud/deploy/openclaw) for a VM with private HTTPS. The [Weeny.Cloud setup guide](https://weeny.cloud/recipes/openclaw#open-your-installation) explains how to connect to the gateway and approve your browser.
 
 **AWS (EC2 / Lightsail / free tier)** also works well.
 A community video walkthrough is available at
