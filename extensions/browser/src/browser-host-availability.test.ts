@@ -120,4 +120,36 @@ describe("browser host availability", () => {
       expect(isReachable).not.toHaveBeenCalled();
     },
   );
+
+  it("falls back to the host when automatic node discovery is denied for the caller", async () => {
+    resolveExecutable.mockReturnValue(null);
+    const discoveryError = new Error("missing scope: operator.read");
+    const nodes = vi.fn(async () => {
+      throw discoveryError;
+    });
+    await expect(
+      resolveBrowserNodeTarget({ config: {}, nodes, requireConnected: true }),
+    ).resolves.toBeNull();
+    expect(nodes).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a discovery failure loud when a node was requested", async () => {
+    resolveExecutable.mockReturnValue(null);
+    const discoveryError = new Error("missing scope: operator.read");
+    const nodes = vi.fn(async () => {
+      throw discoveryError;
+    });
+    await expect(
+      resolveBrowserNodeTarget({ config: {}, nodes, requestedNode: "mac-studio" }),
+    ).rejects.toThrow("missing scope: operator.read");
+  });
+
+  it("still routes automatic discovery to a connected browser node", async () => {
+    resolveExecutable.mockReturnValue(null);
+    const nodes = vi.fn(() => [{ nodeId: "mac-studio", connected: true, caps: ["browser"] }]);
+    await expect(
+      resolveBrowserNodeTarget({ config: {}, nodes, requireConnected: true }),
+    ).resolves.toMatchObject({ nodeId: "mac-studio" });
+    expect(nodes).toHaveBeenCalledTimes(1);
+  });
 });

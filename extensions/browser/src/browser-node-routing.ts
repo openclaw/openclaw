@@ -42,7 +42,15 @@ export async function resolveBrowserNodeTarget<T extends BrowserNodeTarget>(para
     }
   }
 
-  const browserNodes = (await params.nodes()).filter((node) => {
+  const browserNodes = (
+    await (explicit || requested
+      ? params.nodes()
+      : // Automatic discovery needs node.list, a privilege restricted callers
+        // may lack. The host path still has its own answer for them, so a
+        // discovery denial must degrade to "no node" instead of masking the
+        // host result with an unrelated scope error.
+        Promise.resolve(params.nodes()).catch(() => [] as T[]))
+  ).filter((node) => {
     if (params.requireConnected && !node.connected) {
       return false;
     }
