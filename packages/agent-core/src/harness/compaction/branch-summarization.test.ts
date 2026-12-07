@@ -188,6 +188,16 @@ describe("branch summarization", () => {
     expect(capture.readCapture().systemPrompt).toContain("is unattributed");
   });
 
+  it("asks for a branch summary in the language of the user's messages", async () => {
+    const capture = createCapturingStream(createModel(128_000));
+    const result = await capture.summarize([createMessageEntry(user("Rename the flag.", 1), 0)]);
+
+    expect(result.ok).toBe(true);
+    expect(capture.readCapture().systemPrompt).toContain(
+      "Write the summary in the language of the user's own messages, not the language of tool output",
+    );
+  });
+
   it("charges sender-heavy entries before selecting a branch history budget", () => {
     const attributed = user("old", 1, { senderId: "alice-id", senderName: "A".repeat(256) });
     const recent = user("new", 2);
