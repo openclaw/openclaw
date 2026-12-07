@@ -39,6 +39,40 @@ const wrapper = readFileSync("scripts/pr", "utf8");
 const workflow = wrapper.split("<<'EOF_WRAPPER_GIT'\n")[1]?.split("\nEOF_WRAPPER_GIT")[0];
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
+// Only the holder scan's external transport is replaced. Git, native locks,
+// restoration, and other child processes retain their real implementations.
+function writeHolderScan(directory: string, scenario: string, target = "/unrelated") {
+  const preload = path.join(directory, `holder-${scenario}.cjs`);
+  writeFileSync(
+    preload,
+    `const cp = require('node:child_process');
+const original = cp.spawnSync;
+cp.spawnSync = function(command, args, ...rest) {
+  if (command !== 'lsof' || !Array.isArray(args) ||
+      args.length !== 2 || args[0] !== '-nP' || args[1] !== '-Fpcfn0') {
+    return original.call(this, command, args, ...rest);
+  }
+  const scenario = ${JSON.stringify(scenario)};
+  const pid = scenario === 'self' ? String(process.pid) : '2147483647';
+  const target = ${JSON.stringify(target)};
+  const result = {status: 0, signal: null, error: undefined,
+    stdout: Buffer.from('p' + pid + '\\x00cfixture\\x00fcwd\\x00n' + target + '\\x00\\n'),
+    stderr: Buffer.alloc(0)};
+  if (scenario === 'stderr') result.stderr = Buffer.from('inspection incomplete');
+  if (scenario === 'nonzero') result.status = 1;
+  if (scenario === 'signal') { result.status = null; result.signal = 'SIGTERM'; }
+  if (['ENOENT', 'ETIMEDOUT', 'ENOBUFS'].includes(scenario)) {
+    result.status = null;
+    result.error = Object.assign(new Error(scenario), {code: scenario});
+  }
+  return result;
+};
+require('node:module').syncBuiltinESMExports();
+`,
+  );
+  return preload;
+}
+
 async function fixture(
   options: {
     relocated?: boolean;
@@ -46,6 +80,7 @@ async function fixture(
     bulk?: boolean;
     comment?: "confirmed" | "uncertain";
     workflowInputs?: boolean;
+    liveHolders?: boolean;
   } = {},
 ) {
   const directory = realpathSync(temps.make("pr-worktree-recovery-"));
@@ -61,6 +96,9 @@ async function fixture(
     },
     node,
   );
+  // Fixture scans exercise the real recovery parser and guard without requiring
+  // a complete host-wide process inspection. The live-holder test opts out.
+  const holderScan = options.liveHolders ? "" : writeHolderScan(directory, "complete");
   const githubCalls = path.join(directory, "github-calls.jsonl");
   if (options.comment) {
     const github = path.join(directory, "fixture-gh.cjs");
@@ -325,12 +363,15 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       ],
       {
         cwd: root,
-        env: preload
-          ? {
-              ...env,
-              NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --require=${JSON.stringify(preload)}`,
-            }
-          : env,
+        env: {
+          ...env,
+          NODE_OPTIONS: [
+            env.NODE_OPTIONS ?? "",
+            ...[holderScan, preload]
+              .filter(Boolean)
+              .map((file) => `--require=${JSON.stringify(file)}`),
+          ].join(" "),
+        },
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -708,18 +749,112 @@ return {...value,bavail:bytes/value.bsize};};`,
     expect(statSync(path.join(f.worktree, "removed/bulk.bin")).size).toBe(2 * 1024 * 1024);
   });
 
-  it("preserves a checkout held by another process", async () => {
+  it.each(["complete", "self"])("accepts a complete %s holder scan", async (scenario) => {
     const f = await fixture();
+    // A complete scan has only an unrelated holder; a self scan may name the
+    // actual worktree and admin directory without blocking its own recovery.
+    const preload = writeHolderScan(
+      f.directory,
+      scenario,
+      scenario === "self" ? f.worktree : "/unrelated",
+    );
+    const planned = await f.run("plan", "", preload);
+    expect(planned.status, planned.stderr).toBe(0);
+    const seal = sha(readFileSync(f.plan));
+    const before = f.preserved();
+    const applied = await f.run(
+      "apply",
+      seal,
+      writeHolderScan(
+        f.directory,
+        scenario,
+        scenario === "self" ? path.join(f.admin, "index") : "/unrelated",
+      ),
+    );
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(f.preserved()).toEqual(before);
+    expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
+  });
+
+  it.each(["plan", "apply"] as const)(
+    "refuses foreign worktree/admin holders at %s without mutation",
+    async (mode) => {
+      const f = await fixture();
+      if (mode === "apply") {
+        expect((await f.run("plan")).status).toBe(0);
+      }
+      const plan = mode === "apply" ? readFileSync(f.plan) : undefined;
+      const before = f.preserved();
+      for (const target of [f.worktree, path.join(f.admin, "index")]) {
+        const result = await f.run(
+          mode,
+          plan ? sha(plan) : "",
+          writeHolderScan(f.directory, "foreign", target),
+        );
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("holder PID 2147483647");
+        expect(f.preserved()).toEqual(before);
+        expect(existsSync(path.join(f.worktree, "removed"))).toBe(false);
+        expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+        if (plan) {
+          expect(readFileSync(f.plan)).toEqual(plan);
+        } else {
+          expect(existsSync(f.plan)).toBe(false);
+          expect(existsSync(f.plan + ".files")).toBe(false);
+        }
+      }
+    },
+  );
+
+  it.each(["stderr", "ENOENT", "nonzero", "signal", "ETIMEDOUT", "ENOBUFS"])(
+    "rejects an incomplete holder scan (%s) before plan/apply mutation",
+    async (scenario) => {
+      const f = await fixture();
+      const preload = writeHolderScan(f.directory, scenario);
+      const before = f.preserved();
+      for (const mode of ["plan", "apply"] as const) {
+        const plan = mode === "apply" ? readFileSync(f.plan) : undefined;
+        const result = await f.run(mode, plan ? sha(plan) : "", preload);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("Recovery holder inspection incomplete");
+        expect(f.preserved()).toEqual(before);
+        expect(existsSync(path.join(f.worktree, "removed"))).toBe(false);
+        expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+        if (plan) {
+          expect(readFileSync(f.plan)).toEqual(plan);
+        } else {
+          expect(existsSync(f.plan)).toBe(false);
+          expect(existsSync(f.plan + ".files")).toBe(false);
+          expect((await f.run("plan")).status).toBe(0);
+        }
+      }
+    },
+  );
+
+  it("preserves a checkout held by a live process (real lsof integration)", async (context) => {
+    const f = await fixture({ liveHolders: true });
     const holder = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
       cwd: f.worktree,
       stdio: ["pipe", "ignore", "ignore"],
     });
     await once(holder, "spawn");
     try {
+      const scan = spawnSync("lsof", ["-nP", "-Fpcfn0"], {
+        timeout: 30_000,
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (scan.error || scan.signal || scan.status !== 0 || scan.stderr.length) {
+        context.skip(
+          `Environment-blocked real holder proof: ${scan.error?.message ?? scan.signal ?? scan.status}; ${scan.stderr?.toString()}`,
+        );
+      }
+      const before = f.preserved();
       const result = await f.run("plan");
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("holder PID");
+      expect(result.stderr).toContain(`holder PID ${holder.pid}`);
       expect(existsSync(f.plan)).toBe(false);
+      expect(existsSync(f.plan + ".files")).toBe(false);
+      expect(f.preserved()).toEqual(before);
     } finally {
       holder.stdin.end();
       await once(holder, "close");
@@ -819,7 +954,9 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     expect((await f.run("plan")).status).toBe(0);
     const plan = readFileSync(f.plan);
     const before = f.preserved();
-    const current = advanceWorkflow(f, name, "changed input\n");
+    // Keep manifests loadable so the preload reaches the workflow-change guard.
+    const contents = name.endsWith("package.json") ? '{"changed":true}\n' : "changed input\n";
+    const current = advanceWorkflow(f, name, contents);
     const result = await f.run("apply", sha(plan), "", false, false, current);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/Recovery workflow (code|dependencies) changed since planning/);
