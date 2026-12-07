@@ -34,6 +34,7 @@ vi.mock("./repository-git-pack.js", () => ({
 }));
 
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
+import type { RepositorySourceFacts } from "./repository-project-admission.js";
 import { readRepositoryWorkerProjectSnapshot } from "./repository-project-source.js";
 
 const commit = "a".repeat(40);
@@ -167,6 +168,60 @@ describe("repository project admission", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     clearRuntimeConfigSnapshot();
+  });
+
+  it("reuses pinned public facts per scope while keeping private access verification live", async () => {
+    const retainedSources = new Map<string, RepositorySourceFacts>();
+    const options = {
+      ...initial,
+      retainedSources: { scope: "development", entries: retainedSources },
+    };
+    const first = await prepareRepositoryWorkerProjectSource(options);
+    const pinned = {
+      ...options,
+      repository: { ...initial.repository, baseCommit: commit },
+    };
+    fetchImpl.mockClear();
+    await prepareRepositoryWorkerProjectSource(pinned);
+    expect(fetchImpl.mock.calls.length).toBe(0);
+    // Selection alone is insufficient: rotated credentials cannot share access facts.
+    mocks.prepareGitHubReadIdentity.mockImplementationOnce(async ({ assertActive }) => ({
+      token: "rotated-synthetic-token",
+      selection,
+      cacheScope: "rotated-credential-scope",
+      assertSelected: assertActive,
+      revalidate: async () => assertActive(),
+    }));
+    await prepareRepositoryWorkerProjectSource(pinned);
+    expect(fetchImpl).toHaveBeenCalled();
+    fetchImpl.mockClear();
+    const reused = await prepareRepositoryWorkerProjectSource(pinned);
+    expect(reused.project).toEqual(first.project);
+    expect(fetchImpl.mock.calls.length).toBe(0);
+    await prepareRepositoryWorkerProjectSource({
+      ...pinned,
+      retainedSources: { scope: "other-profile", entries: retainedSources },
+    });
+    expect(fetchImpl).toHaveBeenCalled();
+    fetchImpl.mockClear();
+    await prepareRepositoryWorkerProjectSource(pinned);
+    expect(fetchImpl.mock.calls.length).toBe(0);
+    privateRepository = true;
+    const privateOptions = {
+      ...pinned,
+      retainedSources: {
+        scope: "private-profile",
+        entries: new Map<string, RepositorySourceFacts>(),
+      },
+    };
+    await prepareRepositoryWorkerProjectSource(privateOptions);
+    fetchImpl.mockClear();
+    await prepareRepositoryWorkerProjectSource(privateOptions);
+    expect(fetchImpl).toHaveBeenCalled();
+    selected = false;
+    await expect(prepareRepositoryWorkerProjectSource(pinned)).rejects.toThrow(
+      "GitHub identity changed",
+    );
   });
 
   it("admits the declarative recipe before an executable fallback from immutable blobs", async () => {

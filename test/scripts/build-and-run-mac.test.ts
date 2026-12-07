@@ -231,6 +231,7 @@ const portableScripts = [
   "scripts/e2e/config-reload-source-docker.sh",
   "scripts/e2e/cron-cli-docker.sh",
   "scripts/e2e/cron-mcp-cleanup-docker.sh",
+  "scripts/e2e/cron-script-child-outlives-job.sh",
   "scripts/e2e/docker-package-install.sh",
   "scripts/e2e/docker-selected-plugins.sh",
   "scripts/e2e/doctor-install-switch-docker.sh",

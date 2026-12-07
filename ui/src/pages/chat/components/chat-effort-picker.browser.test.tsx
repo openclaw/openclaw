@@ -368,16 +368,32 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   expect(host!.querySelector(".chat-controls__effort-value")!.getAnimations()).toHaveLength(0);
 });
 
-it("keeps keyboard changes on real effort levels when pointer input is continuous", async () => {
+it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {
   const levels = ["low", "high", "ultra"];
   let committed = "high";
+  const { input: paintInput } = await fixture(levels, committed);
+  host!.dir = direction;
+  const fill = host!.querySelector<HTMLElement>(".chat-controls__reasoning-fill")!;
+  const bounds = paintInput.getBoundingClientRect();
+  paintInput.style.pointerEvents = "none";
+  fill.style.pointerEvents = "auto";
+  expect(
+    [0.25, 0.75].map((position) =>
+      fill.contains(
+        document.elementFromPoint(bounds.x + bounds.width * position, bounds.y + bounds.height / 2),
+      ),
+    ),
+  ).toEqual(direction === "rtl" ? [false, true] : [true, false]);
+  paintInput.style.pointerEvents = "";
+  fill.style.pointerEvents = "";
   for (const { key, expected } of [
-    { key: "ArrowRight", expected: "ultra" },
-    { key: "ArrowLeft", expected: "high" },
+    { key: direction === "rtl" ? "ArrowLeft" : "ArrowRight", expected: "ultra" },
+    { key: direction === "rtl" ? "ArrowRight" : "ArrowLeft", expected: "high" },
     { key: "Home", expected: "low" },
     { key: "End", expected: "ultra" },
   ]) {
     const { input, onThinkingSelect } = await fixture(levels, committed);
+    host!.dir = direction;
     input.focus();
     await userEvent.keyboard(`{${key}}`);
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith(expected, "effort-preview");

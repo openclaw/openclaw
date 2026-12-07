@@ -159,6 +159,59 @@ afterEach(() => {
 });
 
 describe("OpenAI Responses provider prompt observer", () => {
+  it("checkpoints tool history after a saved runtime system update", async () => {
+    configureAiTransportHost({ immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData } });
+    const model = fixtures.createModel({
+      id: "gpt-6-astra",
+      reasoning: true,
+      compat: { cachesInstructions: false },
+    });
+    const historicalToolText = "historical tool output";
+    const nextQuestion = "next question";
+    const context: Context = {
+      systemPrompt: "Stable instructions",
+      preparedSystemPrompt: prepareSystemPrompt("Stable instructions"),
+      messages: [
+        fixtures.userMessage("Earlier runtime facts", 1, {
+          operatorMessage: { turnScoped: false },
+          runtimeContext: {},
+        }),
+        fixtures.userMessage("Look up the record", 2),
+        fixtures.createAssistant(
+          model,
+          [{ type: "toolCall", id: "call_lookup", name: "lookup", arguments: {} }],
+          { stopReason: "toolUse", timestamp: 3 },
+        ),
+        {
+          role: "toolResult",
+          toolCallId: "call_lookup",
+          toolName: "lookup",
+          content: [{ type: "text", text: historicalToolText }],
+          isError: false,
+          timestamp: 4,
+        },
+      ],
+    };
+    context.messages = context.messages.map(freezeJsonSnapshot);
+    const options = { ...sdkOptions, transport: "sse", reasoningEffort: "low" };
+    sdkState.outcomes = ["resp_first", "resp_next"].map((id) => fixtures.completedSdkResponse(id));
+    const first = await managedResult(model, context, options);
+    expect(first).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+
+    context.messages.push(
+      freezeJsonSnapshot(first),
+      freezeJsonSnapshot(fixtures.userMessage(nextQuestion, 5)),
+    );
+    const stringify = vi.spyOn(JSON, "stringify");
+    const second = await managedResult(model, context, options);
+    const encoded = stringify.mock.calls.map(([value]) => value);
+    stringify.mockRestore();
+
+    expect(second).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+    expect(encoded.filter((value) => value === nextQuestion)).toHaveLength(1);
+    expect(encoded.filter((value) => value === historicalToolText)).toHaveLength(0);
+  });
+
   it.each(["string input", "missing terminal output"])(
     "preserves %s without a checkpoint measurement",
     async (shape) => {

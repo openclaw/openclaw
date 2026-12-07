@@ -35,12 +35,11 @@ import { createSessionRowChildVisibility } from "./session-row-child-visibility.
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
-  selectionRow,
   sort as sortSessionRows,
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
-import { createSessionRowSelection, selectUniqueSessionRow } from "./session-row-selection.js";
+import { selectUniqueSessionRow } from "./session-row-selection.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
@@ -349,6 +348,9 @@ export function createSessionRowProjectionFixture(params: {
           (!query.storePath || row.storeTarget.storePath === query.storePath),
       ),
     describe,
+    async recoverMissingWorktree() {
+      throw new Error("Worktree recovery requires a real session row projection");
+    },
     readPreview: () => undefined,
     readSource: () => undefined,
     readMembership: (query) => describe(query)?.membership,
@@ -455,6 +457,7 @@ export function createSessionRowProjectionFixture(params: {
     },
     dirtyRowCount: 0,
     needsMaterialization: false,
+    membershipPublished: true,
     getPolicyConfig: () => cfg,
     get sharingRevision() {
       return revisionToken;
@@ -497,19 +500,6 @@ export function createSessionRowProjectionFixture(params: {
           ? undefined
           : selectUniqueSessionRow(cfg, scope, matches);
       });
-    },
-    async projectRecentCandidates(profileIds) {
-      const selection = createSessionRowSelection(
-        cfg,
-        projection.state.scope({}),
-        false,
-        () => rowContext,
-        true,
-      );
-      for (const row of rows.values()) {
-        selection.add(selectionRow(row)!);
-      }
-      return selection.createdEntries(profileIds);
     },
     listCreatedActors: () =>
       selectEntries({ sortBy: null }).flatMap((row) =>

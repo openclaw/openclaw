@@ -92,6 +92,8 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+If nothing started, the job shows **Skipped** as its last result without adding a
+run to history. An explicit **Run now** attempt still appears in history.
 
 ```bash
 openclaw automations add \
@@ -158,6 +160,8 @@ Conversational requests can disable or delete an authorized automation by its ex
 
 Approval covers the saved command and paths for the watcher's lifetime. Gateway streams check executable, script, and working-directory identity across the approval wait. Sandbox streams recheck the configured image and sandbox policy across that wait; guest paths resolve in the image and approved mounts. Approval does not permanently freeze image tags or files at those paths. Each sandbox start resolves the operator-configured image and pins its immutable Docker image ID for that attempt.
 
+New and reauthorized Gateway-hosted streams retain the requester who authorized their native process separately from the automation's payload. Each fresh process start, including a restart after an exit or Gateway restart, admits that requester again under current access and role policy. A requester who now requires a sandbox cannot restart the saved command on the Gateway. The already-admitted process keeps its existing lifetime and stop rules; unrelated payload edits do not replace its requester. Older host streams without a saved requester stop with a recorded error; re-enable them to capture your current authority. Streams authorized through an authless local connection can restart while that access mode remains configured.
+
 #### Sandboxed streams
 
 An agent using a supported local Docker sandbox can create a stream in a dedicated container. Every start and restart creates a fresh container from the configured image, with the same approved workspace, mounts, user, filesystem access, and network restrictions. The configured `setupCommand` runs for each fresh container. Commands and working directories refer to guest paths. There is no host fallback.
@@ -185,7 +189,7 @@ Sandbox tool policy excludes `automations` by default. Enable it explicitly alon
 
 This support requires a supported local Docker Unix socket. Other sandbox backends and remote Docker endpoints retain ordinary exec support but cannot create persistent streams. The approval question identifies the dedicated Docker container behavior and explains the long-running command and automatic restarts.
 
-OpenClaw checks current session, operator, exec, and sandbox authority before each start and while the stream is active. A revoked grant, removed session, explicit exec denial, or changed sandbox configuration cannot inherit the old approval. Active streams prevent idle pruning. Explicit sandbox removal or recreation removes the associated stream containers and settles workspace changes before retiring their workspace owner.
+OpenClaw checks the original requester’s sign-in source and current operator, exec, and sandbox permissions before each process start. An already-admitted process keeps its grant while the session and resource owners enforce their lifetime fences. A removed session or retired sandbox cannot inherit the old approval. Older sandbox streams without a recoverable requester must be recreated from an authenticated turn. Active streams prevent idle pruning. Explicit sandbox removal or recreation removes the associated stream containers and settles workspace changes before retiring their workspace owner.
 
 A stream can continue running after a controller crash or lost connection until OpenClaw recovers and cleans it up. There is no autonomous execution lease inside the container. Recovery removes the exact recorded stream container through its original Docker daemon and confirms its absence before settling the workspace, deleting cleanup records, or starting a replacement. An unreachable or changed Docker daemon blocks replacement; restore access to the original daemon so cleanup can finish.
 

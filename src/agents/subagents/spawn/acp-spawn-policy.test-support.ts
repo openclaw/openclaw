@@ -111,6 +111,43 @@ export function registerAcpSpawnPolicyTests(fixture: {
     expect(fixture.initializeSessionMock).not.toHaveBeenCalled();
   });
 
+  it.each(["read-only", "guarded", "workspace"] as const)(
+    "refuses ACP from an ordinary %s session regardless of cwd",
+    async (mode) => {
+      for (const cwd of [undefined, os.tmpdir(), os.homedir()]) {
+        const result = await fixture.spawn(
+          { task: "inspect", agentId: "codex", cwd },
+          {
+            agentSessionKey: "agent:main:main",
+            workspaceDir: os.tmpdir(),
+            sessionPermissionPolicy: { mode, root: os.tmpdir() },
+          },
+        );
+        expect(result.status).toBe("forbidden");
+      }
+      expect(fixture.upsertSessionEntryMock).not.toHaveBeenCalled();
+      expect(fixture.initializeSessionMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([undefined, "full"] as const)(
+    "preserves ACP cwd overrides when the session mode is %s",
+    async (mode) => {
+      const result = await fixture.spawn(
+        { task: "inspect", agentId: "codex", cwd: os.homedir() },
+        {
+          agentSessionKey: "agent:main:main",
+          workspaceDir: os.tmpdir(),
+          ...(mode ? { sessionPermissionPolicy: { mode, root: os.tmpdir() } } : {}),
+        },
+      );
+      expect(result.status).toBe("accepted");
+      expect(fixture.initializeSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: os.homedir() }),
+      );
+    },
+  );
+
   it('forbids sandbox="require" for runtime=acp', async () => {
     const result = await fixture.spawn(
       { task: "inspect", agentId: "codex", sandbox: "require" },

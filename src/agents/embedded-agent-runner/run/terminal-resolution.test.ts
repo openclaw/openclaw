@@ -11,6 +11,7 @@ import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.
 import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
@@ -28,6 +29,7 @@ import {
   reportEmbeddedRunSuccessfulAuthBinding,
 } from "./auth-profile-success.js";
 import { TRUNCATED_REPLY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
+import { toolAssistant } from "./settled-turn-fixtures.test-support.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 import { prepareAttempt } from "./terminal-preparation.test-support.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
@@ -71,6 +73,51 @@ describe("terminal resolution", () => {
     vi.clearAllMocks();
     resetGeneratedMediaTaskActivityForTests();
   });
+
+  it.each(["", "NO_REPLY", "I explained the read failure."])(
+    "keeps skill refresh recovery without overriding an authored answer (%j)",
+    async (text) => {
+      const assistant = textAssistant(text);
+      const batch = toolAssistant(["skill-read", "read"]);
+      const input = makeTerminalInput({
+        assistant,
+        attemptOverrides: {
+          assistantTexts: text ? [text] : [],
+          currentAttemptCompletedAssistant: assistant,
+          lastToolError: { toolName: "read", error: SKILL_READ_CHANGED_MESSAGE },
+          toolMetas: [{ toolName: "read", isError: true, replaySafe: true }],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+          messagesSnapshot: [
+            batch,
+            makeTextToolResult("skill-read", "read", SKILL_READ_CHANGED_MESSAGE, true, 1),
+            assistant,
+          ],
+          replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+          currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+        },
+      });
+      input.prepared = await prepareAttempt({
+        attempt: input.attempt,
+        currentAttemptCompletedAssistant: assistant,
+        runParams: input.runParams,
+        terminalState: input.terminalState,
+      });
+      const resolved = await resolveEmbeddedRunTerminal(input);
+      expectComplete(resolved);
+      expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      if (!text) {
+        expect(resolved.result.payloads?.[0]).toMatchObject({
+          text: `⚠️ ${SKILL_READ_CHANGED_MESSAGE}`,
+          isError: true,
+        });
+        expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
+      } else if (text === "NO_REPLY") {
+        expect(resolved.result.payloads ?? []).toEqual([]);
+      } else {
+        expect(resolved.result.payloads?.[0]?.text).toBe(text);
+      }
+    },
+  );
 
   it.each([false, true])(
     "keeps one empty-answer retry and explains suppressed reasoning=%s",
@@ -620,6 +667,34 @@ describe("terminal resolution", () => {
         acceptedSessionSpawns: attempt.acceptedSessionSpawns,
       },
     });
+  });
+
+  it("waits for an accepted child instead of reporting a missing result-required answer", async () => {
+    const assistant = textAssistant(SILENT_REPLY_TOKEN);
+    const attempt = makeEmbeddedRunnerAttempt({
+      assistantTexts: [SILENT_REPLY_TOKEN],
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      acceptedSessionSpawns: [
+        {
+          runId: "child-run",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: true,
+        },
+      ],
+    });
+
+    const resolved = await resolveTerminal({
+      attempt,
+      runParams: {
+        replyOperation: { turnKind: "visible" } as never,
+        terminalReplyExpectation: "result-required",
+      },
+    });
+
+    expectComplete(resolved);
+    expect(resolved.result.payloads).toBeUndefined();
+    expect(resolved.result.meta.continuationPending).toBe(true);
   });
 
   const detachedImageAttempt = (

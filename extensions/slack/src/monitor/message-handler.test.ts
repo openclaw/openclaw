@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
+import { resolveSlackMessageText } from "./block-text.js";
 import { resolveSlackIngressTurnLifecycle } from "./ingress.js";
 import {
   attachBoltIngress,
@@ -98,6 +99,7 @@ type DebouncerFactory =
 const onFlushCallbacks: Array<Parameters<DebouncerFactory>[0]["onFlush"]> = [];
 const prepareMock = vi.fn(
   async (_params?: {
+    message: SlackMessageEvent;
     ctx: HandlerParams["ctx"];
     opts: { onVisibleDrop?: () => void };
   }): Promise<{
@@ -692,6 +694,37 @@ describe("createSlackMessageHandler", () => {
         MessageSidFirst: messages[0].ts,
         MessageSidLast: messages[1].ts,
       });
+    },
+  );
+
+  it.each(["rich-first", "rich-last"])(
+    "keeps complete text from both batched DMs (%s)",
+    async (order) => {
+      const fullText = `First paragraph ${"keeps going ".repeat(14)}\nSecond paragraph should still reach the agent after Slack's preview cutoff.`;
+      const plain = "Scope: staging only.";
+      const rich = {
+        text: `${fullText.slice(0, 200).replace(/\n/g, " ")}...`,
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [{ type: "rich_text_section", elements: [{ type: "text", text: fullText }] }],
+          },
+        ],
+      };
+      const messages = order === "rich-first" ? [rich, { text: plain }] : [{ text: plain }, rich];
+      const handler = testHandler();
+      for (const [index, message] of messages.entries()) {
+        await handler(
+          makeMessage(`1.51${index}`, message.text, {
+            ...message,
+            channel: order === "rich-first" ? "D121" : "D122",
+          }),
+        );
+      }
+      await runOnFlush();
+      expect(resolveSlackMessageText(prepareMock.mock.calls[0]![0]!.message)).toBe(
+        (order === "rich-first" ? [fullText, plain] : [plain, fullText]).join("\n"),
+      );
     },
   );
 

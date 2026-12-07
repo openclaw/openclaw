@@ -222,11 +222,12 @@ Notes:
   The response reports `ok`, `provider`, `model`, `attempts`, and written output paths. When `--output` is set, the final extension may follow the provider's returned MIME type.
 
 - For `image describe` and `image describe-many`, use `--prompt` for a task-specific instruction (OCR, comparison, UI inspection, concise captioning).
-- Use `--timeout-ms` for slow local vision models or cold Ollama starts.
+- Use `--timeout-ms` for slow local vision models or cold Ollama starts. For this request, it overrides the selected media model entry’s `timeoutSeconds`.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
 - Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
-- If you run Ollama vision on a separate server, `image describe` uses the selected media model entry’s `baseUrl` (with or without `--model`) or, if unset, `tools.media.image.baseUrl`. Set `request.headers.Authorization` on the entry or under `tools.media.image` for that endpoint. In either location, you can use a [SecretRef](/gateway/secrets) instead of storing the header value in the config. The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If you run Ollama vision on a separate server, `image describe` uses the selected media model entry’s `baseUrl` (with or without `--model`) or, if unset, `tools.media.image.baseUrl`. On the model entry, set `request.auth.mode` to `authorization-bearer` and `request.auth.token` to the vision token, or set `request.headers.Authorization` to the full header. You can also set the header under `tools.media.image`. Both the token and the header accept a [SecretRef](/gateway/secrets). The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If chat and vision share an Ollama proxy URL but require different bearers, set the vision model entry’s `baseUrl` to that URL and its `request.headers.Authorization` to the vision bearer. Chat keeps using the provider API key.
 - For llmman vision models such as `llmman/gemma4:e4b`, configure the `llmman` provider with `input: ["text", "image"]` on the model entry and set `LLMMAN_API_KEY` to a placeholder such as `llmman-local`. See [llmman](/providers/llmman#vision-and-image-description).
 
 ## Audio
@@ -240,7 +241,7 @@ openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "F
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
 ```
 
-`--model` must be `<provider/model>`.
+`--model` must be `<provider/model>`. If the matching `tools.media.models` entry names an auth `profile`, transcription uses that profile rather than a provider-wide API key.
 
 If transcription skips a file, the error reports the reason when available,
 such as a missing file or the minimum or maximum size limit.

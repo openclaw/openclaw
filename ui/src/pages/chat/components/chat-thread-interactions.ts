@@ -11,6 +11,7 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -516,7 +517,10 @@ export function handleTranscriptPointerUp(
   });
 }
 
-function selectionIntersectsElement(selection: Selection | null, element: Element): boolean {
+function selectionIntersectsElement(
+  selection: Selection | null,
+  element: Element,
+): selection is Selection {
   if (!selection || selection.isCollapsed) {
     return false;
   }
@@ -583,7 +587,7 @@ export function handleTranscriptContextMenu(
   const contentCopy = resolveChatContextCopy(target);
   const selection = window.getSelection();
   const selectedText = selectionIntersectsElement(selection, bubble ?? target)
-    ? selection?.toString()
+    ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
     : "";
   // The menu and footer consume the same target, including attachment-only replies.
   const replyTarget = bubble?.messageActions?.replyTarget;

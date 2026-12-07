@@ -386,13 +386,12 @@ describe("unstarted scheduled admission", () => {
       if (scheduleKind === "at") {
         expect(waiting.state.nextRunAtMs).toBe(dueAt);
         expect(waiting.state.lastRunStatus).toBeUndefined();
-        expect(readCronRunRecordsForTests(job.id)).toEqual([]);
         expect(events.filter((event) => event.action === "finished")).toEqual([]);
       } else {
         expect(waiting.state.nextRunAtMs).toBeGreaterThan(dueAt);
         expect(waiting.state.lastRunStatus).toBe("skipped");
-        expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
       }
+      expect(readCronRunRecordsForTests(job.id)).toEqual([]);
       expect(waiting.state.runningReceiptId).toBeUndefined();
       expect(inspectActiveCronRunReceipt({ storePath, jobId: job.id })).toBeUndefined();
 
@@ -409,7 +408,7 @@ describe("unstarted scheduled admission", () => {
       }
       expect(run).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)!.state.lastRunStatus).toBe("ok");
-      expect(readCronRunRecordsForTests(job.id)).toHaveLength(scheduleKind === "at" ? 1 : 2);
+      expect(readCronRunRecordsForTests(job.id)).toMatchObject([{ status: "succeeded" }]);
       if (scheduleKind === "at") {
         expect(cron.getJob(job.id)!.enabled).toBe(false);
         expect(cron.getJob(job.id)!.state.nextRunAtMs).toBeUndefined();
