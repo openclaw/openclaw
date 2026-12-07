@@ -269,6 +269,13 @@ function prepareSender() {
   return preparation;
 }
 
+async function sessionFactsUnavailable() {
+  const { SessionMutationFactsUnavailableError } = await vi.importActual<
+    typeof import("./session-sharing-preparation.js")
+  >("./session-sharing-preparation.js");
+  return new SessionMutationFactsUnavailableError();
+}
+
 const expectSend = (expected: object) =>
   expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining(expected));
 async function expectPayload(payload: object) {
@@ -850,6 +857,50 @@ describe("event Web Push classification", () => {
         stack: failure.stack,
         retry: false,
       });
+    });
+
+    it("retries agent-finished delivery after transient session facts unavailability", async () => {
+      setCompletionSession();
+      mocks.sessions.mockRejectedValueOnce(await sessionFactsUnavailable());
+
+      finishAgent(undefined, { runId: "facts-retry-run" }, researchContext);
+
+      await expectPayload({ tag: "openclaw-agent-finished-facts-retry-run" });
+      expect(mocks.sessions).toHaveBeenCalledTimes(2);
+      expect(mocks.warn).not.toHaveBeenCalled();
+    });
+
+    it("remains fail-closed when access is denied after session facts recover", async () => {
+      setCompletionSession();
+      mocks.sessions.mockRejectedValueOnce(await sessionFactsUnavailable());
+      mocks.canReceive.mockReturnValue(false);
+
+      finishAgent(undefined, { runId: "facts-denied-run" }, researchContext);
+
+      await authorityCompleted.promise;
+      expect(mocks.sessions).toHaveBeenCalledTimes(2);
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(mocks.warn).not.toHaveBeenCalled();
+    });
+
+    it("records a terminal result when session facts remain unavailable", async () => {
+      const failure = await sessionFactsUnavailable();
+      mocks.sessions.mockRejectedValue(failure);
+
+      finishAgent(undefined, { runId: "facts-terminal-run" }, researchContext);
+
+      await vi.waitFor(() => expect(mocks.warn).toHaveBeenCalledOnce());
+      expect(mocks.sessions).toHaveBeenCalledTimes(2);
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(mocks.warn).toHaveBeenCalledWith(
+        "event Web Push delivery could not complete",
+        expect.objectContaining({
+          category: "agent-finished",
+          stage: "authority",
+          errorName: "SessionMutationFactsUnavailableError",
+          retry: false,
+        }),
+      );
     });
 
     it.each([

@@ -38,6 +38,7 @@ import {
 import { currentWebPushAgentIcon, prepareWebPushAgentIcon } from "./web-push-avatar.js";
 
 const EVENT_PUSH_TTL_SECONDS = 5 * 60;
+const SESSION_FACTS_RETRY_DELAY_MS = 50;
 const log = createSubsystemLogger("gateway/web-push");
 
 /** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
@@ -88,7 +89,14 @@ export function createWebPushNotificationDestination(
             ? undefined
             : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
         const groupedResults = await withCurrentWebPushAuthority(
-          { getRuntimeConfig, sessionKeys, agentId, preparePublication: recipient?.prepare },
+          {
+            getRuntimeConfig,
+            sessionKeys,
+            agentId,
+            preparePublication: recipient?.prepare,
+            retrySessionFactsDelayMs:
+              intent.category === "agent-finished" ? SESSION_FACTS_RETRY_DELAY_MS : undefined,
+          },
           (authority) => {
             const { cfg } = authority;
             const recipientProfileId = currentNotificationRecipientProfileId(
