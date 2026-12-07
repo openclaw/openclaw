@@ -1,4 +1,4 @@
-import { createSignal, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
@@ -40,20 +40,24 @@ function ColumnCap(props: {
   transcript: () => HTMLElement | null | undefined;
   shell: () => HTMLElement | undefined;
 }) {
+  // Effects re-run whenever their input recomputes, even to the same value, and
+  // the parent passes new options on every commit. Compare the element so only a
+  // new transcript measures synchronously.
+  const transcript = createMemo(() => props.transcript());
   const cap = () => {
-    const transcript = props.transcript();
+    const element = transcript();
     props
       .shell()
       ?.style.setProperty(
         "max-width",
-        transcript?.isConnected
-          ? `min(var(--chat-thread-max-width), max(48rem, ${transcriptColumnWidth(transcript)}px))`
+        element?.isConnected
+          ? `min(var(--chat-thread-max-width), max(48rem, ${transcriptColumnWidth(element)}px))`
           : null,
       );
   };
-  const schedule = createLayoutMeasurement(() => props.transcript(), cap, {
-    targets: (transcript) =>
-      [props.shell(), transcript].filter((node): node is HTMLElement => Boolean(node)),
+  const schedule = createLayoutMeasurement(transcript, cap, {
+    targets: (element) =>
+      [props.shell(), element].filter((node): node is HTMLElement => Boolean(node)),
     changeTiming: "sync",
   });
   onSettled(() => {
