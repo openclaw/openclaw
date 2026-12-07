@@ -5,7 +5,7 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { isJsonObject } from "./protocol.js";
 import {
   captureScheduledCodexAppAuthority,
-  readScheduledCodexAppManagedRequirementsFingerprint,
+  readScheduledCodexAppManagedHooksFingerprint,
 } from "./scheduled-app-authority.js";
 import {
   createScheduledAppAuthority as authority,
@@ -59,6 +59,7 @@ describe("configured scheduled Codex app authority", () => {
           connectionFingerprint: "configured-connection",
           managedRequirementsFingerprint:
             "a4d596f697d28ef14df72874a0d57d2c88e9a6b7111fead04fe9186446a304dd",
+          managedHooksFingerprint: expect.stringMatching(/^codex-managed-hooks:v1:[a-f0-9]{64}$/),
           managedRequirementsSemanticFingerprint: expect.stringMatching(
             /^codex-managed-requirements:v2:[a-f0-9]{64}$/,
           ),
@@ -75,7 +76,7 @@ describe("configured scheduled Codex app authority", () => {
       }),
     );
     assert(captured && isJsonObject(captured.payload) && isJsonObject(captured.payload.auth));
-    // The released writer stores only the raw field. Exercise that envelope
+    // The earliest writer stored only the raw field. Exercise that envelope
     // alongside a new capture through the real SQLite cron persistence owner.
     const legacy = {
       ...captured,
@@ -112,14 +113,14 @@ describe("configured scheduled Codex app authority", () => {
     expect(loaded.jobs.map((job) => job.runtimeAuthority)).toEqual([legacy, captured]);
     expect(loaded.jobs.every((job) => !job.runtimeAuthorityRecoveryRequired)).toBe(true);
     const restoredLegacy = loaded.jobs[0]?.runtimeAuthority;
-    expect(readScheduledCodexAppManagedRequirementsFingerprint(restoredLegacy)).toBe(
+    expect(readScheduledCodexAppManagedHooksFingerprint(restoredLegacy)).toBe(
       legacy.payload.auth.managedRequirementsFingerprint,
     );
     await expect(
       assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request } as never, {
         restrictedToolSurface: true,
-        allowedManagedRequirementsFingerprint:
-          readScheduledCodexAppManagedRequirementsFingerprint(restoredLegacy),
+        scheduledManagedHooksFingerprint:
+          readScheduledCodexAppManagedHooksFingerprint(restoredLegacy),
       }),
     ).resolves.toEqual({ enableManagedHooks: true });
 
@@ -128,14 +129,15 @@ describe("configured scheduled Codex app authority", () => {
     const restored = loaded.jobs[1]?.runtimeAuthority;
     assert(restored && isJsonObject(restored.payload) && isJsonObject(restored.payload.auth));
     assert(typeof restored.payload.auth.managedRequirementsFingerprint === "string");
-    const allowed = readScheduledCodexAppManagedRequirementsFingerprint(restored);
-    expect(allowed).toMatch(/^codex-managed-requirements:v2:/);
+    const allowed = readScheduledCodexAppManagedHooksFingerprint(restored);
+    expect(allowed).toMatch(/^codex-managed-hooks:v1:/);
     await expect(
       assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         {
           request: vi.fn(async () => ({
             requirements: {
               ...managedRequirements,
+              featureRequirements: { background_metrics: true },
               modelProvider: null,
               modelProviders: null,
               allowedLoginMethods: ["api", "chatgpt"],
@@ -143,7 +145,7 @@ describe("configured scheduled Codex app authority", () => {
             },
           })),
         } as never,
-        { restrictedToolSurface: true, allowedManagedRequirementsFingerprint: allowed },
+        { restrictedToolSurface: true, scheduledManagedHooksFingerprint: allowed },
       ),
     ).resolves.toEqual({ enableManagedHooks: true });
     expect(JSON.stringify(restored)).toBe(persisted);
@@ -153,7 +155,7 @@ describe("configured scheduled Codex app authority", () => {
     await expect(
       assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request } as never, {
         restrictedToolSurface: true,
-        allowedManagedRequirementsFingerprint: restored.payload.auth.managedRequirementsFingerprint,
+        scheduledManagedHooksFingerprint: restored.payload.auth.managedRequirementsFingerprint,
       }),
     ).resolves.toEqual({ enableManagedHooks: true });
     expect(
@@ -173,8 +175,38 @@ describe("configured scheduled Codex app authority", () => {
           managedRequirementsSemanticFingerprint: semantic,
         },
       });
-      expect(() => readScheduledCodexAppManagedRequirementsFingerprint(saved)).toThrow(
+      expect(() => readScheduledCodexAppManagedHooksFingerprint(saved)).toThrow(
         "Unsupported Codex managed requirements identity",
+      );
+    },
+  );
+
+  it("rejects malformed legacy authority even when no hook check is needed", () => {
+    const saved = authority({
+      auth: {
+        kind: "configured-app-server",
+        connectionFingerprint: "configured-connection",
+        managedRequirementsFingerprint: "not-a-fingerprint",
+      },
+    });
+    expect(() => readScheduledCodexAppManagedHooksFingerprint(saved)).toThrow(
+      "Stored Codex app authority is invalid",
+    );
+  });
+
+  it.each([null, "", "codex-managed-hooks:v2:" + "a".repeat(64), 2])(
+    "does not downgrade invalid hook proof to an older grant: %j",
+    (fingerprint) => {
+      const saved = authority({
+        auth: {
+          kind: "configured-app-server",
+          connectionFingerprint: "configured-connection",
+          managedRequirementsFingerprint: "a".repeat(64),
+          managedHooksFingerprint: fingerprint,
+        },
+      });
+      expect(() => readScheduledCodexAppManagedHooksFingerprint(saved)).toThrow(
+        "Unsupported Codex managed hook identity",
       );
     },
   );
@@ -200,10 +232,9 @@ describe("configured scheduled Codex app authority", () => {
         } as never,
         {
           restrictedToolSurface: true,
-          allowedManagedRequirementsFingerprint:
-            readScheduledCodexAppManagedRequirementsFingerprint(saved),
+          scheduledManagedHooksFingerprint: readScheduledCodexAppManagedHooksFingerprint(saved),
         },
       ),
-    ).rejects.toThrow("managed requirements changed");
+    ).rejects.toThrow("cannot override managed hooks");
   });
 });

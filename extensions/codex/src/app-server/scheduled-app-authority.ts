@@ -545,13 +545,15 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
   };
 }
 
-/** Returns the managed-requirements identity captured for a configured app-server job. */
-export function readScheduledCodexAppManagedRequirementsFingerprint(
+/** Only restricted hook admission consumes this proof; the endpoint binds the job. */
+export function readScheduledCodexAppManagedHooksFingerprint(
   authority: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"],
 ): string | undefined {
   const auth = parseScheduledCodexAppAuthority(authority)?.auth;
   return auth?.kind === "configured-app-server"
-    ? (auth.managedRequirementsSemanticFingerprint ?? auth.managedRequirementsFingerprint)
+    ? (auth.managedHooksFingerprint ??
+        auth.managedRequirementsSemanticFingerprint ??
+        auth.managedRequirementsFingerprint)
     : undefined;
 }
 

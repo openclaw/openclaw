@@ -247,23 +247,20 @@ when called, the shared tool ceiling uses the strictest combination of the
 configured account and default policies. Such tools can require approval across
 accounts even when one account permits the action automatically.
 
-Removing or un-configuring the endpoint, changing its connection fingerprint, or
-changing its captured managed requirements rejects the run before app execution.
-Representation-only changes recognized by the Codex adapter, such as new
-unconstrained fields in the native requirements response, preserve authorization.
-New captures include a versioned semantic fingerprint and the original raw
-fingerprint for older Gateway readers. Existing raw grants are accepted only
-when they match the current response or an explicitly supported equivalent
-protocol representation; validation never rewrites or refreshes a saved grant.
-Unknown fields and non-default requirements remain part of the comparison.
-New protocol defaults need a reviewed compatibility rule and an upgrade test;
-they are not ignored automatically. A native runtime rollback that loses a
-captured non-default requirement still requires reauthorization.
-The job remains inspectable, with an error in automation run history and its
-last-run state; normal failure backoff still applies. Restore the authorized
-connection or recreate the automation from a fresh authenticated owner turn.
-Restricted runs also fail visibly when an account change removes access to a
-captured app.
+Removing the endpoint or changing its connection fingerprint rejects the run
+before app execution. Scheduled turns apply the current managed policy each
+time they run. A new runtime feature or a change to an unrelated setting
+doesn't invalidate an existing schedule. A policy that disables a required
+tool or conflicts with the job's restrictions still blocks the run.
+
+Restricted jobs must also prove that any executable managed hooks match the
+ones the owner authorized. New grants record a fingerprint of the hooks
+separately. Older grants can prove that match only through their saved
+policy fingerprint. The Gateway never renews a grant during a scheduled run.
+If the endpoint or required hooks change, review them and reauthorize the
+existing automation from an authenticated owner turn. You don't need to
+delete the job. A restricted job also fails if it loses a required app.
+The failure appears in run history and normal backoff still applies.
 
 Before rolling back to a build without configured-endpoint authority and cron
 authority hydration, disable these jobs with `openclaw automations disable <id>`

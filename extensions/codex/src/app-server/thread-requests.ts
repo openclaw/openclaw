@@ -16,7 +16,8 @@ import {
 } from "./dynamic-tool-profile.js";
 import {
   buildCodexManagedRequirementsIdentity,
-  matchesCodexManagedRequirementsFingerprint,
+  MANAGED_HOOK_KEYS,
+  matchesCodexManagedHookGrant,
   type CodexManagedRequirementsIdentity,
 } from "./managed-requirements-identity.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
@@ -586,26 +587,21 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     restrictedToolSurface: boolean;
     requiredNativeShell?: boolean;
     additionalDeniedFeatures?: readonly string[];
-    allowedManagedRequirementsFingerprint?: string;
+    scheduledManagedHooksFingerprint?: string;
     allowConfiguredManagedHooks?: boolean;
     privateManagedHooksPresent?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<{ enableManagedHooks: boolean }> {
   const requirements = await readCodexManagedRequirements(client, signal);
-  const managedRequirementsMatch =
-    options.allowedManagedRequirementsFingerprint !== undefined &&
-    matchesCodexManagedRequirementsFingerprint(
-      requirements,
-      options.allowedManagedRequirementsFingerprint,
-    );
+  // The job is bound to its endpoint and app/tool policy, not to a snapshot of
+  // every server setting. Enforce live requirements below. A changed feature
+  // flag must not invalidate an unrelated schedule or authorize a new hook.
   const managedHooksAllowed =
-    managedRequirementsMatch || options.allowConfiguredManagedHooks === true;
-  if (options.allowedManagedRequirementsFingerprint !== undefined && !managedRequirementsMatch) {
-    throw new Error(
-      "Codex managed requirements changed since this automation was authorized; reauthorize the automation from a fresh owner turn",
-    );
-  }
+    options.allowConfiguredManagedHooks === true ||
+    (options.restrictedToolSurface &&
+      options.scheduledManagedHooksFingerprint !== undefined &&
+      matchesCodexManagedHookGrant(requirements, options.scheduledManagedHooksFingerprint));
   if (requirements === null) {
     return {
       enableManagedHooks: managedHooksAllowed && options.privateManagedHooksPresent === true,
@@ -614,7 +610,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
   let hasManagedHooks = false;
   let requiredHooksEnabled: boolean | undefined;
   if (options.restrictedToolSurface) {
-    for (const key of ["hooks", "managedHooks", "managed_hooks"] as const) {
+    for (const key of MANAGED_HOOK_KEYS) {
       const hooks = requirements[key];
       if (hooks === undefined || hooks === null) {
         continue;
@@ -670,7 +666,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
   };
 }
 
-/** Capture both identities from one policy read, without persisting policy contents. */
+/** Capture the hook grant and rollback identities without persisting policy contents. */
 export async function readCodexManagedRequirementsIdentity(
   client: Pick<CodexAppServerClient, "request">,
   signal?: AbortSignal,

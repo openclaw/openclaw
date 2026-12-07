@@ -4,14 +4,40 @@ import { isJsonObject, type JsonObject } from "./protocol.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 
 const SEMANTIC_PREFIX = "codex-managed-requirements:v2:";
+const HOOKS_PREFIX = "codex-managed-hooks:v1:";
+export const MANAGED_HOOK_KEYS = ["hooks", "managedHooks", "managed_hooks"] as const;
 const NEW_NULLABLE_REQUIREMENTS = ["modelProvider", "modelProviders", "application"] as const;
 const NEW_BROWSER_REQUIREMENTS = ["extension", "allowWebmcp"] as const;
 
 export type CodexManagedRequirementsIdentity = {
-  // Keep the original representation for Gateway rollback readers.
+  // Keep both old representations for Gateway rollback readers.
   managedRequirementsFingerprint: string;
   managedRequirementsSemanticFingerprint: string;
+  managedHooksFingerprint: string;
 };
+
+export function isCodexManagedHooksFingerprint(value: unknown): value is string {
+  return typeof value === "string" && /^codex-managed-hooks:v1:[a-f0-9]{64}$/.test(value);
+}
+
+// A restricted turn needs evidence for the executable hooks it was granted.
+// Unrelated runtime features are not part of that permission.
+function managedHooksFingerprint(requirements: JsonObject | null): string {
+  const hookFlags = (value: unknown) => {
+    const features = isJsonObject(value) ? value : undefined;
+    return [features?.hooks ?? null, features?.codex_hooks ?? null];
+  };
+  return (
+    HOOKS_PREFIX +
+    fingerprintCodexPolicy({
+      hooks: MANAGED_HOOK_KEYS.map((key) => requirements?.[key] ?? null),
+      managedOnly: requirements?.allowManagedHooksOnly ?? null,
+      legacyManagedOnly: requirements?.allow_managed_hooks_only ?? null,
+      flags: hookFlags(requirements?.featureRequirements),
+      legacyFlags: hookFlags(requirements?.feature_requirements),
+    })
+  );
+}
 
 export function isCodexManagedRequirementsSemanticFingerprint(value: unknown): value is string {
   return typeof value === "string" && /^codex-managed-requirements:v2:[a-f0-9]{64}$/.test(value);
@@ -68,14 +94,18 @@ export function buildCodexManagedRequirementsIdentity(
     managedRequirementsSemanticFingerprint:
       SEMANTIC_PREFIX +
       fingerprintCodexPolicy({ version: 2, requirements: semanticRequirements(requirements) }),
+    managedHooksFingerprint: managedHooksFingerprint(requirements),
   };
 }
 
-/** Validate saved grants without rewriting them or capturing new owner authority. */
-export function matchesCodexManagedRequirementsFingerprint(
+/** Legacy grants have no separate hook proof. Never recapture authority on a scheduled run. */
+export function matchesCodexManagedHookGrant(
   requirements: JsonObject | null,
   allowed: string,
 ): boolean {
+  if (isCodexManagedHooksFingerprint(allowed)) {
+    return allowed === managedHooksFingerprint(requirements);
+  }
   const identity = buildCodexManagedRequirementsIdentity(requirements);
   if (isCodexManagedRequirementsSemanticFingerprint(allowed)) {
     return allowed === identity.managedRequirementsSemanticFingerprint;

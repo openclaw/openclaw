@@ -33,7 +33,7 @@ async function capture(requirements: JsonObject | null) {
 async function admit(requirements: JsonObject | null, fingerprint: string) {
   return assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     { request: vi.fn(async () => ({ requirements })) } as never,
-    { restrictedToolSurface: true, allowedManagedRequirementsFingerprint: fingerprint },
+    { restrictedToolSurface: true, scheduledManagedHooksFingerprint: fingerprint },
   );
 }
 
@@ -80,7 +80,6 @@ describe("configured app-server managed requirements", () => {
   );
 
   it.each([
-    ["hooks", { hooks: {} }],
     ["network", { network: { allowedDomains: ["example.test"] } }],
     ["approval", { allowedApprovalPolicies: ["never"] }],
     ["provider", { modelProvider: "other" }],
@@ -95,12 +94,12 @@ describe("configured app-server managed requirements", () => {
     ["unknown false requirement", { futurePolicy: false }],
     ["prototype-named requirement", JSON.parse('{"__proto__":{"enabled":true}}')],
   ] satisfies Array<[string, JsonObject]>)(
-    "rejects changed %s for both legacy and semantic grants",
+    "does not admit restricted hooks on an unverifiable legacy %s change",
     async (_name, patch) => {
       const semantic = (await capture(legacyRequirements)).managedRequirementsSemanticFingerprint;
       for (const fingerprint of [legacyFingerprint, semantic]) {
         await expect(admit({ ...upgradedRequirements, ...patch }, fingerprint)).rejects.toThrow(
-          "managed requirements changed",
+          "cannot override managed hooks",
         );
       }
     },
@@ -125,7 +124,7 @@ describe("configured app-server managed requirements", () => {
             { ...upgradedRequirements, browserUse: { allowHistoryAccess: false, ...patch } },
             fingerprint,
           ),
-        ).rejects.toThrow("managed requirements changed");
+        ).rejects.toThrow("cannot override managed hooks");
       }
     },
   );
@@ -137,22 +136,102 @@ describe("configured app-server managed requirements", () => {
       saved.managedRequirementsSemanticFingerprint,
     ]) {
       await expect(admit(legacyRequirements, fingerprint)).rejects.toThrow(
-        "managed requirements changed",
+        "cannot override managed hooks",
       );
     }
   });
 
-  it("keeps null requirements distinct from an object and does not ignore unknown fingerprint versions", async () => {
-    const saved = await capture(null);
-    await expect(admit(null, saved.managedRequirementsSemanticFingerprint)).resolves.toEqual({
+  it("does not pin ordinary schedules to the runtime's feature inventory", async () => {
+    const saved = await capture(legacyRequirements);
+    const client = {
+      request: vi.fn(async () => ({
+        requirements: {
+          ...upgradedRequirements,
+          featureRequirements: { hooks: true, background_metrics: true },
+        },
+      })),
+    } as never;
+    // All three formats exist on disk. Changing an unrelated server feature
+    // should not require an owner to recreate the job.
+    for (const fingerprint of Object.values(saved)) {
+      await expect(
+        assertCodexManagedRequirementsDoNotOverrideToolPolicy(client, {
+          restrictedToolSurface: false,
+          requiredNativeShell: true,
+          scheduledManagedHooksFingerprint: fingerprint,
+        }),
+      ).resolves.toEqual({ enableManagedHooks: false });
+    }
+  });
+
+  it("does not require hook proof for a restricted job without hooks", async () => {
+    const old = await capture(null);
+    for (const proof of [
+      old.managedRequirementsFingerprint,
+      old.managedRequirementsSemanticFingerprint,
+    ]) {
+      await expect(
+        admit({ featureRequirements: { background_metrics: true } }, proof),
+      ).resolves.toEqual({
+        enableManagedHooks: false,
+      });
+      await expect(admit(managedRequirements, proof)).rejects.toThrow(
+        "cannot override managed hooks",
+      );
+    }
+  });
+
+  it("enforces live tool denials even when the rest of the policy changed", async () => {
+    const requirements = { featureRequirements: { shell_tool: false, imagegenext: true } };
+    const client = { request: vi.fn(async () => ({ requirements })) } as never;
+    const options = {
+      restrictedToolSurface: false,
+      scheduledManagedHooksFingerprint: legacyFingerprint,
+    };
+    await expect(
+      assertCodexManagedRequirementsDoNotOverrideToolPolicy(client, {
+        ...options,
+        requiredNativeShell: true,
+      }),
+    ).rejects.toThrow("requires shell_tool");
+    await expect(
+      assertCodexManagedRequirementsDoNotOverrideToolPolicy(client, {
+        ...options,
+        additionalDeniedFeatures: ["image_generation"],
+      }),
+    ).rejects.toThrow("cannot override required feature imagegenext");
+  });
+
+  it("permits unrelated drift without granting new executable hooks", async () => {
+    const saved = await capture({ hooks: managedRequirements.hooks });
+    const current = {
+      hooks: managedRequirements.hooks,
+      featureRequirements: { background_metrics: true },
+    };
+    await expect(admit(current, saved.managedHooksFingerprint)).resolves.toEqual({
+      enableManagedHooks: true,
+    });
+    await expect(
+      admit(
+        { ...current, hooks: { SessionStart: [{ command: "new-hook" }] } },
+        saved.managedHooksFingerprint,
+      ),
+    ).rejects.toThrow("cannot override managed hooks");
+    await expect(
+      admit({ featureRequirements: { codex_hooks: true } }, saved.managedHooksFingerprint),
+    ).rejects.toThrow("cannot override required feature");
+    await expect(admit({ hooks: {} }, legacyFingerprint)).resolves.toEqual({
       enableManagedHooks: false,
     });
-    await expect(admit({}, saved.managedRequirementsSemanticFingerprint)).rejects.toThrow(
-      "managed requirements changed",
-    );
+  });
+
+  it("checks live restrictions even without a hook grant", async () => {
     await expect(
-      admit(null, saved.managedRequirementsSemanticFingerprint.replace(":v2:", ":v3:")),
-    ).rejects.toThrow("managed requirements changed");
+      admit({ featureRequirements: { connectors: true } }, legacyFingerprint),
+    ).rejects.toThrow("cannot override required feature");
+    await expect(
+      admit({ featureRequirements: { shell_tool: "invalid" } }, legacyFingerprint),
+    ).rejects.toThrow("invalid feature requirements");
   });
 
   it("admits managed hooks for an interactive plugin-policy turn", async () => {
@@ -175,14 +254,14 @@ describe("configured app-server managed requirements", () => {
     await expect(
       assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request } as never, {
         restrictedToolSurface: true,
-        allowedManagedRequirementsFingerprint: managedRequirementsFingerprint,
+        scheduledManagedHooksFingerprint: managedRequirementsFingerprint,
       }),
     ).resolves.toEqual({ enableManagedHooks: true });
   });
 
-  it("fails closed when managed requirements change after scheduled authorization", async () => {
+  it("does not grant new managed hooks to a restricted scheduled turn", async () => {
     const request = vi.fn(async () => ({ requirements: managedRequirements }));
-    const { managedRequirementsFingerprint: allowedManagedRequirementsFingerprint } =
+    const { managedRequirementsFingerprint: scheduledManagedHooksFingerprint } =
       await readCodexManagedRequirementsIdentity({
         request: vi.fn(async () => ({ requirements: { hooks: {} } })),
       } as never);
@@ -190,9 +269,9 @@ describe("configured app-server managed requirements", () => {
     await expect(
       assertCodexManagedRequirementsDoNotOverrideToolPolicy({ request } as never, {
         restrictedToolSurface: true,
-        allowedManagedRequirementsFingerprint,
+        scheduledManagedHooksFingerprint,
       }),
-    ).rejects.toThrow("managed requirements changed");
+    ).rejects.toThrow("cannot override managed hooks");
   });
 
   it("keeps an explicit managed disable above the attested hook inventory", async () => {
