@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { CRON_QUEUED_JOB_RESCHEDULED } from "../execution-error-constants.js";
 import {
   currentPluginCommandHostProcessId,
   MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT,
@@ -767,6 +768,22 @@ it("returns durable receipt handles across queued edits and records disabled req
       error: "cron: queued job schedule changed or was disabled",
     },
   ]);
+});
+
+it("keeps the replacement schedule while retiring its queued occurrence", async () => {
+  const { current, queue, request } = await scheduledQueue("rescheduled");
+  await queue.request([request]);
+  const schedule = { kind: "at" as const, at: new Date(now + 60_000).toISOString() };
+  await queue.update(current.id, { schedule });
+  expect((await queue.read()).jobs[0]).toMatchObject({
+    enabled: true,
+    schedule,
+    state: { nextRunAtMs: now + 60_000 },
+  });
+  expect((await queue.history()).entries).toMatchObject([
+    { status: "skipped", error: CRON_QUEUED_JOB_RESCHEDULED, nextRunAtMs: now + 60_000 },
+  ]);
+  expect((await queue.drain()).launches).toEqual([]);
 });
 
 it("holds scheduled requests while paused and activates an explicit request behind them", async () => {

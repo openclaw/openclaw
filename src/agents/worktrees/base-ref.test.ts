@@ -33,7 +33,7 @@ import {
 } from "./base-ref.js";
 import { trackBaseLookupCallers } from "./base-ref.test-support.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
-import { git, gitIdentity } from "./git-fixture.test-support.js";
+import { createWorktreeBranchGitFixture, git, gitIdentity } from "./git-fixture.test-support.js";
 import { requireGit } from "./git.js";
 import * as preparation from "./service-preparation.js";
 import { ManagedWorktreeService } from "./service.js";
@@ -45,35 +45,14 @@ const lookupTempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("worktree default-base preparation", () => {
   let root: string;
   let repo: string;
-
-  async function createRemote(mainCommit?: string) {
-    const remote = path.join(root, "remote.git");
-    await git(root, "clone", "--bare", repo, remote);
-    if (mainCommit) {
-      await git(remote, "update-ref", "refs/heads/main", mainCommit);
-    }
-    await git(repo, "remote", "add", "origin", remote);
-    return remote;
-  }
-
-  async function createChildCommit(tree = "HEAD^{tree}", message = "remote update") {
-    return await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message);
-  }
+  let createRemote: (mainCommit?: string) => Promise<string>;
+  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
 
   beforeEach(async () => {
     root = lookupTempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    const template = path.join(root, "git-template");
-    repo = path.join(root, "repo");
-    await fs.mkdir(path.join(template, "hooks"), { recursive: true });
-    await fs.mkdir(repo);
-    await git(repo, "init", "-b", "main", `--template=${template}`);
-    await git(repo, "config", "user.name", "OpenClaw Test");
-    await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-    await fs.writeFile(path.join(repo, "README.md"), "base\n");
-    await git(repo, "add", "README.md");
-    await git(repo, "commit", "-m", "initial");
+    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
   });
 
@@ -159,6 +138,57 @@ describe("worktree default-base preparation", () => {
       release.resolve();
       await Promise.allSettled(pending);
     }
+  });
+
+  it("keeps an explicit default branch after origin renames its default", async () => {
+    const remote = await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const main = await git(repo, "rev-parse", "origin/main");
+    // Origin's default moves to `next` while the clone still records `main`.
+    const next = await createChildCommit(undefined, "next");
+    await git(repo, "push", "-q", "origin", `${next}:refs/heads/next`);
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
+    await expect(resolveWorktreeBase(repo, "origin/main")).resolves.toMatchObject({
+      commit: main,
+      recordRef: "origin/main",
+    });
+  });
+
+  it("keeps a local default branch that has commits origin lacks", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const local = await createChildCommit(undefined, "local work");
+    await git(repo, "update-ref", "refs/heads/main", local);
+    await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({
+      commit: local,
+      recordRef: "main",
+    });
+  });
+
+  it("resolves refs/heads/<default> as the local branch", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const local = await git(repo, "rev-parse", "main");
+    const advanced = await createChildCommit();
+    await git(repo, "push", "-q", "origin", `${advanced}:refs/heads/main`);
+    await expect(resolveWorktreeBase(repo, "refs/heads/main")).resolves.toMatchObject({
+      commit: local,
+      recordRef: "refs/heads/main",
+    });
+  });
+
+  it("resolves refs/remotes/origin/<default> next to a tag named origin/<default>", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const main = await git(repo, "rev-parse", "origin/main");
+    await git(repo, "tag", "origin/main", await createChildCommit(undefined, "tag"));
+    await expect(resolveWorktreeBase(repo, "refs/remotes/origin/main")).resolves.toMatchObject({
+      commit: main,
+    });
   });
 
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {

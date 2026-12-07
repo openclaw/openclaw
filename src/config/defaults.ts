@@ -481,24 +481,3 @@ export function applyContextPruningDefaults(
     loadManifestRegistry: options.loadManifestRegistry,
   });
 }
-
-export function applyCompactionDefaults(cfg: OpenClawConfig): OpenClawConfig {
-  const defaults = cfg.agents?.defaults;
-  if (!defaults || defaults.compaction?.mode) {
-    return cfg;
-  }
-
-  return {
-    ...cfg,
-    agents: {
-      ...cfg.agents,
-      defaults: {
-        ...defaults,
-        compaction: {
-          ...defaults.compaction,
-          mode: "safeguard",
-        },
-      },
-    },
-  };
-}

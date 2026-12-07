@@ -98,6 +98,19 @@ struct RootEventSubscriptionTests {
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
         #expect(model.gatewayAccentColorHex == "#445566")
 
+        for (paths, expectedReads) in [
+            (["logging.level", "logging.consoleLevel"], 0),
+            (["logging.level", "ui.seamColor"], 2),
+            (["ui.prefs"], 2), (["session.scope"], 2), (["env"], 2), ([], 2),
+        ] {
+            let before = socket.snapshotSendCount()
+            model.gatewayAccentColorHex = "#112233"
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
+            #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
+            #expect(model.gatewayAccentColorHex == (expectedReads == 0 ? "#112233" : "#445566"))
+        }
+
         for event in ["config.changed", "users.prefs.changed"] {
             let before = socket.snapshotSendCount()
             model.gatewayAccentColorHex = nil

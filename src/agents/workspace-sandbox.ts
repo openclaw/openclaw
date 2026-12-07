@@ -15,6 +15,8 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import type { resolveSandboxContext } from "./sandbox/context.js";
 import {
   type resolveSandboxRuntimeStatus,
+  resolveSessionSandboxGrant,
+  type SandboxExecutionGrant,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
@@ -140,6 +142,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let grant: SandboxExecutionGrant | undefined;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
       {
@@ -151,11 +154,22 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       },
       assertCurrent,
     );
+    // A separate policy key classifies the mode; the run session's own row fixes its requirement.
+    if (sandboxSessionKey !== sessionKey) {
+      grant = resolveSessionSandboxGrant({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        entry,
+      });
+    }
     if (entry?.worktree) {
       const prepared = await resolveSessionWorktree({
         binding: entry.worktree,
         label: entry.label ?? entry.displayName,
         sessionKey,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
         assertCurrent,
         turn: true,
       });
@@ -277,6 +291,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             params.sandboxAgentId ??
             (sandboxSessionKey === sessionKey ? sessionAgentId : undefined),
           sessionKey: sandboxSessionKey,
+          grant,
         },
         { env: process.env, cwd: process.cwd(), assertCurrent },
         prepareWorkspace,

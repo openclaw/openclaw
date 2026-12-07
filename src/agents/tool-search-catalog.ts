@@ -3,7 +3,11 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { generateSecureHex } from "../infra/secure-random.js";
-import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  classifyAgentToolSource,
+  MCP_LISTED_INPUT_SCHEMA,
+  getPluginToolMeta,
+} from "../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
@@ -21,9 +25,10 @@ import {
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { filterParticipationTools } from "./participation-ceiling.js";
+import { participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
+import { filterToolEntries } from "./tool-operation-policy.js";
 import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
@@ -92,13 +97,22 @@ export function omitDescribedOutputSchema<T extends { outputSchema?: unknown }>(
   return rest;
 }
 
+function discoveryInputSchema(entry: ToolSearchCatalogDescriptor) {
+  return entry.listedMcpInputSchema === undefined ? entry.parameters : entry.listedMcpInputSchema;
+}
+
 export function describeToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
   const { mcp, ...descriptor } = compactToolSearchCatalogEntry(entry, {
     fullInstructions: true,
   });
   return {
     ...descriptor,
-    parameters: entry.parameters ?? {},
+    ...(entry.listedMcpInputSchema === null
+      ? {
+          parameters: null,
+          inputSchemaUnavailable: "The original MCP input schema is unavailable in this catalog.",
+        }
+      : { parameters: discoveryInputSchema(entry) ?? {} }),
     ...(entry.outputSchema ? { outputSchema: entry.outputSchema } : {}),
     ...(mcp ? { mcp } : {}),
   };
@@ -141,8 +155,8 @@ function sameCatalogDescriptor(a: ToolSearchCatalogEntry, b: ToolSearchCatalogEn
       a.description === b.description &&
       (a.directVisible === true) === (b.directVisible === true) &&
       (a.requiresExactId === true) === (b.requiresExactId === true) &&
-      (a.onDemand === true) === (b.onDemand === true) &&
       (a.mcp === b.mcp || stableStringify(a.mcp) === stableStringify(b.mcp)) &&
+      sameCatalogSchema(a.source, a.listedMcpInputSchema, b.listedMcpInputSchema) &&
       sameCatalogSchema(a.source, a.parameters, b.parameters) &&
       sameCatalogSchema(a.source, a.outputSchema, b.outputSchema))
   );
@@ -208,11 +222,21 @@ function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): Tool
   const classified = classifyAgentToolSource(tool);
   const source = sourceOverride ?? classified.source;
   const sourceName = sourceOverride === "client" ? "client" : classified.sourceName;
+  // A forwarded bundle tool may retain its owner but not its process-local listing. Its
+  // provider parameters alone cannot establish a complete wire contract. Fixed utilities
+  // and adapters outside bundle materialization keep their own discovery contract.
+  const listedMcpInputSchema =
+    source === "mcp" &&
+    classified.mcp?.operation === "tool" &&
+    getPluginToolMeta(tool)?.pluginId === "bundle-mcp"
+      ? (classified.mcp[MCP_LISTED_INPUT_SCHEMA] ?? null)
+      : undefined;
   return {
     id: `${source}:${sourceName?.trim() || "core"}:${tool.name}`,
     source,
     sourceName,
     ...(source === "mcp" && classified.mcp ? { mcp: classified.mcp } : {}),
+    ...(listedMcpInputSchema !== undefined ? { listedMcpInputSchema } : {}),
     name: tool.name,
     label: tool.label,
     description: tool.description ?? "",
@@ -220,22 +244,12 @@ function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): Tool
     ...(source === "openclaw" && (tool as AnyAgentTool).outputSchema
       ? { outputSchema: (tool as AnyAgentTool).outputSchema }
       : {}),
-    ...(source === "openclaw" && isOnDemandCatalogTool(tool) ? { onDemand: true as const } : {}),
     tool,
   };
 }
 
 function shouldCatalogTool(tool: AnyAgentTool): boolean {
   return !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) && tool.catalogMode !== "direct-only";
-}
-
-/** Deferred until called by name; only a direct call preserves its result and handoff contract. */
-export function isOnDemandCatalogTool(tool: CatalogTool): boolean {
-  return (
-    "catalogMode" in tool &&
-    tool.catalogMode === "on-demand" &&
-    classifyAgentToolSource(tool).source === "openclaw"
-  );
 }
 
 /**
@@ -315,9 +329,8 @@ export function registerHeadlessToolSearchCatalog(params: {
     : config?.tools?.gatewayPolicy
       ? { config }
       : undefined;
-  // A headless catalog has no top-level call, so on-demand tools stay out like direct-only ones.
   const entries = applyGatewayToolPolicy([...tools], config)
-    .filter((tool) => shouldCatalogTool(tool) && !isOnDemandCatalogTool(tool))
+    .filter(shouldCatalogTool)
     .map((tool) => {
       const scopedTool = hookContext
         ? rewrapToolWithBeforeToolCallHook(tool, {
@@ -526,9 +539,23 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
   const participationCeiling = ctx.pluginExecutionAuthority?.participationCeiling;
   if (participationCeiling) {
     // Catalog refs are run-owned. Narrow exact-id dispatch as well as discovery.
-    catalog.entries = filterParticipationTools(catalog.entries, participationCeiling, (entry) =>
-      getPluginToolMeta(entry.tool),
+    const matches = participationToolMatcher(
+      catalog.entries.map((entry) => entry.tool),
+      participationCeiling,
+      getPluginToolMeta,
     );
+    const entries = filterToolEntries(
+      catalog.entries,
+      (entry) => entry.tool,
+      (entry, tool) => ({ ...entry, tool }),
+      matches,
+    );
+    if (
+      entries.length !== catalog.entries.length ||
+      entries.some((entry, i) => entry !== catalog.entries[i])
+    ) {
+      catalog.entries = entries;
+    }
   }
   return catalog;
 }
@@ -606,14 +633,10 @@ export function compactToolSearchCatalogEntry(
     // with the same bounded, structure-only renderer. Client tools stay "unknown":
     // Code Mode renders their compact entries into its system-prompt index, and
     // caller-supplied schema text stays out of the prompt.
-    input: entry.source === "client" ? "unknown" : compactToolInputHint(entry.parameters),
+    input:
+      entry.source === "client" ? "unknown" : compactToolInputHint(discoveryInputSchema(entry)),
     ...(instructionsHint ? { instructionsHint } : {}),
     ...(output ? { output } : {}),
-    ...(entry.onDemand
-      ? {
-          call: "loads as a top-level tool once looked up; call it by name, not through dispatch_action or exec",
-        }
-      : {}),
   };
 }
 
@@ -652,9 +675,13 @@ export function applyToolCatalogCompaction(
   const tools = applyGatewayToolPolicy(params.tools, config, (tool, schemaChanged) =>
     bindHook(tool, schemaChanged || Boolean(getAgentToolAvailabilityBinding(tool))),
   );
-  const hasControlTool = params.enabled && tools.some((tool) => params.isVisibleControlTool(tool));
+  const controlToolNames = new Set(
+    params.enabled
+      ? tools.filter((tool) => params.isVisibleControlTool(tool)).map((tool) => tool.name)
+      : [],
+  );
   const catalogRef = params.catalogRef;
-  if (!hasControlTool || !catalogRef) {
+  if (controlToolNames.size === 0 || !catalogRef) {
     return {
       tools: params.enabled
         ? tools.filter((tool) => !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
@@ -670,14 +697,8 @@ export function applyToolCatalogCompaction(
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
   const selected = createToolSearchSelectionMatcher(params.selection);
-  // An on-demand tool stays direct unless this runner can load it on its first direct call.
-  const keepOnDemandDirect = (tool: AnyAgentTool) =>
-    isOnDemandCatalogTool(tool) &&
-    (catalogRef.loadsOnDemandTools !== true ||
-      catalogRef.promotedToolNames?.has(tool.name) === true);
   const catalogsTool = (tool: AnyAgentTool) =>
     shouldCatalogTool(tool) &&
-    !keepOnDemandDirect(tool) &&
     (params.shouldCatalogTool?.(tool) ?? true) &&
     selected({ ...classifyAgentToolSource(tool), name: tool.name });
   const isDirectVisible = createFamilyVisibility({
@@ -698,7 +719,12 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
-      const directVisible = isDirectVisible(tool);
+      // MCP visibility follows the configured selectors in applyToolSearchCatalog.
+      const directVisible =
+        isDirectVisible(tool) ||
+        (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+          !controlToolNames.has(tool.name) &&
+          classifyAgentToolSource(tool).source !== "mcp");
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         // Availability owners can mutate the catalog view. Keep it independent
@@ -723,9 +749,7 @@ export function applyToolCatalogCompaction(
     directTools,
   });
   catalogRef.directOnlyToolNames = new Set(
-    visible
-      .filter((tool) => tool.catalogMode === "direct-only" || keepOnDemandDirect(tool))
-      .map((tool) => tool.name),
+    visible.filter((tool) => tool.catalogMode === "direct-only").map((tool) => tool.name),
   );
   catalogRef.baselineDirectOnlyToolNames = catalogRef.directOnlyToolNames;
   // dispatch_action executes any catalog entry, so it carries every entry's own declaration.

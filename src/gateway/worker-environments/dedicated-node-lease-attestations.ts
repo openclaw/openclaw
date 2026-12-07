@@ -1,3 +1,4 @@
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
@@ -8,6 +9,8 @@ import {
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import { requireWorkerLeaseStatus } from "./service-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
+
+const log = createSubsystemLogger("gateway/worker-environments");
 
 export function createDedicatedNodeLeaseAttestations(
   options: Pick<
@@ -21,14 +24,19 @@ export function createDedicatedNodeLeaseAttestations(
   // also contains legacy omission defaults, so it cannot independently grant this access.
   const dedicatedNodeLeases = new Map<
     string,
-    { binding: WorkerNodeCarrierBinding; controller: AbortController }
+    { binding: WorkerNodeCarrierBinding; provider: WorkerProvider; controller: AbortController }
   >();
+  const preparedInspections = new Map<string, AbortController>();
   const retireDedicatedNodeLease = (environmentId: string) => {
     const proof = dedicatedNodeLeases.get(environmentId);
     dedicatedNodeLeases.delete(environmentId);
     proof?.controller.abort(new Error("Dedicated worker lease qualification ended"));
   };
-  const noteDedicatedNodeLease = (record: WorkerEnvironmentRecord, explicitDedicated: boolean) => {
+  const noteDedicatedNodeLease = (
+    record: WorkerEnvironmentRecord,
+    explicitDedicated: boolean,
+    provider: WorkerProvider,
+  ) => {
     assertCurrent(record);
     const prior = dedicatedNodeLeases.get(record.environmentId);
     if (
@@ -37,11 +45,13 @@ export function createDedicatedNodeLeaseAttestations(
       prior &&
       isWorkerNodeCarrierBindingCurrent(record, prior.binding)
     ) {
+      prior.provider = provider;
       return;
     }
     retireDedicatedNodeLease(record.environmentId);
     if (explicitDedicated && record.leaseId && record.nodeDeviceId && record.sharedHost === false) {
       dedicatedNodeLeases.set(record.environmentId, {
+        provider,
         binding: {
           environmentId: record.environmentId,
           leaseId: record.leaseId,
@@ -52,15 +62,25 @@ export function createDedicatedNodeLeaseAttestations(
       });
     }
   };
-  const getDedicatedNodeLeaseSignal = (environmentId: string): AbortSignal | undefined => {
+  const getDedicatedNodeLeaseSignal = (
+    environmentId: string,
+    provider?: WorkerProvider,
+  ): AbortSignal | undefined => {
     const proof = dedicatedNodeLeases.get(environmentId);
     const current = store.get(environmentId);
-    return !options.isStopping() &&
-      proof &&
-      current?.sharedHost === false &&
-      isWorkerNodeCarrierBindingCurrent(current, proof.binding)
-      ? proof.controller.signal
-      : undefined;
+    const reason = options.isStopping()
+      ? "stopping"
+      : !proof
+        ? "unconfirmed"
+        : provider && proof.provider !== provider
+          ? "provider-changed"
+          : current?.sharedHost !== false
+            ? "not-dedicated"
+            : !isWorkerNodeCarrierBindingCurrent(current, proof.binding)
+              ? "carrier-changed"
+              : "reuse";
+    log.debug("Dedicated worker lease confirmation", { environmentId, reason });
+    return reason === "reuse" ? proof?.controller.signal : undefined;
   };
   const unsubscribeDedicatedLeaseRevocation = store.onCredentialRevoked((environmentId) => {
     const proof = dedicatedNodeLeases.get(environmentId);
@@ -76,8 +96,21 @@ export function createDedicatedNodeLeaseAttestations(
   });
 
   return {
+    yieldPreparedInspection(environmentId: string, provider: WorkerProvider) {
+      if (getDedicatedNodeLeaseSignal(environmentId, provider)) {
+        preparedInspections.get(environmentId)?.abort();
+      }
+    },
+    attach: (previous: WorkerEnvironmentRecord, attached: WorkerEnvironmentRecord) => {
+      const proof = dedicatedNodeLeases.get(previous.environmentId);
+      // Attachment rotates execution authority while retaining the provider-owned lease.
+      if (proof && isWorkerNodeCarrierBindingCurrent(previous, proof.binding)) {
+        noteDedicatedNodeLease(attached, true, proof.provider);
+      }
+    },
     async reconcileSharedHost(
       initialRecord: WorkerEnvironmentRecord,
+      provider: WorkerProvider,
       leaseId: string,
       inspection: { sharedHost?: boolean; explicitlyDedicated: boolean },
       stopOwner: (record: WorkerEnvironmentRecord) => Promise<WorkerEnvironmentRecord>,
@@ -95,7 +128,7 @@ export function createDedicatedNodeLeaseAttestations(
         leaseId,
         sharedHost,
       });
-      noteDedicatedNodeLease(record, inspection.explicitlyDedicated);
+      noteDedicatedNodeLease(record, inspection.explicitlyDedicated, provider);
       return record;
     },
     async inspect(
@@ -107,6 +140,19 @@ export function createDedicatedNodeLeaseAttestations(
       // Observations can stop at drain; provider mutations retain their settlement owner.
       signal?.throwIfAborted();
       getGatewayRestartDrainSignal().throwIfAborted();
+      const prepared =
+        record.state === "ready" &&
+        record.preparation?.consumedAtMs === null &&
+        getDedicatedNodeLeaseSignal(record.environmentId, provider)
+          ? new AbortController()
+          : undefined;
+      if (prepared) {
+        // A claim may have committed while maintenance prepared its installation.
+        if (store.get(record.environmentId)?.preparation?.consumedAtMs !== null) {
+          return undefined;
+        }
+        preparedInspections.set(record.environmentId, prepared);
+      }
       const timeout = new AbortController();
       const timer = setTimeout(
         () => timeout.abort(new Error("Worker provider inspection exceeded its 15s budget")),
@@ -117,6 +163,7 @@ export function createDedicatedNodeLeaseAttestations(
         timeout.signal,
         getGatewayRestartDrainSignal(),
         ...(signal ? [signal] : []),
+        ...(prepared ? [prepared.signal] : []),
       ]);
       const inspection = await options
         .callProvider(
@@ -142,12 +189,23 @@ export function createDedicatedNodeLeaseAttestations(
           };
         })
         .catch(async (error: unknown) => {
+          if (prepared?.signal.aborted) {
+            return undefined;
+          }
           signal?.throwIfAborted();
           getGatewayRestartDrainSignal().throwIfAborted();
           await options.saveError(record, error);
           return undefined;
         })
-        .finally(() => clearTimeout(timer));
+        .finally(() => {
+          clearTimeout(timer);
+          if (preparedInspections.get(record.environmentId) === prepared) {
+            preparedInspections.delete(record.environmentId);
+          }
+        });
+      if (timeout.signal.aborted || prepared?.signal.aborted) {
+        return undefined;
+      }
       inspectionSignal.throwIfAborted();
       if (inspection) {
         assertCurrent(record);

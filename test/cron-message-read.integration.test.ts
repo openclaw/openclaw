@@ -765,15 +765,7 @@ describe("scheduled message actions", () => {
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === created.id),
           "persisted scheduled job",
         );
-        if (runtime === "openclaw") {
-          expect(job.inferenceBinding).toMatchObject({
-            version: 1,
-            provider: inferenceProvider,
-            profileId: inferenceProfileId,
-          });
-        } else {
-          expect(job.inferenceBinding).toBeUndefined();
-        }
+        expect(job).not.toHaveProperty("inferenceBinding");
         if (nativeCreator) {
           expect(job).toMatchObject({
             owner: accountOwner,

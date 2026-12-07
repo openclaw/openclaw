@@ -54,19 +54,17 @@ export function resolveUserTranscriptMessages(
   messages: AgentMessage[],
   contexts: readonly UserTranscriptContext[] | undefined,
   override: CurrentUserTimestampMatch | undefined,
-): Array<AgentMessage | undefined> | undefined {
+): Map<number, AgentMessage> | undefined {
   if (!contexts?.length) {
     return undefined;
   }
-  const resolved = Array.from(
-    { length: messages.length },
-    (): AgentMessage | undefined => undefined,
-  );
+  const resolved = new Map<number, AgentMessage>();
   const unusedContexts = new Set(contexts);
   const byRuntimeMessage = groupRecords(unusedContexts, (context) => context.runtimeMessage);
   // Reserve object-identity matches before structural fallback so duplicate
   // timestamp/text turns cannot consume a later message's exact pairing.
-  for (const [index, message] of messages.entries()) {
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
     if (message.role !== "user" || message.operatorMessage) {
       continue;
     }
@@ -74,11 +72,11 @@ export function resolveUserTranscriptMessages(
     if (!context) {
       continue;
     }
-    resolved[index] = context.transcriptMessage;
+    resolved.set(index, context.transcriptMessage);
     unusedContexts.delete(context);
-  }
-  if (unusedContexts.size === 0) {
-    return resolved;
+    if (unusedContexts.size === 0) {
+      return resolved;
+    }
   }
   const byTimestamp = new Map<number, UserTranscriptContext[]>();
   for (const context of unusedContexts) {
@@ -90,9 +88,10 @@ export function resolveUserTranscriptMessages(
     bucket.push(context);
     byTimestamp.set(timestamp, bucket);
   }
-  const activeUserMessageIndex = findActiveUserMessageIndex(messages);
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "user" || message.operatorMessage || resolved[index]) {
+  const activeUserMessageIndex = override ? findActiveUserMessageIndex(messages) : -1;
+  for (let index = 0; index < messages.length && unusedContexts.size > 0; index++) {
+    const message = messages[index]!;
+    if (message.role !== "user" || message.operatorMessage || resolved.has(index)) {
       continue;
     }
     const timestamp = message.timestamp;
@@ -113,7 +112,7 @@ export function resolveUserTranscriptMessages(
     if (!context) {
       continue;
     }
-    resolved[index] = context.transcriptMessage;
+    resolved.set(index, context.transcriptMessage);
     unusedContexts.delete(context);
   }
   return resolved;

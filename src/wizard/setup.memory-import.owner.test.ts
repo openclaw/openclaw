@@ -115,9 +115,7 @@ it.each(["accept", "decline", "empty", "lost response", "plan unavailable", "off
     transport.external = mode !== "offline";
     try {
       const prompter = createWizardPrompter({
-        confirm: vi.fn(
-          async ({ message }) => message !== "Set up memory embeddings?" && mode !== "decline",
-        ),
+        confirm: vi.fn(async () => mode !== "decline").mockResolvedValueOnce(false),
       });
       expect(await runMemorySetupFlow(fixture.config, prompter)).toBe(fixture.config);
       const result = await runSetupMemoryImportStep({
