@@ -710,6 +710,9 @@ requester's current authority, and the resumed run takes over the record, so its
 receives one completion. A refused resume (for example, no saved requester source) or a
 failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
 child has no marker and is not resumed: it settles once as interrupted.
+A child waiting in `sessions_yield` on a durable background command that survives the
+restart stays parked, and so does its requester: the command's exit resumes the child's
+paused task once, without a restart resume input.
 If a graceful restart interrupts a user’s request, the Gateway resumes it automatically.
 
 Collector children retain their captured results. If shutdown recorded a terminal
