@@ -586,15 +586,16 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       const { acquireLocalService } = api.runtime.llm;
       const configuredProviderId =
         findNormalizedProviderKey(config?.models?.providers, provider) ?? provider;
+      const providerBaseUrl = resolveOllamaProviderBaseUrlForRun({
+        config,
+        providerId: configuredProviderId,
+        modelId: model.id,
+      });
       return createLazyConfiguredOllamaStreamFn({
         model,
         localService: { providerId: configuredProviderId, acquire: acquireLocalService },
-        providerBaseUrl: resolveOllamaProviderBaseUrlForRun({
-          config,
-          providerId: configuredProviderId,
-          modelId: model.id,
-          defaultBaseUrl: provider === OLLAMA_CLOUD_PROVIDER_ID ? OLLAMA_CLOUD_BASE_URL : undefined,
-        }),
+        providerBaseUrl,
+        allowCloudProviderHint: providerBaseUrl !== undefined,
       });
     },
     buildReplayPolicy: ({ modelApi }) =>
