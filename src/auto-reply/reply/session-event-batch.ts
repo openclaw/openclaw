@@ -88,9 +88,9 @@ export function enqueueBatchedSessionEventForHost(
   const held = lanes.get(key) ?? [];
   if (!lanes.has(key)) {
     lanes.set(key, held);
-    const flushed = new Promise((resolve) => setTimeout(resolve, BATCH_SETTLE_MS)).then(() =>
-      flush(key, held),
-    );
+    const flushed = new Promise<void>((resolve) => {
+      setTimeout(resolve, BATCH_SETTLE_MS);
+    }).then(() => flush(key, held));
     // Hold detached work until the wake is admitted, so a one-shot command that just ended
     // keeps its databases open for it, as it did when the wake started at once.
     void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
@@ -163,7 +163,7 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
       lanes.delete(key);
       return;
     }
-    setTimeout(() => flush(key, held), BATCH_SETTLE_MS).unref?.();
+    setTimeout(() => void flush(key, held), BATCH_SETTLE_MS).unref?.();
   };
   void receipt.settled.then(next, next);
 }
@@ -183,7 +183,7 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   );
 }
 
-function flush(key: string, held: HeldOccurrence[]) {
+async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
   const first = held[0];
   if (!first) {
     lanes.delete(key);
@@ -191,7 +191,7 @@ function flush(key: string, held: HeldOccurrence[]) {
   }
   const { agentId, sessionKey, expectedTarget } = first.options;
   // An unreadable chat keeps its wake: the budget never drops a result on a read failure.
-  return readSessionEntryReadOnlyInWorker({
+  await readSessionEntryReadOnlyInWorker({
     agentId,
     sessionKey,
     storePath: expectedTarget.storePath,
