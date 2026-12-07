@@ -19,6 +19,7 @@ export type VoiceModelProvider = {
   label?: string;
   defaultModel?: string | null;
   models?: readonly string[];
+  readonly legacyModels?: readonly string[];
 };
 
 export type VoiceProviderCandidate = {
@@ -50,7 +51,7 @@ export function voiceProviderSupportsModel(
     return false;
   }
   const normalizedModel = normalizeString(model);
-  return [provider.defaultModel, ...(provider.models ?? [])].some(
+  return [provider.defaultModel, ...(provider.models ?? []), ...(provider.legacyModels ?? [])].some(
     (candidate) => normalizeString(candidate) === normalizedModel,
   );
 }

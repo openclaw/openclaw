@@ -282,6 +282,7 @@ export function buildElevenLabsSpeechProvider({
     autoSelectOrder: 20,
     defaultModel: DEFAULT_ELEVENLABS_MODEL_ID,
     models: ELEVENLABS_TTS_MODELS,
+    legacyModels: ["eleven_monolingual_v1"],
     resolveConfig: ({ rawConfig }) => normalizeElevenLabsProviderConfig(rawConfig),
     parseDirectiveToken: createSpeechDirectiveParser(
       {

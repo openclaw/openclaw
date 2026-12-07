@@ -55,6 +55,12 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
+    Speech providers advertise `models` and `defaultModel` for discovery. Optional
+    `legacyModels` retains model IDs for explicit saved voice-model selections
+    without advertising them. These IDs participate in speech selection validation,
+    including primary and fallback choices; they are not aliases or replacements
+    and do not make those models eligible for transcription or realtime voice.
+
     Use `assertOkOrThrowProviderError(...)` for provider HTTP failures so
     plugins share capped error-body reads, JSON error parsing, and
     request-id suffixes. Pass `{ requestHeaders: headers }` as its third

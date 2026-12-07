@@ -87,6 +87,57 @@ describe("TTS runtime native voice-note routing", () => {
 
   afterEach(resetTtsRuntime);
 
+  it("synthesizes an explicitly selected legacy model without substituting the default", async () => {
+    installSpeechProviders([
+      createMockSpeechProvider("mock", {
+        defaultModel: "current-speech",
+        models: ["current-speech"],
+        legacyModels: ["retired-speech"],
+      }),
+    ]);
+    const cfg = mockConfig({});
+    cfg.agents = { defaults: { voiceModel: { primary: "mock/retired-speech" } } };
+
+    const result = await synthesizeSpeech({
+      text: "Keep my saved voice model.",
+      cfg,
+      disableFallback: true,
+    });
+
+    expect(result.success).toBe(true);
+    expect(requireFirstSynthesisRequest("legacy primary").providerConfig.model).toBe(
+      "retired-speech",
+    );
+  });
+
+  it("retries a legacy model fallback while filtering unsupported voice models", async () => {
+    installSpeechProviders([
+      createMockSpeechProvider("mock", {
+        defaultModel: "current-speech",
+        models: ["current-speech"],
+        legacyModels: ["retired-speech"],
+      }),
+    ]);
+    const cfg = mockConfig({});
+    cfg.agents = {
+      defaults: {
+        voiceModel: {
+          primary: "mock/current-speech",
+          fallbacks: ["mock/unknown", "mock/transcription-only", "mock/retired-speech"],
+        },
+      },
+    };
+    synthesizeMock.mockRejectedValueOnce(new Error("Current speech model unavailable"));
+
+    const result = await synthesizeSpeech({ text: "Try my saved fallback.", cfg });
+
+    expect(result.success).toBe(true);
+    expect(synthesizeMock.mock.calls.map(([request]) => request.providerConfig.model)).toEqual([
+      "current-speech",
+      "retired-speech",
+    ]);
+  });
+
   it("offers [[tts]] directive guidance only when model overrides are enabled", () => {
     const hint = (enabled: boolean) =>
       buildTtsSystemPromptHint(
