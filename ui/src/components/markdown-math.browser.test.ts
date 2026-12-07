@@ -203,8 +203,8 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(fade()).toBe("none");
   });
 
-  it("finds the rendered label in display math and keeps source-only commands searchable", async () => {
-    const equation = String.raw`\[\text{Opening balance} = x = \text{Closing balance}\]`;
+  it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
+    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
       tableInteractions: "enabled",
     });
@@ -212,12 +212,16 @@ describe("Control UI lazy LaTeX rendering", () => {
     host.querySelector("th")!.style.minWidth = "600px";
     host.style.width = "360px";
     await typeset(host);
-    const find = (query: string) =>
-      compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
+    const message = { role: "assistant", content: equation };
+    const find = (query: string) => {
+      const search = compileTranscriptSearch(query);
+      expect(search.matches!(message), query).toBe(true);
+      return search.highlightMatcher!.firstMatch(host)!;
+    };
     expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
       host.getBoundingClientRect().right,
     );
-    for (const label of ["Opening balance", "Closing balance"]) {
+    for (const label of ["Opening balance", "Closing balance", "≤"]) {
       const { range, clip } = find(label);
       expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
       revealInlineInScrollRegion(clip!, range);
@@ -225,6 +229,8 @@ describe("Control UI lazy LaTeX rendering", () => {
         host.getBoundingClientRect().right + 1,
       );
     }
-    expect(find(String.raw`\text`).range.startContainer).toBe(host.querySelector(leafTag));
+    for (const source of [String.raw`\text`, String.raw`x \leq`]) {
+      expect(find(source).range.startContainer).toBe(host.querySelector(leafTag));
+    }
   });
 });

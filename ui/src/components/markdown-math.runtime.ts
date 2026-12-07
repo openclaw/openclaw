@@ -135,9 +135,12 @@ export function renderMarkdownMath(source: string, displayMode: boolean): Docume
 }
 
 export function renderMarkdownMathText(source: string, displayMode: boolean): string {
-  return (
-    renderMarkdownMath(source, displayMode).querySelector(".katex-html")?.textContent ?? source
-  );
+  const fragment = renderMarkdownMath(source, displayMode);
+  // The visual branch follows MathML; display equations add one outer span.
+  const math = displayMode
+    ? fragment.firstElementChild?.firstElementChild
+    : fragment.firstElementChild;
+  return math?.lastElementChild?.textContent ?? source;
 }
 
 export function typesetMarkdownMath(element: HTMLElement, literal: string, displayMode: boolean) {

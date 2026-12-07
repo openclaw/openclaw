@@ -45,7 +45,12 @@ function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
-  math: { rendered: number; text: VisibleTextOptions["mathText"]; pending?: () => void },
+  math: {
+    rendered: number;
+    text: VisibleTextOptions["mathText"];
+    pending?: () => void;
+    replacements: [number, string][];
+  },
 ): void {
   for (const token of tokens) {
     switch (token.type) {
@@ -61,15 +66,17 @@ function collectVisibleText(
         break;
       case "math_inline":
       case "math_block": {
-        let text = token.content;
         if (math.rendered++ < MAX_MATH_EXPRESSIONS) {
           if (math.text) {
-            text = math.text(text, token.markup !== "\\)");
+            const text = math.text(token.content, token.markup !== "\\)");
+            if (text !== token.content) {
+              math.replacements.push([parts.length, text]);
+            }
           } else {
             math.pending?.();
           }
         }
-        parts.push(text);
+        parts.push(token.content);
         if (token.block) {
           parts.push("\n");
         }
@@ -112,7 +119,7 @@ function collectVisibleText(
   }
 }
 
-/** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
+/** Search source/rendered math and Raw/Tree separately; phrases cannot span views. */
 export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
@@ -139,7 +146,15 @@ export function markdownVisibleTexts(
   }
   let raw = markdown;
   let tree: string | undefined;
-  const math = { rendered: 0, text: options.mathText, pending: options.onMathPending };
+  let rendered: string | undefined;
+  let renderedTree: string | undefined;
+  const replacements: [number, string][] = [];
+  const math = {
+    rendered: 0,
+    text: options.mathText,
+    pending: options.onMathPending,
+    replacements,
+  };
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
@@ -172,20 +187,34 @@ export function markdownVisibleTexts(
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
       collectVisibleText(parser.parse(source, environment), parts, trees, math);
       raw = parts.join("");
+      const renderedParts = replacements.length ? [...parts] : undefined;
+      if (renderedParts) {
+        for (const [index, text] of replacements) {
+          renderedParts[index] = text;
+        }
+        rendered = renderedParts.join("");
+      }
       if (trees?.length) {
         for (const [index, text] of trees) {
           parts[index] = text;
+          if (renderedParts) {
+            renderedParts[index] = text;
+          }
         }
         tree = parts.join("");
+        renderedTree = renderedParts?.join("");
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
     }
   }
-  const texts = [raw.normalize("NFC")];
-  if (tree !== undefined && tree !== raw) {
-    texts.push(tree.normalize("NFC"));
-  }
+  const texts = [
+    ...new Set(
+      [raw, tree, rendered, renderedTree]
+        .filter((text) => text !== undefined)
+        .map((text) => text.normalize("NFC")),
+    ),
+  ];
   if (cacheOwner && (!math.rendered || options.mathText)) {
     visibleTexts.set(cacheOwner, {
       markdown,
