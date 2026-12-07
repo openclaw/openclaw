@@ -1,23 +1,9 @@
+import { z } from "zod";
 import {
   setRuntimeContextDataRanges,
   type RuntimeContextDataRange,
-} from "@openclaw/llm-core/types";
-import { z } from "zod";
-import {
-  escapeRuntimeContextFooter,
-  hasRuntimeContextMarker,
-  isRuntimeContextMessage,
-  labelRuntimeContextText,
-  RUNTIME_CONTEXT_HEADER,
-  setRuntimeContextRetention,
-  type Context,
   type UserMessage,
 } from "../../../llm/types.js";
-import {
-  memoizeFrozenPlainDataProjection,
-  isDeeplyFrozenPlainData,
-} from "../../../shared/immutable-data.js";
-import { PROJECTED_PROMPT_UPDATE } from "../../embedded-agent-helpers/turns.js";
 import {
   isOpenClawSystemUpdateMessage,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -29,17 +15,6 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
-
-const RETAIN_STEERING_RUNTIME_CONTEXT = Symbol.for("openclaw.retainSteeringRuntimeContext");
-
-/** Configure transcript retention for steering-owned runtime context. */
-export function setSteeringRuntimeContextRetention(session: object, retain: boolean): void {
-  Reflect.set(session, RETAIN_STEERING_RUNTIME_CONTEXT, retain);
-}
-
-export function shouldRetainSteeringRuntimeContext(session: object): boolean {
-  return Reflect.get(session, RETAIN_STEERING_RUNTIME_CONTEXT) === true;
-}
 
 /** Hidden custom transcript message that carries runtime context into model conversion. */
 export type RuntimeContextCustomMessage = {
@@ -179,53 +154,13 @@ export function resolveRuntimeContextPromptParts(params: {
   };
 }
 
-const retainedRuntimeContexts = [undefined, false, true].map((retained) =>
-  memoizeFrozenPlainDataProjection((message: Context["messages"][number]) => {
-    if (!isRuntimeContextMessage(message)) {
-      return message;
-    }
-    const projected = { ...message };
-    setRuntimeContextRetention(projected, retained);
-    return projected;
-  }),
-);
-
-export function applyRuntimeContextCarrierRetention(
-  messages: Context["messages"],
-  appendOnlyRuntimeContext: boolean | undefined,
-): void {
-  messages.forEach((message, index) => {
-    if (isRuntimeContextMessage(message)) {
-      if (isDeeplyFrozenPlainData(message)) {
-        const project =
-          retainedRuntimeContexts[
-            appendOnlyRuntimeContext === undefined ? 0 : appendOnlyRuntimeContext ? 2 : 1
-          ]!;
-        messages[index] = project(message);
-      } else {
-        setRuntimeContextRetention(message, appendOnlyRuntimeContext);
-      }
-    }
-  });
-}
-
 export function buildRuntimeContextCustomMessage(
   runtimeContext: string | undefined,
   fragments?: RuntimeContextFragment[],
-  inHistorySystemUpdates = false,
 ): RuntimeContextCustomMessage | undefined {
   const trimmedRuntimeContext = runtimeContext?.trim();
   if (!trimmedRuntimeContext) {
     return undefined;
-  }
-  if (inHistorySystemUpdates) {
-    return buildSystemUpdateMessage(
-      trimmedRuntimeContext,
-      "runtime-context",
-      true,
-      undefined,
-      fragments,
-    );
   }
   return buildContextCustomMessage(trimmedRuntimeContext, OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE, {
     source: "openclaw-runtime-context",
@@ -262,11 +197,8 @@ const systemUpdateDetailsSchema = z.object({
     .optional(),
 });
 
-/** Preserve runtime context when a route cannot send native system updates. */
-export function projectSystemUpdateMessage(
-  message: AgentMessage,
-  inHistorySystemUpdates: boolean,
-): AgentMessage | undefined {
+/** Preserve shipped system-update rows as operator messages on every replay. */
+export function projectSystemUpdateMessage(message: AgentMessage): AgentMessage | undefined {
   if (message.role !== "custom" || !isOpenClawSystemUpdateMessage(message)) {
     return undefined;
   }
@@ -275,27 +207,17 @@ export function projectSystemUpdateMessage(
     return undefined;
   }
   const { kind, turnScoped, dataRanges } = details.data;
-  if (!inHistorySystemUpdates && kind === "runtime-context") {
-    return {
-      ...message,
-      customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-    };
-  }
-  const projected: UserMessage & {
-    [PROJECTED_PROMPT_UPDATE]?: true;
-  } = {
+  const projected: UserMessage = {
     role: "user",
     content: message.content,
     timestamp: message.timestamp,
   };
-  if (inHistorySystemUpdates) {
-    projected.operatorMessage = { turnScoped };
-    if (kind === "runtime-context" && dataRanges?.length) {
-      setRuntimeContextDataRanges(projected, dataRanges);
-    }
-  } else {
-    projected[PROJECTED_PROMPT_UPDATE] = true;
+  projected.operatorMessage = { turnScoped };
+  if (kind === "runtime-context") {
+    projected.runtimeContext = {};
+  }
+  if (kind === "runtime-context" && dataRanges?.length) {
+    setRuntimeContextDataRanges(projected, dataRanges);
   }
   return projected;
 }
@@ -306,45 +228,4 @@ function buildContextCustomMessage(
   details: RuntimeContextCustomMessage["details"],
 ): RuntimeContextCustomMessage {
   return { role: "custom", customType, content, display: false, details, timestamp: Date.now() };
-}
-
-/** Project per-request instructions into the transient carrier without changing history. */
-export function prependRuntimeContextForModel(
-  messages: Context["messages"],
-  runtimeContext: string,
-): Context["messages"] {
-  if (!runtimeContext.trim()) {
-    return messages;
-  }
-  const carrierIndex = messages.findIndex(hasRuntimeContextMarker);
-  const carrier = messages[carrierIndex];
-  const prepend = (text: string) =>
-    text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`)
-      ? `${RUNTIME_CONTEXT_HEADER}\n${escapeRuntimeContextFooter(runtimeContext)}\n\n${text.slice(RUNTIME_CONTEXT_HEADER.length + 1)}`
-      : labelRuntimeContextText([runtimeContext, text].filter(Boolean).join("\n\n"));
-  if (!carrier || carrier.role !== "user" || !hasRuntimeContextMarker(carrier)) {
-    return [
-      ...messages,
-      {
-        role: "user",
-        content: prepend(""),
-        timestamp: messages.at(-1)?.timestamp ?? 0,
-        runtimeContext: {},
-      },
-    ];
-  }
-  const content = carrier.content;
-  const firstTextIndex =
-    typeof content === "string" ? -1 : content.findIndex((part) => part.type === "text");
-  const updatedContent: typeof content =
-    typeof content === "string"
-      ? prepend(content)
-      : firstTextIndex < 0
-        ? [{ type: "text", text: prepend("") }, ...content]
-        : content.map((part, index) =>
-            index === firstTextIndex && part.type === "text"
-              ? Object.assign({}, part, { text: prepend(part.text) })
-              : part,
-          );
-  return messages.with(carrierIndex, { ...carrier, content: updatedContent });
 }

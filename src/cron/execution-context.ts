@@ -4,7 +4,7 @@
  * requester check, then pass the results in as facts.
  */
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
-import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-conversation-scribe.js";
+import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-scribe-scope.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
@@ -242,7 +242,10 @@ export function resolveScheduledPrincipal(
     try {
       source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
     } catch {
-      return { error: "stored operator source is invalid" };
+      return {
+        error:
+          "stored operator source is invalid. Recreate the automation from a chat that still has access.",
+      };
     }
     const parent = source.kind === "gateway" ? job.sourceConversation : source;
     if (!parent) {

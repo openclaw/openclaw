@@ -22,7 +22,7 @@ import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscrib
 import { recordModelFallbackStop } from "../agents/failover-error.js";
 import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
 import { assertSettledTurnFinalizationResult } from "../agents/harness/settled-turn-finalization-result.js";
-import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { projectRuntimeContextFragments } from "../agents/internal-runtime-context.js";
 import { buildExecutionHostRuntimeFacts } from "../agents/runtime-execution-facts.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
@@ -243,7 +243,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       : turnLifetime.signal;
     let computerCleanup: ((reason: string) => Promise<void>) | undefined;
     const liveRuntime = createWorkerLiveRuntime(params.live);
-    let toolSurfaceRuntime: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore> | undefined;
+    let toolSurfaceRuntime:
+      | ReturnType<typeof createPreparedAgentHarnessToolSurfaceRuntime>
+      | undefined;
     function disposeTools(failure: Error): Promise<Error>;
     function disposeTools(failure?: Error): Promise<Error | undefined>;
     async function disposeTools(failure?: Error): Promise<Error | undefined> {
@@ -360,7 +362,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           );
         });
 
-        toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
+        toolSurfaceRuntime = createPreparedAgentHarnessToolSurfaceRuntime({
           agentId: params.agentId,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,
@@ -471,6 +473,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
             ...(await buildExecutionHostRuntimeFacts({
               ...params,
               capabilityToolNames: activeToolNames,
+              includeEmptySnapshots: true,
             })),
             ...params.runtimeContext,
           ]
@@ -478,7 +481,6 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
       const runtimeContext = buildRuntimeContextCustomMessage(
         projectRuntimeContextFragments(fragments),
         fragments,
-        params.inHistorySystemUpdates,
       );
       params.signal?.throwIfAborted();
       let inputAllowed = true;

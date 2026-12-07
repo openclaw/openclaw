@@ -28,6 +28,7 @@ import {
   NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
 } from "../infra/node-commands.js";
 import { logWarn } from "../logger.js";
+import { recordUnobservedProcessExecution } from "../process/process-execution-witness.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_PORTAL_ATTACH_PATH } from "../shared/node-desktop-stream.js";
 import {
@@ -112,6 +113,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
   const app = parseNodeWorkerDesktopLaunchInput(params.paramsJSON);
   const signal = params.signal;
   signal?.throwIfAborted();
+  recordUnobservedProcessExecution();
   const child = spawn(app.executablePath, app.args ?? [], {
     shell: false,
     stdio: "ignore",
@@ -231,7 +233,17 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
     () => Promise<NodeWorkerSupervisorCommandPayload | undefined> | undefined
   > = {
     [NODE_WORKER_WORKSPACE_PREPARE_COMMAND]: () =>
-      workspace?.prepare(parseNodeWorkerPreparedWorkspaceInput(paramsJSON), signal),
+      workspace?.prepare(
+        parseNodeWorkerPreparedWorkspaceInput(paramsJSON),
+        signal,
+        params.gatewayUrl
+          ? {
+              url: params.gatewayUrl,
+              tlsFingerprint: params.gatewayTlsFingerprint,
+              cloudflareAccess: params.gatewayCloudflareAccess,
+            }
+          : undefined,
+      ),
     [NODE_WORKER_BUNDLE_INSTALL_COMMAND]: () => {
       if (!bundleInstaller) {
         return undefined;

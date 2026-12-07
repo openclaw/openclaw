@@ -162,6 +162,13 @@ export function createControlUiSessionFixtures(
       }
     }
     if (Object.hasOwn(fields, "model")) {
+      const selectedModel = input.models?.find(
+        (candidate) => fields.model === `${candidate.provider}/${candidate.id}`,
+      );
+      if (selectedModel) {
+        set("model", selectedModel.id);
+        set("modelProvider", selectedModel.provider);
+      }
       set("modelOverrideSource", fields.model == null ? null : "user");
     }
     if (fields.agentRuntime !== undefined) {

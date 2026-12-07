@@ -3,6 +3,7 @@ import type { readPreparedSessionEntryChange } from "../config/sessions/session-
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
   isSessionStoreTopologyChange,
+  sessionChangeScopeAffectsStoredRows,
   type SessionRowChange,
 } from "../sessions/session-row-changes.js";
 import { isOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
@@ -264,7 +265,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     profileCatalogPath,
     discovery: discoveryRead,
     run: inOwnerContext,
-    state: () => ({ cfg, stores, disposed, dirty: topologyDirty, epoch }),
+    state: () => ({ cfg, stores, disposed, dirty: topologyDirty }),
     config: () => params.getConfig?.() ?? cfg,
     rows,
     byStore,
@@ -281,12 +282,24 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     setStores(next) {
       stores = next;
     },
-    publish(nextScope) {
+    publish(nextScope, read) {
       scope = nextScope;
       recents.reset();
       revisions.publishSelection();
-      // Config changes during this read are picked up by a subsequent publication.
-      topologyDirty = false;
+      // Topology and config changes during this read are picked up by a subsequent publication.
+      topologyDirty = read.rerun;
+      for (const change of read.touched.values()) {
+        const live = matching({ ...change, key: change.sessionKey });
+        if (live.length === 0) {
+          // The publication found no store to place it in; place it against the new stores.
+          mark(change);
+        }
+        for (const row of live) {
+          if (!isCold(row)) {
+            dirty.add(records.identity(row));
+          }
+        }
+      }
     },
     prepareExactRows: (queries) => prepareExactRows(queries),
   });
@@ -300,6 +313,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       registryRead.isCurrent()
     ) {
       return;
+    }
+    if ("sessionKey" in original && sessionChangeScopeAffectsStoredRows(original)) {
+      topology.touch(original);
     }
     const change = rowFacts.conservativeChange(
       original,
@@ -333,6 +349,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     if (broad) {
       if (isSessionStoreTopologyChange(change) || change.scope === "config") {
         topologyDirty = true;
+        topology.rerun();
       }
       if (change.scope === "catalog" || change.scope === "config") {
         catalog.invalidate();
@@ -403,6 +420,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     if (!records.hasEntry(row) || (!databaseFacts && !isIncognitoSessionKey(row.key))) {
       return false;
     }
+    catalog.notePresented();
     const links = readChildLinks(row, databaseFacts !== undefined);
     const prepared = readRow({
       row,
@@ -646,7 +664,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     readPreparedSpawnedBy,
     describe,
     ...rowRelations.createSessionRowAncestorReads({
-      state: () => ({ cfg, context: metadata.current, catalog }),
+      state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
       prepareExactRows,
@@ -659,6 +677,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       membership: {
         prepare: prepareMembershipFacts,
         needsPreparation: needsExactMembershipPreparation,
+        get published() {
+          return membership.published;
+        },
       },
       isActive: () => !disposed,
       projection: (): Parameters<typeof readPreparedSessionRows>[0] => projection,
@@ -685,6 +706,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     get needsMaterialization() {
       return needsMaterialization();
+    },
+    get membershipPublished() {
+      return membership.published;
     },
     getPolicyConfig,
     get sharingRevision() {

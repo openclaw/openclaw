@@ -390,6 +390,23 @@ async function seedState(packageRoot) {
     agentId: "main",
     title: "Existing user session",
   });
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    writeJson(path.join(workspace, "state/my-job/cursor.json"), { lastProcessed: 41 });
+    const id = "agent:main:acp:retained";
+    writeJson(path.join(workspace, "state/sessions", `${encodeURIComponent(id)}.json`), {
+      schema: "acpx.session.v1",
+      acpx_record_id: id,
+      acp_session_id: "retained",
+      name: id,
+      agent_command: "fixture",
+      cwd: workspace,
+      created_at: "2026-09-01T00:00:00Z",
+      last_used_at: "2026-09-01T00:00:00Z",
+      last_seq: 0,
+      messages: [],
+      updated_at: "2026-09-01T00:00:00Z",
+    });
+  }
   seedLegacySessionMetadata(stateDir);
   sessionSourceFixture.recordLegacySessionSources(stateDir);
   seedLegacyExecApprovalPolicy(stateDir);
@@ -872,6 +889,11 @@ function assertStateSurvived() {
     return;
   }
   assert(fs.existsSync(path.join(workspace, "IDENTITY.md")), "workspace identity file missing");
+  if (scenario === "acpx-openclaw-tools-bridge") {
+    assertStrict.deepEqual(readJson(path.join(workspace, "state/my-job/cursor.json")), {
+      lastProcessed: 41,
+    });
+  }
   if (scenario === "watchos-direct-node" || scenario === "mobile-pairing-reconnect") {
     return;
   }

@@ -207,13 +207,7 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
               <h2 class="settings-section__heading oc-settings-section-title">
                 {t("templatesCatalog.personality")}
               </h2>
-              <button
-                type="button"
-                class="templates-personality__file"
-                onClick={() => props.view.onOpenPreview("instruction", file.name)}
-              >
-                {file.name}
-              </button>
+              <code class="templates-personality__file">{file.name}</code>
             </div>
             <TemplatePersonality view={props.view} name={file.name} excerpt={file.excerpt ?? ""} />
           </section>

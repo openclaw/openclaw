@@ -385,6 +385,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     border-radius: 0;
   }
 
+  .assistant-panel--right > .assistant-panel-header {
+    --rail-header-background: var(--sidebar-rail-surface);
+  }
+
   /* Chat loading shares the native band and its window-control clearance. */
   .content--workbench .lazy-view-state--route[data-chat] .loading-skeleton__header {
     height: var(--rail-header-height);

@@ -58,6 +58,25 @@ import { resolveOperatorSessionCreation } from "../session-creation-provenance.j
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import type { CronCallerScope } from "./cron-caller-scope.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+import { preparePersonalModelSelection } from "./users-model-account-access.js";
+
+/** Check only pins supplied by this write, not selections inherited from the job or agent. */
+export async function prepareCronModelSelectionGuard(
+  options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">,
+  payload: CronJobPatch["payload"],
+): Promise<(() => void) | undefined> {
+  if (payload?.kind !== "agentTurn") {
+    return undefined;
+  }
+  const guards: Array<() => void> = [];
+  for (const model of new Set([payload.model, ...(payload.fallbacks ?? [])])) {
+    const selection = preparePersonalModelSelection(options, model);
+    if (selection) {
+      guards.push((await selection).assertCurrent);
+    }
+  }
+  return guards.length ? () => guards.forEach((assertCurrent) => assertCurrent()) : undefined;
+}
 
 export function requiresExplicitAgentRuntimeToolsAllow(params: {
   job: Pick<CronJob, "payload" | "trigger">;

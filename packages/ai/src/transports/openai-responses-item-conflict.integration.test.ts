@@ -40,13 +40,11 @@ it.each([
   "sse",
   "sse-progress",
   "sse-error-progress",
-  "sse-compaction",
   "sse-failed-snapshot",
   "http-error",
   "websocket-cached",
   "websocket-progress",
   "websocket-error-progress",
-  "websocket-compaction",
   "websocket-failed-snapshot",
   "provider",
   "interrupted",
@@ -81,62 +79,23 @@ it.each([
         return mode === "http-error"
           ? { status: 400, body: { error: conflict.response.error } }
           : [
-              ...(mode.endsWith("-compaction")
-                ? [
-                    outputItem("added", {
-                      type: "compaction",
-                      id: "cmp_pending",
-                      encrypted_content: "",
-                    }),
-                    {
-                      type: "response.compaction.compacting",
-                      item_id: "cmp_pending",
-                      output_index: 0,
-                      sequence_number: 1,
-                    },
-                    outputItem("done", {
-                      type: "compaction",
-                      id: "cmp_pending",
-                      encrypted_content: "synthetic-checkpoint",
-                    }),
-                  ]
-                : []),
               ...(mode.endsWith("-progress")
                 ? [
                     { type: "response.created", response: { id: "resp_rejected", output: [] } },
-                    {
-                      type: "response.compaction.compacting",
-                      item_id: "cmp_pending",
-                      output_index: 0,
-                      sequence_number: 1,
-                    },
+                    { type: "response.in_progress", response: { id: "resp_rejected", output: [] } },
                   ]
                 : []),
               mode.includes("error-progress")
                 ? { type: "error", error: conflict.response.error }
-                : mode.endsWith("-compaction")
+                : mode.endsWith("-failed-snapshot")
                   ? {
                       ...conflict,
                       response: {
                         ...conflict.response,
-                        output: [
-                          {
-                            type: "compaction",
-                            id: "cmp_pending",
-                            encrypted_content: "synthetic-checkpoint",
-                          },
-                        ],
+                        output: [reasoning, wireMessage("msg_rejected", "")],
                       },
                     }
-                  : mode.endsWith("-failed-snapshot")
-                    ? {
-                        ...conflict,
-                        response: {
-                          ...conflict.response,
-                          output: [reasoning, wireMessage("msg_rejected", "")],
-                        },
-                      }
-                    : conflict,
+                  : conflict,
             ];
       }
       return [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, "Recovered.")])];
