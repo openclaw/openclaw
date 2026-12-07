@@ -1,3 +1,4 @@
+import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
@@ -22,6 +23,7 @@ import {
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import {
   readUsageLatencyInDatabase,
   type UsageLatencyResult,
@@ -94,6 +96,13 @@ export async function executeUsageCostWorker(
   control: WorkerTaskControl,
   readDatabase: ReadDatabase,
 ): Promise<UsageCostWorkerResult> {
+  const checkProgress = () => {
+    control.throwIfCancelled();
+    const { used_heap_size, heap_size_limit } = getHeapStatistics();
+    if (used_heap_size > Math.min(256 * 1024 * 1024, heap_size_limit / 2)) {
+      throw new UsageMemoryLimitError();
+    }
+  };
   const { location, operation } = input;
   const { env } = location;
   channel.consumeInput();
@@ -339,7 +348,7 @@ export async function executeUsageCostWorker(
         readGeneration,
         readRows,
       },
-      throwIfCancelled: control.throwIfCancelled,
+      throwIfCancelled: checkProgress,
     });
   }
   if (operation.kind === "sessions") {
@@ -355,7 +364,7 @@ export async function executeUsageCostWorker(
         readGeneration,
         readRows,
       },
-      throwIfCancelled: control.throwIfCancelled,
+      throwIfCancelled: checkProgress,
     });
   }
 
@@ -571,7 +580,7 @@ export async function executeUsageCostWorker(
     if (completedFiles > 0 && (completedFiles === maxFiles || performance.now() >= batchDeadline)) {
       break;
     }
-    control.throwIfCancelled();
+    checkProgress();
     if (backfill && row && envelope) {
       // One partition read derives both the packed quarter rows and the report table rows.
       const loaded = await loadRollupEntry(row, envelope);
@@ -582,7 +591,10 @@ export async function executeUsageCostWorker(
           quarterDates: loaded.priorQuarterDates,
         });
       if (loaded.entry && derived) {
-        const { partitions, untimestampedRows } = partitionUsageCostRollup(loaded.entry);
+        const { partitions, untimestampedRows } = partitionUsageCostRollup(
+          loaded.entry,
+          checkProgress,
+        );
         pendingQuarters.push(...derived);
         pendingUsageRows.push({
           rollupId: row.key,
@@ -642,7 +654,7 @@ export async function executeUsageCostWorker(
               resolveCosts,
               readGeneration,
               readRows,
-              checkProgress: control.throwIfCancelled,
+              checkProgress,
             });
     } catch (error) {
       // Rescanning bytes that cannot be decoded cannot succeed; the rest of the batch commits.
@@ -666,7 +678,10 @@ export async function executeUsageCostWorker(
       }
       entry = carriedEntry;
     }
-    const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(entry);
+    const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(
+      entry,
+      checkProgress,
+    );
     // Without current report rows, every month rewrites so the rows cover the whole rollup.
     const replacePartitions =
       previous === undefined || !envelope?.projection || quarterGaps.has(file.filePath);

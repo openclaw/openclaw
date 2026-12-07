@@ -1,4 +1,5 @@
 import type { UsageOverviewOptions, UsageOverviewSessionSummary } from "../shared/usage-types.js";
+import { chargeUsagePayload, UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import type {
   CostUsageTotals,
   SessionDailyLatency,
@@ -7,14 +8,14 @@ import type {
 } from "./session-cost-usage.types.js";
 
 /**
- * Overview rows packed for the worker reply: one number vector, interned strings and
+ * Overview rows packed for the worker reply: numeric chunks, interned strings and
  * sparse missing-cost maps. Cloning a few large values is far cheaper than cloning
  * thousands of small objects; the Gateway expands the rows it reports.
  */
 export type UsageOverviewBatch = {
   strings: string[];
-  values: Float64Array;
-  /** Start of each row in `values`; -1 marks a row without usage. */
+  values: Float64Array[];
+  /** Chunk number times VALUES_PER_CHUNK plus the offset in that chunk, or -1. */
   offsets: Int32Array;
   /** [row, target, counts]: target "" is the row, "d<i>" a day and "m<i>" a model entry. */
   missing: Array<[number, string, Record<string, number>]>;
@@ -25,6 +26,8 @@ export type UsageOverviewBatch = {
 const TOTALS_WIDTH = 12;
 const LATENCY_WIDTH = 8;
 const DAY_COUNT_OFFSET = TOTALS_WIDTH + 10 + LATENCY_WIDTH;
+const VALUES_PER_CHUNK = 1 << 20;
+const MAX_CHUNKS = 12;
 
 /** Packed row layout shared by the worker fold (writer) and `readUsageOverviewBatch`. */
 export const ROW = {
@@ -89,10 +92,12 @@ export type UsageOverviewRowCounts = {
 export function createUsageOverviewBatchBuilder() {
   const strings: string[] = [];
   const stringIds = new Map<string, number>();
-  let values = new Float64Array(1 << 16);
+  const chunks: Float64Array[] = [];
+  let values = new Float64Array(new SharedArrayBuffer(1 << 19));
   let length = 0;
   const offsets: number[] = [];
   const missing: UsageOverviewBatch["missing"] = [];
+  const metadataBudget = { remainingBytes: 8 * 1024 * 1024 };
   return {
     intern(value: string | null | undefined): number {
       if (value === undefined || value === null) {
@@ -100,6 +105,7 @@ export function createUsageOverviewBatchBuilder() {
       }
       let id = stringIds.get(value);
       if (id === undefined) {
+        chargeUsagePayload(metadataBudget, 64 + value.length * 2);
         id = strings.length;
         strings.push(value);
         stringIds.set(value, id);
@@ -107,6 +113,7 @@ export function createUsageOverviewBatchBuilder() {
       return id;
     },
     addEmpty() {
+      chargeUsagePayload(metadataBudget, 8);
       offsets.push(-1);
     },
     /**
@@ -125,14 +132,29 @@ export function createUsageOverviewBatchBuilder() {
         counts.tools * TOOL_WIDTH +
         counts.dayModels * DAY_MODEL_WIDTH +
         (counts.hours ? HOUR_VALUES : 0);
-      if (length + size > values.length) {
-        const grown = new Float64Array(Math.max(values.length * 2, length + size));
+      if (size > VALUES_PER_CHUNK) {
+        throw new UsageMemoryLimitError();
+      }
+      if (length + size > VALUES_PER_CHUNK) {
+        if (chunks.length === MAX_CHUNKS - 1) {
+          throw new UsageMemoryLimitError();
+        }
+        chunks.push(values.subarray(0, length));
+        values = new Float64Array(new SharedArrayBuffer(VALUES_PER_CHUNK * 8));
+        length = 0;
+      } else if (length + size > values.length) {
+        const grown = new Float64Array(
+          new SharedArrayBuffer(
+            Math.min(VALUES_PER_CHUNK, Math.max(values.length * 2, length + size)) * 8,
+          ),
+        );
         grown.set(values.subarray(0, length));
         values = grown;
       }
       const base = length;
       length += size;
-      offsets.push(base);
+      chargeUsagePayload(metadataBudget, 8);
+      offsets.push(chunks.length * VALUES_PER_CHUNK + base);
       values[base + DAY_COUNT] = counts.days;
       values[base + MODEL_COUNT] = counts.models;
       values[base + TOOL_COUNT] = counts.tools;
@@ -141,16 +163,18 @@ export function createUsageOverviewBatchBuilder() {
     },
     /** Missing-cost counts: target "" is the row, "d<i>" a day and "m<i>" a model entry. */
     addMissing(row: number, target: string, counts: Record<string, number>) {
+      chargeUsagePayload(metadataBudget, 64);
+      for (const key in counts) {
+        chargeUsagePayload(metadataBudget, 64 + key.length * 2);
+      }
       missing.push([row, target, counts]);
     },
     finish(): UsageOverviewBatch {
-      // Finished rows never change: a shared buffer crosses the worker reply, the
+      // Finished rows never change: shared buffers cross the worker reply, the
       // Gateway snapshot and the overview report without copies.
-      const shared = new Float64Array(new SharedArrayBuffer(length * 8));
-      shared.set(values.subarray(0, length));
       return {
         strings,
-        values: shared,
+        values: length === 0 ? chunks : [...chunks, values.subarray(0, length)],
         offsets: Int32Array.from(offsets),
         missing,
       };
@@ -187,19 +211,21 @@ export function readUsageOverviewSortValue(
   if (sort === undefined || sort === "recent") {
     return undefined;
   }
-  const base = batch.offsets[row]!;
-  if (base < 0) {
+  const offset = batch.offsets[row]!;
+  if (offset < 0) {
     return 0;
   }
+  const values = batch.values[Math.floor(offset / VALUES_PER_CHUNK)]!;
+  const base = offset % VALUES_PER_CHUNK;
   switch (sort) {
     case "tokens":
-      return batch.values[base + TOTALS + 4]!;
+      return values[base + TOTALS + 4]!;
     case "cost":
-      return batch.values[base + TOTALS + 5]!;
+      return values[base + TOTALS + 5]!;
     case "messages":
-      return batch.values[base + MESSAGES]!;
+      return values[base + MESSAGES]!;
     case "errors":
-      return batch.values[base + MESSAGES + 5]!;
+      return values[base + MESSAGES + 5]!;
     default:
       return undefined;
   }
@@ -217,7 +243,7 @@ export function readUsageOverviewBatch(
   if (indices?.length === 0) {
     return [];
   }
-  const { strings, values } = batch;
+  const { strings } = batch;
   const name = (id: number) => (id < 0 ? undefined : strings[id]);
   const missing = new Map<number, Map<string, Record<string, number>>>();
   for (const [row, target, counts] of batch.missing) {
@@ -238,10 +264,12 @@ export function readUsageOverviewBatch(
     }
     return totals;
   };
-  const decode = (base: number, row: number): UsageOverviewSessionSummary | null => {
-    if (base < 0) {
+  const decode = (offset: number, row: number): UsageOverviewSessionSummary | null => {
+    if (offset < 0) {
       return null;
     }
+    const values = batch.values[Math.floor(offset / VALUES_PER_CHUNK)]!;
+    const base = offset % VALUES_PER_CHUNK;
     const totals = withMissing(readTotals(values, base + TOTALS), row, "");
     const latencyCount = values[base + LATENCY]!;
     const dayLatency = (offset: number) => ({
