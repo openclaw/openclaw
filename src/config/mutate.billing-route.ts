@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
-import type { ModelBillingRoutes } from "../commands/doctor/shared/model-billing-route-migration.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -33,9 +32,7 @@ function billingRouteInputs(cfg: OpenClawConfig) {
   };
 }
 
-export async function captureBillingRoutesBeforeCredentialWrite(
-  cfg: OpenClawConfig,
-): Promise<ModelBillingRoutes | undefined> {
+export async function captureBillingRoutesBeforeCredentialWrite(cfg: OpenClawConfig) {
   try {
     const [{ collectModelBillingRoutes }, { getCurrentPluginMetadataSnapshot }] = await Promise.all(
       [
@@ -53,6 +50,10 @@ export async function captureBillingRoutesBeforeCredentialWrite(
   }
 }
 
+type CapturedBillingRoutes = NonNullable<
+  Awaited<ReturnType<typeof captureBillingRoutesBeforeCredentialWrite>>
+>;
+
 /**
  * Names and logs the model consumers whose billing route (API key, subscription, or a CLI
  * runtime's own login) a committed config or credential write moved. Credential writes can
@@ -62,7 +63,7 @@ export async function captureBillingRoutesBeforeCredentialWrite(
 export async function reportCommittedBillingRouteChanges(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
-  credentialChange?: { before: ModelBillingRoutes; profileId: string };
+  credentialChange?: { before: CapturedBillingRoutes; profileId: string };
 }): Promise<string[]> {
   const { before, after } = params;
   try {
