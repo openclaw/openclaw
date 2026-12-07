@@ -1,15 +1,23 @@
 import { beforeAll, expect, it, vi } from "vitest";
+import { streamOpenAIResponses } from "../../../../packages/ai/src/providers/openai-responses.js";
+import "../../../llm/ai-transport-host.js";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { fetchWithSsrFGuard } from "../../../infra/net/fetch-guard.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
+import { isRetryableAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import type { OAuthCredential } from "../../auth-profiles/types.js";
+import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
+import { classifyProviderRuntimeFailureKind } from "../../embedded-agent-helpers/provider-runtime-failure.js";
+import { classifyFailoverSignal } from "../../failover/classify.js";
 import type { ModelCatalogSnapshot } from "../../model-catalog.types.js";
 import { setPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../../prepared-model-runtime.catalog-auth.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { prepareEmbeddedAccessProgramGuard, readDispatchAccessPrograms } from "./access-program.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -134,6 +142,77 @@ it("explains how to recover when the model requires a different Daybreak program
     code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE",
     message:
       "synthetic-model supports Daybreak Red only. This chat requested Daybreak Blue. Turn on Daybreak for this chat to use Daybreak Red.",
+  });
+});
+
+it("preserves an unavailable access program through the Responses transport", async () => {
+  const attempt = attemptWith(discovered);
+  const apiRoute = {
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    authRequirement: "api-key",
+    requestTransportOverrides: "none",
+  } as const;
+  const programs: CyberAccessProgram[] = ["standard", "daybreak_blue"];
+  const snapshot: ModelCatalogSnapshot = {
+    entries: [],
+    routeVariants: [],
+    providerOutcomes: [
+      {
+        provider: "openai",
+        status: "ready",
+        modelAccessPrograms: [
+          {
+            modelId: attempt.modelId,
+            runtimeId: "openclaw",
+            ...apiRoute,
+            cyber: programs,
+          },
+        ],
+      },
+    ],
+  };
+  attempt.authProfileId = undefined;
+  attempt.runtimePlan!.auth.modelRoute = {
+    ...apiRoute,
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+  };
+  attempt.runtimePlan!.auth.selectedAuthMode = "api-key";
+  attempt.preparedModelRuntime = {
+    ...attempt.preparedModelRuntime!,
+    readFullModelCatalog: () => snapshot,
+  };
+  const check = await prepareEmbeddedAccessProgramGuard(attempt);
+  const model = makeProviderModelFixture<"openai-responses">({
+    id: attempt.modelId,
+    provider: "openai",
+    ...apiRoute,
+  });
+  const result = await withGuardedFetchBeforeRequest(check, () =>
+    streamOpenAIResponses(
+      model,
+      { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
+      {
+        apiKey: "synthetic-key",
+        onPayload: () => {
+          programs.splice(1);
+        },
+      },
+    ).result(),
+  );
+  expect({
+    code: result.errorCode,
+    classification: classifyFailoverSignal(buildAssistantFailoverSignal(result)),
+    kind: classifyProviderRuntimeFailureKind(buildAssistantFailoverSignal(result)),
+    retryable: isRetryableAssistantError(result),
+    text: formatUserFacingAssistantErrorText(result),
+  }).toEqual({
+    code: "OPENAI_ACCESS_PROGRAM_UNAVAILABLE",
+    classification: { kind: "reason", reason: "format" },
+    kind: "schema",
+    retryable: false,
+    text: expect.stringMatching(/Daybreak.*model menu/),
   });
 });
 

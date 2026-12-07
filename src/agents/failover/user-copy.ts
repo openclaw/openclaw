@@ -55,6 +55,8 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
   "Another sign-in is still in progress. Wait a moment, then try again.";
+export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
+  "This model can't use this chat's Daybreak setting. Open the model menu to change Daybreak or choose another model.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
@@ -69,7 +71,9 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
             RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
             ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+            : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
+              ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
+              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =
