@@ -299,7 +299,8 @@ suite.define(() => {
         .first();
       await polledVisible(model).toBe(true);
       for (const control of [model, composer.locator(".agent-chat__composer-footer")]) {
-        expect(bottom(await layoutBox(control))).toBeLessThanOrEqual(853);
+        // Focusing the attachment-expanded composer animates it into place.
+        await expect.poll(async () => bottom(await layoutBox(control))).toBeLessThanOrEqual(853);
       }
       await model.press("Enter");
       await waitForControlUiProofSurface(popup, [models]);

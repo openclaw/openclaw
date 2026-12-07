@@ -48,6 +48,8 @@ const repositoryScriptEntries = [
   "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
+  // The Crabbox staging wrapper spawns this independent writer owner by path.
+  "scripts/crabbox-staging-writer-owner.mts!",
   "scripts/build-iroh.mjs!",
   "scripts/generate-model-profile-base.mjs!",
   // The macOS packager verifies the staged app before signing.

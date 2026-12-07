@@ -16,11 +16,7 @@ import { Tabs } from "../../../components/solid/tabs.tsx";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPickerPanel } from "./chat-effort-picker-panel.tsx";
-import {
-  createChatEffortPickerView,
-  formatEffortLabel,
-  type ChatEffortPickerParams,
-} from "./chat-effort-picker.tsx";
+import { createChatEffortPickerView, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -75,6 +71,7 @@ import { saveModelPickerFavoritesTab } from "./model-provider-order.ts";
 registerModelProviderAuthEnglish();
 
 type ChatModelPickerPanelProps = {
+  onDismiss: () => void;
   params: ChatModelPickerParams;
 };
 
@@ -260,11 +257,16 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     search?.clearQuery();
     setSearchExpanded(false);
   };
-  const reasoning = () => preferences()?.thinking;
-  const speed = () => preferences()?.fastMode;
   function PreferencesPanel(props: { value: ChatEffortPickerParams }) {
     const view = createChatEffortPickerView(() => props.value);
-    return <ChatEffortPickerPanel {...props.value} view={view()} embedded />;
+    return (
+      <ChatEffortPickerPanel
+        {...props.value}
+        view={view()}
+        phonePreferences={preferencesActive()}
+        embedded
+      />
+    );
   }
   const prefetchAccounts = () => {
     const provider = state().activeProvider;
@@ -786,7 +788,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           return null;
         }}
       </Show>
-      <Show when={mobile() && (hasPreferences() || canSearch())}>
+      <Show when={mobile()}>
         <div class="chat-controls__sheet-top">
           <Show when={hasPreferences()}>
             <Tabs
@@ -810,38 +812,16 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                   value: "preferences",
                   id: preferencesTabId,
                   panelId: preferencesTabId + "-panel",
-                  label: (
-                    <>
-                      {reasoning()?.options.length
-                        ? formatEffortLabel(reasoning()!.selection.displayLabel)
-                        : undefined}
-                      <Show when={speed()?.supported && speed()}>
-                        {(value) => (
-                          <>
-                            {reasoning()?.options.length ? " · " : ""}
-                            <Icon name="zap" />
-                            {value().currentOverride === "auto"
-                              ? value().label
-                              : t(
-                                  value().currentOverride === "ultrafast"
-                                    ? "chat.modelControls.ultrafast"
-                                    : value().active
-                                      ? "chat.modelControls.fast"
-                                      : "chat.modelControls.standard",
-                                )}
-                          </>
-                        )}
-                      </Show>
-                    </>
-                  ),
+                  label: t("chat.modelControls.effortSpeedTab"),
                 },
               ]}
             />
           </Show>
-          <Show when={!preferencesActive() && canSearch()}>
+          <Show when={canSearch()}>
             <button
               ref={(node) => (searchButton = node)}
               class="chat-controls__sheet-search"
+              style={{ visibility: preferencesActive() ? "hidden" : undefined }}
               type="button"
               aria-label={t("chat.modelControls.searchModels")}
               aria-expanded={searchExpanded() ? "true" : "false"}
@@ -857,7 +837,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                 }
               }}
             >
-              <Icon name={searchExpanded() ? "x" : "search"} />
+              <Icon name="search" />
             </button>
           </Show>
         </div>
@@ -875,6 +855,16 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             <PreferencesPanel value={value()} />
           </div>
         )}
+      </Show>
+      <Show when={mobile()}>
+        <button
+          type="button"
+          class="chat-controls__sheet-close"
+          aria-label={t("chat.modelControls.closePicker")}
+          onClick={() => panel.onDismiss()}
+        >
+          <Icon name="x" />
+        </button>
       </Show>
     </div>
   );

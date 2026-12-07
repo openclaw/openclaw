@@ -1636,6 +1636,7 @@ src/logging/redact-json-tokens.ts
 src/logging/redact-json.ts
 src/logging/redact-linear-matchers.ts
 src/logging/redact-mask.ts
+src/logging/redact-pairing.ts
 src/logging/redact-pattern-runtime.ts
 src/logging/redact-patterns.ts
 src/logging/redact-pem.ts
@@ -1663,6 +1664,7 @@ src/model-catalog/remote-overlay.ts
 src/model-catalog/remote-startup-snapshot.ts
 src/model-catalog/remote-store.read.worker.ts
 src/model-catalog/remote-store.ts
+src/pairing/join-code.ts
 src/plugin-sdk/channel-route.ts
 src/plugin-sdk/doctor-migration-plan-adapter.ts
 src/plugin-sdk/facade-loader.ts
@@ -2702,6 +2704,7 @@ packages/ai/src/model-utils.ts
 packages/ai/src/provider-options.ts
 packages/ai/src/provider-types.ts
 packages/ai/src/providers/anthropic-model-contract.ts
+packages/ai/src/providers/anthropic-progress-update.ts
 packages/ai/src/providers/github-copilot-request-facts.ts
 packages/ai/src/providers/openai-reasoning-effort.ts
 packages/ai/src/providers/openai-responses-terminal-usage.ts

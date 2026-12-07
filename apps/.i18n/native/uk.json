@@ -1593,6 +1593,7 @@
     "native.android.cad294844b0d5b92": "· $phrase",
     "native.android.caf5d7c9fd73b9ad": "Підключитися до цього шлюзу?",
     "native.android.cb4541d4534f81bd": "Оновлено",
+    "native.android.cb5269bf70e96e9a": "Цей збережений Gateway тепер надає сертифікат, якому цей пристрій не довіряє. З’єднання може перехоплюватися. Продовжуйте лише після перевірки нового відбитка на хості Gateway.\n\nНовий SHA-256:\n$fingerprint",
     "native.android.cb60664be55860e8": "Підключіть Gateway, щоб завантажити канали.",
     "native.android.cb6ea8a1a1bcc2f2": "Немає архівованих обговорень",
     "native.android.cb98d7da9c3804fc": "OpenClaw — термінові сповіщення",

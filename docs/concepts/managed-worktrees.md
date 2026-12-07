@@ -833,9 +833,23 @@ If a conversation's worktree was removed by cleanup or deletion, the Control UI
 shows a restore prompt in place of the message composer. Your chat history stays
 visible, and your draft returns with the composer. Choose **Restore workspace**
 to recover its snapshot, including saved uncommitted work. If the registry record
-has no snapshot, **Restore fresh checkout** recreates its recorded branch, or its
-recorded base if that branch is gone. Invalid saved snapshots report an error;
-they never silently fall back to a fresh checkout.
+has no snapshot, **Restore fresh checkout** recreates the recorded branch, or
+falls back to the recorded base if that branch is gone. When the registry record
+is missing but a valid managed checkout still exists on disk, OpenClaw re-adopts
+the record without writing any checkout files and without recording an empty
+provisioned-files manifest, so cleanup cannot assume the checkout has no
+provisioned files. When both the registry record and checkout are missing,
+OpenClaw offers **Restore fresh checkout** (recreating the recorded branch, or
+`HEAD` if that branch is gone) only if the destination path is free, the source
+repository is valid, and no surviving snapshot ref exists. If a Git snapshot ref
+survives after its SQLite registry record and provisioned-files ledger are lost,
+OpenClaw preserves the orphaned snapshot for registry or backup recovery rather
+than substituting a fresh checkout. When the destination is occupied, an orphaned
+snapshot lacks its registry record, or no usable source repository remains,
+OpenClaw cannot restore the workspace automatically. The conversation shows a
+notice instead of a restore button and tells you to ask an administrator to
+recover the original workspace or start a new conversation. Invalid saved
+snapshots report an error and never silently fall back to a fresh checkout.
 
 The button uses the `worktrees.restore` operation. Administrators and the person
 who started the conversation see it; everyone else is asked to have an
