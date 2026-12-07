@@ -54,6 +54,7 @@ import {
   type SessionsPreviewResult,
 } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
+import { transcriptWorkerMemoryErrorMessage } from "../worker-overload-error.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import { PERSONAL_PIN_PROFILE_REQUIRED, prepareSessionPinRead } from "./session-pin-requester.js";
@@ -65,6 +66,16 @@ import { searchRecallSessionTranscripts } from "./sessions-search-recall.js";
 import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+function sessionSearchError(error: unknown) {
+  if (error instanceof SessionMutationAuthorizationChangedError) {
+    throw error;
+  }
+  return errorShapeFromError(ErrorCodes.UNAVAILABLE, error, {
+    message:
+      transcriptWorkerMemoryErrorMessage(error, "sessions.search") ?? formatErrorMessage(error),
+  });
+}
 
 export const sessionReadHandlers: GatewayRequestHandlers = {
   "sessions.search": async (options) => {
@@ -116,16 +127,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           },
         });
       } catch (error) {
-        if (error instanceof SessionMutationAuthorizationChangedError) {
-          throw error;
-        }
-        respond(
-          false,
-          undefined,
-          errorShapeFromError(ErrorCodes.UNAVAILABLE, error, {
-            message: formatErrorMessage(error),
-          }),
-        );
+        respond(false, undefined, sessionSearchError(error));
       }
       return;
     }
@@ -350,14 +352,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       }
       throw new Error("Session search scope changed while reading; retry the request");
     } catch (error) {
-      if (error instanceof SessionMutationAuthorizationChangedError) {
-        throw error;
-      }
-      respond(
-        false,
-        undefined,
-        errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: formatErrorMessage(error) }),
-      );
+      respond(false, undefined, sessionSearchError(error));
     }
   },
   "sessions.list": createPreparedReadHandler((args) => {

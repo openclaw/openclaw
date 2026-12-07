@@ -23,6 +23,7 @@ import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import * as sessionKeyRouting from "../../routing/session-key.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -829,6 +830,36 @@ test("scope reports only authorized cold transcripts without restoring them", as
         sessionKeys: ["agent:main:visible", "agent:main:hidden"],
       }),
     ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 2 });
+  });
+});
+
+test("offers a narrower transcript search when the worker runs out of memory", async () => {
+  await withSearchState(async () => {
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const viewer = ensureProfileForEmail("search-reader@example.test").id;
+    const key = await seed("main", "plans", viewer, "travel plans");
+    const client = identifiedClient(viewer);
+    const failure = new WorkerTaskError(
+      "Worker terminated [task=sessionTranscript.task]",
+      "unavailable",
+      {
+        cause: Object.assign(new Error("JS heap out of memory"), {
+          code: "ERR_WORKER_OUT_OF_MEMORY",
+        }),
+      },
+    );
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockRejectedValue(failure);
+    for (const target of [{ sessionKeys: [key] }, { scope: {} }]) {
+      const result = await search(context, client, { query: "plans", ...target });
+      expect.soft(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: expect.stringMatching(/memory limit.*more specific keywords/i),
+        },
+      });
+    }
   });
 });
 
