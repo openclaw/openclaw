@@ -143,8 +143,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     }
   }, "top");
   const dismissSheet = () => {
-    const restore = editingOrigin && pickerOverlay.containsFocus();
-    if (pickerOverlay.close() && restore) {
+    if (pickerOverlay.close()) {
       editingOrigin?.focus({ preventScroll: true });
     }
   };

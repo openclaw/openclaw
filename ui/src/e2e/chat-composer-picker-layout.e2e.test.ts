@@ -85,6 +85,16 @@ suite.define(() => {
           expect(await interruptions.jsonValue()).toEqual([]);
           expect(await trigger.getAttribute("data-chat-select-value")).toBe(selected);
         }
+        await trigger.tap();
+        await sheet.getByRole("button", { name: "Search models", exact: true }).tap();
+        await sheet.getByRole("combobox", { name: "Search models", exact: true }).tap();
+        await page.keyboard.type("GPT");
+        await sheet.getByRole("tab", { name: "Effort & Speed", exact: true }).tap();
+        await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
+        await sheet.waitFor({ state: "hidden" });
+        expect(await editor.evaluate((node) => node === document.activeElement)).toBe(true);
+        await page.keyboard.type("?");
+        expect(await editor.inputValue()).toBe("Hello!!? world");
         await editor.evaluate((node: HTMLTextAreaElement) => node.blur());
         await trigger.tap();
         await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
