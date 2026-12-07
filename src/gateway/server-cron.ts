@@ -195,7 +195,7 @@ export function buildGatewayCronService(params: {
           scheduler: params.scheduler,
           storePath,
           storeKey: getStoreKey(),
-          getRuntimeConfig,
+          resolveGatewayContext: scheduledGatewayContextResolver,
           getJob: (id) => cron.getJob(id),
           assertCurrent: () => {
             if (streamWatchersStopped || !cronEnabled || !cronTriggersEnabled) {
