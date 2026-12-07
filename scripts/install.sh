@@ -1060,6 +1060,13 @@ run_verified_npm_global_install() {
         return $?
     fi
 
+    if [[ -z "${npm_gateway_before:-}" ]]; then
+        mktempfile npm_gateway_before
+        if [[ -x "$live/openclaw.mjs" ]]; then
+            bounded_probe_output "openclaw daemon status" "$live/openclaw.mjs" daemon status --no-probe --json >"$npm_gateway_before" || : >"$npm_gateway_before"
+        fi
+    fi
+
     # npm retires the live tree before extracting its replacement. Prepare on the
     # same volume, using the original npmrc and the caller's package selector.
     stage="$(mktemp -d "${npm_root%/}/.openclaw.install.XXXXXXXX")" || return 1
@@ -1089,11 +1096,12 @@ fs.unlinkSync(link); fs.symlinkSync(target, link);' "$candidate" || return 1
     # --version reads launcher metadata. Load the CLI with its help shortcut
     # disabled and keep any startup state or compile cache in this staging area.
     mkdir "$stage/cli-home" || return 1
-    env -i HOME="$stage/cli-home" TMPDIR="$stage/cli-home" PATH="$PATH" \
+    # A version-manager shim may need the original HOME to find the selected Node.
+    node -e 'require("node:fs").symlinkSync(process.execPath, process.argv[1])' "$stage/node" || return 1
+    env -i HOME="$stage/cli-home" TMPDIR="$stage/cli-home" PATH="$stage:$PATH" \
         OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH=1 "$candidate/openclaw.mjs" --help >/dev/null || return 1
-    local before release=""
-    mktempfile before
-    if [[ -x "$live/openclaw.mjs" ]] && bounded_probe_output "openclaw daemon status" "$live/openclaw.mjs" daemon status --no-probe --json >"$before"; then
+    local release=""
+    if [[ -s "$npm_gateway_before" ]]; then
         release="$(node -e '
 const fs = require("node:fs"), path = require("node:path");
 const [statusFile, live, candidate] = process.argv.slice(1);
@@ -1113,9 +1121,9 @@ if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runti
     const sockets = port?.listeners ?? [];
     const listeners = sockets.every(l => Number.isSafeInteger(l.pid) && l.pid > 1)
       ? sockets.filter(l => l.pid === pid || l.ppid === pid).map(l => l.pid) : [];
-    process.stdout.write(JSON.stringify({directory: `${stat.dev}:${stat.ino}`, pid, listeners}));
+    process.stdout.write(JSON.stringify({directory: [stat.dev, stat.ino].join(":"), pid, listeners}));
   }
-}' "$before" "$live" "$candidate")" || return 1
+}' "$npm_gateway_before" "$live" "$candidate")" || return 1
     fi
     ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
     publish_macos_npm_package "$candidate" "$live" || return 1
@@ -3231,6 +3239,8 @@ resolve_package_install_spec() {
 
 install_openclaw() {
     local package_name="openclaw"
+    # The first npm attempt records the outgoing Gateway for every retry below.
+    local npm_gateway_before=""
     if [[ -z "${OPENCLAW_VERSION}" ]]; then
         OPENCLAW_VERSION="latest"
     fi
@@ -3471,7 +3481,7 @@ function servingLegacyRelease() {
   const job = service?.runtime?.pid, root = service?.layout?.packageRootReal;
   if (!service?.loaded || !validPid(job) || service.runtime?.status !== "running" || !root) return false;
   const stat = fs.statSync(root, {bigint: true});
-  if (`${stat.dev}:${stat.ino}` !== expected.directory) return false;
+  if ([stat.dev, stat.ino].join(":") !== expected.directory) return false;
 
   const endpoint = new URL(rpc.url ?? gateway?.probeUrl);
   const servicePort = port?.port ?? gateway?.port, host = endpoint.hostname;

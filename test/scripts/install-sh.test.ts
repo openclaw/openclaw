@@ -1021,16 +1021,20 @@ NODE
       OS=macos
       export npm_config_offline=true npm_config_cache="$HOME/cache" npm_config_prefix="$HOME/prefix"
       export LIVE="$npm_config_prefix/lib/node_modules/openclaw"
-      mkdir -p "$LIVE" "$HOME/package/dist" "$npm_config_prefix/bin"
+      mkdir -p "$LIVE" "$HOME/package/dist" "$npm_config_prefix/bin" "$HOME/shims"
+      ln -s "$(node -p 'process.execPath')" "$HOME/selected-node"
+      printf '#!/bin/sh\\nexec "$HOME/selected-node" "$@"\\n' > "$HOME/shims/node"
+      chmod +x "$HOME/shims/node"; export PATH="$HOME/shims:$PATH"
       foreign="../other/lib/node_modules/openclaw/openclaw.mjs"
       ln -s "$foreign" "$npm_config_prefix/bin/openclaw"
       echo '{"buildId":"candidate-build"}' > "$HOME/package/dist/build-info.json"
       echo '{"name":"openclaw","version":"1.0.0"}' > "$LIVE/package.json"
-      touch "$LIVE/previous-release"
+      touch "$LIVE/previous-release" "$HOME/gateway-running"
       cat > "$LIVE/openclaw.mjs" <<'CLI'
 #!/usr/bin/env node
 import fs from "node:fs";
-console.log(JSON.stringify({ service: { loaded: true, runtime: { status: "running" }, layout: { packageRootReal: fs.realpathSync(process.env.LIVE) } } }));
+const loaded = fs.existsSync(process.env.HOME + "/gateway-running");
+console.log(JSON.stringify({ service: { loaded, runtime: { status: loaded ? "running" : "stopped" }, layout: { packageRootReal: fs.realpathSync(process.env.LIVE) } } }));
 CLI
       chmod +x "$LIVE/openclaw.mjs"
       cat > "$HOME/package/package.json" <<'JSON'
@@ -1049,6 +1053,7 @@ CLI
       cd "$HOME" && tar -czf broken.tgz package
       if run_verified_npm_global_install "$HOME/broken.tgz" "$HOME/broken.log"; then exit 1; fi
       [[ -f "$LIVE/previous-release" ]] || exit 1
+      echo 'require("node:fs").unlinkSync(process.env.HOME + "/gateway-running")' >> package/check.cjs
       echo 'process.stdout.write("CLI help")' > package/dist/entry.js
       tar -czf candidate.tgz package
       OPENCLAW_VERSION=candidate.tgz
