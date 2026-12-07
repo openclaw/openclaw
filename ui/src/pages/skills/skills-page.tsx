@@ -90,6 +90,7 @@ export function SkillsPage(props: SkillsPageProps) {
   });
   let active = true;
   let routeDataInitialized = false;
+  let pendingAgentRoute: SkillsRouteData | undefined;
   let accessSignature = "";
   const skills = observeState<SkillsState>({
     ...createSkillsData(),
@@ -153,11 +154,14 @@ export function SkillsPage(props: SkillsPageProps) {
     },
     invalidateRequests: invalidateSkillRequests,
     ensureInitialData: (change) => {
-      if (change.becameConnected && !change.initial) {
-        void loadSkills(data);
+      const reconnect = change.becameConnected && !change.initial;
+      if (reconnect) {
         void library.load(change.snapshot);
       }
       ensureInitialData();
+      if (reconnect && routeDataInitialized && !pendingAgentRoute) {
+        void loadSkills(data);
+      }
     },
   });
   // Unrelated skill publications must not re-arm the detail boundary.
@@ -283,10 +287,10 @@ export function SkillsPage(props: SkillsPageProps) {
           retirePresentation();
         }
         admittedSurface = current.surface;
-        syncSelection();
         if (!previous || current.route !== previous.route) {
           applyRouteData(current.route);
         }
+        syncSelection();
         ensureInitialData();
       }
       pageRoute.synchronizeReads(current.skillPage, previous?.skillPage);
@@ -404,6 +408,9 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function reconcileAgentState() {
+    if (pendingAgentRoute) {
+      return;
+    }
     const agentState = context.agents.state;
     const previousAgentId = data.skillsAgentId;
     setSkillsAgentId(data, agentSelection().state.selectedId, retirePresentation);
@@ -443,17 +450,29 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function applyRouteData(route: SkillsRouteData | undefined) {
+    pendingAgentRoute = undefined;
     if (!route) {
       return;
     }
     routeDataInitialized = true;
-    if (!gateway.isRouteDataCurrent(route) || route.agents !== context.agents || !canReadSkills()) {
+    if (route.gateway !== context.gateway || route.agents !== context.agents) {
       return;
     }
     const selection = agentSelection().state;
     // A preload may finish after another explicit choice, including an A→B→A switch.
     if (agentSelection().intentRevision !== route.selectionIntentRevision) {
       reconcileAgentState();
+      return;
+    }
+    if (route.gatewaySnapshot.phase !== "connected") {
+      // A cold address can commit before hello. Keep its target until the roster can resolve it.
+      if (route.requestedAgentId) {
+        pendingAgentRoute = route;
+        setSkillsAgentId(data, null, retirePresentation);
+      }
+      return;
+    }
+    if (!gateway.isRouteDataCurrent(route) || !canReadSkills()) {
       return;
     }
     setSkillsAgentId(data, route.selectedAgentId, retirePresentation);
@@ -487,6 +506,20 @@ export function SkillsPage(props: SkillsPageProps) {
         void loadAgents();
       }
       return;
+    }
+    const route = pendingAgentRoute;
+    pendingAgentRoute = undefined;
+    const selection = agentSelection();
+    if (
+      route?.requestedAgentId &&
+      route.gateway === context.gateway &&
+      route.agents === context.agents &&
+      route.selectionIntentRevision === selection.intentRevision &&
+      agentState.agentsList.agents.some((agent) => agent.id === route.requestedAgentId) &&
+      selection.state.selectedId !== route.requestedAgentId
+    ) {
+      setSkillsAgentId(data, route.requestedAgentId, retirePresentation);
+      selection.set(route.requestedAgentId);
     }
     reconcileAgentState();
     if (!data.skillsReport && !data.skillsLoading && !data.skillsError) {

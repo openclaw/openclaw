@@ -8,6 +8,12 @@ import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
+  extractObservedOverflowContextWindow,
+  extractObservedOverflowTokenCount,
+  isCompactionFailureError,
+} from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import {
   createAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -460,6 +466,17 @@ describe("warm text compaction at the request boundary", () => {
     expect(JSON.stringify(appended)).not.toContain("cache_control");
   });
 
+  it("summarizes cold when the warm request cannot carry its output in the window", async () => {
+    // The next request (~10.6k) fits the 12k window on its own, but not with 4k of output.
+    replies = ["summary"];
+    const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    // The cold summary asks for its own output ceiling (80% of the 2k reserve).
+    expect(requests[0]?.max_tokens).toBe(1_600);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
   it("forbids a tool call in the summary where tool_choice is outside the cache key", async () => {
     replies = ["tool-unless-none"];
     const f = await fixture();
@@ -702,6 +719,7 @@ describe("engine-requested compaction at the request boundary", () => {
         const boundary = createEngineRequestedCompactionBoundary({
           session,
           runId: "engine-run",
+          contextTokenBudget: 8_000,
           isToolBoundarySafe: () => safe || declined,
           compactionRequested: () => true,
           onRequested,
@@ -735,6 +753,59 @@ describe("engine-requested compaction at the request boundary", () => {
       ),
     ).toHaveLength(1);
     expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+  });
+});
+
+describe("context engine view admission", () => {
+  it.each([
+    // The fixture window is 32,000 tokens.
+    ["sends a view over the reserve that still fits the window", 30_000, 1],
+    ["refuses a view over the window", 33_000, 0],
+  ] as const)("%s", async (_name, viewTokens, sent) => {
+    const manager = SessionManager.inMemory();
+    const f = await fixture({
+      history: manager,
+      compactBeforeRequest: (session) => {
+        const boundary = createEngineRequestedCompactionBoundary({
+          session,
+          runId: "engine-view-run",
+          contextTokenBudget: 8_000,
+          isToolBoundarySafe: () => true,
+          compactionRequested: () => false,
+          onRequested: () => {},
+        });
+        // The engine's assembled view, not the transcript, is what the provider receives.
+        return (streamFn, activeModel, context, ...rest) =>
+          boundary(
+            streamFn,
+            activeModel,
+            {
+              ...context,
+              messages: [
+                { role: "user", content: "x".repeat(viewTokens * 4), timestamp: 1 },
+                ...context.messages,
+              ],
+            },
+            ...rest,
+          );
+      },
+    });
+    replies = ["done"];
+    await f.submit();
+    expect(requests).toHaveLength(sent);
+    // Overflow recovery reads the refusal from the failed model step.
+    const failed = f.session.messages.findLast((message) => message.role === "assistant");
+    const error = failed?.stopReason === "error" ? failed.errorMessage : undefined;
+    expect(error).toEqual(
+      sent ? undefined : expect.stringMatching(/prompt is too long: \d+ tokens > 32000 maximum/),
+    );
+    if (error) {
+      // Recovery reads the refused size as an overflow and never records it as a serving window.
+      expect(isLikelyContextOverflowError(error)).toBe(true);
+      expect(isCompactionFailureError(error)).toBe(false);
+      expect(extractObservedOverflowTokenCount(error)).toBeGreaterThan(32_000);
+      expect(extractObservedOverflowContextWindow(error)).toBeUndefined();
+    }
   });
 });
 

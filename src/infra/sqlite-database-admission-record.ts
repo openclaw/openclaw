@@ -135,7 +135,10 @@ export function pruneSqliteDatabaseWriteScopes(record: Admission): boolean {
   return changed;
 }
 
-export type Admission = SqliteAdmissionDescriptors & {
+export type Admission = {
+  descriptor: number;
+  // Workers started after a package swap can inherit a single-descriptor host's records.
+  racingDescriptor?: SqliteAdmissionDescriptors["racingDescriptor"];
   identity: string;
   physicalIdentity: DatabaseFileIdentity;
   location: string;
@@ -190,7 +193,8 @@ export function isSqliteDatabaseAdmissionRetired(
 ): boolean {
   return (
     Atomics.load(generation, SqliteDatabaseGenerationSlot.retired) !== 0 ||
-    Atomics.load(record.racingDescriptor, 0) < EMPTY_DESCRIPTOR
+    (record.racingDescriptor !== undefined &&
+      Atomics.load(record.racingDescriptor, 0) < EMPTY_DESCRIPTOR)
   );
 }
 
@@ -536,7 +540,14 @@ export class SqliteDatabaseAdmissionRegistry {
   retireDescriptor(identity: string, options: { requireSoleDescriptor?: boolean }): boolean {
     const record = this.records.get(identity);
     const owner = this.descriptors.get(identity) ?? record;
-    if (!owner || !closeSqliteAdmissionDescriptors(owner, identity, options)) {
+    if (
+      !owner?.racingDescriptor ||
+      !closeSqliteAdmissionDescriptors(
+        { descriptor: owner.descriptor, racingDescriptor: owner.racingDescriptor },
+        identity,
+        options,
+      )
+    ) {
       return false;
     }
     if (record) {

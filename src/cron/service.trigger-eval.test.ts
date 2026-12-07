@@ -688,19 +688,23 @@ describe("cron trigger evaluation", () => {
 
   it("preserves a replacement committed during a suspended quiet evaluation", async () => {
     const { h, jobId, run, resolve } = await pendingEvaluation({
+      schedule: { kind: "every", everyMs: 3_600_000 },
       trigger: { script: 'return "old"' },
     });
-    await h.cron.update(jobId, {
+    vi.setSystemTime(Date.now() + 1_000);
+    const edited = await h.cron.update(jobId, {
       trigger: { script: 'return "replacement"' },
       state: { triggerState: { owner: "latest edit" } },
     });
+    vi.setSystemTime(Date.now() + 15_000);
     resolve(evaluated(false, { state: { owner: "obsolete" } }));
     expect(await run).toEqual({ ok: true, ran: true });
     const stored = h.cron.getJob(jobId);
     expect(stored?.trigger).toEqual({ script: 'return "replacement"' });
     expect(stored?.state.triggerState).toEqual({ owner: "latest edit" });
     expect(stored?.state.lastTriggerEvalAtMs).toBeUndefined();
-    expect(stored?.state.nextRunAtMs).toEqual(expect.any(Number));
+    expect(stored?.state.nextRunAtMs).toBe(edited.state.nextRunAtMs);
+    expect(await h.cron.run(jobId, "due")).toEqual({ ok: true, ran: true });
   });
 
   it("admits the edited interval at its saved time when the old trigger fails", async () => {

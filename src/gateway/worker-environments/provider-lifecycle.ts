@@ -746,6 +746,8 @@ export function createWorkerProviderLifecycle(
     refreshPreparedEnvironment: createPreparedWorkerRefresh({
       ...options,
       signal: options.ownerSignal,
+      yieldInspection: (environmentId, providerId) =>
+        dedicatedLeases.yieldPreparedInspection(environmentId, providerFor(providerId)),
       confirmLease: async (record, signal) => {
         // Provisioning or maintenance already took custody of this exact node lease.
         // Restored reserves have no process-local observation and must inspect first.

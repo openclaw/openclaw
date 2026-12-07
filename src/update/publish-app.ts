@@ -58,7 +58,7 @@ export async function publishAppRelease(
     }
     // A retry reuses the identical build it already published.
     if (!(await fs.stat(release).catch(() => null))) {
-      const staging = await allocateStaging({ kind: "package", id: buildId }, prefix);
+      const staging = await allocateStaging({ id: buildId }, prefix);
       const mode = fsConstants.COPYFILE_FICLONE;
       await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
       release = await publishStaging(staging);
