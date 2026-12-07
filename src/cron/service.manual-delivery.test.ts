@@ -28,9 +28,11 @@ it.each([
   ["due", "06:05", FOUR_HOURS_MS, false, false, false],
   ["due", "12:00", 5 * 60_000, false, false, false],
   ["due", "06:05", FOUR_HOURS_MS, true, true, false],
+  ["due", "06:05", 5 * 60_000, true, false, false, "01:00"],
+  ["due", "12:00", 5 * 60_000, false, false, false, "01:00"],
 ] as const)(
-  "delivers %s after clear %s and delay %s (delivered: %s, new window: %s)",
-  (mode, clearTime, delayMs, delivered, newWindow, reloadLegacyState) =>
+  "delivers %s after edit %s and delay %s (delivered: %s, new window: %s)",
+  (mode, clearTime, delayMs, delivered, newWindow, reloadLegacyState, replacementStart?: string) =>
     withOpenClawTestState(
       { layout: "state-only", prefix: "openclaw-cron-manual-delivery-" },
       async (state) => {
@@ -125,7 +127,11 @@ it.each([
               await cron.start();
             }
             now = Date.parse(`2026-03-18T${clearTime}:00Z`);
-            await cron.update(job.id, { activeHours: null });
+            await cron.update(job.id, {
+              activeHours: replacementStart
+                ? { start: replacementStart, end: "22:00", timezone: "UTC" }
+                : null,
+            });
             await cron.run(job.id, "due");
             expect(cron.getJob(job.id)?.state.admissionDeferred?.reason).toContain("busy");
             expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(scheduledAt);
