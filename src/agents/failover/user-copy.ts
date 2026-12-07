@@ -56,7 +56,7 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
 export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
   "Another sign-in is still in progress. Wait a moment, then try again.";
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
-  "This model can't use this chat's Daybreak setting. Choose another model.";
+  "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>

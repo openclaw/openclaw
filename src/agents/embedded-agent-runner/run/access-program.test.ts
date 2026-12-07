@@ -213,7 +213,7 @@ it("preserves an unavailable access program through the Responses transport", as
     classification: { kind: "reason", reason: "format" },
     kind: "schema",
     retryable: false,
-    text: expect.stringMatching(/Daybreak.*another model/),
+    text: expect.stringMatching(/Turn Daybreak off for this chat.*choose another model/),
   });
 });
 
