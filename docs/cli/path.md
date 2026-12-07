@@ -563,7 +563,7 @@ openclaw path emit ./gateway.jsonc --json
 | ---- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `0`  | Success. `resolve` and `find` found a match, or `set` completed a write or dry-run preview.                                   |
 | `1`  | No match, invalid `validate` input, missing required arguments, or a rejected `set` (including `--diff` without `--dry-run`). |
-| `2`  | Path or file parse errors reported by other verbs, or a refused pattern.                                                      |
+| `2`  | Path or file parse errors (including invalid `set` addresses), or a refused pattern.                                          |
 
 ## Output mode
 
@@ -571,9 +571,9 @@ openclaw path emit ./gateway.jsonc --json
 stdout is piped or redirected. `--json` and `--human` override the
 auto-detection.
 
-Errors such as an unparseable `resolve` address or an unsupported `find` pattern
-write `{ ok: false, error: { type: "cli_error", code, message } }` to stdout in
-JSON mode and a diagnostic to stderr in human mode. Invalid `validate` input
+Errors such as an unparseable `resolve` or `set` address, or an unsupported
+`find` pattern, write `{ ok: false, error: { type: "cli_error", code, message } }`
+to stdout in JSON mode and a diagnostic to stderr in human mode. Invalid `validate` input
 instead writes `{ valid: false, code, message }`, and `set --diff` without
 `--dry-run` writes `{ ok: false, reason: "--diff requires --dry-run" }`. Both
 of those results go to stdout in JSON and human modes.
