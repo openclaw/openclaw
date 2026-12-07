@@ -576,6 +576,37 @@ describe("writer retirement across path spellings of one database", () => {
     expect(writer.close).toHaveBeenCalled();
   });
 
+  it("keeps the writer lease when the other spelling's reader failed before this spelling settles", async () => {
+    const order: string[] = [];
+    const gate = createDeferredCore();
+    const writer = registerWriter(order);
+    const failing = registerReader(alias, "alias reader", order, async () => {
+      throw new Error("reader close failed");
+    });
+    const held = registerReader(canonical, "canonical reader", order, () => gate.promise);
+    const closing = closeDatabases(root);
+    void closing.catch(() => {});
+    try {
+      // The failed close settles first and leaves failed-close custody without a promise.
+      await vi.waitFor(() => expect(failing.close).toHaveBeenCalledOnce());
+      for (let turn = 0; turn < 10; turn += 1) {
+        await nextTurn();
+      }
+      gate.resolve();
+      await expect(closing).rejects.toThrow("Agent database close failed");
+      expect(order).toEqual(["canonical reader"]);
+      expect(writer.close).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
+      failing.close.mockImplementation(async () => {});
+      await closeDatabases(root);
+      writer.unregister();
+      failing.unregister();
+      held.unregister();
+    }
+    expect(writer.close).toHaveBeenCalled();
+  });
+
   it("keeps cleanup lexical and lets unrelated databases retire independently", async () => {
     const order: string[] = [];
     const gate = createDeferredCore();

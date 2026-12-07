@@ -365,18 +365,27 @@ export async function joinAgentDatabaseAliasReaders(
       spellings.add(resource.path);
     }
   }
-  const pending = [...resources.closing].flatMap(([resource, operation]) =>
-    operation &&
-    !resource.retireAfterResources &&
-    (!cleanupOwner || resource.cleanupOwner === cleanupOwner) &&
-    [...spellings].some((pathname) =>
-      matchesAgentDatabaseClose({ path: pathname, agentId: selection.agentId }, resource),
-    )
-      ? [operation]
-      : [],
+  const aliasReaders = () =>
+    [...resources.closing].filter(
+      ([resource]) =>
+        !resource.retireAfterResources &&
+        (!cleanupOwner || resource.cleanupOwner === cleanupOwner) &&
+        [...spellings].some((pathname) =>
+          matchesAgentDatabaseClose({ path: pathname, agentId: selection.agentId }, resource),
+        ),
+    );
+  const results = await Promise.allSettled(
+    aliasReaders().flatMap(([, operation]) => (operation ? [operation] : [])),
   );
-  const results = await Promise.allSettled(pending);
   const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (errors.length === 0) {
+    // A reader whose close already failed keeps custody without a promise; it may still hold a handle.
+    for (const [resource, operation] of aliasReaders()) {
+      if (!operation) {
+        errors.push(new Error(`Agent database reader close failed earlier: ${resource.path}`));
+      }
+    }
+  }
   if (errors.length > 0) {
     throw new AggregateError(errors, "Agent database alias reader drainage failed");
   }
