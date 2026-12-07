@@ -1,0 +1,155 @@
+import { createServer, request } from "node:http";
+import path from "node:path";
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import {
+  type ControlUiMockGatewayScenario,
+  createControlUiMockBootstrapConfig,
+  createControlUiMockGatewayInitScript,
+} from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Update dialog chunk recovery" });
+const config = { update: { auto: { enabled: false }, channel: "stable" } };
+const scenario: ControlUiMockGatewayScenario = {
+  updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+  featureMethods: ["config.get", "config.set", "update.run", "update.status"],
+  methodResponses: {
+    "config.get": {
+      config,
+      hash: "synthetic-update",
+      issues: [],
+      raw: JSON.stringify(config),
+      runtimeConfig: config,
+      valid: true,
+    },
+    "update.status": {
+      updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    },
+  },
+};
+
+// Playwright routing disables the browser HTTP cache, so a real proxy stands in for the edge.
+async function startReleaseSwitchProxy(upstream: URL) {
+  const missing = /\/assets\/update-(?:confirmation\.runtime|git-revisions)-[\w-]+\.(?:js|css)$/u;
+  const misses = new Map<string, number>();
+  const state = { oldRelease: true };
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", upstream).pathname;
+    if (pathname === CONTROL_UI_BOOTSTRAP_CONFIG_PATH) {
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify(createControlUiMockBootstrapConfig(scenario)));
+      return;
+    }
+    if (missing.test(pathname)) {
+      misses.set(pathname, (misses.get(pathname) ?? 0) + 1);
+      if (state.oldRelease) {
+        // The previous release lacks this chunk; the edge applies its default browser TTL.
+        res.writeHead(404, { "content-type": "text/plain", "cache-control": "max-age=14400" });
+        res.end("Not Found");
+        return;
+      }
+    }
+    const forwarded = request(
+      new URL(req.url ?? "/", upstream),
+      { method: req.method, headers: { ...req.headers, host: upstream.host } },
+      (upstreamResponse) => {
+        res.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+        upstreamResponse.pipe(res);
+      },
+    );
+    forwarded.on("error", () => res.destroy());
+    req.pipe(forwarded);
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  expect.assert(address && typeof address !== "string");
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/`,
+    state,
+    misses,
+    close: async () => {
+      server.closeAllConnections();
+      await server[Symbol.asyncDispose]();
+    },
+  };
+}
+
+async function clickUpdate(page: Page) {
+  await page
+    .locator(".updates-timeline")
+    .getByRole("button", { name: "Update and restart", exact: true })
+    .click();
+}
+
+suite.define(() => {
+  it("recovers the update dialog after an edge cached a missing chunk across a release switch", async () => {
+    const proxy = await startReleaseSwitchProxy(new URL(suite.server.baseUrl));
+    try {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ context, page }) => {
+          await context.addInitScript({ content: createControlUiMockGatewayInitScript(scenario) });
+          const confirm = (target: Page) =>
+            target
+              .locator("openclaw-modal-dialog")
+              .getByRole("button", { name: "Update and restart", exact: true });
+          // While the previous release serves, each failure shows guidance and schedules a
+          // guarded document reload, so read the message in the same poll that clicks.
+          await page.goto(`${proxy.baseUrl}settings/updates`);
+          const alert = page.locator(".updates-layout [role=alert]");
+          let message = "";
+          await expect
+            .poll(
+              async () => {
+                if (!(await alert.isVisible())) {
+                  await clickUpdate(page).catch(() => undefined);
+                }
+                message = (await alert.textContent({ timeout: 1_000 }).catch(() => null)) ?? "";
+                if (message) {
+                  await page.screenshot({
+                    path: path.join(suite.artifactDir, "update-chunk-missing.png"),
+                    animations: "disabled",
+                  });
+                }
+                return message;
+              },
+              { timeout: 30_000 },
+            )
+            .toContain("Some interface files could not be downloaded.");
+          expect(message).not.toContain("/assets/");
+          expect(proxy.misses.size).toBeGreaterThan(0);
+
+          // The new release now serves every chunk, but the browser still holds the cached 404s.
+          proxy.state.oldRelease = false;
+          const current = await context.newPage();
+          const before = new Map(proxy.misses);
+          await current.goto(`${proxy.baseUrl}settings/updates`);
+          await expect
+            .poll(
+              async () => {
+                if (!(await confirm(current).isVisible())) {
+                  await clickUpdate(current).catch(() => undefined);
+                }
+                return confirm(current).isVisible();
+              },
+              { timeout: 30_000 },
+            )
+            .toBe(true);
+          expect([...proxy.misses].some(([asset, count]) => count > (before.get(asset) ?? 0))).toBe(
+            true,
+          );
+          await current.screenshot({
+            path: path.join(suite.artifactDir, "update-chunk-recovered.png"),
+            animations: "disabled",
+          });
+        },
+      );
+    } finally {
+      await proxy.close();
+    }
+  });
+});
