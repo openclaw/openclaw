@@ -12,7 +12,6 @@ import type { AcpSessionStore } from "@openclaw/acp-core/session";
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
-import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
@@ -626,14 +625,7 @@ export class AcpTranslatorPromptStream {
     const signal =
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
       new AbortController().signal;
-    return recoverTerminalReply({
-      runId: pending.idempotencyKey,
-      scope: { sessionKey: pending.sessionKey },
-      result,
-      request: (method, params, requestSignal) =>
-        this.gateway.request(method, params, { signal: requestSignal }),
-      signal,
-    }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
+    return this.agentEvents.readCommittedReply(pending, result, signal);
   }
 
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
@@ -656,9 +648,10 @@ export class AcpTranslatorPromptStream {
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
   ): Promise<void> {
+    const disconnectContext = pending.disconnectContext;
     const reply = await this.readCommittedReply(pending, result);
     // A live final or cancellation can win while history is being read.
-    if (!this.claimPendingPrompt(pending)) {
+    if (pending.disconnectContext !== disconnectContext || !this.claimPendingPrompt(pending)) {
       return;
     }
     const sentText = pending.sentText ?? "";

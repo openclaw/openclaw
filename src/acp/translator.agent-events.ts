@@ -2,6 +2,7 @@ import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
+import { recoverTerminalReplyWithMessages } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
 import {
@@ -19,7 +20,11 @@ import {
   type GatewayExecApprovalDetails,
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import type {
+  AcpAgentWaitResult,
+  AcpPendingApprovalRelay,
+  AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 export class AcpTranslatorAgentEvents {
@@ -200,6 +205,79 @@ export class AcpTranslatorAgentEvents {
       record: true,
       update,
     });
+  }
+
+  async readCommittedReply(
+    pending: AcpPendingPrompt,
+    result: AcpAgentWaitResult | undefined,
+    signal: AbortSignal,
+  ) {
+    const disconnectContext = pending.disconnectContext;
+    const tools = new Map<string, { result: unknown; isError: boolean }>();
+    const reply = await recoverTerminalReplyWithMessages(
+      {
+        runId: pending.idempotencyKey,
+        scope: { sessionKey: pending.sessionKey },
+        result,
+        request: (method, params, requestSignal) =>
+          this.gateway.request(method, params, { signal: requestSignal }),
+        signal,
+      },
+      result && pending.toolCalls?.size
+        ? (message) => {
+            const standalone = message.role === "toolResult";
+            const blocks = standalone ? [message] : message.content;
+            for (const block of Array.isArray(blocks) ? blocks : []) {
+              if (!isRecord(block)) {
+                continue;
+              }
+              const id = block.toolCallId ?? block.tool_use_id ?? block.id;
+              if (typeof id !== "string" || !pending.toolCalls?.has(id)) {
+                continue;
+              }
+              const type = typeof block.type === "string" ? block.type.toLowerCase() : undefined;
+              if (standalone || type === "tool_result" || type === "toolresult") {
+                tools.set(id, {
+                  isError: block.isError === true || block.is_error === true,
+                  result:
+                    typeof block.content === "string"
+                      ? block.content
+                      : { content: block.content, details: block.details },
+                });
+              } else if (type === "toolcall" || type === "tool_use") {
+                // A later occurrence of the same ID must not inherit an earlier result.
+                tools.delete(id);
+              }
+            }
+          }
+        : undefined,
+    ).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
+    if (!reply.unavailable) {
+      for (const [toolCallId, data] of tools) {
+        if (
+          pending.disconnectContext !== disconnectContext ||
+          this.pendingPrompts.get(pending.sessionId) !== pending
+        ) {
+          break;
+        }
+        if (pending.toolCalls?.has(toolCallId)) {
+          await this.handleAgentEvent({
+            type: "event",
+            event: "agent",
+            payload: {
+              sessionKey: pending.sessionKey,
+              runId: pending.idempotencyKey,
+              stream: "tool",
+              data: { phase: "result", toolCallId, ...data },
+            },
+          });
+        }
+      }
+    }
+    const disposition = result?.terminalReply?.disposition;
+    return disposition === "silent" || disposition === "empty"
+      ? { outputText: undefined, unavailable: undefined }
+      : reply;
   }
 
   handleExecApprovalRequestEvent(evt: EventFrame): void {

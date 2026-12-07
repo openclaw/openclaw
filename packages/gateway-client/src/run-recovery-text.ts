@@ -6,17 +6,30 @@ export type RecoveryRequest = (
   signal: AbortSignal,
 ) => Promise<unknown>;
 
-export async function recoverTerminalReply(params: {
+type RecoveryParams = {
   runId: string;
   scope: { sessionKey?: string; agentId?: string; sessionId?: string };
   result: unknown;
   request: RecoveryRequest;
   signal: AbortSignal;
-}): Promise<{ outputText?: string; unavailable?: string }> {
+};
+
+export function recoverTerminalReply(
+  params: RecoveryParams,
+): Promise<{ outputText?: string; unavailable?: string }> {
+  return recoverTerminalReplyWithMessages(params);
+}
+
+/** ACP can consume tool results from the same verified history read. */
+export async function recoverTerminalReplyWithMessages(
+  params: RecoveryParams,
+  onMessage?: (message: Record<string, unknown>) => void,
+): Promise<{ outputText?: string; unavailable?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
   const disposition = asRecord(result.terminalReply).disposition;
-  if (disposition === "silent" || disposition === "empty") {
+  const noReply = disposition === "silent" || disposition === "empty";
+  if (noReply && !onMessage) {
     return { outputText: "" };
   }
   if (!scope.sessionKey) {
@@ -35,7 +48,8 @@ export async function recoverTerminalReply(params: {
   const matches = (message: Record<string, unknown>) => {
     const metadata = asRecord(message["__openclaw"]);
     return (
-      message.role === "assistant" &&
+      (message.role === "assistant" ||
+        (onMessage !== undefined && message.role === "toolResult")) &&
       asRecord(message.openclawStreamFallback).source !== "segment" &&
       (metadata.runId === runId ||
         (idempotencyKey !== undefined && metadata.idempotencyKey === idempotencyKey))
@@ -86,11 +100,13 @@ export async function recoverTerminalReply(params: {
     }
     const messages = pages.flat();
     if (
-      messages.length === 0 ||
-      (idempotencyKey !== undefined &&
-        !messages.some(
-          (message) => asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
-        ))
+      !noReply &&
+      !messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          (idempotencyKey === undefined ||
+            asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey),
+      )
     ) {
       return { unavailable: "reply-not-found" };
     }
@@ -106,6 +122,10 @@ export async function recoverTerminalReply(params: {
         seen.add(metadata.id);
       }
       if (metadata.truncated === true) {
+        // An incomplete optional tool row must not prevent recovering the reply.
+        if (message.role === "toolResult") {
+          continue;
+        }
         if (typeof metadata.id !== "string") {
           return { unavailable: "message-identity-unavailable" };
         }
@@ -121,6 +141,10 @@ export async function recoverTerminalReply(params: {
         ) {
           return { unavailable: "full-message-unavailable" };
         }
+      }
+      onMessage?.(message);
+      if (noReply || message.role !== "assistant") {
+        continue;
       }
       const content = typeof message.text === "string" ? message.text : message.content;
       if (typeof content !== "string" && !Array.isArray(content)) {

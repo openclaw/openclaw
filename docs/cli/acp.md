@@ -53,6 +53,8 @@ Gateway failure explanations appear as `[OpenClaw interruption]` message updates
 
 If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel.
 
+If the turn finished while the bridge was disconnected, the editor receives saved results for tools it already showed as running when those results are available in the run's history. The bridge does not send the prompt again.
+
 ## Known limitations
 
 - ACP v1 cannot retract or replace text already displayed. Repeated snapshots of the same item append only a suffix that extends the displayed text; incompatible rewrites are ignored rather than replayed as duplicated narration.

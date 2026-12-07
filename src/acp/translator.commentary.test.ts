@@ -40,7 +40,7 @@ async function createHarness() {
         ? [`${update.toolCallId}:${update.status}`]
         : [];
     });
-  return { answer, chat, preamble, tool, round, finish, updates };
+  return { ...harness, prompt, runId, answer, chat, preamble, tool, round, finish, updates };
 }
 
 let h: Awaited<ReturnType<typeof createHarness>>;
@@ -60,6 +60,61 @@ it("preserves narration and the answer when the replacement is deferred", async 
   await h.answer(answer);
   expect(h.updates()).toEqual(["I will", " read the sample now.", ...readUpdates, answer]);
 });
+
+it.each([false, true])(
+  "settles a displayed tool that ended offline (error=%s)",
+  async (isError) => {
+    await h.tool("read", "start");
+    const content = [{ type: "text", text: isError ? "Sample unavailable" : "Sample ready" }];
+    const metadata = { runId: h.runId };
+    const savedResult = isError
+      ? { role: "toolResult", toolCallId: "read", isError, content, __openclaw: metadata }
+      : {
+          role: "assistant",
+          content: [{ type: "tool_result", tool_use_id: "read", content }],
+          __openclaw: metadata,
+        };
+    h.request.mockImplementation(async (method) => {
+      if (method === "agent.wait") {
+        return { status: "ok", terminalReply: { disposition: isError ? "silent" : "visible" } };
+      }
+      if (method === "chat.history") {
+        return {
+          messages: [
+            savedResult,
+            ...(isError ? [] : [{ role: "assistant", content: "Finished.", __openclaw: metadata }]),
+            {
+              role: "toolResult",
+              toolCallId: "read",
+              isError: !isError,
+              content: [{ type: "text", text: "Another run's result" }],
+              __openclaw: { runId: "another-run" },
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    h.agent.handleGatewayDisconnect("closed");
+    h.agent.handleGatewayReconnect();
+    await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.updates()).toEqual([
+      "read:in_progress",
+      isError ? "read:failed" : "read:completed",
+      ...(isError ? [] : ["Finished."]),
+    ]);
+    expect(h.sessionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "read",
+          content: [{ type: "content", content: content[0] }],
+        }),
+      }),
+    );
+    expect(h.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+  },
+);
 
 it("delivers the complete answer after two tool rounds", async () => {
   const answer = "Verified.";
