@@ -1,4 +1,7 @@
-import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderFailoverErrorContext,
+  ProviderRuntimeModel,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ProviderFastModePolicyContext,
   ProviderNativeWebSearchPolicyContext,
@@ -73,4 +76,32 @@ export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): bool
     return undefined;
   }
   return resolveServiceTiers(ctx)?.includes("priority") ?? false;
+}
+
+export function classifyClawRouterFailoverReason({
+  provider,
+  status,
+  code,
+  errorMessage,
+}: ProviderFailoverErrorContext): "route_unavailable" | undefined {
+  if (provider?.trim().toLowerCase() === "clawrouter" && status === 403) {
+    if (code === "model_not_allowed") {
+      return "route_unavailable";
+    }
+    if (code === undefined || code === "403") {
+      try {
+        const body = asOptionalRecord(JSON.parse(errorMessage.replace(/^403:\s*/, "")));
+        if (asOptionalRecord(body?.error)?.code === "model_not_allowed") {
+          return "route_unavailable";
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return provider?.trim().toLowerCase() === "clawrouter" &&
+    status === 400 &&
+    /\bcredit balance is too low\b/i.test(errorMessage)
+    ? "route_unavailable"
+    : undefined;
 }
