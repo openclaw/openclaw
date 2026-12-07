@@ -355,17 +355,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Overflow recovery narrows the request budget to the window the endpoint serves,
       // which can be smaller than the catalog window.
       const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
-      // Dense content measures above the local estimate. Scale the cold history by the
-      // provider's measurement over the history it measured, so history and output fit.
-      const measured = estimateContextTokens(this.agent.state.messages);
-      const measuredScale =
-        measured.lastUsageIndex === null
-          ? 1
-          : measured.usageTokens /
+      const { messages: sessionMessages } = this.agent.state;
+      const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
+      const measuredResponse =
+        lastUsageIndex === null ? undefined : sessionMessages[lastUsageIndex];
+      const sameRouteMeasuredScale =
+        lastUsageIndex !== null &&
+        measuredResponse?.role === "assistant" &&
+        measuredResponse.provider === model.provider &&
+        measuredResponse.model === model.id &&
+        measuredResponse.api === model.api
+          ? usageTokens /
             (fixedTokens +
-              estimateCompactionHistoryTokens(
-                this.agent.state.messages.slice(0, measured.lastUsageIndex + 1),
-              ));
+              estimateCompactionHistoryTokens(sessionMessages.slice(0, lastUsageIndex + 1)))
+          : 1;
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -412,7 +415,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                         coldOptions.reasoning,
                       ),
                     )) /
-                    Math.max(1, measuredScale) -
+                    Math.max(1, sameRouteMeasuredScale) -
                     fixedTokens) /
                     SAFETY_MARGIN,
                 )
