@@ -10,6 +10,7 @@ import { projectProgressCardChannelUpdate } from "../../session-cards/progress-c
 import { isAgentPlanProgressToolName } from "../../session-cards/progress-card-input.js";
 import { projectAgentActivityItem } from "../agent-activity-presentation.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
+import { resolveAgentConfig } from "../agent-scope-config.js";
 import {
   findSkillUsageMatch,
   recordSkillUsed,
@@ -63,6 +64,12 @@ export function createCliEventHandlers(params: {
   const context = params.context;
   const runParams = context.params;
   const emitLiveEvents = runParams.executionMode !== "side-question";
+  const toolProgressDetail =
+    runParams.toolProgressDetail ??
+    (runParams.config && runParams.agentId
+      ? resolveAgentConfig(runParams.config, runParams.agentId)?.toolProgressDetail
+      : undefined) ??
+    runParams.config?.agents?.defaults?.toolProgressDetail;
   const emitLiveEvent = (stream: AgentEventStream, data: () => Record<string, unknown>) => {
     if (emitLiveEvents) {
       emitAgentEvent({ runId: runParams.runId, stream, data: data() });
@@ -112,6 +119,7 @@ export function createCliEventHandlers(params: {
       ...data,
       name: stripOpenClawMcpToolPrefix(data.name),
       args: execution ? execution.args : data.args,
+      ...(toolProgressDetail ? { detailMode: toolProgressDetail } : {}),
     });
     if (execution?.args === undefined && execution?.requestedArgs !== undefined) {
       // Requested arguments can identify a quiet poll without proving command execution.

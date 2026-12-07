@@ -461,6 +461,7 @@ export async function runCliFallbackCandidate(
             provider: params.cliExecutionProvider,
             execOverrides: turn.followupRun.run.execOverrides,
             bashElevated: turn.followupRun.run.bashElevated,
+            toolProgressDetail: turn.toolProgressDetail,
             model: params.model,
             thinkLevel: params.candidateThinkLevel,
             fastMode: params.candidateFastMode.fastMode,

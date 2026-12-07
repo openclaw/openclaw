@@ -221,6 +221,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       modelHasVision: params.modelHasVision,
       contextWindow: params.contextWindow,
       thinkLevel: params.thinkLevel,
+      toolProgressDetail: params.toolProgressDetail,
       fastMode: params.fastMode,
       fastModeStartedAtMs: params.fastModeStartedAtMs,
       fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
