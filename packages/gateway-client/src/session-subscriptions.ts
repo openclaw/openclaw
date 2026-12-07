@@ -63,7 +63,7 @@ type SessionMessageSubscriptionEntry = {
   mode?: "narration";
   includeApprovals: boolean;
   includeLiveToolOutput: boolean;
-  canonicalSettled: boolean;
+  admission: "pending" | "active" | "uncertain";
   handles: Set<GatewaySessionMessageSubscription>;
   pending: Set<PendingSubscription>;
   release: Promise<void> | null;
@@ -135,7 +135,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
 
     let entry: SessionMessageSubscriptionEntry;
-    let created = false;
+    let needsAdmission = false;
     while (true) {
       signal?.throwIfAborted();
       if (this.#retired) {
@@ -154,7 +154,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         const provisional = [...this.#entries].find(
           (candidate) =>
             candidate.scopeAgentId === scopeAgentId &&
-            !candidate.canonicalSettled &&
+            candidate.admission === "pending" &&
             this.#couldShareCanonicalIdentity(candidate.key, normalizedKey),
         );
         if (provisional) {
@@ -174,17 +174,22 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           wireRequest: null,
           includeApprovals: false,
           includeLiveToolOutput: false,
-          canonicalSettled: false,
+          admission: "pending",
           handles: new Set(),
           pending: new Set(),
           release: null,
         };
         this.#entries.add(entry);
-        created = true;
+        needsAdmission = true;
         break;
       }
       if (!existing.release) {
         entry = existing;
+        if (entry.admission === "uncertain" && !entry.pending.size) {
+          // Reuse this ID whether or not the unacknowledged unsubscribe took effect.
+          needsAdmission = true;
+          entry.plainFallback = null;
+        }
         entry.requestedKeys.add(normalizedKey);
         break;
       }
@@ -195,7 +200,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
 
     entry.pending.add(waiter);
     try {
-      if (created) {
+      if (needsAdmission) {
         entry.ready = includeApprovals
           ? this.#startApprovalRequest(entry, waiter, true)
           : this.#requestSubscribe(entry, { waiter });
@@ -238,10 +243,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       return subscription;
     } finally {
       entry.pending.delete(waiter);
-      if (signal?.aborted && entry.canonicalSettled && !this.#retired) {
+      if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#release(entry);
       } else if (
-        !entry.canonicalSettled &&
+        entry.admission === "pending" &&
         !entry.pending.size &&
         !entry.handles.size &&
         !entry.release
@@ -306,12 +311,21 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       ? this.#requestMessages(entry)
       : this.#requestSubscribe(entry, { releasing: subscription });
     const tracked = request
-      .then(() => {
-        this.#finishRelease(entry, subscription);
-        if (removeEntry) {
-          this.#entries.delete(entry);
-        }
-      })
+      .then(
+        () => {
+          this.#finishRelease(entry, subscription);
+          if (removeEntry) {
+            this.#entries.delete(entry);
+          }
+        },
+        (error: unknown) => {
+          if (removeEntry && !subscription) {
+            // A canceled acquisition has no lease to retry this final release.
+            entry.admission = "uncertain";
+          }
+          throw error;
+        },
+      )
       .finally(() => {
         if (entry.release === tracked) {
           entry.release = null;
@@ -410,7 +424,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       // Replay is shared. Its optional snapshot belongs to the live caller whose query we send.
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
       const initialHistory = historyOwner?.initialHistory;
-      const includeApprovals = !!replay || entry.includeApprovals;
+      const includeApprovals = !!replay || (entry.admission === "active" && entry.includeApprovals);
       let includeLiveToolOutput = false;
       let hasFullOwner = false;
       for (const pending of entry.pending) {
@@ -434,7 +448,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (
         !replay &&
         !initialHistory &&
-        entry.canonicalSettled &&
+        entry.admission === "active" &&
         entry.mode === mode &&
         entry.includeLiveToolOutput === includeLiveToolOutput
       ) {
@@ -451,7 +465,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const responseKey = response && "key" in response ? response.key : undefined;
       entry.key =
         typeof responseKey === "string" && responseKey.trim() ? responseKey.trim() : entry.key;
-      entry.canonicalSettled = true;
+      entry.admission = "active";
       const responseAgentId = response && "agentId" in response ? response.agentId : undefined;
       entry.ownerAgentId = normalizedAgentScope(
         (typeof responseAgentId === "string" ? responseAgentId : null) ??

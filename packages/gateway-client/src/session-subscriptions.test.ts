@@ -99,6 +99,48 @@ it("unsubscribes when the only provisional owner leaves before admission", async
   expectWireCalls(request, "unsubscribe", [{}]);
 });
 
+it.each([false, true])(
+  "re-establishes the same observer after canceled cleanup loses its reply (unsubscribe applied: %s)",
+  async (applied) => {
+    const admission = createDeferred();
+    const observers = new Set<unknown>();
+    const timeout = new GatewayProtocolRequestTimeoutError({
+      method: "sessions.messages.unsubscribe",
+      timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+      requestSent: applied,
+    });
+    let loseReply = true;
+    const { coordinator, request } = createClient(async (method, params) => {
+      if (method === "sessions.messages.subscribe") {
+        observers.add(params.subscriptionId);
+        await admission.promise;
+        return { key: params.key };
+      }
+      if (loseReply) {
+        loseReply = false;
+        if (applied) {
+          observers.delete(params.subscriptionId);
+        }
+        throw timeout;
+      }
+      observers.delete(params.subscriptionId);
+      return {};
+    });
+    const view = new AbortController();
+    const pending = coordinator.acquire("main", { includeApprovals: true, signal: view.signal });
+    const id = request.mock.calls[0]?.[1].subscriptionId;
+    view.abort();
+    admission.resolve();
+    await expect(pending).rejects.toBe(timeout);
+    const reopened = await coordinator.acquire("main");
+    expect([...observers]).toEqual([id]);
+    expectWireCalls(request, "subscribe", [{ includeApprovals: true }, {}]);
+    expect(request.mock.lastCall?.[1].subscriptionId).toBe(id);
+    await coordinator.release(reopened);
+    expect(observers.size).toBe(0);
+  },
+);
+
 it.each(["none", "approvals", "history"] as const)(
   "samples surviving history demand when dispatching a queued replay (peer: %s)",
   async (peer) => {
