@@ -12,6 +12,14 @@ type CompactPreviousMessage = {
 
 type CompactPreviousEntry = CompactPreviousMessage | { note: string };
 
+// Compaction and branch summaries carry their text in `summary`, not `content`.
+const SUMMARY_ROLES = new Set(["compactionSummary", "branchSummary"]);
+
+function isSummaryMessage(message: AgentMessage): boolean {
+  const role = (message as unknown as Record<string, unknown> | undefined)?.role;
+  return typeof role === "string" && SUMMARY_ROLES.has(role);
+}
+
 function truncateText(text: string, maxChars: number): string {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length <= maxChars) {
@@ -64,7 +72,9 @@ function compactMessage(
     typeof record.role === "string" && record.role.trim() ? record.role.trim() : "message";
   const rawContent = record.content;
   let body = "";
-  if (typeof rawContent === "string") {
+  if (SUMMARY_ROLES.has(role) && typeof record.summary === "string") {
+    body = truncateText(record.summary, maxMessageChars);
+  } else if (typeof rawContent === "string") {
     body = truncateText(rawContent, maxMessageChars);
   } else if (Array.isArray(rawContent)) {
     const parts: string[] = [];
@@ -163,17 +173,34 @@ export function formatAcpPreviousContext(
   };
   const noticeOverhead = JSON.stringify(omissionNotice).length + 1;
 
-  const selectedReversed: CompactPreviousMessage[] = [];
+  // A leading compaction summary stands in for every older turn: keep it ahead of the recent
+  // window (up to half the budget) so trimming never drops the only copy of earlier decisions.
+  const pinnedBudget = Math.floor(maxChars / 2);
+  const pinned: CompactPreviousMessage[] = [];
+  let start = 0;
   let usedChars = 2; // outer "[]"
+  while (start < previous.length && isSummaryMessage(previous[start])) {
+    const summary = compactMessage(previous[start], pinnedBudget);
+    const fitted = summary
+      ? fitEncodedMessage(summary.role, summary.content, pinnedBudget - usedChars)
+      : undefined;
+    if (fitted) {
+      pinned.push(fitted);
+      usedChars += JSON.stringify(fitted).length + 1;
+    }
+    start += 1;
+  }
+
+  const selectedReversed: CompactPreviousMessage[] = [];
   let omitted = false;
 
-  for (let i = previous.length - 1; i >= 0; i -= 1) {
+  for (let i = previous.length - 1; i >= start; i -= 1) {
     const compacted = compactMessage(previous[i], maxMessageChars);
     if (!compacted) {
       continue;
     }
     const encodedLen = JSON.stringify(compacted).length + (selectedReversed.length > 0 ? 1 : 0);
-    const hasMoreOlder = i > 0;
+    const hasMoreOlder = i > start;
     const budget = hasMoreOlder ? Math.max(0, maxChars - noticeOverhead) : maxChars;
     if (usedChars + encodedLen > budget) {
       omitted = true;
@@ -181,7 +208,7 @@ export function formatAcpPreviousContext(
         const fitted = fitEncodedMessage(
           compacted.role,
           compacted.content,
-          Math.max(0, maxChars - 2 - noticeOverhead),
+          Math.max(0, maxChars - usedChars - noticeOverhead),
         );
         if (fitted) {
           selectedReversed.push(fitted);
@@ -193,12 +220,13 @@ export function formatAcpPreviousContext(
     usedChars += encodedLen;
   }
 
-  if (selectedReversed.length === 0) {
+  if (selectedReversed.length === 0 && pinned.length === 0) {
     return undefined;
   }
-  const ordered: CompactPreviousEntry[] = selectedReversed.toReversed();
-  if (omitted) {
-    ordered.unshift(omissionNotice);
-  }
+  const ordered: CompactPreviousEntry[] = [
+    ...pinned,
+    ...(omitted ? [omissionNotice] : []),
+    ...selectedReversed.toReversed(),
+  ];
   return JSON.stringify(ordered);
 }

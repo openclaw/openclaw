@@ -101,6 +101,62 @@ describe("formatAcpPreviousContext", () => {
     expect(() => JSON.parse(formatted!)).not.toThrow();
   });
 
+  it("keeps compaction and branch summaries, pinning the leading recap when older turns are trimmed", () => {
+    const summary = {
+      role: "compactionSummary",
+      summary: "## Decisions\nDeploy region is us-west-2.",
+      tokensBefore: 50_000,
+      timestamp: 1,
+    };
+    const branch = {
+      role: "branchSummary",
+      summary: "Tried the blue rollout first.",
+      fromId: "e1",
+      timestamp: 2,
+    };
+    const small = [
+      summary,
+      { role: "user", content: "Continue the deployment", timestamp: 3 },
+      branch,
+    ] as unknown as AgentMessage[];
+    expect(JSON.parse(formatAcpPreviousContext(small)!)).toEqual([
+      { role: "compactionSummary", content: "## Decisions\nDeploy region is us-west-2." },
+      { role: "user", content: "Continue the deployment" },
+      { role: "branchSummary", content: "Tried the blue rollout first." },
+    ]);
+
+    const long = [
+      summary,
+      ...Array.from({ length: 40 }, (_, index) => ({
+        role: index % 2 ? "assistant" : "user",
+        content: `turn ${index} ${"x".repeat(2_000)}`,
+        timestamp: 10 + index,
+      })),
+    ] as unknown as AgentMessage[];
+    const formatted = formatAcpPreviousContext(long, { maxChars: 10_000 })!;
+    expect(formatted.length).toBeLessThanOrEqual(10_000);
+    const parsed = JSON.parse(formatted);
+    expect(parsed[0]).toEqual({
+      role: "compactionSummary",
+      content: "## Decisions\nDeploy region is us-west-2.",
+    });
+    expect(parsed[1]).toHaveProperty("note");
+    expect(parsed.at(-1).content).toContain("turn 39 ");
+  });
+
+  it("caps an oversized leading summary at half the budget so recent turns still fit", () => {
+    const messages = [
+      { role: "compactionSummary", summary: "s".repeat(50_000), tokensBefore: 1, timestamp: 1 },
+      { role: "user", content: "Latest question", timestamp: 2 },
+    ] as unknown as AgentMessage[];
+    const formatted = formatAcpPreviousContext(messages, { maxChars: 10_000 })!;
+    expect(formatted.length).toBeLessThanOrEqual(10_000);
+    const parsed = JSON.parse(formatted);
+    expect(parsed[0].role).toBe("compactionSummary");
+    expect(JSON.stringify(parsed[0]).length).toBeLessThanOrEqual(5_000);
+    expect(parsed.at(-1)).toEqual({ role: "user", content: "Latest question" });
+  });
+
   it("scales the default budget down for smaller context windows and caps it for large windows", () => {
     expect(resolveAcpPreviousContextMaxChars({ contextTokenBudget: 16_000 })).toBe(12_800);
     expect(resolveAcpPreviousContextMaxChars({ contextTokenBudget: 4_000 })).toBe(8_000);

@@ -5,6 +5,7 @@ import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { buildSessionContext } from "openclaw/plugin-sdk/agent-sessions";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -348,6 +349,81 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     expect(JSON.parse(jsonPayload)[0]).toEqual({
       note: "Earlier conversation messages were omitted to stay within the context budget.",
     });
+  });
+
+  it("keeps the compaction summary of a compacted chat in the first ACP turn prompt", async () => {
+    const timestamp = "2026-12-07T00:00:00.000Z";
+    const entries = [
+      {
+        type: "message" as const,
+        id: "fact",
+        parentId: null,
+        timestamp,
+        message: {
+          role: "user" as const,
+          content: "Remember: deploy region is us-west-2",
+          timestamp: 1,
+        },
+      },
+      ...Array.from({ length: 3 }, (_, idx) => ({
+        type: "message" as const,
+        id: `old-${idx}`,
+        parentId: idx === 0 ? "fact" : `old-${idx - 1}`,
+        timestamp,
+        message: {
+          role: "user" as const,
+          content: `Old turn ${idx} ${"o".repeat(4_000)}`,
+          timestamp: 2,
+        },
+      })),
+      {
+        type: "compaction" as const,
+        id: "compaction",
+        parentId: "old-2",
+        timestamp,
+        summary: "## Decisions\nDeploy region is us-west-2.",
+        firstKeptEntryId: "kept",
+        tokensBefore: 57_000,
+      },
+      {
+        type: "message" as const,
+        id: "kept",
+        parentId: "compaction",
+        timestamp,
+        message: { role: "user" as const, content: "Continue the deployment", timestamp: 3 },
+      },
+    ];
+    sessionMock.openModelContext.mockResolvedValueOnce({
+      getBranch: () => entries,
+      buildSessionContext: () => buildSessionContext(entries as never),
+    });
+    let capturedPrompt = "";
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { text: string };
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        capturedPrompt = params.turn.text;
+        await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "OK" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(makeInput({ prompt: "Which region?" }));
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    const marker = "Conversation context before this turn:\n";
+    const contextSection = capturedPrompt
+      .split(/\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u)
+      .find((section) => section.startsWith(marker));
+    expect(contextSection).toBeDefined();
+    const parsed = JSON.parse(contextSection!.slice(marker.length));
+    expect(parsed[0]).toEqual({
+      role: "compactionSummary",
+      content: "## Decisions\nDeploy region is us-west-2.",
+    });
+    expect(parsed.at(-1)).toEqual({ role: "user", content: "Continue the deployment" });
+    expect(JSON.stringify(parsed)).not.toContain("Old turn");
   });
 });
 
