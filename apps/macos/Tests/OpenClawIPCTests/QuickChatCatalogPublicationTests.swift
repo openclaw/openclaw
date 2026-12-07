@@ -196,6 +196,7 @@ struct QuickChatCatalogPublicationTests {
         defaultID = "beta"
         _ = try await gateway.acquireServerLease()
         await reconnected.wait()
+        #expect(!model.canCaptureWindow)
         rosterRecovered = true
         let socket = try #require(session.latestTask())
         socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.eventData(event: "tick", seq: 1)))
