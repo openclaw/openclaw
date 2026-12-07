@@ -391,9 +391,9 @@ async function waitForActiveHostWork(endpoint: HostedWorkerEndpoint): Promise<vo
   );
 }
 
-it.runIf(process.platform === "linux")(
-  "defers a graceful sibling stop deadline past 10s while a co-hosted endpoint runs synchronous SQLite work",
-  async () => {
+it.runIf(process.platform === "linux").each(["healthy", "timer", "service"] as const)(
+  "bounds a graceful sibling stop during synchronous SQLite work (%s)",
+  async (mode) => {
     initializeGatewayResourceProfile({ profile: "lean" });
     const root = tempDirs.make("openclaw-shared-host-busy-stop-");
     mkdirSync(root, { recursive: true });
@@ -440,10 +440,14 @@ it.runIf(process.platform === "linux")(
         },
         {},
       );
+      const readSettled = activeRead.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error: unknown) => ({ status: "rejected" as const, error }),
+      );
       // Wait until the worker actually enters the locked SQLite read before retiring the sibling.
       await waitForActiveHostWork(sibling.endpoint);
 
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       let stopOp: ReturnType<HostedWorkerEndpoint["stop"]>;
       try {
         sibling.endpoint.retiring("memory_pressure");
@@ -463,23 +467,55 @@ it.runIf(process.platform === "linux")(
         }
         expect(sibling.endpoint.executionStopped).toBe(false);
         expect(sibling.endpoint.terminalFailure).toBeUndefined();
+        expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:shared-state")).toBe(true);
+
+        if (mode === "timer") {
+          vi.advanceTimersByTime(300_000 - 10_500 - 1);
+          expect(sibling.endpoint.stopDeadlineAt).toBeDefined();
+          vi.advanceTimersByTime(1);
+        } else if (mode === "service") {
+          const deadlineClock = vi.spyOn(performance, "now").mockReturnValue(299_999);
+          try {
+            stopOp.service();
+            expect(sibling.endpoint.stopDeadlineAt).toBeDefined();
+            deadlineClock.mockReturnValue(300_000);
+            stopOp.service();
+          } finally {
+            deadlineClock.mockRestore();
+          }
+        }
+        if (mode !== "healthy") {
+          expect(sibling.endpoint.stopDeadlineAt).toBeUndefined();
+          expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:shared-state")).toBe(false);
+        }
       } finally {
         vi.useRealTimers();
       }
 
-      // Release the SQLite lock; the active read finishes and the idle sibling detaches cleanly.
+      // Release the lock so native exit can join even when the stop deadline expires.
       lockDb.exec("ROLLBACK");
       const [readReply, siblingOutcome] = await Promise.all([
-        activeRead,
+        readSettled,
         stopOp.result.then(() => sibling.exited),
       ]);
-      expect(readReply.ok).toBe(true);
-      expect(siblingOutcome).toEqual({ code: 0, error: undefined });
+      if (mode === "healthy") {
+        expect(readReply).toMatchObject({ status: "fulfilled", value: { ok: true } });
+        expect(siblingOutcome).toEqual({ code: 0, error: undefined });
+      } else {
+        // Unlocking can let a read or logical stop complete before native termination wins.
+        // Both callers must settle, and the failed host must join before replacement.
+        await pool.close();
+        await closeDefaultRetainedNativeWorkerSource();
+      }
 
-      // The shared host isolate stayed up on the same thread and accepts a fresh read.
+      // Healthy retirement retains the isolate; expired retirement joins it before replacement.
       const replacement = carrier("sqlite-store:agent");
       await replacement.started;
-      expect(replacement.endpoint.threadId).toBe(hostThreadId);
+      if (mode === "healthy") {
+        expect(replacement.endpoint.threadId).toBe(hostThreadId);
+      } else {
+        expect(replacement.endpoint.threadId).not.toBe(hostThreadId);
+      }
     } finally {
       try {
         lockDb.exec("ROLLBACK");

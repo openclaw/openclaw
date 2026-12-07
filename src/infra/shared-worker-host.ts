@@ -48,6 +48,8 @@ const hostedEntrypoints = {
 
 // An idle endpoint that cannot acknowledge its stop has no other termination boundary.
 const ENDPOINT_STOP_DEADLINE_MS = 10_000;
+// Busy work without its own timeout must not postpone stop escalation indefinitely.
+const ENDPOINT_STOP_MAX_WAIT_MS = 300_000;
 
 /** Owners stop an idle endpoint for these reasons; every other reason replaces the host. */
 const logicalStopReasons = new Set<WorkerRetirementReason>([
@@ -392,6 +394,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   private physicalStop = false;
   private shutdownStop = false;
   private stopDeadline?: NodeJS.Timeout;
+  private stopRecoveryDeadlineAt?: number;
   stopDeadlineAt?: number;
   stopRequestWork?: { generation: number; active: boolean };
   finalStopDeadline = false;
@@ -495,8 +498,10 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
       this.stopRequestWork = this.host.currentWork();
       this.finalStopDeadline = false;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
+        const now = performance.now();
+        this.stopRecoveryDeadlineAt = now + ENDPOINT_STOP_MAX_WAIT_MS;
         this.host.send({ type: "stop", id: this.id });
-        this.armStopDeadline();
+        this.armStopDeadline(now);
       } else {
         this.host.fail(new Error(`${this.kind} endpoint required physical termination`));
       }
@@ -506,12 +511,15 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
 
   private armStopDeadline(now = performance.now()): void {
     clearTimeout(this.stopDeadline);
-    this.stopDeadlineAt = now + ENDPOINT_STOP_DEADLINE_MS;
+    this.stopDeadlineAt = Math.min(
+      now + ENDPOINT_STOP_DEADLINE_MS,
+      this.stopRecoveryDeadlineAt ?? Infinity,
+    );
     // The host closes the data port before acknowledging on the control port.
     // Keep the deadline referenced until the stop settles.
     this.stopDeadline = setTimeout(() => {
       this.checkStopDeadline(performance.now(), true);
-    }, ENDPOINT_STOP_DEADLINE_MS);
+    }, this.stopDeadlineAt - now);
   }
 
   checkStopDeadline(now: number, fromTimer: boolean): void {
@@ -521,7 +529,11 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (!fromTimer && now < this.stopDeadlineAt) {
       return;
     }
-    if (this.host.canDeferStopDeadline(this)) {
+    if (
+      this.stopRecoveryDeadlineAt !== undefined &&
+      now < this.stopRecoveryDeadlineAt &&
+      this.host.canDeferStopDeadline(this)
+    ) {
       this.armStopDeadline(now);
       return;
     }
@@ -533,6 +545,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     clearTimeout(this.stopDeadline);
     this.stopDeadline = undefined;
     this.stopDeadlineAt = undefined;
+    this.stopRecoveryDeadlineAt = undefined;
     this.stopRequestWork = undefined;
     this.finalStopDeadline = false;
   }
