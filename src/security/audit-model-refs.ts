@@ -63,11 +63,11 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
       add(model, `agents.entries.${id}.model`);
     } else if (model && typeof model === "object") {
       add((model as { primary?: unknown }).primary, `agents.entries.${id}.model.primary`);
-      const fallbacks = (model as { fallbacks?: unknown }).fallbacks;
-      if (Array.isArray(fallbacks)) {
-        for (const fallback of fallbacks) {
-          add(fallback, `agents.entries.${id}.model.fallbacks`);
-        }
+      const refs = resolveAgentModelFallbackValues(
+        model as Parameters<typeof resolveAgentModelFallbackValues>[0],
+      );
+      for (const fallback of refs) {
+        add(fallback, `agents.entries.${id}.model.fallbacks`);
       }
     }
   }

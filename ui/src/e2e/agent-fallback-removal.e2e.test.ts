@@ -60,20 +60,22 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}settings/agents/mill/overview`);
           const editor = page.locator("openclaw-agents-page");
           await editor.locator(".agent-overview").waitFor();
-          const fallbacks = editor.locator("openclaw-multi-select.agent-fallbacks");
-          await fallbacks.waitFor();
+          const chain = editor.locator(".model-chain:not(.model-chain--primary)");
+          await chain.waitFor();
           const values = () =>
-            fallbacks
-              .locator(".multi-select__chip")
-              .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("data-value")));
-          const remove = fallbacks.locator(`[data-value="fixture/${removed}"] .chip-remove`);
+            chain
+              .locator(".model-chain__row .picker-select__trigger")
+              .evaluateAll((triggers) => triggers.map((trigger) => trigger.getAttribute("title")));
+          const removeButton = (id: string) =>
+            chain
+              .locator(".model-chain__row")
+              .filter({ has: page.locator(`.picker-select__trigger[title="fixture/${id}"]`) })
+              .locator(".model-chain__actions .btn")
+              .last();
           await page.getByRole("tab", { name: "Overview", exact: true }).click();
-          expect(await fallbacks.evaluate((field) => field.matches(":focus-within"))).toBe(false);
-          await remove.hover();
-          await page.mouse.down();
           expect(await values()).toEqual(["fixture/oak", "fixture/ash"]);
           expect(await gateway.getRequests("config.set")).toHaveLength(0);
-          await page.mouse.up();
+          await removeButton(removed).click();
           await expect.poll(values).toEqual([`fixture/${remainingId}`]);
           await expect.poll(() => gateway.getRequests("config.set")).toHaveLength(1);
           const saved = requestRaw((await gateway.getRequests("config.set"))[0]!);
@@ -88,15 +90,7 @@ suite.define(() => {
             },
           });
 
-          const remaining = fallbacks.locator(`[data-value="fixture/${remainingId}"] .chip-remove`);
-          await remaining.hover();
-          await page.mouse.down();
-          await page.mouse.move(10, 10);
-          await page.mouse.up();
-          expect(await values()).toEqual([`fixture/${remainingId}`]);
-          expect(await gateway.getRequests("config.set")).toHaveLength(1);
-          await remaining.focus();
-          await page.keyboard.press("Enter");
+          await removeButton(remainingId).click();
           await expect.poll(values).toEqual([]);
           await expect.poll(() => gateway.getRequests("config.set")).toHaveLength(2);
         },

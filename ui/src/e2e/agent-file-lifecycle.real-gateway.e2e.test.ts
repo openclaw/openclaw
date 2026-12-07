@@ -247,16 +247,16 @@ catalogSuite.define(() => {
           const selected = () => pickerValue(picker);
           await expect.poll(selected).toBe("fixture/selected");
           await expect.poll(() => readConfig("agents.entries.main.model")).toBe("fixture/selected");
-          const fallbacks = editor.locator("openclaw-multi-select.agent-fallbacks");
-          const fallbackInput = fallbacks.locator("input");
+          const chain = editor.locator(".model-chain:not(.model-chain--primary)");
+          await chain.waitFor();
+          await chain.locator(".model-chain__add").click();
+          const fallbackInput = chain.locator(
+            ".model-chain__row--pending input.model-picker__custom",
+          );
+          await fallbackInput.waitFor();
           await expect.poll(() => fallbackInput.isEnabled()).toBe(true);
           await fallbackInput.fill("fixture/anchor");
-          await fallbacks.locator('[role="option"][data-value="fixture/anchor"]').click();
-          await expect
-            .poll(() =>
-              fallbacks.locator('.multi-select__chip[data-value="fixture/anchor"]').isVisible(),
-            )
-            .toBe(true);
+          await fallbackInput.blur();
           await expect.poll(selected).toBe("fixture/selected");
           const selectedModel = { primary: "fixture/selected", fallbacks: ["fixture/anchor"] };
           await expect.poll(() => readConfig("agents.entries.main.model")).toEqual(selectedModel);

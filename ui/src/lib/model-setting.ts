@@ -26,7 +26,10 @@ export function modelSettingPrimary(setting: AgentModelConfig | null): string | 
 }
 
 export function modelSettingFallbacks(setting: AgentModelConfig | null): string[] {
-  return typeof setting === "object" ? (setting?.fallbacks ?? []) : [];
+  if (!setting || typeof setting !== "object" || !Array.isArray(setting.fallbacks)) {
+    return [];
+  }
+  return setting.fallbacks.filter((entry): entry is string => typeof entry === "string");
 }
 
 export function modelSettingPatch(setting: AgentModelConfig | null) {

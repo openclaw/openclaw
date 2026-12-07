@@ -97,7 +97,15 @@ export function removeModelAuthProfileSelections(
     return {
       ...model,
       ...(model.primary !== undefined ? { primary: strip(model.primary, ids) } : {}),
-      ...(model.fallbacks ? { fallbacks: model.fallbacks.map((ref) => strip(ref, ids)!) } : {}),
+      ...(model.fallbacks
+        ? {
+            fallbacks: model.fallbacks.map((entry) =>
+              typeof entry === "string"
+                ? strip(entry, ids)!
+                : { ...entry, model: strip(entry.model, ids) ?? entry.model },
+            ),
+          }
+        : {}),
     };
   };
   const next = structuredClone(cfg);

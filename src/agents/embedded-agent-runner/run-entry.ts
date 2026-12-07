@@ -21,6 +21,10 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
+import {
+  candidateRunOptionPatch,
+  forceFallbackRetryOptionPatch,
+} from "../model-fallback-attempt-options.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import type {
   FallbackAttempt,
@@ -450,14 +454,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               // The original OpenAI refusal proves this turn's credential already
               // reached the provider. Keep a target-only entitlement rejection from
               // poisoning shared auth health for ordinary OpenAI model selection.
-              ...(options.authProfileId ? { authProfileId: options.authProfileId } : {}),
-              ...(runOptions.forceFallbackRetry
-                ? {
-                    authProfileFailurePolicy: "local" as const,
-                    cyberAccessProgram: "daybreak_blue" as const,
-                    authProfileId: runOptions.authProfileId,
-                  }
-                : {}),
+              ...candidateRunOptionPatch(options),
+              ...(runOptions.forceFallbackRetry ? forceFallbackRetryOptionPatch(runOptions) : {}),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
               isFinalFallbackAttempt: options.isFinalFallbackAttempt,

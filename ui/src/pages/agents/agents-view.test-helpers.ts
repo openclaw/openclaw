@@ -135,6 +135,7 @@ export function createAgentViewTestProps(
       onUtilityModelChange: () => false,
       onThinkingDefaultChange: () => false,
       onModelFallbacksChange: () => false,
+      onModelChainChange: () => undefined,
       onModelCatalogOpen: () => undefined,
       onIdentityFieldChange: () => undefined,
       onIdentityAvatarSelect: () => undefined,

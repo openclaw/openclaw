@@ -33,6 +33,7 @@ import {
 } from "./fallback-skip-cache.js";
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { candidateRunOptionPatch } from "./model-fallback-attempt-options.js";
 import {
   appendFailedCandidateAttempt,
   hasDifferentLiveSessionRuntimeSelection,
@@ -513,9 +514,7 @@ async function runWithModelFallbackInternal<T>(
       captureHarnessPreflight: true,
       options: {
         ...runOptions,
-        ...(candidate.configuredFallbackProfileId
-          ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
-          : {}),
+        ...candidateRunOptionPatch(candidate),
         isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
         modelRoutingProvenance: {
           requestedProvider: params.provider,
