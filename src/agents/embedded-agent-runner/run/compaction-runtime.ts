@@ -265,6 +265,9 @@ async function executeRecoveryCompaction(
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: readRunOperatorAuthority(runParams),
+                // Recovery emits the owning engine's plugin pair; the delegated runtime
+                // must not emit a second one when it reads this recorder.
+                hostOwnsCompactionLifecycle: input.contextEngine.info.ownsCompaction === true,
                 requestBudget: input.state.compactionRequestBudget,
                 requestFromEntryId,
                 pendingRequestState: "unresolved",
@@ -651,7 +654,10 @@ export function createEmbeddedRunCompactionRuntime(input: {
     const hook = compactResult ? "after_compaction" : "before_compaction";
     if (
       contextEngine.info.ownsCompaction !== true ||
-      (compactResult && !compactResult.ok) ||
+      // A backend that fails after committing still performed a compaction. The runtime
+      // this recorder suppresses would have closed the hook pair, so the owning engine
+      // must receive the after hook it opened even when the engine reports failure.
+      (compactResult && !compactResult.ok && !compactResult.compacted) ||
       !hookRunner?.hasHooks(hook)
     ) {
       return;
