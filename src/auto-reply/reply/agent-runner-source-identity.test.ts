@@ -165,6 +165,7 @@ it("keeps pending input as the sole recovery owner while before_agent_run is pen
       await input.admitUserTurn(recorder);
 
       // Raw prompt must not be committed before before_agent_run evaluates, and queued custody stays intact.
+      await expect(recorder.persistFallback()).resolves.toBeUndefined();
       expect(recorder.hasPersisted()).toBe(false);
       expect((await listSessionPendingInputs(target)).items).toHaveLength(1);
       expect(await loadTranscriptEvents(target)).toEqual([]);
@@ -276,6 +277,7 @@ it.each(["approved", "handled"])("commits %s input and writer handoff", async (o
       } else {
         await recorder.persistApproved();
       }
+      await recorder.persistFallback();
       expect(recorder.hasPersisted()).toBe(true);
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const entryAfterApprove = loadSessionEntry(target);
