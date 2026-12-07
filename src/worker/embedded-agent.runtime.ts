@@ -430,22 +430,20 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           options?.signal,
         );
       }
-      const projected = toWorkerInferenceContext(context);
-      if (projected.kind === "provider-replay-unavailable") {
-        throw new Error(
-          `${WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE} (${projected.details.reason})`,
-        );
-      }
-      return transcriptRuntime.startInference(
-        (signal) =>
-          params.inference.stream({
-            modelRef: params.modelRef,
-            context: projected.context,
-            options: params.inferenceOptions,
-            signal,
-          }),
-        options?.signal,
-      );
+      return transcriptRuntime.startInference((signal) => {
+        const projected = toWorkerInferenceContext(context);
+        if (projected.kind === "provider-replay-unavailable") {
+          throw new Error(
+            `${WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE} (${projected.details.reason})`,
+          );
+        }
+        return params.inference.stream({
+          modelRef: params.modelRef,
+          context: projected.context,
+          options: params.inferenceOptions,
+          ...(signal ? { signal } : {}),
+        });
+      }, options?.signal);
     };
 
     const completion = subscribeEmbeddedAgentSession({

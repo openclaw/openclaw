@@ -188,27 +188,34 @@ export function createWorkerTranscriptRuntime(
     }
   };
   const startInference = async (
-    start: (signal: AbortSignal) => AssistantMessageEventStreamLike,
+    start: (signal: AbortSignal | undefined) => AssistantMessageEventStreamLike,
     inferenceSignal?: AbortSignal,
   ): Promise<AssistantMessageEventStreamLike> => {
     pipeliningInput = false;
+    if (pendingTranscriptMessages.length === 0) {
+      return start(inferenceSignal);
+    }
     const controller = new AbortController();
     const combinedSignal = inferenceSignal
       ? AbortSignal.any([inferenceSignal, controller.signal])
       : controller.signal;
-    let stream: AssistantMessageEventStreamLike | undefined;
+    let stream: Promise<AssistantMessageEventStreamLike> | undefined;
     const submit = () => {
-      stream ??= start(combinedSignal);
+      if (!stream) {
+        stream = Promise.resolve().then(() => start(combinedSignal));
+        // Observe preparation failure while the submitted commit is settling.
+        void stream.catch(() => {});
+      }
     };
     try {
       // The socket FIFO settles the submitted commit before dispatching inference.
       // Hold model events locally until the commit ACK confirms success.
       await flushTranscript(submit);
       submit();
-      return stream!;
+      return await stream!;
     } catch (error) {
       controller.abort(error);
-      await stream?.result().catch(() => undefined);
+      await stream?.then((active) => active.result()).catch(() => undefined);
       throw error;
     }
   };
