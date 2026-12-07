@@ -388,7 +388,6 @@ export async function executeSessionsSend(
         : resolvedKey;
   const access = await resolveSessionToolAccess({
     action: "send",
-    watch: params.watch === true,
     readConfig,
     sandboxed: opts?.sandboxed,
     requesterAgentId,
@@ -487,7 +486,7 @@ export async function executeSessionsSend(
         sessionKey: resolvedKey,
         targetAgentId,
         requesterParentOwned: requesterIsSubagent,
-        args: { message, description, timeoutSeconds, watch: params.watch === true },
+        args: { message, description, timeoutSeconds },
         readTarget: targetEndpoint,
         toolCallId,
       });
@@ -504,7 +503,6 @@ export async function executeSessionsSend(
           inputProvenance,
           access: {
             sandboxed: opts?.sandboxed,
-            watch: params.watch === true,
             requesterOwned: visibleSession.requesterOwned,
             authorizationTargetSessionKey: authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
@@ -683,8 +681,10 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
-        const { start, completion, registryCompletion, watchField } =
-          await dispatchSessionsSendFollowup(startParams, replyContext, {
+        const { start, completion, registryCompletion } = await dispatchSessionsSendFollowup(
+          startParams,
+          replyContext,
+          {
             message,
             ownChild,
             persistentChildAccess,
@@ -694,8 +694,8 @@ export async function executeSessionsSend(
             requesterTurnRunId: opts?.requesterTurnRunId,
             targetSession: targetSessionEntry,
             withRequesterAuthority,
-            watch: params.watch === true,
-          });
+          },
+        );
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
@@ -705,7 +705,6 @@ export async function executeSessionsSend(
           completion,
           registryCompletion,
           requesterTurnRunId: opts?.requesterTurnRunId,
-          watchField,
           replyContext,
           targetSession,
           cfg,

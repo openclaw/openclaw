@@ -425,9 +425,13 @@ describe("Control UI E2E resource ownership", () => {
     );
     // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
+      "extensions/team-reports/browser/avatar.e2e.test.ts",
+      "extensions/team-reports/browser/navigation.e2e.test.ts",
+      "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
       "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
       "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
       "ui/src/e2e/route-asset-requests.e2e.test.ts",
+      "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
       "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
     ]);
     expect(

@@ -347,6 +347,7 @@ export function prepareSessionRowSelection(
     now,
     modelCatalog,
     entries,
+    createdEntries: selection.createdEntries,
     partitions: retained ? selected.partitions : undefined,
     configuredAgentIds: selected.configuredAgentIds,
     involvementKeys: selected.involvementKeys,

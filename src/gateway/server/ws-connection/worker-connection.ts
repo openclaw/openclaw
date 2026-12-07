@@ -104,7 +104,7 @@ type WorkerWsMessageHandlerParams = {
   advanceHandshakePhase(phase: WsHandshakePhase): void;
   setCloseCause(cause: string): void;
   setLastFrameMeta(meta: { type?: string; method?: string }): void;
-  logGateway: WorkerLogger;
+  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug">;
   logWsControl: WorkerLogger;
   publicAdmission?: PublicWorkerIngressContext;
 };
@@ -173,6 +173,8 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     id: string,
     admissionOpen: boolean,
   ) => {
+    const helloStartedAt = performance.now();
+    params.logGateway.debug("worker hello ingress", { connId: params.connId, atMs: Date.now() });
     if (!admissionOpen || params.isStartupPending?.()) {
       rejectAdmission({
         id,
@@ -268,6 +270,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
           scope: AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION,
           run,
         });
+    const admissionMs = performance.now() - helloStartedAt;
     if (!admission.ok) {
       if (admission.reason === "claim-rejected") {
         return;
@@ -348,7 +351,18 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     params.setHandshakeState("connected");
     params.advanceHandshakePhase("session_attached");
     params.advanceHandshakePhase("hello_payload_prepared");
-    params.send(response);
+    const sent = params.send(response);
+    if (sent.kind === "sent") {
+      params.logGateway.debug("worker hello-ok sent", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+        atMs: Date.now(),
+        elapsedMs: performance.now() - helloStartedAt,
+        admissionMs,
+        bytes: sent.bytes,
+      });
+    }
     if (disposed || params.isClosed()) {
       return;
     }
