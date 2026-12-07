@@ -342,21 +342,7 @@ export async function pushMessageLine(
 
   const mediaUrl = opts.mediaUrl?.trim();
   if (mediaUrl) {
-    messages.push(
-      await buildLineMediaMessage(
-        mediaUrl,
-        {
-          cfg: opts.cfg,
-          accountId: opts.accountId,
-          mediaAccess: opts.mediaAccess,
-          mediaKind: opts.mediaKind,
-          previewImageUrl: opts.previewImageUrl,
-          durationMs: opts.durationMs,
-          trackingId: opts.trackingId,
-        },
-        chatId,
-      ),
-    );
+    messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
   }
 
   if (text?.trim()) {

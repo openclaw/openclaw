@@ -553,6 +553,9 @@ origin that reaches your Gateway. LINE publishes only the attachment selected fo
 the send, using the same authorized file access as other channels. Its temporary,
 secret-bearing URL expires after 10 minutes; anyone with that URL can fetch it
 until then. The reverse proxy must forward `/line/media/` to the Gateway.
+CLI local-media sends run through the configured Gateway so it publishes and serves
+the same attachment. The Gateway must be running. Text and existing public HTTPS
+media URLs can still be sent directly without it.
 Local video previews can also be supplied in `channelData.line.previewImageUrl`.
 `channels.line.mediaMaxMb` limits each local attachment (default 10 MB). The LINE
 plugin retains at most 64 attachments and 64 MiB of live attachment bytes; when

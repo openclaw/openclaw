@@ -1,11 +1,13 @@
-import path from "node:path";
 import type { messagingApi } from "@line/bot-sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  resolveGatewayPublicOrigin,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { getFileExtension, mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolvePinnedHostnameWithPolicy, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolveLineAccount } from "./accounts.js";
-import { isHttpsUrl } from "./media-url.js";
+import { isHttpsUrl, isLocalLineMediaSource } from "./media-url.js";
 import type { LineOutboundMediaKind } from "./types.js";
 
 type ResolveLineOutboundMediaOpts = {
@@ -105,11 +107,11 @@ export async function buildLineMediaMessage(
       await validateLineMediaUrl(source);
       return source;
     }
-    if (URL.canParse(source) && !source.startsWith("file:") && !path.win32.isAbsolute(source)) {
+    if (!isLocalLineMediaSource(source)) {
       throw new Error("LINE outbound media URL must use HTTPS");
     }
     const cfg = opts.cfg;
-    const publicBaseUrl = cfg?.gateway?.publicOrigin;
+    const publicBaseUrl = resolveGatewayPublicOrigin(cfg);
     if (!cfg || !publicBaseUrl || !isHttpsUrl(publicBaseUrl)) {
       throw new Error("LINE local media requires gateway.publicOrigin to be a public HTTPS origin");
     }

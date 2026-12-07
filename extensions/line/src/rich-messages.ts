@@ -29,12 +29,31 @@ import { cardBox, cardText, createCardBubble, createCardTitle } from "./flex-tem
 import { fitsLineFlexBubble } from "./flex-templates/message.js";
 import { createAgendaCard, createEventCard } from "./flex-templates/schedule-cards.js";
 import type { FlexBox, FlexBubble, FlexButton, FlexComponent } from "./flex-templates/types.js";
+import { isLocalLineMediaSource } from "./media-url.js";
 import { inferLineTargetChatType } from "./messaging-target.js";
 import { buildLineQuestionPostbackData } from "./question-postback.js";
 import { lineChannelDataSchema, type LineRichCard } from "./rich-message-schema.js";
 import type { LineQuickReplyItem } from "./types.js";
 
 export const lineMessageActions: ChannelMessageActionAdapter = {
+  resolveExecutionMode: ({ action, args }) => {
+    if (action !== "send") {
+      return "local";
+    }
+    const channelData = args?.channelData;
+    const lineData =
+      isRecord(channelData) && isRecord(channelData.line) ? channelData.line : undefined;
+    const sources = [
+      args?.media,
+      args?.mediaUrl,
+      ...(Array.isArray(args?.mediaUrls) ? args.mediaUrls : []),
+      lineData?.previewImageUrl,
+    ].filter((source): source is string => typeof source === "string" && source.trim().length > 0);
+    return sources.some((source) => isLocalLineMediaSource(source.trim())) ||
+      (typeof args?.buffer === "string" && args.buffer.trim())
+      ? "gateway"
+      : "local";
+  },
   describeMessageTool: ({ cfg, accountId }) => {
     const account = resolveLineAccount({ cfg, accountId: accountId ?? undefined });
     return account.enabled && hasLineCredentials(account)

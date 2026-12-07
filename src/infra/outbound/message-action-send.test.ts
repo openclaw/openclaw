@@ -176,7 +176,7 @@ describe("runMessageAction plugin dispatch", () => {
         expect(ensureOutboundSessionEntry).not.toHaveBeenCalled();
       },
     );
-    it.each(["gatewaychat", "gatewaydeliver"])(
+    it.each(["gatewaychat", "gatewaydeliver", "gatewaycanonical"])(
       "preserves data URL bytes and MIME through %s",
       async (channel) => {
         const buffer = "data:application/octet-stream;base64,SGVsbG8=";
@@ -189,6 +189,7 @@ describe("runMessageAction plugin dispatch", () => {
             messageId: "gw-send-buffer",
           });
         } else {
+          const canonical = channel === "gatewaycanonical";
           setTestPlugin(
             {
               ...createActionPluginBase(
@@ -197,15 +198,36 @@ describe("runMessageAction plugin dispatch", () => {
                 "Gateway delivery-mode send test plugin.",
               ),
               messaging: { targetResolver: { looksLikeId: () => true } },
-              outbound: { deliveryMode: "gateway" },
+              actions: canonical
+                ? ({
+                    describeMessageTool: () => ({ actions: ["send"] }),
+                    resolveExecutionMode: ({ args }) => (args?.buffer ? "gateway" : "local"),
+                  } satisfies NonNullable<ChannelPlugin["actions"]>)
+                : undefined,
+              outbound: {
+                deliveryMode: canonical ? "direct" : "gateway",
+                ...(canonical
+                  ? { sendText: async () => ({ channel, messageId: "unexpected-local-send" }) }
+                  : {}),
+              },
             },
             channel,
           );
-          mocks.executeSendAction.mockResolvedValueOnce({
-            handledBy: "core",
-            payload: { ok: true },
-            sendResult: { channel, to: "user-123", via: "gateway", mediaUrl },
-          });
+          if (canonical) {
+            mocks.callGatewayLeastPrivilege.mockResolvedValue({
+              channel,
+              to: "user-123",
+              via: "direct",
+              mediaUrl,
+              result: { channel, messageId: "gw-send-buffer" },
+            });
+          } else {
+            mocks.executeSendAction.mockResolvedValueOnce({
+              handledBy: "core",
+              payload: { ok: true },
+              sendResult: { channel, to: "user-123", via: "gateway", mediaUrl },
+            });
+          }
         }
         await sendTo(channel, "user-123", { buffer, filename, mimeType: "text/plain" });
         const expected = {
@@ -215,7 +237,7 @@ describe("runMessageAction plugin dispatch", () => {
           filename,
           contentType: "text/plain",
         };
-        if (channel === "gatewaychat") {
+        if (channel !== "gatewaydeliver") {
           expectRecordFields(
             gatewayMessageParams(),
             { to: "user-123", media: mediaUrl, ...expected },

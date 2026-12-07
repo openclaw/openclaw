@@ -41,7 +41,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("delivers authorized local images on push and reply, with expiring retrievable URLs", async () => {
+it.each([
+  { name: "bare origin", publicOrigin: "https://example.com" },
+  { name: "trailing-slash origin", publicOrigin: "https://example.com/" },
+])("delivers authorized local images on push and reply with $name", async ({ publicOrigin }) => {
   const root = dirs.make("line-hosted-media-");
   const workspace = path.join(root, "workspace");
   await fs.mkdir(workspace);
@@ -52,7 +55,7 @@ it("delivers authorized local images on push and reply, with expiring retrievabl
   );
   await fs.writeFile(image, bytes);
   const cfg = {
-    gateway: { publicOrigin: "https://example.com" },
+    gateway: { publicOrigin },
     channels: {
       line: { channelAccessToken: "line-proof-token", channelSecret: "line-proof-secret" },
     },
@@ -136,7 +139,7 @@ it("delivers authorized local images on push and reply, with expiring retrievabl
         expect(message.previewImageUrl).toBe(message.originalContentUrl);
         const hosted = new URL(message.originalContentUrl);
         expect(hosted.origin).toBe("https://example.com");
-        const url = new URL(hosted.pathname + hosted.search, origin);
+        const url = new URL(origin + hosted.pathname + hosted.search);
         expect((await nativeFetch(url, { method: "HEAD" })).status).toBe(200);
         for (let read = 0; read < 2; read++) {
           const response = await nativeFetch(url);
@@ -149,7 +152,7 @@ it("delivers authorized local images on push and reply, with expiring retrievabl
       }
       const hosted = new URL(requests[0]!.messages[0]!.originalContentUrl);
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000 + 1);
-      expect((await nativeFetch(new URL(hosted.pathname + hosted.search, origin))).status).toBe(
+      expect((await nativeFetch(new URL(origin + hosted.pathname + hosted.search))).status).toBe(
         404,
       );
     },
