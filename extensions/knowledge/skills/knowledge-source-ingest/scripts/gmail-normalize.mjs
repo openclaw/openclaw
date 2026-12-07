@@ -74,8 +74,16 @@ const charsetOf = (part) =>
 
 // Part bodies arrive as the sender encoded them, not always UTF-8. Decode with the declared
 // charset and fail on invalid bytes rather than writing replacement characters into knowledge.
-const decode = (data, label = "utf-8") =>
-  new TextDecoder(label, { fatal: true }).decode(Buffer.from(String(data), "base64url"));
+class MimeBodyDecodeError extends Error {}
+
+const decode = (data, label = "utf-8") => {
+  const bytes = Buffer.from(String(data), "base64url");
+  try {
+    return new TextDecoder(label, { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new MimeBodyDecodeError(error.message, { cause: error });
+  }
+};
 
 // Text parts of a Gmail payload of one MIME type, in order.
 function partText(part, mime) {
@@ -140,16 +148,36 @@ const flatHtml = (html) =>
 // The message body: plain text first, then Composio's text, then HTML, then the preview.
 function bodyOf(message) {
   const payload = record(message.payload);
-  const plain = partText(payload, "text/plain");
+  let decodeError;
+  const read = (mime) => {
+    try {
+      return partText(payload, mime);
+    } catch (error) {
+      if (!(error instanceof MimeBodyDecodeError)) {
+        throw error;
+      }
+      // Reject the whole representation, not just the damaged part of a multipart body.
+      decodeError ??= error;
+      return "";
+    }
+  };
+  const plain = read("text/plain");
   if (plain.trim()) {
     return plain;
   }
   if (typeof message.messageText === "string" && message.messageText.trim()) {
     return message.messageText;
   }
-  const html = partText(payload, "text/html");
+  const html = read("text/html");
   if (html.trim()) {
-    return fromHtml(html);
+    const text = fromHtml(html);
+    if (!decodeError || text.trim()) {
+      return text;
+    }
+  }
+  // A snippet is not a complete body when we know decoding failed.
+  if (decodeError) {
+    throw decodeError;
   }
   return String(record(message.preview)?.body ?? message.snippet ?? "");
 }

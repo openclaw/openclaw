@@ -103,6 +103,82 @@ const mail = (id: string, message: Record<string, unknown>) => ({
   ],
 });
 
+it.each([
+  {
+    name: "supplied full plain text",
+    messageText: "Complete plain body",
+    html: "<p>Other HTML</p>",
+    expected: "Complete plain body",
+  },
+  {
+    name: "readable full HTML",
+    messageText: " ",
+    html: "<p>Complete HTML body</p>",
+    expected: "Complete HTML body",
+  },
+  {
+    name: "preview only",
+    messageText: undefined,
+    html: "<style>p { color: red }</style>",
+    expected: undefined,
+  },
+])(
+  "uses only $name when the preferred Gmail body is undecodable",
+  async ({ messageText, html, expected }) => {
+    const dir = tempDirs.make("gmail-body-fallback-");
+    const input = path.join(dir, "thread.json");
+    const output = path.join(dir, "messages.jsonl");
+    await writeFile(
+      input,
+      JSON.stringify(
+        mail("18c0ffee00c4", {
+          sender: "Ann Lee <ann@acme.example>",
+          messageText,
+          preview: { body: "Incomplete preview" },
+          snippet: "Incomplete snippet",
+          payload: {
+            parts: [
+              { mimeType: "text/plain", body: { data: b64("Readable fragment only") } },
+              ...undecodable.payload.parts,
+              { mimeType: "text/html", body: { data: b64(html) } },
+            ],
+          },
+        }),
+      ),
+    );
+    const invoke = (command: string, args: string[] = []) =>
+      spawnSync(
+        process.execPath,
+        [
+          path.join(scripts, "gmail-normalize.mjs"),
+          command,
+          "--account",
+          "owner@example.com",
+          "--input",
+          input,
+          ...args,
+        ],
+        { encoding: "utf8" },
+      );
+    const triage = invoke("triage");
+    const messages = invoke("messages", ["--output", output]);
+    if (expected === undefined) {
+      expect(triage.status).toBe(1);
+      expect(JSON.parse(triage.stdout)).toMatchObject({
+        thread_id: "18c0ffee00c4",
+        error: expect.stringMatching(/x-made-up/),
+      });
+      expect(messages.status).toBe(1);
+      await expect(readFile(output, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(triage.status).toBe(0);
+      expect(JSON.parse(triage.stdout).decision.state.value.messages[0].text).toBe(expected);
+      expect(messages.status).toBe(0);
+      expect(JSON.parse(await readFile(output, "utf8")).payload.content).toBe(expected);
+    }
+  },
+);
+
 it("prefilters Gmail threads and asks the decision model about the rest", async () => {
   const dir = tempDirs.make("gmail-triage-");
   const threads = {

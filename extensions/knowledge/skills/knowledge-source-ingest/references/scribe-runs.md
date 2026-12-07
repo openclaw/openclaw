@@ -188,8 +188,10 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
    update its history ID and keep its outcome. Any other digest means a message
    was added or deleted: triage it again, and ingest an `ingested` thread again
    whatever the triage says, so the manifest plan reconciles the change.
-   A row with an `error` field is a thread the normalizer could not decode (an
-   unsupported charset or invalid body bytes); the command still prints the
+   If a MIME body cannot be decoded, the normalizer can use another readable full
+   body (Composio's `messageText` or the alternate HTML body), but not a preview
+   or snippet. If no usable full body remains, the thread gets an `error` row
+   and `messages` refuses to export it. The triage command still prints the
    readable threads and exits non-zero. Leave that thread's checkpoint line
    unchanged so a later run retries it, name it in the run report as
    `failed (undecodable)`, and carry on with the readable rows: one bad thread
