@@ -364,10 +364,11 @@ async function buildTalkCatalog(
                   provider.resolveConfig?.(context))) ?? rawInput
               );
             } catch (error) {
-              if (!isUnresolvedSecretInputError(error)) {
+              if (provider.id === activeRealtimeProvider || !isUnresolvedSecretInputError(error)) {
                 throw error;
               }
-              // An inactive provider can retain SecretRefs in the runtime snapshot.
+              // Unlike request-wide provider failure isolation, Talk expects unresolved refs
+              // on inactive surfaces: the secrets runtime deliberately skips those refs.
               available = false;
               return rawInput;
             }

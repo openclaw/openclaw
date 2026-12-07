@@ -249,6 +249,50 @@ describe("talk.catalog handler", () => {
     });
   });
 
+  it.each(["inactive provider error", "active unresolved SecretRef"] as const)(
+    "does not publish a partial catalog for an %s",
+    async (failure) => {
+      const failingId = failure === "inactive provider error" ? "google" : "openai";
+      const resolveConfig = vi.fn(({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+        if (failure === "inactive provider error") {
+          throw new Error("provider configuration failed");
+        }
+        assertSecretInputResolved({
+          value: rawConfig.apiKey,
+          path: "talk.realtime.providers.openai.apiKey",
+        });
+        return rawConfig;
+      });
+      const providers = ["openai", "google"].map((id) => ({
+        id,
+        label: id,
+        createBridge: vi.fn(),
+        isConfigured: () => true,
+        resolveConfig: id === failingId ? resolveConfig : undefined,
+      }));
+      mocks.listRealtimeVoiceProviders.mockReturnValue(providers as never);
+      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+        provider: providers[0],
+        providerConfig: {},
+      });
+      const respond = await invokeTalkHandler("talk.catalog", {
+        client: readClient(),
+        config: realtimeConfig({
+          provider: "openai",
+          model: "explicit-model",
+          providers: {
+            [failingId]: { apiKey: { source: "store", provider: "default", id: "VOICE_KEY" } },
+          },
+        }),
+      });
+      expect(resolveConfig).toHaveBeenCalled();
+      expectRespondError(respond, {
+        code: ErrorCodes.UNAVAILABLE,
+        message: "Talk catalog is warming; retry shortly",
+      });
+    },
+  );
+
   it.each([
     ["talk.catalog", {}],
     ["talk.client.create", { provider: "openai" }],
