@@ -55,6 +55,7 @@ import {
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
 import * as transcriptBackfill from "./session-row-transcript-backfill.js";
 import { applyGatewaySessionRowMode } from "./session-utils-display.js";
+import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -280,11 +281,14 @@ it("enriches a pre-assistant preview cache without changing settings or transcri
     expect(getUserPreferences("existing-profile")).toEqual(settings);
     expect(readTranscript()).toEqual(transcriptRows);
 
+    // Roster selection acquires the cached facts first; the display read still owes the reply.
     using reopened = await createTestProjection({ cfg, modelCatalog: [] });
-    await reopened.ensureMaterialized();
-    reopened.describe(query);
-    await reopened.ensureMaterialized();
-    expect(reopened.snapshot(query, { includeLastMessage: true }).row).toMatchObject(preview);
+    await reopened.prepareSelection({ metadataOnly: false });
+    const listed = await listProjectedSessions({
+      projection: reopened,
+      opts: { includeLastMessage: true },
+    });
+    expect(listed.sessions.find((row) => row.key === target.sessionKey)).toMatchObject(preview);
   });
 });
 

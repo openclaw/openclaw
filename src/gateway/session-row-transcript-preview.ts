@@ -2,7 +2,6 @@ import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-c
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionRow } from "../../packages/gateway-protocol/src/index.js";
 import { isHeartbeatAcknowledgementText } from "../auto-reply/heartbeat.js";
-import type { SessionRowDatabaseFacts } from "../config/sessions/session-row-facts.types.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { readSessionTranscriptFailureRunId } from "../sessions/transcript-events.js";
 import {
@@ -22,11 +21,15 @@ export function needsSessionRowFallbackTitle(
 }
 
 /** Display rows owe transcript facts their exact read derives on a cache miss. */
-export function owesSessionRowTranscriptFacts(
-  facts: Pick<SessionRowDatabaseFacts, "entry" | "transcriptPreview" | "fallbackTitle">,
-) {
+export function owesSessionRowTranscriptFacts(facts: {
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">;
+  transcriptPreview?: unknown;
+  transcriptAssistantMessage?: SessionRowAssistantMessageFact;
+  fallbackTitle?: string | null;
+}) {
   return (
     facts.transcriptPreview === undefined ||
+    facts.transcriptAssistantMessage === "unknown" ||
     (facts.fallbackTitle === undefined && needsSessionRowFallbackTitle(facts.entry))
   );
 }

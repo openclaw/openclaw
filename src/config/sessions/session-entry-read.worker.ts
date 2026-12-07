@@ -707,10 +707,15 @@ export function readSessionRowDatabaseFacts(
                     ? null
                     : undefined,
                 transcriptHasMessages: transcript?.hasMessages,
+                // An exact read settles the assistant fact even when history is unreadable.
                 transcriptAssistantMessage:
-                  transcript && transcript.lastAssistantMessage !== "unchanged"
+                  transcript &&
+                  transcript.lastAssistantMessage !== "unchanged" &&
+                  transcript.lastAssistantMessage !== "unknown"
                     ? transcript.lastAssistantMessage
-                    : "unknown",
+                    : request.transcript
+                      ? null
+                      : "unknown",
                 transcriptTerminalModel: transcript?.terminalModel,
               };
               // Only a settled failed title shows the first message, never as a saved name.
