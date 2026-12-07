@@ -87,6 +87,26 @@ describe("runSessionRegistryMaintenance", () => {
     expect(loadSessionEntry(stale)).toBeDefined();
   });
 
+  it("respects the 7-day registry backstop when cron.sessionRetention is shorter", async () => {
+    await configure({ cron: { sessionRetention: "1h" } });
+    const run = {
+      storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+      sessionKey: "agent:main:cron:done-job:run:media-run",
+    };
+    await replaceSessionEntry(run, {
+      sessionId: "media-run",
+      updatedAt: Date.now() - 2 * 60 * 60_000,
+    });
+    const { registerGeneratedMediaTaskActivity } =
+      await import("../agents/media-generation-activity.js");
+    registerGeneratedMediaTaskActivity("pending-video", run.sessionKey, "main");
+
+    const summary = await maintain();
+
+    expect(summary.pruned).toBe(0);
+    expect(loadSessionEntry(run)).toBeDefined();
+  });
+
   it.each([
     "agent-database-inspection-pending",
     "agent-database-inspection-failed",
@@ -101,7 +121,10 @@ describe("runSessionRegistryMaintenance", () => {
       });
       const slow = await writeStaleCronSession("slow");
       const healthy = await writeStaleCronSession("healthy");
-      const child = { storePath: slow.storePath, sessionKey: "agent:slow:dashboard:child" };
+      const child = {
+        storePath: slow.storePath,
+        sessionKey: "agent:slow:dashboard:child",
+      };
       const childEntry = {
         sessionId: "cross-agent-child",
         updatedAt: now,
@@ -167,7 +190,10 @@ describe("runSessionRegistryMaintenance", () => {
       });
       const scopes = [];
       for (const agentId of ["main", "beta"]) {
-        scopes.push({ agentId, ...(await writeStaleCronSession(agentId, store)) });
+        scopes.push({
+          agentId,
+          ...(await writeStaleCronSession(agentId, store)),
+        });
       }
 
       if (kind === "per-agent") {
@@ -176,13 +202,20 @@ describe("runSessionRegistryMaintenance", () => {
         await cronStore.saveCronStore(cronPath, {
           version: 1,
           jobs: [
-            makeCronJob({ id: "done-job", agentId: "main", state: { runningAtMs: Date.now() } }),
+            makeCronJob({
+              id: "done-job",
+              agentId: "main",
+              state: { runningAtMs: Date.now() },
+            }),
           ],
         });
         const requests = vi.spyOn(workerRequests, "trackWorkerRequest");
         const observation = observeHostDataSql();
         try {
-          expect(await maintain()).toMatchObject({ runningCronJobs: 1, pruned: 0 });
+          expect(await maintain()).toMatchObject({
+            runningCronJobs: 1,
+            pruned: 0,
+          });
           expect(
             requests.mock.calls.filter(
               ([workerKind, label]) => workerKind === "sqlite_writer" && label === "cron",
@@ -324,13 +357,19 @@ describe("runSessionRegistryMaintenance", () => {
 
   it("preserves a parent with a live child in a path-only closing store even during another agent's named deletion", async () => {
     await configure({
-      agents: { ownership: "explicit", entries: { main: {}, detaching: {}, closing: {} } },
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, detaching: {}, closing: {} },
+      },
     });
     const healthy = await writeStaleCronSession("main");
     const detaching = await writeStaleCronSession("detaching");
     const closing = await writeStaleCronSession("closing");
     await replaceSessionEntry(
-      { storePath: closing.storePath, sessionKey: "agent:closing:dashboard:child" },
+      {
+        storePath: closing.storePath,
+        sessionKey: "agent:closing:dashboard:child",
+      },
       {
         sessionId: "live-child-in-closing-store",
         updatedAt: Date.now(),
