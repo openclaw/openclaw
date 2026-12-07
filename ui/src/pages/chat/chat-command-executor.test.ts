@@ -464,7 +464,7 @@ describe("executeSlashCommand directives", () => {
     ]);
     // The aggregates-only window read must use the overview projection: detail reports
     // reject ranges over 20,000 session instances regardless of the row limit.
-    expect((usageCalls[1][1] as { projection?: string })?.projection).toBe("overview");
+    expect((usageCalls[1]?.[1] as { projection?: string })?.projection).toBe("overview");
   });
 
   it("marks a stale session lifetime total instead of presenting it as final", async () => {

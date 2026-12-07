@@ -609,7 +609,7 @@ async function executeUsageCost(
     );
     lines.push(
       t("chat.commandResults.usage.costLast30", {
-        cost: `${formatUsageCostAmount(window.totals?.totalCost, window.totals?.missingCostEntries)}${usageCostSuffix(Boolean(window.totals && window.totals.missingCostEntries > 0))}`,
+        cost: `${formatUsageCostAmount(window.totals?.totalCost, window.totals?.missingCostEntries)}${usageCostSuffix(window.totals.missingCostEntries > 0)}`,
       }),
     );
     const cacheStatus = window.cacheStatus;
