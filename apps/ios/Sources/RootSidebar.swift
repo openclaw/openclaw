@@ -276,7 +276,10 @@ struct RootSidebar: View {
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
-                    Text(String(localized: "No sessions"))
+                    // Offline, an empty list is the connection, not the absence of chats.
+                    Text(self.appModel.isCommandSessionListAvailable
+                        ? String(localized: "No sessions")
+                        : String(localized: "Not connected"))
                         .font(OpenClawType.captionMedium)
                         .foregroundStyle(OpenClawSidebarPalette.muted)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -366,13 +369,14 @@ struct RootSidebar: View {
                 self.appModel.openChat(sessionKey: mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
-                HStack(spacing: 10) {
+                HStack(alignment: .sidebarTitleCenter, spacing: 10) {
                     // One bubble for the one main chat; Sessions, the plural, has two.
                     RootSidebarIcon(systemName: "bubble.left", pointSize: 16)
                         .foregroundStyle(OpenClawSidebarPalette.text.opacity(0.82))
                     Text(String(localized: "Main chat"))
                         .font(OpenClawType.subheadMedium)
                         .lineLimit(1)
+                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
                         .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
                     SessionRowActivityIndicator(mark: mark)
                 }

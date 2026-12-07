@@ -16,6 +16,7 @@ import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 import {
   AUTOMATIONS_TOOL_NAME,
@@ -284,7 +285,6 @@ async function invokeGatewayToolWithSignal(
   }
 
   const knownCoreTool = isKnownCoreToolId(toolName);
-  const gatewayRequestedTools = knownCoreTool ? [] : [toolName];
 
   const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
@@ -525,7 +525,6 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent,
         assertInputCommitAllowed,
         disablePluginTools,
-        gatewayRequestedTools,
         ...overrides,
       }),
     mcp: {
@@ -572,6 +571,14 @@ async function invokeGatewayToolWithSignal(
         ? { ...args, action }
         : args;
     assertInvocationCurrent();
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      return failure(
+        403,
+        "tool_call_blocked",
+        readToolExecutionRefusal(result)?.reason ?? formatErrorMessage(result),
+      );
+    }
     const hookResult = await runBeforeToolCallHook({
       toolName,
       params: toolArgs,
@@ -625,6 +632,10 @@ async function invokeGatewayToolWithSignal(
         );
       },
     );
+    const refusal = readToolExecutionRefusal(result);
+    if (refusal) {
+      return failure(403, "tool_call_blocked", refusal.reason);
+    }
     const executedAction = asOptionalRecord(hookResult.params)?.action;
     const delivery =
       toolName === "message" &&

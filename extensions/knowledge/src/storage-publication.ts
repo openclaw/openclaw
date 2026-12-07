@@ -242,6 +242,9 @@ export class StoragePublication extends StorageJournal {
       (d) => d.definition.name === type && d.definition.kind === kind,
     )?.definition;
     if (kind !== "claim" && !definition) {
+      if (kind === "page" && type === "decision") {
+        throw new Error('Save decisions as claims with knowledge_remember using kind="decision".');
+      }
       throw new Error("Choose a valid type from the current ontology.");
     }
     if (previous && type !== previous.type) {

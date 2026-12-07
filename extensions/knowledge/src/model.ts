@@ -38,7 +38,7 @@ export type Recall = Static<typeof Recall>;
 
 /** Returns only complete service-issued recall approvals. Invalid authored blocks fail closed. */
 export function approvedRecall(value: unknown): Recall | undefined {
-  if (!Check(Recall, value)) {
+  if (value === undefined || !Check(Recall, value)) {
     return undefined;
   }
   const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(value.approved_at);

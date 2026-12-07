@@ -23,6 +23,7 @@ import {
 } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { GatewayClientRegistry } from "./client-registry.js";
+import { createWorkerFrameWriteObserver } from "./worker-frame-write.js";
 import { GATEWAY_PER_MESSAGE_DEFLATE, installGatewayDeflateCodec } from "./ws-compression.js";
 import { createGatewayWebSocketTransport } from "./ws-transport.js";
 
@@ -56,6 +57,53 @@ async function connectTransport(perMessageDeflate: ClientOptions["perMessageDefl
   const transport = createGatewayWebSocketTransport(socket, request.socket, codec);
   return { peer, socket, request, codec, transport };
 }
+
+it("observes the node send callback with physical compressed bytes after encoding", async () => {
+  const { peer, request, transport } = await connectTransport({});
+  const frame = JSON.stringify({
+    type: "event",
+    event: "node.invoke.request",
+    payload: "synthetic".repeat(48_000),
+  });
+  const received = once(peer, "message");
+  const log = { debug: vi.fn(), isEnabled: () => true };
+  const observe = createWorkerFrameWriteObserver(transport, log, "Worker launch phase", {})!;
+  const before = request.socket.bytesWritten;
+  let finish!: () => void;
+  const completed = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  expect(
+    sendNodeWebSocketEvent(
+      transport,
+      "node.invoke.request",
+      () => frame,
+      (bytes) => {
+        expect(bytes).toBe(Buffer.byteLength(frame));
+        const written = observe(bytes);
+        return (error) => {
+          written(error);
+          finish();
+        };
+      },
+    ),
+  ).toBe(true);
+  expect(log.debug).not.toHaveBeenCalled();
+  const [[data]] = await Promise.all([received, completed]);
+  expect(rawDataToString(data)).toBe(frame);
+  const wireBytes = request.socket.bytesWritten - before;
+  expect(wireBytes).toBeLessThan(Buffer.byteLength(frame) / 10);
+  expect(log.debug).toHaveBeenCalledWith(
+    "Worker launch phase",
+    expect.objectContaining({
+      phase: "frame-written",
+      frameBytes: Buffer.byteLength(frame),
+      socketBytesWritten: wireBytes,
+      bufferedAmountAtSend: 0,
+      outcome: "written",
+    }),
+  );
+});
 function send(
   transport: ReturnType<typeof createGatewayWebSocketTransport>,
   frame: Buffer | SerializedGatewayFrame,

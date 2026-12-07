@@ -227,26 +227,34 @@ suite.define(() => {
     });
   });
 
-  it("drops an unsaved draft when another role opens", async () => {
+  it("keeps unsaved edits with their role through browser Back", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
-      await openRoles(page, undefined, "?role=collaborator");
-      await page.getByText("What this role allows").waitFor();
-      await page
-        .locator("label.roles-scope")
-        .filter({ hasText: "Approve agent actions" })
-        .locator("input")
-        .check();
+      await openRoles(page);
+      const collaborator = page.locator(".settings-row--nav").filter({ hasText: "collaborator" });
+      await collaborator.click();
+      const access = page.locator('[id="role.sessions.others"] select');
+      await access.selectOption("view");
       await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
-      await page.evaluate(() => {
-        history.pushState(null, "", "/settings/roles?role=operator");
-        dispatchEvent(new PopStateEvent("popstate"));
-      });
+      await page.goBack();
+      await collaborator.getByText("Unsaved changes", { exact: true }).waitFor();
+      await page
+        .locator(".settings-row--nav")
+        .filter({ hasText: /^operator/ })
+        .click();
       await expect
         .poll(() => page.locator(".content-header .page-title").textContent())
         .toBe("operator");
       await expect
         .poll(() => page.getByRole("region", { name: "Unsaved changes" }).count())
         .toBe(0);
+      await page.goBack();
+      await collaborator.click();
+      await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
+      expect(await access.inputValue()).toBe("view");
+      await page.getByRole("button", { name: "Discard", exact: true }).click();
+      await page.goBack();
+      await collaborator.waitFor();
+      expect(await collaborator.getByText("Unsaved changes").count()).toBe(0);
     });
   });
 

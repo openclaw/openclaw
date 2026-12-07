@@ -13,12 +13,9 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { createAgentAccountingPersistenceFixture } from "./agent-runner-result-accounting.persistence.test-support.js";
 
-export function createDeliverySuite() {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  const operations: ReplyOperation[] = [];
+export function useReplyAccountingDatabase() {
   let suiteRoot: string;
   let storePath: string;
-  let fixtureSequence = 0;
   beforeAll(() => {
     // openclaw-temp-dir: allow suite database root drains before removal
     suiteRoot = fs.mkdtempSync(
@@ -34,6 +31,18 @@ export function createDeliverySuite() {
     expect(isOpenClawAgentDatabaseOpen(storePath)).toBe(false);
     fs.rmSync(suiteRoot, { recursive: true, force: true });
   });
+  return {
+    get storePath() {
+      return storePath;
+    },
+  };
+}
+
+export function createDeliverySuite() {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const operations: ReplyOperation[] = [];
+  let fixtureSequence = 0;
+  const database = useReplyAccountingDatabase();
   afterEach(() => {
     for (const operation of operations.splice(0)) {
       operation.complete();
@@ -41,11 +50,11 @@ export function createDeliverySuite() {
   });
   return {
     get storePath() {
-      return storePath;
+      return database.storePath;
     },
     createFixture: () =>
       createAgentAccountingPersistenceFixture({
-        storePath,
+        storePath: database.storePath,
         root: tempDirs.make("openclaw-context-pressure-"),
         fixtureId: ++fixtureSequence,
         registerOperation: (operation) => {
@@ -54,6 +63,7 @@ export function createDeliverySuite() {
       }),
     async reopen() {
       await drainSessionStoreWriterQueuesForTest();
+      const { storePath } = database;
       await disposeOpenClawAgentDatabaseByPath(storePath);
       openOpenClawAgentDatabase({ agentId: "main", path: storePath });
     },

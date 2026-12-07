@@ -883,6 +883,33 @@ describe("memory-core dreaming phases", () => {
     },
   );
 
+  it("keeps session-memory headers out of recall and REM themes", async () => {
+    const fact = "**Source**: The garden irrigation plan is in the workshop.";
+    for (const [index, field] of ["Source", "Reason", "Source", "Reason"].entries()) {
+      await write(
+        `memory/${DAY}-100${index}.md`,
+        [
+          `# Session: ${DAY} 10:0${index}:00 Australia/Adelaide`,
+          "",
+          "- **Session Key**: agent:main:main",
+          `- **Session ID**: example-${index}`,
+          field === "Source" ? "- **Source**: telegram" : "- **Reason**: reset",
+          "",
+          "## Conversation Summary",
+          "",
+          `- ${fact}`,
+        ].join("\n"),
+      );
+    }
+    await runLight(createDailyHarness().sweep);
+    const entries = await readRecalls();
+    const { reflections } = previewRemDreaming({ entries, limit: 5, minPatternStrength: 0.75 });
+    expect(reflections.join("\n")).not.toMatch(/adelaide/i);
+    expect(entries).toMatchObject([
+      { startLine: 9, endLine: 9, snippet: `Conversation Summary: ${fact}` },
+    ]);
+  });
+
   it("normalizes and deduplicates stored concept tags before REM reflections", () => {
     const noise = [
       "assistant",

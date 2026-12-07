@@ -59,7 +59,6 @@ import {
   prepareModelSelectionRuntime,
 } from "./model-runtime-normalization.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const LEVEL_QUERY_OPTIONS = {
   Verbose: ["off, on, full", "on, full, off"],
@@ -133,7 +132,7 @@ export async function handleDirectiveOnly(
   }
   const activeAgentId = params.agentId;
   const agentDir = resolveAgentDir(params.cfg, activeAgentId);
-  const runtimePolicySessionKey = resolveRuntimePolicySessionKey(params);
+  const { runtimePolicySessionKey } = params;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     agentId: activeAgentId,
@@ -371,7 +370,8 @@ export async function handleDirectiveOnly(
   const queueAck = maybeHandleQueueDirective({
     directives,
     cfg: params.cfg,
-    channel: provider,
+    channel: params.messageProvider ?? params.ctx?.Provider ?? params.surface ?? provider,
+    chatType: params.ctx?.ChatType,
     sessionEntry,
   });
   if (queueAck) {

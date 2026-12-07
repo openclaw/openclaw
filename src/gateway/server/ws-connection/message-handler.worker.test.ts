@@ -472,7 +472,7 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.service.cancelInference).toHaveBeenCalledWith(ATTACHED_IDENTITY, INFERENCE_IDS);
   });
 
-  it("admits large image transcript frames without enlarging control or text budgets", async () => {
+  it("admits large mixed transcripts while retaining the transport and control ceilings", async () => {
     const image = {
       type: "image",
       data: createNoisyPngBuffer(256, 256).toString("base64"),
@@ -488,7 +488,7 @@ describe("dedicated worker websocket protocol", () => {
           toolCallId: "read-image",
           timestamp: 1,
           isError: false,
-          content: [image],
+          content: [image, { type: "text", text: "x".repeat(80_000) }],
         },
       ],
     };
@@ -506,7 +506,10 @@ describe("dedicated worker websocket protocol", () => {
           messages: [
             {
               ...transcript.messages[0],
-              content: [image, { type: "text", text: "x".repeat(64 * 1024) }],
+              content: [
+                image,
+                { type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) },
+              ],
             },
           ],
         },
@@ -563,16 +566,26 @@ describe("dedicated worker websocket protocol", () => {
     expect(invalid.service.pushLiveEvent).not.toHaveBeenCalled();
   });
 
-  it("returns closed transcript errors without closing the worker connection", async () => {
-    const harness = attachHarness({ commitFailure: "stale-base-leaf" });
+  it("rejects pipelined inference after a transcript error without closing the worker connection", async () => {
+    const harness = attachHarness({
+      identity: ATTACHED_IDENTITY,
+      commitFailure: "stale-base-leaf",
+    });
     await admit(harness);
     harness.sendRequest("worker.transcript.commit", TRANSCRIPT_COMMIT);
+    harness.sendRequest("worker.inference.start", INFERENCE_START, "dependent-inference");
 
-    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(2));
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(3));
     expect(harness.responses[1]).toMatchObject({
       ok: false,
       error: { details: { reason: "stale-base-leaf" } },
     });
+    expect(harness.responses[2]).toMatchObject({
+      id: "dependent-inference",
+      ok: false,
+      error: { details: { reason: "gateway-unavailable" } },
+    });
+    expect(harness.service.startInference).not.toHaveBeenCalled();
     expect(harness.close).not.toHaveBeenCalled();
   });
 

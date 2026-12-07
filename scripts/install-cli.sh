@@ -622,7 +622,7 @@ linked_node_is_usable() {
     return 1
   fi
   candidate_bin="${candidate_node%/*}"
-  if ! PATH="${candidate_bin}:${PATH}" "$candidate_npm" --version >/dev/null 2>&1; then
+  if ! PATH="${candidate_bin}:${PATH}" "$candidate_npm" --version --global >/dev/null 2>&1; then
     return 1
   fi
 
@@ -887,7 +887,7 @@ require_openclaw_version_compatible() {
 
 resolve_npm_openclaw_version() {
   local requested="$1"
-  "$(npm_bin)" view "openclaw@${requested}" version 2>/dev/null | awk 'NF { value = $0 } END { print value }'
+  installer_npm_view "openclaw@${requested}" version 2>/dev/null | awk 'NF { value = $0 } END { print value }'
 }
 
 resolve_git_checkout_openclaw_version() {
@@ -1101,7 +1101,7 @@ fix_npm_prefix_if_needed() {
   fi
 
   local prefix
-  prefix="$("$(npm_bin)" config get prefix 2>/dev/null || true)"
+  prefix="$("$(npm_bin)" config get prefix --global 2>/dev/null || true)"
   if [[ -z "$prefix" ]]; then
     return
   fi
@@ -1112,7 +1112,7 @@ fix_npm_prefix_if_needed() {
 
   local target="${HOME}/.npm-global"
   (umask 077; mkdir -p "$target")
-  "$(npm_bin)" config set prefix "$target"
+  "$(npm_bin)" config set prefix "$target" --location=user --no-update-notifier
 
   local path_line="export PATH=\"${target}/bin:\$PATH\""
   local zsh_rc_dir="${ZDOTDIR:-$HOME}"
@@ -1173,13 +1173,13 @@ install_openclaw() {
     # || true: a failed npm view must reach the explicit fail below instead
     # of dying silently through set -e with no error event.
     resolved_requested="$(resolve_npm_openclaw_version "$requested" || true)"
-    if [[ -z "$resolved_requested" ]]; then
+    if ! is_published_npm_version "$resolved_requested"; then
       fail "Could not resolve OpenClaw ${requested} before compatibility checking."
     fi
     require_openclaw_version_compatible "$resolved_requested"
   fi
   local install_spec="openclaw@${resolved_requested}"
-  if [[ "$resolved_requested" == *"://"* || "$resolved_requested" == /* || "$resolved_requested" == ./* || "$resolved_requested" == ../* || "$resolved_requested" =~ ^(file|github|git\+|npm): || "$resolved_requested" =~ \.(tgz|tar\.gz)$ ]]; then
+  if [[ "$resolved_requested" == *"://"* || "$resolved_requested" == /* || "$resolved_requested" == ./* || "$resolved_requested" == ../* || "$resolved_requested" =~ ^(file|github|git\+|npm): || "$(to_lowercase_ascii "$resolved_requested")" =~ \.(tgz|tar|tar\.gz)$ ]]; then
     install_spec="$resolved_requested"
   fi
   local npm_cmd="" lifecycle_arg=""
@@ -1249,7 +1249,8 @@ install_openclaw_from_git() {
 
   local git_ref
   git_ref="$(resolve_git_openclaw_ref)"
-  if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+  classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+  if [[ -z "$GIT_REF_KIND" ]]; then
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
@@ -1261,11 +1262,6 @@ install_openclaw_from_git() {
   else
     log "Repo is dirty; skipping git checkout/update"
     emit_json step name git-update status warn reason dirty
-    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-      GIT_REF_KIND="moving"
-    else
-      GIT_REF_KIND="immutable"
-    fi
   fi
 
   if [[ -n "${REQUIRED_COMPATIBLE_VERSION:-}" ]]; then
@@ -1373,6 +1369,10 @@ refresh_gateway_service_if_loaded() {
 
   read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
   if [[ "$scope" == inactive ]]; then
+    if ! can_refresh_stopped_gateway "$claw"; then
+      emit_json step name gateway-service status skip reason stage-unavailable
+      return 0
+    fi
     install_args+=(--stage-only)
   elif [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"

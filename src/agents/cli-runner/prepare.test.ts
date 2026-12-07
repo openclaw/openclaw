@@ -2012,6 +2012,23 @@ describe("prepareCliRunContext", () => {
     expect(resumable.params.prompt).not.toContain("Runtime: ");
   });
 
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",

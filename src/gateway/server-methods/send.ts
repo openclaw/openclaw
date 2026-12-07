@@ -334,6 +334,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   await import("../../infra/outbound/message-action-runner.js");
                 const result = await runMessageAction({
                   ...actionContext,
+                  sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
                   actionOrigin:
                     request.action === "send" && trustedContext.runtimeAgentId
@@ -555,6 +556,7 @@ export const sendHandlers: GatewayRequestHandlers = {
             resolvedTarget: idLikeTarget,
             replyToId,
             threadId,
+            assertDirectAdapterHandoff,
           });
           const providedSessionBaseKey =
             parseThreadSessionSuffix(providedSessionKey).baseSessionKey ?? providedSessionKey;

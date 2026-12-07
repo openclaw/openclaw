@@ -167,6 +167,22 @@ ChatPRReaderTransport {
         let supportsSettingsCAS = gatewaySupportsSettingsCAS && !ScreenshotFixtureMode.failsQueuedSendSettings
         guard let routingContract = try? await self.sessionRoutingContract(ifCurrentRoute: route)
         else { return .unavailable(reason: nil) }
+        let limits = await gateway.currentAttachmentLimits(ifCurrentRoute: route) ?? .legacyClientFallback
+        var prepareVideo: OpenClawChatTransportRouteLease.PrepareVideo?
+        if let loader = self.sourceResourceLoader, limits.maxVideoUploadBytes != nil,
+           await loader.supportsVideoUpload(route)
+        {
+            prepareVideo = { video, index, command in
+                let target = self.sessionTarget(for: command.deliverySessionKey, overrideAgentID: command.agentID)
+                return try await loader.uploadVideo(
+                    video,
+                    index: index,
+                    sessionKey: target.sessionKey,
+                    agentID: target.agentID,
+                    commandID: command.id,
+                    route: route)
+            }
+        }
         return .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: { key, target, text, thinking, id, attachments in
                 try await self.sendMessage(
@@ -179,6 +195,7 @@ ChatPRReaderTransport {
                     thinking: thinking,
                     idempotencyKey: id,
                     attachments: attachments,
+                    replyToId: target.replyToId,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -192,7 +209,9 @@ ChatPRReaderTransport {
             },
             sessionRoutingContract: routingContract,
             supportsSessionSettingsCAS: supportsSettingsCAS,
-            supportsInputCustody: supportsInputCustody))
+            supportsInputCustody: supportsInputCustody,
+            inlineLimit: limits.maxBytes,
+            prepareVideo: prepareVideo))
     }
 
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease? {
@@ -630,7 +649,13 @@ ChatPRReaderTransport {
 
     func attachmentLimits() async -> GatewayAttachmentLimits? {
         guard let route = await self.currentSessionMutationRoute() else { return nil }
-        return await self.gateway.currentAttachmentLimits(ifCurrentRoute: route)
+        guard let limits = await self.gateway.currentAttachmentLimits(ifCurrentRoute: route) else { return nil }
+        guard self.sourceResourceLoader != nil, self.outboxGatewayID != nil,
+              await self.sourceResourceLoader?.supportsVideoUpload(route) == true
+        else {
+            return GatewayAttachmentLimits(maxBytes: limits.maxBytes, maxImageBytes: limits.maxImageBytes)
+        }
+        return limits
     }
 
     func fetchProgressCard(sessionKey: String, agentID: String?) async throws -> ProgressCard? {

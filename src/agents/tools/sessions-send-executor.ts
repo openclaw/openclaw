@@ -27,6 +27,7 @@ import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
+import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
@@ -387,7 +388,6 @@ export async function executeSessionsSend(
         : resolvedKey;
   const access = await resolveSessionToolAccess({
     action: "send",
-    watch: params.watch === true,
     readConfig,
     sandboxed: opts?.sandboxed,
     requesterAgentId,
@@ -432,10 +432,10 @@ export async function executeSessionsSend(
     ...(opts?.signal ? { signal: opts.signal } : {}),
     targetSessionKey: resolvedKey,
     run: async () => {
-      if (visibleSession.missing && (mode === "steer" || mode === "notify" || mode === "resume")) {
+      if (visibleSession.missing && (mode === "notify" || mode === "resume")) {
         return sendFailure(
           "error",
-          "Cannot notify, steer, or resume a missing session. Use mode=followup to start a new turn.",
+          "Cannot notify or resume a missing session. Use mode=followup to start a new turn.",
           displayKey,
           runId,
         );
@@ -486,7 +486,7 @@ export async function executeSessionsSend(
         sessionKey: resolvedKey,
         targetAgentId,
         requesterParentOwned: requesterIsSubagent,
-        args: { message, description, timeoutSeconds, watch: params.watch === true },
+        args: { message, description, timeoutSeconds },
         readTarget: targetEndpoint,
         toolCallId,
       });
@@ -503,7 +503,6 @@ export async function executeSessionsSend(
           inputProvenance,
           access: {
             sandboxed: opts?.sandboxed,
-            watch: params.watch === true,
             requesterOwned: visibleSession.requesterOwned,
             authorizationTargetSessionKey: authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
@@ -541,7 +540,12 @@ export async function executeSessionsSend(
               : undefined,
         });
       } catch (error) {
-        return sendFailure("forbidden", formatErrorMessage(error), displayKey, runId);
+        return sendFailure(
+          error instanceof CollectorContinuationError ? "error" : "forbidden",
+          formatErrorMessage(error),
+          displayKey,
+          runId,
+        );
       }
       try {
         const targetIsSubagent = isSubagentSessionFromEntry(
@@ -572,7 +576,6 @@ export async function executeSessionsSend(
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
           return await recordSessionsSendForRequester({
             cfg,
-            admissionConfig: communication.admissionConfig,
             callGateway: communication.callGateway,
             runId,
             sendParams,
@@ -616,9 +619,7 @@ export async function executeSessionsSend(
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
-          admissionConfig: communication.admissionConfig,
           callGateway: communication.callGateway,
-          captureReplyAdmission: communication.captureReplyAdmission,
           runId,
           mode,
           sendParams,
@@ -626,7 +627,8 @@ export async function executeSessionsSend(
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
           // A parent's guidance belongs in its busy child's current run; a queued turn would
-          // start after that run finished and redo its work. Other targets steer only zero-wait.
+          // start after that run finished and redo its work. Other targets join an active run
+          // only on a zero-wait send: explicit steer, or a default send to a run-scoped target.
           allowActiveRunQueueDelivery: !sameSession && (timeoutSeconds === 0 || ownChild),
           expectedSessionId,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
@@ -663,6 +665,7 @@ export async function executeSessionsSend(
           targetIsSubagent,
           targetAcpMode: targetAcpMeta?.mode,
           requesterSessionKey: requesterSession.canonicalKey,
+          sameSession,
           targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
@@ -676,8 +679,10 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
-        const { start, completion, registryCompletion, watchField } =
-          await dispatchSessionsSendFollowup(startParams, replyContext, {
+        const { start, completion, registryCompletion } = await dispatchSessionsSendFollowup(
+          startParams,
+          replyContext,
+          {
             message,
             ownChild,
             persistentChildAccess,
@@ -687,9 +692,9 @@ export async function executeSessionsSend(
             requesterTurnRunId: opts?.requesterTurnRunId,
             targetSession: targetSessionEntry,
             withRequesterAuthority,
-            watch: params.watch === true,
-          });
-        if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry && mode !== "steer") {
+          },
+        );
+        if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
         onAdmissionComplete();
@@ -698,7 +703,6 @@ export async function executeSessionsSend(
           completion,
           registryCompletion,
           requesterTurnRunId: opts?.requesterTurnRunId,
-          watchField,
           replyContext,
           targetSession,
           cfg,

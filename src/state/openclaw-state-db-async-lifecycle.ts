@@ -44,6 +44,7 @@ export type OpenClawStateDatabaseReadAdmission = {
   /** Stable across first creation and aliases; coordinates work but grants no authority. */
   readonly coordinationKey: string;
   readonly identity: DatabasePathIdentity;
+  readonly createdIdentity?: DatabasePathIdentity;
   captureIntegrity?: () => OpenClawStateIntegrityAdmission;
   isCurrent: () => boolean;
   assertCurrent: () => void;
@@ -67,6 +68,7 @@ export type OpenClawStateDatabaseAsyncResource = {
 type IdentityRecord = {
   readonly coordinationKey: string;
   identity: DatabasePathIdentity;
+  createdIdentity?: DatabasePathIdentity;
   paths: Set<string>;
   generation: { integrity: OpenClawStateIntegrityAdmission };
   admissions: Map<string, OpenClawStateDatabaseReadAdmission>;
@@ -518,6 +520,9 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
       get identity() {
         return record.identity;
       },
+      get createdIdentity() {
+        return record.createdIdentity;
+      },
       captureIntegrity() {
         admission.assertCurrent();
         const current = generation.integrity;
@@ -563,6 +568,7 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
     publish(
       pathname: string,
       preparedIdentity?: DatabasePathIdentity,
+      createdIdentity?: DatabasePathIdentity,
     ): {
       identity: DatabasePathIdentity;
       admission: OpenClawStateDatabaseReadAdmission;
@@ -586,6 +592,9 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
       }
       if (!record) {
         record = resolve(resolvedPath, identity);
+      }
+      if (createdIdentity) {
+        record.createdIdentity = createdIdentity;
       }
       bindPath(record, resolvedPath);
       // A retained actor's opening path cannot restore an alias retired by relocation.

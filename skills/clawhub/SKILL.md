@@ -40,6 +40,10 @@ verified connector. An installed connector needs no second install; use its
 available tools for the requested setup. Don't substitute a broad search hit
 or guess a package name. An incomplete lookup isn't proof that no connector exists.
 
+If an installed connector needs its own sign-in, use the existing plugin card in this chat.
+If there is no card, show the verified connector's exact package card once. Do not claim the
+app card is visible or ask for app consent before provider sign-in succeeds.
+
 A discovery request does not authorize installation. Install only when the user
 asks.
 

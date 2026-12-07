@@ -405,6 +405,12 @@ runners and PTY helper have fixed task labels; these measure
 the synchronous launch, not the child's running time. During active event-loop
 sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
+For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
+jobs that ran in that interval. If outbound HTTP body metrics are active,
+`outboundHttp` gives the families, bytes, and parser chunks observed in the
+same interval. Compare these counts with profile samples to distinguish a
+busy drain from a single long callback. The counts measure activity without
+assigning elapsed time to any of it.
 On Node 26, a bounded CPU flight
 recorder writes one additional bounded `main-thread stall profile` line with a
 stall interval's top inclusive frames, sample count, and truncation status.

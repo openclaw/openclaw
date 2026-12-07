@@ -20,6 +20,7 @@ import {
 } from "../embedded-agent-helpers/image-errors.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
+  classifyAuthWrappedTransientHttpStatusReason,
   classifyCoreFailoverReasonFromErrorType,
   classifyFailoverClassificationFromHttpStatus,
   classifyFailoverReasonFrom402Text,
@@ -43,6 +44,7 @@ import {
   isAuthErrorMessage,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
+  isModelLoadMemoryErrorMessage,
   isOverloadedErrorMessage,
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
@@ -79,6 +81,7 @@ const PRIORITY_MESSAGE_CLASSIFIERS: ReadonlyArray<
   [isSessionTranscriptValidationErrorMessage, "format"],
   [isCliSessionExpiredErrorMessage, "session_expired"],
   [isModelNotFoundErrorMessage, "model_not_found"],
+  [isModelLoadMemoryErrorMessage, "route_unavailable"],
   [(raw) => /\bworkers_ai\b.*\bquota limit exceeded\b/i.test(raw), "rate_limit"],
   [(raw) => /\bmodelnotreadyexception\b/i.test(raw), "overloaded"],
   // Groq does not currently ship a bundled provider hook.
@@ -150,6 +153,10 @@ function classifyFailoverClassificationFromMessage(
   if (leadingStatus?.code !== 429 && isBillingErrorMessage(raw)) {
     return toReasonClassification("billing");
   }
+  const authWrappedTransientReason = classifyAuthWrappedTransientHttpStatusReason(raw);
+  if (authWrappedTransientReason) {
+    return toReasonClassification(authWrappedTransientReason);
+  }
   if (isPeriodicUsageLimitErrorMessage(raw)) {
     return toReasonClassification(isBillingErrorMessage(raw) ? "billing" : "rate_limit");
   }
@@ -197,6 +204,9 @@ function mergeMessageAndDetailClassification(
   }
   return detailClassification.kind === "context_overflow" ||
     (detailClassification.reason === "billing" && messageClassification.reason === "rate_limit") ||
+    (detailClassification.reason === "route_unavailable" &&
+      (messageClassification.reason === "server_error" ||
+        messageClassification.reason === "timeout")) ||
     messageClassification.reason === "format"
     ? detailClassification
     : messageClassification;
@@ -351,7 +361,10 @@ export function classifyFailoverSignalCore(
     effectiveMessageClassification,
     signal.status,
     signal.provider,
-    { preserveProviderSignalClassification: providerPluginReason !== null },
+    {
+      preserveProviderSignalClassification: providerPluginReason !== null,
+      details: signal.details,
+    },
   );
   const classification =
     statusClassification ??

@@ -107,6 +107,8 @@ The page reports the exact sign-in operation as pending, connected, cancelled, e
 
 Open the model menu in **New session** or an existing chat. Expand the **Account** category to choose one of your saved accounts for the selected provider. The account picker remains available when **Automatic** has no eligible models. In New session, choosing an account previews eligible models before your first message. The selection applies to the session you create and can also be used for [draft-title preparation](/web/control-ui/sessions-and-sidebar#new-session-names) before you press Start. It does not change your new-chat default or saved model preference. Changing accounts discards the old title suggestion. In an existing chat, it changes that chat's selection.
 
+Choose **Manage saved accounts…** in the same menu to open **Saved accounts** on your Profile. Opening it does not change the chat’s account or start sign-in.
+
 The account control shows a person-level label for someone else's personal account, not its private email, provider account label, or account id. The label describes the selection, not a billing receipt: configured shared failover accounts can still be used.
 
 Chat status and model listings identify a selected personal credential as **personal account**, without exposing its private label, email, or account id.
@@ -261,6 +263,30 @@ Session membership follows profile merges. When a profile is merged into another
 A message that starts with a selected person is addressed to them, not to the agent. The Gateway posts it to the transcript and notifies the recipients, but the agent does not reply, steer its current run, or queue a turn; it reads the message as context on its next turn. To involve the agent in the same message, name it in the text using its identity name (or a configured `mentionPatterns` entry), for example `@Bob look at this. Robo, put them on one sheet.` A selected person's own token is never treated as naming the agent. Mentions elsewhere in a request, such as `Please make poster previews. cc @Bob`, notify the person without suppressing the agent turn.
 
 Mentions work for ordinary messages, queued or steered input, and the first message of a new session, including a remotely placed session. They are unavailable in incognito, Goal, catalog, suggestion-only, command-send, or terminal-launch modes. If selected mentions remain after switching to an unsupported mode, the composer blocks the send. It asks you to remove them, or to return to a normal chat. It does not silently discard selected recipients.
+
+### Invite someone new from a mention
+
+When OpenClaw ID is on and you administer the claw, the `@` picker ends with
+**Invite someone new…**. It opens a dialog: enter the person's email and a role
+that can join sessions, then choose **Create invite link**. Only an owner browser
+(one holding this claw's owner key) can create the link. Copy the link and send it
+privately. Choose **Mention them** to put `@<email>` in the composer as a real
+mention with **Can send** access, or the most access the role allows.
+
+The Gateway binds the invite to a placeholder profile named by that email, so the
+mention, session access and Inbox entry exist before the person joins. The picker
+labels the placeholder **Invited · pending**. Nobody can sign in as a placeholder,
+and its email, channel and merge links are refused until you approve the invite.
+When you approve their request on the Access page, their account becomes that
+profile, and they open OpenClaw to the session and the mention in their Inbox. If
+their OpenClaw ID account already belongs to a person here, the placeholder merges
+into that person instead.
+
+A placeholder is deleted after its last open invite is denied, revoked or swept
+after expiry. Its earlier mentions then show as plain `@email` text, and the
+access it was given stays unusable. Another invite to the same email while one is
+still open reuses its placeholder. The Gateway sends the **Invited · pending** label
+only to clients that advertise the `invite-pending-profiles` capability.
 
 <a id="temporary-mentions-inbox" />
 

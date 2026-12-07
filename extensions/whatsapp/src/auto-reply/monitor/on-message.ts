@@ -50,7 +50,8 @@ import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
-import { clearGroupHistoryThrough, type GroupHistoryEntry } from "./inbound-context.js";
+import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
+import { snapshotGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -94,6 +95,7 @@ export function createWebOnMessageHandler(params: {
   replyLogger: ReturnType<(typeof import("openclaw/plugin-sdk/runtime-env"))["getChildLogger"]>;
   buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
+  onDirectDispatch?: () => void;
 }) {
   const withDirectSenderPeer = (
     msg: AdmittedWebInboundMessage,
@@ -128,8 +130,7 @@ export function createWebOnMessageHandler(params: {
     route: ReturnType<typeof resolveAgentRoute>,
     groupHistoryKey: string,
     opts?: {
-      groupHistory?: GroupHistoryEntry[];
-      onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
+      groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
       preflightAudioTranscript?: string | null;
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
@@ -272,7 +273,7 @@ export function createWebOnMessageHandler(params: {
     };
 
     if (conversationKind === "group") {
-      const groupSender = getSenderIdentity(msg);
+      const groupSender = getSenderIdentity(msg, account.authDir);
       const metaCtx = {
         From: conversationId,
         To: msg.platform.recipientJid,
@@ -306,7 +307,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        const senderIdentity = getSenderIdentity(msg);
+        const senderIdentity = groupSender;
         const sender =
           senderIdentity.name && senderIdentity.e164
             ? `${senderIdentity.name} (${senderIdentity.e164})`
@@ -323,6 +324,9 @@ export function createWebOnMessageHandler(params: {
             timestamp: msg.event.timestamp,
             id: msg.event.id,
             senderJid: senderIdentity.jid ?? msg.platform.senderJid,
+            ...(senderIdentity.lid && senderIdentity.e164
+              ? { senderE164: senderIdentity.e164 }
+              : {}),
             ...(msg.payload.media
               ? {
                   media: [
@@ -351,15 +355,12 @@ export function createWebOnMessageHandler(params: {
         const conversationGroupPolicy =
           inboundPolicy.resolveConversationGroupPolicy(conversationId);
         if (conversationGroupPolicy.allowlistEnabled && !conversationGroupPolicy.allowed) {
-          const accountId = inboundPolicy.account.accountId;
-          const warnKey = JSON.stringify([accountId, conversationId, "group registry"]);
-          if (!groupDropWarned.check(warnKey)) {
-            const groupsPath = resolveWhatsAppGroupsConfigPath({ cfg, accountId });
-            params.replyLogger.warn(
-              { conversationId, accountId, groupsPath },
-              `WhatsApp group ${conversationId} not in ${groupsPath} — inbound dropped. Add the group JID to ${groupsPath} (or add "*" there to admit all groups). Sender authorization still applies.`,
-            );
-          }
+          warnWhatsAppGroupNotRegistered({
+            cfg,
+            accountId: inboundPolicy.account.accountId,
+            conversationId,
+            warn: params.replyLogger.warn.bind(params.replyLogger),
+          });
           logVerbose(
             `Dropping message from unregistered WhatsApp group ${conversationId}. Add the group JID to channels.whatsapp.groups, or add "*" there to admit all groups. Sender authorization still applies.`,
           );
@@ -543,10 +544,13 @@ export function createWebOnMessageHandler(params: {
         `Broadcasting message to ${broadcastGroup.agents.length} agents (${broadcastGroup.strategy})`,
       );
       const isGroupConversation = admission.conversation.kind === "group";
-      const groupHistorySnapshot = isGroupConversation
-        ? [...(params.groupHistories.get(groupHistoryKey) ?? [])]
+      using snapshot = isGroupConversation
+        ? snapshotGroupHistory(
+            params.groupHistories,
+            groupHistoryKey,
+            admission.ingress.admission === "dispatch",
+          )
         : undefined;
-      let consumedThrough: GroupHistoryEntry | undefined;
 
       await runGroupThread({
         cfg,
@@ -588,10 +592,7 @@ export function createWebOnMessageHandler(params: {
             : baseAgentRoute;
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
-            groupHistory: turn.round === 1 ? groupHistorySnapshot : [],
-            onGroupHistoryConsumed: (lastRead) => {
-              consumedThrough = lastRead;
-            },
+            groupHistory: turn.round === 1 ? (snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -600,8 +601,6 @@ export function createWebOnMessageHandler(params: {
           });
         },
       });
-
-      clearGroupHistoryThrough(params.groupHistories, groupHistoryKey, consumedThrough);
 
       return;
     }

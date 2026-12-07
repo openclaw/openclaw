@@ -47,7 +47,7 @@ import type {
   HumanMentionMenu,
 } from "./chat-composer-mention-menu-state.ts";
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
-import type { SkillMenu } from "./chat-composer-skill-menu-state.ts";
+import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
@@ -229,6 +229,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
   onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean;
   onSlashIntent?: () => void | Promise<void>;
+  getSkillCommands?: SkillMenuHost["getSkillCommands"];
   onSlashCommand?: (command: string) => void;
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,

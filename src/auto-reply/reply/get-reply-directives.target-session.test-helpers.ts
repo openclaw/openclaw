@@ -20,6 +20,7 @@ export function replyDirectiveParams(
     agentCfg: {},
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     storePath: "/tmp/sessions.json",
     sessionScope: "per-sender",
     conversation: prepareReplyConversation({

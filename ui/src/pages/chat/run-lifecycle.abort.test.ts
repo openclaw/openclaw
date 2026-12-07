@@ -105,7 +105,6 @@ describe("handleAbortChat", () => {
     expect(request).toHaveBeenCalledWith("sessions.abort", {
       userInitiated: true,
       key: "agent:main",
-      clearQueued: true,
     });
     expect(host.chatMessage).toBe("");
     expect(host.chatMentions).toEqual([]);

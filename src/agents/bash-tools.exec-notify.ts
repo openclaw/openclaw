@@ -1,4 +1,5 @@
 /** Owns captured destinations and cancellation for background exec completion notifications. */
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
@@ -33,26 +34,30 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
-  listFinishedSessions,
-  listRunningSessions,
+  hasExecYieldWake,
+  listChatRunningSessions,
+  listYieldAwaitableExecs,
+  markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
-  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
+
 /** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
   session: ProcessSession,
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
+  runtimePolicySessionKey?: string,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -75,6 +80,7 @@ export function prepareExecExitNotification(
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
     retainScheduledOrigin: true,
+    runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
   }).then(
@@ -111,40 +117,10 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-/** Running commands this chat started, from any of its runs. */
-export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
-  const key = execChatKey(chat);
-  return listRunningSessions().filter((session) => processChat(session) === key);
-}
-
-/**
- * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
- * owns its commands, so a later run awaits commands an earlier run started.
- */
-export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
-  if (!chat?.sessionKey) {
-    return [];
-  }
-  return listChatRunningSessions(chat).filter(
-    (session) => !session.cancellationRequested && hasExitWake(session),
-  );
-}
-
-/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
-export function hasExecYieldWake(chat: ExecChat): boolean {
-  if (listYieldAwaitableExecs(chat).length > 0) {
-    return true;
-  }
-  const key = execChatKey(chat);
-  return listFinishedSessions().some(
-    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
-  );
-}
-
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
 export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
   for (const session of sessions) {
-    session.resumesYieldedRun = true;
+    markProcessAwaitedByYield(session);
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
@@ -241,11 +217,11 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   if (!agentId || !target) {
     return;
   }
-  const lastLine = session.tail.trim().split("\n").at(-1)?.slice(0, 200);
+  const lastLine = truncateUtf16Safe(session.tail.trim().split("\n").at(-1) ?? "", 200);
   const text = [
     `Exec still running with no output for ${formatDurationCompact(quietMs) ?? "15m"} (${session.id}, running ${
       formatDurationCompact(Date.now() - session.startedAt) ?? "15m"
-    }): ${session.title ?? session.command.slice(0, 140)}`,
+    }): ${session.title ?? truncateUtf16Safe(session.command, 140)}`,
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
@@ -417,24 +393,23 @@ export async function captureOwedRequesterTarget(
 }
 
 /**
- * The one exec wake: it delivers a stored exec result through session-event admission. A live
- * wake passes the producer's captured target; restart recovery passes none, so admission
- * captures the chat's current target. Its settlement reads the stored row; `retries` stored
- * wakes follow a failed one. Resolves once the last attempt settles, so a caller holding the
- * target's admission keeps it for the retry too.
+ * Deliver a command result through session-event admission. A stored result has at most one
+ * retry from its owed row. Without that row the occurrence itself holds the only notification.
+ * Keep the target's admission until the final attempt settles.
  */
 export function wakeOwedExec(
   owed: Owed,
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
   onWake?: (cancel: () => boolean) => void,
-  retries = 0,
+  storedRetries?: 0 | 1,
 ): Promise<void> {
   const wakeAgain =
-    retries > 0 ? (stored: Owed) => wakeOwedExec(stored, options, onWake, retries - 1) : undefined;
+    storedRetries === 1 ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0) : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
     receipt = enqueueSessionEvent(owed.text, {
       ...options,
+      ...(storedRetries !== undefined ? { execResultStored: true } : {}),
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
       source: "exec",
@@ -578,9 +553,11 @@ async function notifyOnExit(
               return;
             }
           }
-          // Admission resolves the chat by key: a deleted chat refuses the wake. The captured
-          // target and request owners carry the requester's authority into the one retry too.
-          // The admission is held until the last attempt settles, so the retry keeps it too.
+          // A live process releases its execution hold at finalization. Keep its requester
+          // across the gap between a failed receipt and the retry from the stored row.
+          const release =
+            admitted?.release ??
+            (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
           void wakeOwedExec(
             owed,
             {
@@ -589,8 +566,8 @@ async function notifyOnExit(
               expectedTarget: admitted?.target ?? target,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
-            stored ? 1 : 0,
-          ).finally(() => admitted?.release());
+            stored ? 1 : undefined,
+          ).finally(() => release?.());
         }),
       );
     } catch (error) {

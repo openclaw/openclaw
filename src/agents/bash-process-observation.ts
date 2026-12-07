@@ -33,37 +33,55 @@ function inScope(session: ProcessSession, scope: ProcessObservationScope): boole
   );
 }
 
+type BackgroundProcessActivity = { count: number; waiting: boolean };
+
+function isAwaited(session: ProcessSession): boolean {
+  return session.resumesYieldedRun === true;
+}
+
 /** Live row metadata must not inherit the process panel's output and row limits. */
-export function countRunningBackgroundProcesses(scope: ProcessObservationScope): number {
-  return listRunningSessions().filter((session) => !session.exited && inScope(session, scope))
-    .length;
+export function readBackgroundProcessActivity(
+  scope: ProcessObservationScope,
+): BackgroundProcessActivity {
+  const sessions = listRunningSessions().filter(
+    (session) => !session.exited && inScope(session, scope),
+  );
+  return { count: sessions.length, waiting: sessions.some(isAwaited) };
 }
 
 /** One synchronous presentation shares a snapshot; recreate after yielding. */
-export function prepareRunningBackgroundProcessCount() {
-  const counts = new Map<string, Map<string | undefined, number>>();
+export function prepareBackgroundProcessActivity() {
+  const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
   for (const session of listRunningSessions()) {
     const { scopeKey, agentId } = session;
     if (session.exited || !scopeKey || (scopeKey === "global" && agentId === undefined)) {
       continue;
     }
-    let agents = counts.get(scopeKey);
+    let agents = activity.get(scopeKey);
     if (!agents) {
-      counts.set(scopeKey, (agents = new Map()));
+      activity.set(scopeKey, (agents = new Map()));
     }
-    agents.set(agentId, (agents.get(agentId) ?? 0) + 1);
+    const current = agents.get(agentId);
+    agents.set(agentId, {
+      count: (current?.count ?? 0) + 1,
+      waiting: current?.waiting === true || isAwaited(session),
+    });
   }
-  return ({ scopeKeys, agentId }: ProcessObservationScope): number => {
+  return ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
     let count = 0;
+    let waiting = false;
     for (let i = 0; i < scopeKeys.length; i++) {
       const key = scopeKeys[i]!;
       if (scopeKeys.indexOf(key) !== i) {
         continue;
       }
-      const agents = counts.get(key);
-      count += (agents?.get(agentId) ?? 0) + (agents?.get(undefined) ?? 0);
+      const agents = activity.get(key);
+      const owned = agents?.get(agentId);
+      const legacy = agents?.get(undefined);
+      count += (owned?.count ?? 0) + (legacy?.count ?? 0);
+      waiting ||= owned?.waiting === true || legacy?.waiting === true;
     }
-    return count;
+    return { count, waiting };
   };
 }
 

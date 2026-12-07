@@ -16,6 +16,7 @@ it("checks imported transaction results and effective commit hooks through the C
     for (const file of [
       "scripts/check-sqlite-transaction-boundary.mts",
       "scripts/lib/native-typescript.mts",
+      "scripts/lib/local-check-runtime.mts",
       "scripts/lib/repo-root.mjs",
       "scripts/lib/direct-run.mjs",
       "scripts/lib/ts-guard-utils.mts",

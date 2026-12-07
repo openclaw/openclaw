@@ -9,7 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defaultSlackTestConfig,
   getSlackHandlerOrThrow,
@@ -116,6 +116,36 @@ async function runHistoryMessage(event: SlackMessageEvent) {
 }
 
 describe("Slack native history sender policy through monitor dispatch", () => {
+  it("delivers forwarded root media on the first mentioned reply", async () => {
+    historyConfig();
+    const threadTs = "1796642000.000001";
+    getSlackClient().conversations.replies.mockResolvedValue({
+      messages: [
+        {
+          user: "U1",
+          text: "",
+          ts: threadTs,
+          attachments: [{ is_share: true, image_url: imageFile("forwarded-root").url_private }],
+        },
+      ],
+      response_metadata: { next_cursor: "" },
+    });
+    mediaFetchMock.mockImplementation(async () => imageResponse());
+    const captured = captureReplyContexts<{ media: Array<{ path?: string }> }>();
+    await runHistoryMessage(
+      makeSlackMessageEvent({
+        text: "<@bot-user> inspect the forwarded image",
+        ts: "1796642002.000001",
+        thread_ts: threadTs,
+      }),
+    );
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.media).toHaveLength(1);
+    const mediaPath = captured[0]?.media[0]?.path;
+    assert(mediaPath);
+    expect(await fs.readFile(mediaPath, "utf8")).toBe("historical image");
+  });
+
   it.each(["allowlist", "all"] as const)(
     "enforces %s visibility before bot history hydration and dispatch",
     async (contextVisibility) => {

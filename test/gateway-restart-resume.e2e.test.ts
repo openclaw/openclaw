@@ -8,6 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "../src/agents/embedded-agent-runner/run/transcript-continuation-prompt.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntrySummariesInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
@@ -96,7 +99,7 @@ function currentInput(body: Record<string, unknown>): string {
   );
 }
 
-function hasNewResumeInput(body: Record<string, unknown>): boolean {
+function hasNewResumeInput(body: Record<string, unknown>, text = RESUME): boolean {
   const input = Array.isArray(body.input) ? body.input : [];
   const lastResponse = input.findLastIndex(
     (item) =>
@@ -107,9 +110,7 @@ function hasNewResumeInput(body: Record<string, unknown>): boolean {
   );
   return input
     .slice(lastResponse + 1)
-    .some(
-      (item) => isRecord(item) && item.role === "user" && JSON.stringify(item).includes(RESUME),
-    );
+    .some((item) => isRecord(item) && item.role === "user" && JSON.stringify(item).includes(text));
 }
 
 async function providerFixture(signal: AbortSignal, childTimer = false) {
@@ -181,9 +182,9 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             }
           };
           const tools = restartToolNames(body);
-          // A warm summary reuses the turn's own prompt and history and appends the checkpoint
-          // instruction; the cold summarizer sends the same instruction with its own prompt.
-          if (JSON.stringify(body).includes("Create a structured context checkpoint summary")) {
+          // Warm and cold checkpoint requests both carry the session's own prompt and history and
+          // end with the one checkpoint instruction.
+          if (input.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
             const match = /RESTART_CASE_(\d+)_(\w+)/.exec(input);
             const name = CASES.find((candidate) => candidate === match?.[2]);
             assert(name, `Unexpected synthetic summary input: ${input}`);
@@ -191,7 +192,10 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             expect(Number.isFinite(cycle)).toBe(true);
             summaries.push({ cycle, name, ordinal: requestOrdinal });
             text(
-              `## Goal\nContinue ${marker(cycle, name)}.\n## Progress\nCheck current state and finish the pending work.\n## Next Steps\nRead the current session inventory and finish.`,
+              checkpointText({
+                Goal: `Continue ${marker(cycle, name)}.`,
+                Next: "- Read the current session inventory and finish.",
+              }),
             );
             return;
           }
@@ -209,16 +213,27 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
               : CASES.find((candidate) => candidate === match?.[2]);
           assert(name, `Unexpected synthetic model input: ${current}`);
           const cycle = Number(name === "child" ? child?.[1] : match?.[1]);
+          const resumeInput =
+            hasNewResumeInput(body) ||
+            (restarting &&
+              name === "compact" &&
+              summaries.some((summary) => summary.cycle === cycle && summary.name === name) &&
+              hasNewResumeInput(body, TRANSCRIPT_CONTINUATION_PROMPT));
           calls.push({
             cycle,
             name,
             input,
             current,
-            resumeInput: hasNewResumeInput(body),
+            resumeInput,
             ordinal: requestOrdinal,
           });
           if (name === "child") {
             gate(`child:${cycle}`).resolve();
+            // A graceful restart resumes the running child; it finishes and its result reaches the parent.
+            if (resumeInput) {
+              text(`CHILD_RESUMED_${cycle}`);
+              return;
+            }
             if (childTimer && !issued.has(`child-timer:${cycle}`)) {
               issued.add(`child-timer:${cycle}`);
               const script = `fetch(${JSON.stringify(`${origin}/timer`)},{method:'POST',body:'{}'}).then(()=>setInterval(()=>{},1000))`;
@@ -236,7 +251,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
                 requestOrdinal,
               );
             }
-            // The parent resumes; its child settles quietly instead of being adopted.
+            // Before the restart the child keeps working (its stream stays open).
             return;
           }
           const toolOutput = asRecord(
@@ -263,7 +278,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             const file = path.join(shellWorkspace, shellEffectFile(cycle));
             if (current.includes(queued(cycle, 1))) {
               text(`HANDLED_${queued(cycle, 1)}`);
-            } else if (hasNewResumeInput(body)) {
+            } else if (resumeInput) {
               if (effect === "saved") {
                 expect(toolOutput.output).toContain("SAVED_SHELL_RESULT");
                 expect(current).not.toContain(SHELL_CHECKPOINT);
@@ -308,7 +323,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             return;
           }
           if (restarting) {
-            if (hasNewResumeInput(body)) {
+            if (resumeInput) {
               if (name === "stream") {
                 // Compaction can replay this turn after the test releases its first request.
                 if (!releasedResumes.has(cycle)) {
@@ -362,7 +377,9 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             const script = `fetch(${JSON.stringify(callback)},{method:'POST',body:'{}'}).then(()=>setInterval(()=>{},1000))`;
             tool("exec", {
               command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`,
-              ...(name === "background" ? { background: true } : { yieldMs: 120_000 }),
+              // pty keeps the service ordinary; without it the service runs durable on
+              // hosts with a user service manager and survives the restart.
+              ...(name === "background" ? { background: true, pty: true } : { yieldMs: 120_000 }),
               timeoutSeconds: 600,
             });
             return;
@@ -468,7 +485,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
 }
 
 it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
-  "settles a timer child and tells its yielded parent after %s",
+  "resumes a timer child and tells its yielded parent after %s",
   { timeout: 180_000 },
   async (killSignal, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal, true);
@@ -535,9 +552,10 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
+        // Both stops leave the running child's row open for its restart resume.
         expect(storedChild()).toMatchObject({
           runId: original.runId,
-          execution: { status: killSignal === "SIGKILL" ? "running" : "terminal" },
+          execution: { status: "running" },
         });
         provider.restart();
         await instance.startGateway();
@@ -549,9 +567,11 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
               messages: unknown[];
               sessionInfo: { hasActiveRun: boolean };
             }>("chat.history", { sessionKey });
-            expect(storedChild()).toMatchObject({
-              runId: original.runId,
-              execution: { status: "terminal", outcome: { status: "error" } },
+            // The resumed run takes over the row under its own run id and finishes the task.
+            const stored = storedChild();
+            expect(stored.runId).not.toBe(original.runId);
+            expect(stored).toMatchObject({
+              execution: { status: "terminal", outcome: { status: "ok" } },
               delivery: { status: "delivered" },
             });
             expect(JSON.stringify(history.messages)).toContain("HANDLED_NEW_INPUT");
@@ -560,22 +580,15 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
           { timeout: 15_000 },
         );
         const notices = provider.calls.filter(
-          (call) =>
-            call.name === "parent" &&
-            call.current.includes(
-              killSignal === "SIGKILL"
-                ? "Remote work may still be running or may have finished"
-                : "status: error: Gateway stopped",
-            ),
+          (call) => call.name === "parent" && call.current.includes("CHILD_RESUMED_0"),
         );
         expect(notices).toHaveLength(1);
-        if (killSignal === "SIGKILL") {
-          const statuses = notices[0]?.input.match(/run=[\w-]+; status=[\w-]+; execution=[\w-]+;/g);
-          expect(statuses).toContain(
-            `run=${original.runId}; status=interrupted; execution=unknown;`,
-          );
-        }
-        expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(1);
+        expect(
+          provider.calls.filter(
+            (call) => call.name === "parent" && call.current.includes("Remote work"),
+          ),
+        ).toHaveLength(0);
+        expect(provider.calls.filter((call) => call.name === "child")).toHaveLength(2);
       },
       () => client?.stopAndWait(),
       () => instance.cleanup(),
@@ -723,7 +736,7 @@ it.skipIf(process.platform === "win32")(
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
         elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
-        expectSettled(staleKey, staleRun);
+        await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
 
         provider.prepare();
@@ -1498,10 +1511,11 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").for([true, false])(
-  "restart markers survive graceful shutdown (suspend/reopen and blocked store: %s)",
+it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "managed"] as const)(
+  "restart markers survive graceful shutdown (%s)",
   { timeout: 180_000 },
-  async (suspended, { signal }) => {
+  async (mode, { signal }) => {
+    const suspended = mode === "suspend-reopened";
     const provider = await providerFixture(signal);
     const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
     model.config.models[0].params = { responsesCompactEndpoint: false };
@@ -1645,10 +1659,8 @@ it.skipIf(process.platform === "win32").for([true, false])(
         }
         client = await connectRestartClient(instance, {}, signal);
         const { profile } = await client.request<{ profile: { id: string } }>("users.self", {});
-        for (const [cycle, mode] of (suspended
-          ? ["suspend-reopened"]
-          : ["SIGTERM", "managed"]
-        ).entries()) {
+        {
+          const cycle = mode === "managed" ? 1 : 0;
           const cases: readonly Case[] = suspended
             ? ["stream"]
             : CASES.filter((name) => name !== "compact" || cycle === 1);
@@ -1993,8 +2005,9 @@ it.skipIf(process.platform === "win32").for([true, false])(
               ).toBe(true);
             }
             if (name === "parent") {
+              // The running child resumed after the graceful restart; its result wakes the parent once.
               const completions = calls.filter((call) =>
-                call.current.includes("status: error: Gateway stopped"),
+                call.current.includes(`CHILD_RESUMED_${cycle}`),
               );
               expect(completions).toHaveLength(1);
               expect(completions[0]?.current).toContain(`restart_child_${cycle}`);
@@ -2031,7 +2044,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
           }
           expect(
             provider.calls.filter((call) => call.cycle === cycle && call.name === "child"),
-          ).toHaveLength(1);
+          ).toHaveLength(2);
           const children = await client.request<{
             sessions: Array<{ key: string; status: string; hasActiveRun: boolean }>;
           }>("sessions.list", { spawnedBy: key(cycle, "parent") });
@@ -2048,6 +2061,9 @@ it.skipIf(process.platform === "win32").for([true, false])(
             );
             expect(summary?.ordinal).toBeLessThan(resume?.ordinal ?? 0);
           }
+        }
+        if (mode !== "managed") {
+          return;
         }
         provider.prepare();
         const crashKey = key(2, "stream");

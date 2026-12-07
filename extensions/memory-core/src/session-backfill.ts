@@ -597,10 +597,11 @@ async function executeSessionBackfillBatchCore(
   };
 }
 
-// The CLI owns drain-to-completion. Cursor-driven clients must keep using
-// executeSessionBackfillBatch so one request remains one bounded transaction.
+// Cursor-driven clients execute a single batch. A full CLI apply finishes the
+// accepted batch on disconnect, but must not start another one.
 export async function runSessionBackfill(
   params: RunSessionBackfillParams,
+  connectionSignal?: AbortSignal,
 ): Promise<SessionBackfillResult> {
   if (!params.apply || params.rollback) {
     return (await executeSessionBackfillBatch(params)).result;
@@ -608,6 +609,9 @@ export async function runSessionBackfill(
 
   const drain: SessionBackfillDrain = {};
   return await drainSessionBackfill({
-    executeBatch: () => executeSessionBackfillBatch(params, drain),
+    executeBatch: () => {
+      connectionSignal?.throwIfAborted();
+      return executeSessionBackfillBatch(params, drain);
+    },
   });
 }

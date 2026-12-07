@@ -75,7 +75,7 @@ dock?: {
     sessionKey: string;
     agentId: string;
     label: string;
-    context?: { page: string; detail?: Readonly<Record<string, string>> };
+    context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
   }) => void;
   close: () => void;
   readonly openSessionKey: string | null;
@@ -106,14 +106,18 @@ the dock and receive the existing read-only composer behavior. A session the
 viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
-The optional `context` supplies an untrusted ambient hint. `page` can name a
-plugin page; `detail` is a flat record of string fields. The host retains up
+The optional `context` supplies an untrusted reference that the composer shows
+as a removable "Working on" line naming `title`, or the dock `label` when
+`title` is omitted. It joins the next accepted send only: a send the host
+refuses keeps it attached, and each `openSession` call attaches it again.
+`page` can name a plugin page; `detail` is a flat record of string fields.
+The host retains up
 to four detail fields in sorted key order, omits empty or oversized keys,
 and bounds each escaped key to 32 characters and each JSON-encoded value to
 128 characters. These limits include escaping; the value limit includes its
 JSON quotes. The page uses the existing 64-character work-context limit.
 When `context` is omitted, the host builds the current page's reference as it
-does for Home.
+does for Home and includes it with every send until the operator removes it.
 
 The operator can remove the reference before sending. At send time the host
 captures a snapshot and formats it as quoted reference data, never
@@ -577,7 +581,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/realtime-voice-playback` | Private official-plugin facade for audio audibility and output activity tracking. Source workers avoid session runtimes; published plugins use the established `realtime-voice` host binding for compatibility. |
     | `plugin-sdk/realtime-voice-provider` | Private-local JavaScript-only host runtime for official plugins; provider types, audio formats/codecs, audio energy and output activity, response outcomes, and connection lifecycle primitives without host provider registries or agent-consult execution. Media workers use this surface to keep host session runtimes off their startup path. |
     | `plugin-sdk/realtime-voice-activation` | Private-local; activation-name validation and prefix normalization for Doctor and control-plane paths that must not load the realtime voice runtime |
-    | `plugin-sdk/realtime-voice` | Private-local after July 2026; Realtime voice provider types, registry helpers, shared audio-energy/speech-onset gates, and realtime voice behavior helpers, including the transport-independent session harness, output activity tracking, and `registerRealtimeVoiceSelection` for a channel-owned call. Bind each agent run to the exact call and current speaker authority; release its binding after the turn and unregister when the call closes. Replacements must revalidate the supplied request before adopting a ready connection. For official runtime consumers, sender-auth contract revision 1 forwards ingress-authenticated `senderId` and `senderIsOwner` unchanged; ingress owns authentication, and consumers requiring the handoff must reject other revisions. |
+    | `plugin-sdk/realtime-voice` | Private-local after July 2026; Realtime voice provider types, registry helpers, shared audio-energy/speech-onset gates, and realtime voice behavior helpers, including the transport-independent session harness, output activity tracking, and `registerRealtimeVoiceSelection` for a channel-owned call. `resolveSandboxedSessionCreation(client, config)` captures the placing caller’s required sandbox for later call turns. Bind each agent run to the exact call and current speaker authority; release its binding after the turn and unregister when the call closes. Replacements must revalidate the supplied request before adopting a ready connection. For official runtime consumers, sender-auth contract revision 1 forwards ingress-authenticated `senderId` and `senderIsOwner` unchanged; ingress owns authentication, and consumers requiring the handoff must reject other revisions. |
     | `plugin-sdk/meeting-page-script-runtime` | Private-local JavaScript-only host runtime for official browser-meeting plugins; shared audio capture, transcript, and leave page-script source builders; not a third-party plugin API |
     | `plugin-sdk/meeting-plugin-entry` | JavaScript-only host support for official meeting plugins. Registers a lazy meeting runtime and its live-caption source, and dispatches admitted tool actions through the selected Gateway. |
     | `plugin-sdk/meeting-runtime` | Browser-meeting session runtime, realtime audio engines/transports, `MeetingPlatformAdapter` and its declarative `defineBrowserMeetingPlugin` factory, browser/node control, agent-consult, voice-call delegation, setup checks, and SoX command helpers |

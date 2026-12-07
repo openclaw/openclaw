@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { patchSettings } from "../app/settings.ts";
+import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
 import {
   mountRoster,
   owners,
@@ -290,7 +291,7 @@ it.each([false, true])(
   },
 );
 
-it("loads and opens a child named by a saved parent outside the sidebar list", async () => {
+it.each(["chip", "roster"] as const)("opens an off-page pin's child in %s", async (mode) => {
   const parent = "agent:main:described-parent";
   const child = "agent:main:described-child";
   const { sidebar, sessions } = await mountRoster(
@@ -315,11 +316,13 @@ it("loads and opens a child named by a saved parent outside the sidebar list", a
         agentId: "main",
         kind: "direct",
         label: "Saved project notes",
+        category: mode === "roster" ? "Research" : undefined,
         spawnedBy: parent,
       },
     ],
   );
-  patchSettings({ sidebarAgentsMode: "chip" });
+  patchSettings({ sidebarAgentsMode: mode });
+  sidebar.sessionsGrouping = "category";
   sidebar.sidebarEntries = [`session:${parent}`];
   await settleRoster(sidebar);
 
@@ -435,7 +438,7 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   }
 });
 
-it("recovers an off-window pinned child using Gateway involvement membership", async () => {
+it("keeps loaded off-window pinned children through filter changes and failed refreshes", async () => {
   const parent = "agent:main:saved-parent";
   const child = pinRow("agent:main:participated-child", {
     label: "Participated child",
@@ -453,7 +456,7 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
     [],
     [child, sibling],
   );
-  const filtered = Promise.withResolvers<SessionsListResult>();
+  let filtered = Promise.withResolvers<SessionsListResult>();
   const list = sessions.list.getMockImplementation()!;
   sessions.list.mockImplementation((query) =>
     query?.spawnedBy === parent && query.involvingMe ? filtered.promise : list(query),
@@ -490,6 +493,36 @@ it("recovers an off-window pinned child using Gateway involvement membership", a
       query?.involvingMe && query.spawnedBy ? [query.spawnedBy] : [],
     ),
   ).toEqual([parent]);
+
+  const query = { ...childSessionListQuery(parent), involvingMe: true };
+  await selectFilter(sidebar, "owner:");
+  await settleRoster(sidebar);
+  filtered = Promise.withResolvers<SessionsListResult>();
+  await selectFilter(sidebar, "involving-me");
+  const refresh = sessions.sessions.refreshList(query);
+  filtered.reject(new Error("Could not refresh child chats"));
+  await refresh;
+  await settleRoster(sidebar);
+  expect(childRow(child.key)?.textContent).toContain("Participated child");
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+  expect(childRow(sibling.key)).toBeNull();
+  expect(
+    sidebar.querySelector(
+      `${pins} [data-child-session-error], ${pins} [data-retry-child-sessions]`,
+    ),
+  ).toBeNull();
+
+  filtered = Promise.withResolvers<SessionsListResult>();
+  const clear = sessions.sessions.refreshList(query);
+  filtered.resolve({ ...result, sessions: [], count: 0 });
+  await clear;
+  await vi.waitFor(() => {
+    expect(childRow(child.key)).toBeNull();
+    expect(toggle()).toBeNull();
+  });
+  sidebar.sidebarEntries = [];
+  await settleRoster(sidebar);
+  expect(sessions.sessions.listSnapshot(query).result).toBeNull();
 });
 
 it("keeps an expanded pin's off-page grandchild only when it involves the viewer", async () => {
