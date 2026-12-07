@@ -17,7 +17,6 @@ import {
 import { ignoreMissingPath } from "./errno.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { readSourceSidecars } from "./sqlite-readonly-location.js";
 import { SCHEMA_DISCOVERY_OWNERSHIP_FILENAME } from "./sqlite-snapshot-retirement.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -159,8 +158,8 @@ export async function readSharedDatabaseVersion(
         import("../state/agent-deletion-journal.read.js"),
       ])
     : undefined;
-  const readFacts = (file: string) => {
-    using db = openSqliteReadOnlyDatabase(file);
+  const facts = (() => {
+    using db = openSqliteReadOnlyDatabase(location);
     return runSqliteReadSnapshotSync(db, () => ({
       registered: collectRegisteredPaths(db, shared, files),
       metadata: input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
@@ -173,23 +172,7 @@ export async function readSharedDatabaseVersion(
           }
         : undefined,
     }));
-  };
-  // A hot rollback journal needs writable recovery, which a read-only open cannot do,
-  // so only then read a private image.
-  const facts = readSourceSidecars(location).journal
-    ? await (async () => {
-        const [{ prepareSqliteReadOnlyLocation }, { withPreparedSqliteSnapshot }] =
-          await Promise.all([
-            import("./sqlite-snapshot-source.js"),
-            import("./sqlite-readonly-location-cleanup.js"),
-          ]);
-        const snapshot = await prepareSqliteReadOnlyLocation(location, {
-          preserveSourceArtifacts: true,
-          allowLiveOwner: true,
-        });
-        return withPreparedSqliteSnapshot(snapshot, readFacts, { cleanupFailure: "warn" });
-      })()
-    : readFacts(location);
+  })();
   await collectSupplementalStateDatabasePaths(input, files, facts.metadata);
   const held =
     facts.retained?.read(

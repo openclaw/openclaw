@@ -15,6 +15,7 @@ import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { prepareSqliteSnapshotFromLiveOwner } from "./sqlite-live-snapshot.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { captureSqlitePrivateSnapshotFamily } from "./sqlite-private-snapshot-fork.js";
+import { requiresSqliteRollbackRecoveryInProcess } from "./sqlite-readonly-inspection.js";
 import {
   adoptPreparedLocation,
   removeTempDirectory,
@@ -83,11 +84,34 @@ export function openSqliteReadOnlyDatabase(
   const canonicalPath = fs.existsSync(pathname) ? fs.realpathSync.native(pathname) : pathname;
   const drained = readCustodiedDrainedSqliteSource(canonicalPath);
   if (!drained) {
-    return openNodeSqliteDatabase(pathname, {
-      timeout: SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS,
-      ...options,
-      readOnly: true,
-    });
+    if (
+      !fs.existsSync(`${canonicalPath}-journal`) ||
+      !requiresSqliteRollbackRecoveryInProcess(canonicalPath)
+    ) {
+      return openNodeSqliteDatabase(pathname, {
+        timeout: SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS,
+        ...options,
+        readOnly: true,
+      });
+    }
+    // A hot rollback journal needs writable recovery, which a read-only open cannot do,
+    // so read a private image recovered by the read-only worker and remove it on close.
+    const image = prepareSqliteReadOnlyLocationSync(canonicalPath);
+    let db: ReturnType<typeof openNodeSqliteDatabase>;
+    try {
+      db = openNodeSqliteDatabase(image.location, { ...options, readOnly: true });
+    } catch (error) {
+      image.cleanup();
+      throw error;
+    }
+    const close = db.close.bind(db);
+    db.close = db[Symbol.dispose] = () => {
+      if (db.isOpen) {
+        close();
+        image.cleanup();
+      }
+    };
+    return db;
   }
   const db = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(canonicalPath), {
     ...options,

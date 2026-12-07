@@ -3,8 +3,8 @@ import {
   inspectCronOwnerRowsForDoctor,
   inspectCronRowsForDoctor,
 } from "../../commands/doctor/cron/store-inventory.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { withSqliteReadOnlyWorkerScope } from "../../infra/sqlite-readonly-worker.js";
+import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import { serveWorkerTasks } from "../../infra/worker-task-server.js";
 import { stateEngineInput } from "../../state/openclaw-state-db-engine-input.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -97,8 +97,7 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
             ? stateRead!.openOpenClawStateReadConnection(location, location)
             : undefined;
           // The connection owner retains failed-close token custody without imposing a schema gate.
-          const db =
-            connection?.database.db ?? openNodeSqliteDatabase(location, { readOnly: true });
+          const db = connection?.database.db ?? openSqliteReadOnlyDatabase(location);
           try {
             if (input.inspect) {
               stateRead!.assertStateReadSchema(db, location);

@@ -71,7 +71,7 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
           { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
         );
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
-      } else if (input.purpose !== "runtime" && readSourceSidecars(input.pathname).journal) {
+      } else if (readSourceSidecars(input.pathname).journal) {
         inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect)?.value;
       } else {
         inspection = withSqliteSourceReadDatabase(

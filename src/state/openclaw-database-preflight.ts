@@ -8,9 +8,11 @@ import {
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import {
+  openSqliteReadOnlyDatabase,
+  prepareSqliteReadOnlyLocation,
+} from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   AgentDatabaseAdmissionError,
@@ -311,11 +313,25 @@ export async function preflightOpenClawDatabaseSchemas(
         // Online inspection needs one native read transaction, not a payload-sized copy.
         // Keep it in the child: closing a source here could release this process's writer locks.
         let inspection = reader ? await reader.inspectState(input, options.signal) : null;
+        if (reader && !inspection) {
+          // A hot rollback journal needs writable recovery, which a read-only open cannot do,
+          // so the child inspects a private image the parent removes afterwards.
+          const image = await prepareSqliteReadOnlyLocation(realpathSync.native(statePath), {
+            preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
+            allowLiveOwner: options.preserveSourceArtifacts !== false,
+            signal: options.signal,
+            requireCleanup: true,
+          });
+          try {
+            inspection = await reader.inspectState(input, options.signal, image.location);
+          } finally {
+            await image.cleanupAsync();
+          }
+        }
         if (!reader) {
           options.signal?.throwIfAborted();
           // Boot admission exposes this native handle to its enclosing migration owner.
-          stateDatabase = openNodeSqliteDatabase(stateLocation, {
-            readOnly: true,
+          stateDatabase = openSqliteReadOnlyDatabase(stateLocation, {
             timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           });
           closeStateSchemaReadAdmission = options.openStateSchemaReadAdmission?.(stateDatabase);
