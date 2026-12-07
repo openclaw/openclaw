@@ -75,9 +75,10 @@ public struct ClientCredentialReceipt: Codable, Sendable {
         self.sharedFile = sharedFile
     }
 
-    /// APFS can assign the same volume a different device number at the next boot.
+    /// Doctor rebinds canonical receipts. An independent native source can span an APFS device renumbering.
     package func matchesSharedFile(_ current: SharedFile?) -> Bool {
-        self.sharedFile?.path == current?.path && self.sharedFile?.ino == current?.ino
+        guard self.source?.kind == "independent" else { return self.sharedFile == current }
+        return self.sharedFile?.path == current?.path && self.sharedFile?.ino == current?.ino
     }
 }
 
