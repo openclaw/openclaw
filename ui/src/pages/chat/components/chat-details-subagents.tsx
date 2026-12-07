@@ -12,6 +12,7 @@ import {
   type DetailsSubagent as Subagent,
   type DetailsSubagents,
 } from "../chat-details-snapshot.ts";
+import "./chat-details-processes.css";
 import "./chat-details-subagents.css";
 import { SubagentAvatarBadge } from "./chat-subagent-badge.tsx";
 
@@ -119,7 +120,7 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
       <Show when={canStop()}>
         <button
           type="button"
-          class="chat-details-subagents__stop"
+          class="chat-details-processes__action chat-details-processes__stop"
           aria-label={t("chat.subagentsPanel.stop", { name: props.row.label })}
           title={t("chat.subagentsPanel.stop", { name: props.row.label })}
           disabled={stopping()}

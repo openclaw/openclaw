@@ -478,6 +478,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         return;
       }
       if (event.event === "agent" || event.event === "session.tool") {
+        // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
         const payload = event.payload as AgentEventPayload;
         void tools.then(({ handleAgentEvent }) => handleAgentEvent(holder, payload));
       }
