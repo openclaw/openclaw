@@ -619,6 +619,7 @@ export async function runEmbeddedAttemptPromptPhase(
       attempt,
       error,
       handleMidTurnPrecheckRequest,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
