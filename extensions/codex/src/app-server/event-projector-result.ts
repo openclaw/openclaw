@@ -352,9 +352,10 @@ export abstract class CodexTurnProjection {
       promptError: initialPromptError,
       providerRefusal,
     };
+    // Billing-only yield receipts must not claim the reply owner of an empty stopped turn.
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length || projectedUsage
+      : rawTranscriptTexts.length || (yieldDetected && projectedUsage?.total !== undefined)
         ? this.assistantProjection.createAssistantMessage(
             rawTranscriptTexts.join("\n\n"),
             assistantMessageOptions,
