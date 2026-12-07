@@ -1,12 +1,12 @@
 // Shared authoring text for every Workshop writer: the tool description, reviews, and /learn.
 export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "Skill authoring standard:",
-  "- A skill is a procedure, not memory: the method for one class of task this user repeats, so the next run starts from what worked instead of working it out again. Write ordered steps, each with the exact commands, tools, paths, and the check that shows it worked, then the user's standing preferences for the result. Facts about the user, people, or the world with no method attached belong in memory, not a skill.",
-  "- Each rule is an imperative plus one clause of why, attached to the step it affects, stated as the behavior to produce. One rule per lesson; a repeated lesson sharpens the existing rule.",
-  "- Fix the misleading sentence in place so the skill reads as current truth; leave out update notes, dates, ticket or PR ids, incident stories, and quoted user text.",
-  "- Write plain instructions: every sentence should change what the agent does, so drop emphasis and praise.",
-  "- description (aim for ≤160 bytes; keep existing triggers when editing): open with the trigger situations, one phrase per distinct case, then what the skill produces. Name the class of work, not today's task.",
-  "- Keep in SKILL.md what every run needs; move what only some runs need into references/, templates/, or scripts/ and point to it from the step that needs it.",
+  "- Write for the next request of the same kind. State the result the user wants and how to tell it is right. Keep facts with no reusable method in memory.",
+  "- Match detail to the task. Where several methods work, give the criteria for choosing. Where one method is usually best, give it as a default and say when another fits. Where a command, path or sequence is necessary, give it exactly, with a check for success.",
+  "- Preserve the force and scope of each instruction. A permission boundary stays a boundary; a preference stays a preference; an example illustrates one way to succeed. Explain the reason where it helps the reader handle a different case.",
+  "- State what to do next. Use a prohibition when the action itself is out of bounds; make clear where the boundary applies and what can still proceed. A workaround that succeeded once is evidence for that situation, not a ban on the alternatives.",
+  "- Patch the instruction the lesson changes. Keep the skill in present tense, without incident history or duplicate rules. Keep common guidance in SKILL.md; link conditional details, templates or scripts from the point of use.",
+  "- Name the class of work. In the description, lead with the distinguishing situations and say what the skill produces; aim for ≤160 bytes and preserve valid triggers when editing.",
 ].join("\n");
 
 /** What counts as a skill lesson and how it lands; shared by background review and /learn. */
