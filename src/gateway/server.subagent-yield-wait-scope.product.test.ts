@@ -284,6 +284,115 @@ async function within<T>(promise: Promise<T>, ms: number, describe: () => string
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
+it("returns content-free metadata for the selected child generation through the Gateway", async () => {
+  const parentPrompt = "Inspect the correlation metadata for the child.";
+  const childTask = "PRIVATE_CORRELATION_CHILD_TASK";
+  const releaseChild = createDeferred();
+  const modelId = "subagent-correlation-proof";
+  let selection: { runId: string; generation: number } | undefined;
+  const waitOutputs: string[] = [];
+  const model = await startOpenAiResponsesModelServer({
+    modelId,
+    bindError: "Expected correlation model server address",
+    onRequest: async (request, response) => {
+      const raw = await readRequestText(request);
+      const body = JSON.parse(raw) as unknown;
+      if (!raw.includes(parentPrompt)) {
+        await releaseChild.promise;
+        writeOpenAiResponsesText(response, {
+          text: "Child finished.",
+          messageId: "correlation_child",
+          responseId: "correlation_child_response",
+        });
+        return;
+      }
+      if (!calledTools(body).includes("sessions_spawn")) {
+        writeToolCall(response, "sessions_spawn", { task: childTask, context: "isolated" });
+        return;
+      }
+      if (!selection) {
+        const receipt = findSubagentSpawnReceipt(toolOutput(body, "sessions_spawn"));
+        const run = receipt && getSubagentRunByRunId(receipt.runId);
+        if (!run || typeof run.generation !== "number") {
+          throw new Error("Expected a live child registry entry with a generation");
+        }
+        selection = { runId: run.runId, generation: run.generation };
+      }
+      const items = inputItems(body);
+      const calls = items.filter(
+        (item) => item.type === "function_call" && item.name === "subagents",
+      );
+      const outputs = calls.flatMap((call) => {
+        const output = items.find(
+          (item) => item.type === "function_call_output" && item.call_id === call.call_id,
+        )?.output;
+        return output === undefined ? [] : [promptStrings(output).join("")];
+      });
+      waitOutputs.splice(0, waitOutputs.length, ...outputs);
+      if (waitOutputs.length < 2) {
+        writeToolCall(response, "subagents", {
+          action: "wait",
+          runIds: [selection.runId],
+          timeoutSeconds: 0,
+          metadataOnly: true,
+          expectedGenerations: [
+            { runId: selection.runId, generation: selection.generation + waitOutputs.length },
+          ],
+        });
+        return;
+      }
+      writeOpenAiResponsesText(response, {
+        text: "Finished checking the child metadata.",
+        messageId: "correlation_parent",
+        responseId: "correlation_parent_response",
+      });
+    },
+  });
+  const state = await createOpenClawTestState({ label: modelId });
+  try {
+    const gateway = await startGatewayWithClient({
+      cfg: createSubagentModelConfig(state.workspaceDir, {
+        baseUrl: `${model.baseUrl}/v1`,
+        modelId,
+        runtime: true,
+      }),
+      configPath: state.configPath,
+      token: "correlation-proof-token",
+    });
+    try {
+      await gateway.server.startupSettled;
+      const accepted = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: "main",
+        message: parentPrompt,
+        idempotencyKey: randomUUID(),
+        deliver: false,
+      });
+      await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
+        status: "ok",
+      });
+      if (!selection) {
+        throw new Error("Expected a selected child generation");
+      }
+      expect(waitOutputs).toHaveLength(2);
+      expect(JSON.parse(waitOutputs[0]!)).toMatchObject({ status: "ok", runs: [selection] });
+      expect(waitOutputs[0]).not.toContain(childTask);
+      expect(JSON.parse(waitOutputs[1]!)).toMatchObject({
+        status: "ok",
+        reason: "unavailable",
+        runs: [],
+        unavailable: [selection.runId],
+      });
+    } finally {
+      releaseChild.resolve();
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({ reason: "subagent correlation proof complete" });
+    }
+  } finally {
+    await model.close();
+    await state.cleanup();
+  }
+});
+
 it("treats a subagent's waitFor yield for its own children as a child wait, not a pause", async () => {
   const model = await startModelServer();
   const state = await createOpenClawTestState({ label: "subagent-yield-wait-scope" });

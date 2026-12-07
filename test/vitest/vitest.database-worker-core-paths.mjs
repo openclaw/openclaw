@@ -117,6 +117,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/tools/message-tool.current-prompt-reaction.test.ts",
   "src/agents/tools/message-tool.hosted-transport.test.ts",
   "src/agents/tools/sessions-tool.self-archive.test.ts",
+  "src/agents/tools/subagents-tool.registry.test.ts",
   "src/agents/tools/terminal-tool.incognito.test.ts",
   // Physical admission and descriptor custody belong to the application host, not an unhosted test Worker.
   "src/gateway/agent-list.test.ts",
