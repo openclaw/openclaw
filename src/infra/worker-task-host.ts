@@ -8,6 +8,7 @@ import { getDatabaseEngineSelection } from "./database-engine/context.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
+import type { UsageCostWorkerOperation } from "./session-cost-usage-worker.types.js";
 import {
   claimsSharedHostSlot,
   createHostedWorker,
@@ -64,6 +65,23 @@ const diagnosticTaskKinds = new Set([
   "session-target-inventory",
   "combined-store-topology",
 ]);
+
+const usageOperationKinds = {
+  inventory: true,
+  summary: true,
+  sessions: true,
+  overview: true,
+  "overview-sql": true,
+  latency: true,
+  refresh: true,
+} satisfies Record<UsageCostWorkerOperation["kind"], true>;
+
+// Inspect only own data properties. Diagnosing a worker must not invoke input getters.
+function taskField(input: unknown, key: string): unknown {
+  return input !== null && typeof input === "object"
+    ? Object.getOwnPropertyDescriptor(input, key)?.value
+    : undefined;
+}
 
 const prepareResources = createLazyRuntimeModule(() => import("./temp-artifact-cleanup.js"));
 const admissions = resolveGlobalSingleton(
@@ -198,19 +216,22 @@ export function createWorkerTaskHost(
         );
     },
     describeTask(url, input, diagnosticOperation) {
+      const worker = workerRequestKind(url);
       if (diagnosticOperation !== undefined) {
         const operation = diagnosticTaskKinds.has(diagnosticOperation)
           ? diagnosticOperation
           : classifyWorkerRequest(diagnosticOperation);
-        return `${workerRequestKind(url)}.${operation}`;
+        return `${worker}.${operation}`;
       }
-      // Inspect a data property only: diagnostics must not execute an input getter.
-      const kind: unknown =
-        input !== null && typeof input === "object"
-          ? Object.getOwnPropertyDescriptor(input, "kind")?.value
-          : undefined;
+      const kind = taskField(input, "kind");
+      if (worker === "sessionTranscript" && kind === "usage-cost") {
+        const usage = taskField(taskField(input, "operation"), "kind");
+        if (typeof usage === "string" && Object.hasOwn(usageOperationKinds, usage)) {
+          return `${worker}.${kind}.${usage}`;
+        }
+      }
       const operation = typeof kind === "string" && diagnosticTaskKinds.has(kind) ? kind : "task";
-      return `${workerRequestKind(url)}.${operation}`;
+      return `${worker}.${operation}`;
     },
     receiveMessage: receiveWorkerMemoryPort,
     observeResourceReply: () => recordWorkerMessage("resource", "from_worker"),

@@ -5,6 +5,26 @@ import * as postgres from "./postgres-sync/pool.js";
 import { createWorkerTaskHost } from "./worker-task-host.js";
 import type { WorkerTaskContext } from "./worker-task-transport.js";
 
+it("names the failed usage operation without reading caller-controlled labels or getters", () => {
+  const describe = createWorkerTaskHost().describeTask!;
+  const url = new URL("file:///workers/session-transcript.worker.js");
+  const input = (kind: string) => ({ kind: "usage-cost", operation: { kind } });
+  expect(describe(url, input("overview"))).toBe("sessionTranscript.usage-cost.overview");
+  expect(describe(url, input("refresh"))).toBe("sessionTranscript.usage-cost.refresh");
+  expect(describe(url, input("private-session-id"))).toBe("sessionTranscript.usage-cost");
+  const getter = () => {
+    throw new Error("diagnostics invoked an input getter");
+  };
+  expect(describe(url, Object.defineProperty(input("refresh"), "operation", { get: getter }))).toBe(
+    "sessionTranscript.usage-cost",
+  );
+  const operation = Object.defineProperty({}, "kind", { get: getter });
+  expect(describe(url, { kind: "usage-cost", operation })).toBe("sessionTranscript.usage-cost");
+  expect(describe(new URL("file:///workers/custom.worker.js"), input("overview"))).toBe(
+    "extension.usage-cost",
+  );
+});
+
 it.each(["warm", "admission", "postgres"] as const)(
   "delivers %s context ports in order without copying warm transfer lists",
   async (kind) => {
