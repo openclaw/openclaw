@@ -33,6 +33,7 @@ import {
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
@@ -40,6 +41,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
@@ -847,8 +849,12 @@ describe("canonical in-place migration", () => {
           await lock?.release();
         }
       };
-      const result = await upgrade();
+      const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+      const result = await withLiveStateReads(() => upgrade());
       expect(result, JSON.stringify(result)).toEqual({ status: "upgraded" });
+      // After the recovery image is published, session repair reads the live database.
+      expect(stage).not.toHaveBeenCalled();
+      stage.mockRestore();
       publication.mockRestore();
       if (trial) {
         const repairedConfig = JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"));

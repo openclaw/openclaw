@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import nodeModule from "node:module";
@@ -22,6 +23,10 @@ let preparationStarted = false;
 let preparationCleaned = false;
 const githubStarted = Promise.withResolvers();
 let githubSignal;
+let githubStartedBeforeConnect = false;
+channel("net.client.socket").subscribe(() => {
+  githubStartedBeforeConnect = githubSignal !== undefined;
+});
 process.on("worker-github:started", (signal) => {
   githubSignal = signal;
   githubStarted.resolve();
@@ -55,7 +60,13 @@ const hooks = nodeModule.registerHooks({
       return nextResolve(specifier, context);
     }
     importsRequested.push(name);
-    const preparation = `
+    const preparation =
+      name === "github"
+        ? `
+      process.emit("worker-import:started", "${name}");
+      process.emit("worker-import:finished", "${name}", process.env.OPENCLAW_STATE_DIR);
+    `
+        : `
       const released = once(process, "worker-import:release:${name}");
       process.emit("worker-import:started", "${name}");
       const [reject] = await released;
@@ -70,8 +81,7 @@ const hooks = nodeModule.registerHooks({
              ? `export async function prepareWorkerGitHubEnvironment({ signal }) {
            const released = once(process, "worker-github:release");
            process.emit("worker-github:started", signal);
-           await released;
-           return { managedLocalIdentity: true };
+           return { managedLocalIdentity: true, checkoutReady: released.then(() => {}) };
          }`
              : ""
          }
@@ -171,7 +181,6 @@ try {
   );
   await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
   assert.deepEqual(work, [], "Importing must not start turn work before hello");
-  release("github");
   await githubStarted.promise;
   if (mode !== "import-error") {
     release("embedded");
@@ -298,6 +307,11 @@ try {
     );
   }
   assert.equal(preparationCleaned, mode !== "import-error");
+  assert.equal(
+    githubStartedBeforeConnect,
+    true,
+    "Assignment-owned GitHub preparation must start before connecting",
+  );
   assert.equal(process.env.OPENCLAW_STATE_DIR, previousStateDir);
   assert.equal(process.env.OPENCLAW_CONFIG_PATH, previousConfigPath);
   await assert.rejects(stat(runtimeStateDir), { code: "ENOENT" });
