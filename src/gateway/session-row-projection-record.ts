@@ -58,20 +58,11 @@ export type PreparedSessionRowDatabaseFacts = SessionRowDatabaseFacts & SharedFa
 /** Undefined shared facets await their owner; null is acknowledged absence. */
 export type RetainedSessionRowDatabaseFacts = SessionRowDatabaseFacts & Partial<SharedFacts>;
 
-/** A settled naming failure shows its first message until the session is named. */
-export function needsSessionRowFallbackTitle(
-  entry: Pick<SessionEntry, "titleFallbackReady" | "displayName" | "label">,
-) {
-  return Boolean(entry.titleFallbackReady && !entry.displayName && !entry.label);
-}
-
 export function isPreparedSessionRowDatabaseFacts(
   facts: RetainedSessionRowDatabaseFacts | undefined,
 ): facts is PreparedSessionRowDatabaseFacts {
   return (
-    facts?.transcriptPreview !== undefined &&
-    (facts.fallbackTitle !== undefined || !needsSessionRowFallbackTitle(facts.entry)) &&
-    facts.acpMeta !== undefined &&
+    facts?.acpMeta !== undefined &&
     facts.runtimeOwnership !== undefined &&
     facts.runtimeOwnershipDependencies !== undefined &&
     facts.repositoryWorkspace !== undefined &&

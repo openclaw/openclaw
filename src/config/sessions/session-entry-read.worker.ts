@@ -1,10 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok } from "@openclaw/normalization-core/result";
 import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
-import { needsSessionRowFallbackTitle } from "../../gateway/session-row-projection-record.js";
 import { readSessionRowTranscriptFieldsInDatabase } from "../../gateway/session-row-transcript-backfill.worker.js";
 import {
   EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
+  needsSessionRowFallbackTitle,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import { readSessionTitleFieldsFromTranscript } from "../../gateway/session-transcript-title-reader.worker.js";
@@ -685,9 +685,10 @@ export function readSessionRowDatabaseFacts(
                     transcriptUpdatedAt: selected.row.row_transcript_source_updated_at,
                     indexedSeq: selected.row.row_transcript_indexed_seq,
                   });
-              // A legacy or append-only cache misses facts; the page's exact read owns them.
+              // A legacy or append-only cache misses facts; a display row's exact read owns them.
               const transcript =
-                storedTranscript && storedTranscript.lastAssistantMessage !== "unknown"
+                !request.transcript ||
+                (storedTranscript && storedTranscript.lastAssistantMessage !== "unknown")
                   ? storedTranscript
                   : (readSessionRowTranscriptFieldsInDatabase(database, {
                       ...transcriptScope,
@@ -699,8 +700,12 @@ export function readSessionRowDatabaseFacts(
                 entry,
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
-                // Unreadable (cold) history is settled for this read: no preview.
-                transcriptPreview: transcript ? transcript.lastMessagePreview : null,
+                // An exact read settles unreadable (cold) history: no preview.
+                transcriptPreview: transcript
+                  ? transcript.lastMessagePreview
+                  : request.transcript
+                    ? null
+                    : undefined,
                 transcriptHasMessages: transcript?.hasMessages,
                 transcriptAssistantMessage:
                   transcript && transcript.lastAssistantMessage !== "unchanged"
@@ -709,7 +714,7 @@ export function readSessionRowDatabaseFacts(
                 transcriptTerminalModel: transcript?.terminalModel,
               };
               // Only a settled failed title shows the first message, never as a saved name.
-              if (needsSessionRowFallbackTitle(entry)) {
+              if (request.transcript && needsSessionRowFallbackTitle(entry)) {
                 facts.fallbackTitle = !transcript?.hasMessages
                   ? null
                   : (deriveGoalSessionTitle(

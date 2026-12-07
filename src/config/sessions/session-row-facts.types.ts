@@ -23,6 +23,8 @@ export type SessionRowFactsWorkerInput = {
   env: NodeJS.ProcessEnv;
   sessionKeys: readonly string[];
   continuation?: CanonicalSessionReaderContinuation;
+  /** Display rows derive missing transcript facts; roster selection reads only the cache. */
+  transcript?: true;
 };
 
 export type SessionRowFactsWorkerResult = {

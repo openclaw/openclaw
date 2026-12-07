@@ -18,6 +18,7 @@ import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import * as records from "./session-row-projection-record.js";
 import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
+import { needsSessionRowFallbackTitle } from "./session-row-transcript-preview.js";
 
 /** Apply committed metadata before observers without reacquiring it from SQLite. */
 export function createSessionRowPublication(owner: {
@@ -188,8 +189,7 @@ export function createSessionRowPublication(owner: {
             // A title-fallback publication owes the first-message title from the next exact read.
             fallbackTitle:
               sameTranscript &&
-              (previousFacts.fallbackTitle !== undefined ||
-                !records.needsSessionRowFallbackTitle(entry))
+              (previousFacts.fallbackTitle !== undefined || !needsSessionRowFallbackTitle(entry))
                 ? previousFacts.fallbackTitle
                 : undefined,
             runtimeOwnership: sameRuntimeOwner ? previousFacts.runtimeOwnership : undefined,

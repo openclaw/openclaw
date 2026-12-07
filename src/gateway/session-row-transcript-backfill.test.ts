@@ -208,6 +208,7 @@ describe("session row transcript backfill", () => {
           database: sessionDatabaseOptions(params),
           env: process.env,
           sessionKeys: [params.sessionKey],
+          transcript: true,
         }).rows[0];
       await sessionAccessor.persistSessionTranscriptTurn(params, {
         messages: [
@@ -338,6 +339,7 @@ describe("session row transcript backfill", () => {
             database: options,
             env: process.env,
             sessionKeys: [params.sessionKey],
+            transcript: true,
           }).rows[0];
         const fields = expectDefined(backfillInDatabase(params), "seeded transcript fields");
         runOpenClawAgentWriteTransaction(({ db }) => {
@@ -616,6 +618,7 @@ describe("session row transcript backfill", () => {
           database: options,
           env: process.env,
           sessionKeys: [params.sessionKey],
+          transcript: true,
         }).rows[0];
       const transcriptMtimeMs = runOpenClawAgentWriteTransaction(({ db }) => {
         db.prepare(
