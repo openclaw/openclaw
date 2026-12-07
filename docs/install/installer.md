@@ -150,14 +150,14 @@ transfer. Installer-managed downloads can take longer while data continues
 arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
-On macOS, a stopped Gateway configured for manual startup stays stopped when
+On macOS, a stopped Gateway configured for manual or scheduled startup stays stopped when
 the selected OpenClaw version can identify an idle service. If the Gateway was
 running when the install began, the installer resumes it even if it exits
-during the upgrade. The installer exits with an error if the Gateway fails its
+during the upgrade, using the port in its saved service command. The installer exits with an error if the Gateway fails its
 health check. When a stopped login job moves to another installation, the
 installer unloads the old command and saves the replacement for the next login
 or `openclaw gateway start`. Switching checkouts again updates the saved
-command even while the job remains unloaded. It preserves the saved startup settings. When
+command even while the job remains unloaded. Login settings and scheduled triggers stay in the saved definition. When
 switching from npm to Git, the installer keeps the npm package until it can
 confirm that the registered and saved Gateway commands no longer use it.
 Pinning an older OpenClaw version can still start a

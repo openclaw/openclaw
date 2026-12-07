@@ -25,8 +25,9 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     fields.set(name!, value!);
   }
   let argumentsBlock: string | undefined;
+  let demandEvents = false;
   const environments = new Map<string, string>();
-  const headers = /^\t(arguments|(?:inherited |default )?environment) = \{$/gm;
+  const headers = /^\t(arguments|event triggers|(?:inherited |default )?environment) = \{$/gm;
   for (const header of output.matchAll(headers)) {
     const rest = output.slice(header.index + header[0].length);
     // launchctl prints values verbatim. A tab-indented brace inside a value can
@@ -38,6 +39,15 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     const body = rest.slice(1, end + 1);
     if (header[1] === "arguments") {
       argumentsBlock = body;
+    } else if (header[1] === "event triggers") {
+      // PathState implements conditional KeepAlive even when launchctl prints keepalive = 0.
+      demandEvents = body
+        .split(/(?=^\t\t[^\t\n]+ => \{$)/m)
+        .every(
+          (event) =>
+            !event.startsWith("\t\tcom.apple.launchd.PathState => {") &&
+            /^\t\t\tkeepalive = 0$/m.test(event),
+        );
     } else {
       environments.set(header[1]!, body);
     }
@@ -52,15 +62,14 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     runtime.pid = pid;
   }
   const properties = fields.get("properties")?.split(/[\s|]+/u);
-  // A pidless job can still activate on a KeepAlive condition, timer, or incoming connection.
+  // Timers and incoming events wait for demand. KeepAlive and its semaphores can respawn a job.
   if (
     state === "not running" &&
     pid === undefined &&
     properties &&
     !properties.includes("keepalive") &&
-    !["semaphores", "event triggers", "run interval", "sockets", "endpoints"].some((key) =>
-      fields.has(key),
-    )
+    !fields.has("semaphores") &&
+    (!fields.has("event triggers") || demandEvents)
   ) {
     runtime.subState = "idle";
   }

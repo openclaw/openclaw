@@ -418,7 +418,20 @@ export async function resolveLaunchAgentProgramArguments(
     }
   }
   const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
-  options?.onManualLaunchAgent?.(plist?.RunAtLoad === false && plist.KeepAlive === false);
+  options?.onManualLaunchAgent?.(
+    plist?.RunAtLoad === false &&
+      plist.KeepAlive === false &&
+      ![
+        "StartCalendarInterval",
+        "StartInterval",
+        "StartOnMount",
+        "WatchPaths",
+        "QueueDirectories",
+        "MachServices",
+        "Sockets",
+        "LaunchEvents",
+      ].some((key) => Object.hasOwn(plist, key)),
+  );
   return {
     ...(preservePolicy.length ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),

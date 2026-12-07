@@ -24,22 +24,13 @@ async function packageIsUnused(root: string) {
     includeInvoking: true,
     requireComplete: true,
   });
-  // A profile can remain registered after its plist disappears. File discovery cannot inspect it.
-  const domain = await execLaunchctl(["print", resolveLaunchAgentGuiDomain()], 5000);
-  const services = domain.stdout.match(/^\tservices = \{\n((?:\t\t[^\n]*\n)*)\t\}$/m);
-  if (domain.code !== 0 || !services) {
-    return false;
-  }
-  const known = new Set(bindings.map(({ env }) => resolveLaunchAgentLabel(env)));
-  for (const row of services[1]!.trim().split("\n").filter(Boolean)) {
-    const label = row.trim().split(/\s+/, 3)[2];
-    if (!label || (isPotentialGatewayServiceName(label, "darwin") && !known.has(label))) {
-      return false;
-    }
-  }
+  const inspected = new Set<string>();
   for (const binding of bindings) {
     const { env } = binding;
     const live = await readManagedGatewayBindingState(binding);
+    if (live.launchAgent) {
+      inspected.add(live.launchAgent.target);
+    }
     if (
       live.loadState.status === "unknown" ||
       (live.loadState.status === "loaded" && !live.command)
@@ -67,10 +58,33 @@ async function packageIsUnused(root: string) {
       const paths = [executable, command.workingDirectory, ...command.programArguments];
       if (
         !executable ||
-        !path.isAbsolute(executable) ||
         paths.some((p) => p && path.isAbsolute(p) && isPathInside(root, p)) ||
-        isPathInside(physicalRoot, await realpath(executable)) ||
         (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command)) !== false
+      ) {
+        return false;
+      }
+      for (const required of [executable, command.workingDirectory]) {
+        if (
+          required &&
+          (!path.isAbsolute(required) || isPathInside(physicalRoot, await realpath(required)))
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  // A job can outlive its plist, and the same label can exist in both domains.
+  for (const domain of [resolveLaunchAgentGuiDomain(), "system"]) {
+    const result = await execLaunchctl(["print", domain], 5000);
+    const services = result.stdout.match(/^\tservices = \{\n((?:\t\t[^\n]*\n)*)\t\}$/m);
+    if (result.code !== 0 || !services) {
+      return false;
+    }
+    for (const row of services[1]!.trim().split("\n").filter(Boolean)) {
+      const label = row.trim().split(/\s+/, 3)[2];
+      if (
+        !label ||
+        (isPotentialGatewayServiceName(label, "darwin") && !inspected.has(`${domain}/${label}`))
       ) {
         return false;
       }

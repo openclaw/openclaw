@@ -316,20 +316,24 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
-  it.each([true, undefined])(
+  it.each([true, false, undefined])(
     "stages an idle Gateway without replaying login (RunAtLoad=%s)",
     async (runAtLoad) => {
       setLegacyGatewayLaunchAgentPlist(PLIST, [
-        runAtLoad
-          ? "<key>RunAtLoad</key><true/>"
-          : "<key>WatchPaths</key><array><string>/fixture/incoming</string></array>",
+        ...(runAtLoad === undefined ? [] : [`<key>RunAtLoad</key><${runAtLoad}/>`]),
+        ...(!runAtLoad
+          ? ["<key>WatchPaths</key><array><string>/fixture/incoming</string></array>"]
+          : []),
         "<key>KeepAlive</key><false/>",
       ]);
       Object.assign(state, {
-        serviceLoaded: Boolean(runAtLoad),
+        serviceLoaded: runAtLoad !== undefined,
         serviceRunning: false,
         printOutput: "state = not running\nproperties = inferred program",
       });
+      const onManualLaunchAgent = vi.fn();
+      await readLaunchAgentProgramArguments(ENV, { onManualLaunchAgent });
+      expect(onManualLaunchAgent).toHaveBeenCalledWith(false);
       await install({ parkIdleLaunchAgent: true });
       const plist = await decodeLaunchdPlistMetadata(await fs.readFile(PLIST));
       expect(plist?.ProgramArguments).toEqual(defaultProgramArguments);

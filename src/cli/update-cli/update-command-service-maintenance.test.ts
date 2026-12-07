@@ -752,7 +752,14 @@ it("records the update's own Gateway stop so repair can restore it after the upd
     await closeStateDatabaseForTest();
   }));
 
-it.each(["respawning", "on-demand", "unloaded", "disabled"] as const)(
+it.each([
+  "respawning",
+  "path-keepalive",
+  "on-demand",
+  "scheduled",
+  "unloaded",
+  "disabled",
+] as const)(
   "candidate Doctor preserves native stop/recovery ownership with no Gateway lease: %s",
   (state) =>
     withServiceHome(async (home) => {
@@ -763,7 +770,13 @@ it.each(["respawning", "on-demand", "unloaded", "disabled"] as const)(
       expect(readGatewayOwnerLease({ env, current: true })).toBeUndefined();
       mockProcessPlatform("darwin");
       let loaded = state !== "unloaded";
-      const triggers = state === "on-demand" ? "" : "\tevent triggers = {\n\t}\n";
+      const event = state === "path-keepalive" ? "com.apple.launchd.PathState" : "fixture.calendar";
+      const triggers =
+        state === "scheduled" || state === "path-keepalive"
+          ? `\tevent triggers = {\n\t\t${event} => {\n\t\t\tkeepalive = 0\n\t\t}\n\t}\n`
+          : state === "on-demand"
+            ? ""
+            : "\tsemaphores = {\n\t}\n";
       const job = `job = {\n\tstate = not running\n\tproperties = inferred program\n${triggers}}`;
       const service = mockMaintenanceService(home, {
         isLoaded: async () => loaded,
@@ -777,12 +790,13 @@ it.each(["respawning", "on-demand", "unloaded", "disabled"] as const)(
         { runId: run.runId, repair: true },
         { root: process.cwd(), assertCurrent: () => {}, warn: vi.fn() },
       );
-      expect(stopped).toBe(state === "respawning");
-      expect(loaded).toBe(state === "disabled" || state === "on-demand");
+      const recovery = state === "respawning" || state === "path-keepalive";
+      expect(stopped).toBe(recovery);
+      expect(loaded).toBe(state === "disabled" || state === "on-demand" || state === "scheduled");
       const receipts = getUpdateRun(run.runId, { env })?.steps.filter((step) =>
         step.step.startsWith("finalize:predecessor-stop:"),
       );
-      expect(receipts).toHaveLength(state === "respawning" ? 1 : 0);
+      expect(receipts).toHaveLength(recovery ? 1 : 0);
       expect(service.restart).not.toHaveBeenCalled();
     }),
 );
