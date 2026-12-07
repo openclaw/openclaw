@@ -141,11 +141,28 @@ it("waits for a slow helper instead of loading a second copy into the same FaceT
   await vi.advanceTimersByTimeAsync(120_000);
   expect(run).toHaveBeenCalledOnce();
   expectStatus({
-    lastError: "The helper in FaceTime has not connected yet; restart FaceTime if this lasts",
+    lastError: "The helper loaded into FaceTime is not connected; restart FaceTime if this lasts",
   });
   expect(logger.warn).toHaveBeenCalledTimes(2);
 
   vi.spyOn(process, "kill").mockImplementation(processExited);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(run).toHaveBeenCalledTimes(2);
+});
+
+it("waits for a helper that drops its connection while FaceTime keeps running", async () => {
+  run.mockImplementation(async () => {
+    bundles.push("com.apple.FaceTime");
+    return commandResult({ stdout: "Target FaceTime app PID: 4321\n" });
+  });
+  supervisor.start();
+  await vi.advanceTimersByTimeAsync(6_000);
+  supervisor.connected("com.apple.FaceTime");
+  expectStatus({ connected: true });
+
+  bundles.length = 0;
+  supervisor.disconnected("com.apple.FaceTime");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(run).toHaveBeenCalledOnce();
+  expectStatus({ connected: false });
 });
