@@ -1,6 +1,5 @@
 import os from "node:os";
 import path from "node:path";
-import { listAgentIds, resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import { mergeDeep } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type {
@@ -30,7 +29,7 @@ import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
 import {
   pinImplicitLlamaCppEmbeddingModel,
   preserveLlamaCppEmbeddingModel,
-  usesLocalEmbeddings,
+  resolveSharedLlamaCppEmbeddingModel,
 } from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
@@ -270,32 +269,14 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   const managedExisting = existing?.localService ? existing : undefined;
   const mediaModels = resolveLlamaCppMediaModels(managedExisting);
   const cacheDir = resolveLlamaCppModelCacheDir(managedExisting);
-  const defaults = ctx.config.memory?.search;
-  const models = listAgentIds(ctx.config).flatMap((agentId) => {
-    const override = resolveAgentConfig(ctx.config, agentId)?.memory?.search;
-    // Match core memory config: each agent field overrides the top-level default.
-    if (
-      !(override?.enabled ?? defaults?.enabled ?? true) ||
-      !usesLocalEmbeddings(override, defaults)
-    ) {
-      return [];
-    }
-    return [
-      resolveLlamaCppEmbeddingModel({
-        modelPath: override?.local?.modelPath ?? defaults?.local?.modelPath,
-        modelCacheDir: cacheDir,
-      }),
-    ];
-  });
-  const embeddingModel = models[0] ?? resolveLlamaCppEmbeddingModel({ modelCacheDir: cacheDir });
-  const localMemoryIntent = models.length > 0;
-  if (models.some((candidate) => candidate.source !== embeddingModel.source)) {
-    await ctx.prompter.note(
-      "Configured agents resolve to different local embedding models. Set memory.search.local.modelPath and any per-agent overrides to the same value, then retry llama.cpp setup.",
-      "Setup skipped",
-    );
+  const selection = await resolveSharedLlamaCppEmbeddingModel(ctx.config, cacheDir);
+  if (selection.error) {
+    await ctx.prompter.note(selection.error, "Setup skipped");
     return { profiles: [] };
   }
+  const localMemoryIntent = selection.model !== undefined;
+  const embeddingModel =
+    selection.model ?? resolveLlamaCppEmbeddingModel({ modelCacheDir: cacheDir });
   // Reclaim interrupted staging before free space constrains the recommendation.
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });

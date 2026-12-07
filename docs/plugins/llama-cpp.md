@@ -657,7 +657,12 @@ openclaw memory status --deep
 `--llama-cpp-embedding-only` installs only the embedding model (about 0.3 GB by
 default) and server runtime. It uses the same setup path as interactive
 embedding-only setup and preserves your chat model. It honors an enabled agent's
-configured embedding model; agents using local memory must agree on that model.
+configured embedding model. Agents that share the managed llama.cpp server must
+use the same model for local embeddings, including local fallback. If enabled agents
+select different models, local embeddings are unavailable. Run
+`openclaw memory status --deep --agent <id>` to see the conflict, then set
+`memory.search.local.modelPath` and any per-agent overrides to the same model.
+
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
 before downloading anything. Non-interactive managed setup is embedding-only;

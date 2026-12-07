@@ -1,16 +1,64 @@
+import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { LEGACY_LLAMA_CPP_EMBEDDING_MODEL, resolveLlamaCppPresetPath } from "./defaults.js";
+import {
+  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
+  resolveHomePath,
+  resolveLlamaCppEmbeddingModel,
+  resolveLlamaCppPresetPath,
+} from "./defaults.js";
 
 type MemorySearch = NonNullable<NonNullable<OpenClawConfig["memory"]>["search"]>;
 
-export function usesLocalEmbeddings(search?: MemorySearch, defaults?: MemorySearch): boolean {
+function usesLocalEmbeddings(search?: MemorySearch, defaults?: MemorySearch): boolean {
   const provider = normalizeOptionalLowercaseString(search?.provider ?? defaults?.provider);
   return (
     provider === "local" ||
     (provider !== "none" &&
       normalizeOptionalLowercaseString(search?.fallback ?? defaults?.fallback) === "local")
   );
+}
+
+function sharedModelSource(model: ReturnType<typeof resolveLlamaCppEmbeddingModel>): string {
+  // The model URI, its managed cache filename and an absolute path can select the same GGUF.
+  const source = model.cacheFile ?? model.source;
+  return /^(?:hf|huggingface|https?):/iu.test(source)
+    ? source
+    : path.resolve(model.cacheDir, resolveHomePath(source));
+}
+
+export async function resolveSharedLlamaCppEmbeddingModel(
+  config: OpenClawConfig,
+  cacheDir: string,
+  requestedModel?: string,
+) {
+  const { listAgentIds, resolveAgentConfig } =
+    await import("openclaw/plugin-sdk/agent-scope-runtime");
+  const defaults = config.memory?.search;
+  let model = requestedModel
+    ? resolveLlamaCppEmbeddingModel({ modelPath: requestedModel, modelCacheDir: cacheDir })
+    : undefined;
+  for (const agentId of listAgentIds(config)) {
+    const override = resolveAgentConfig(config, agentId)?.memory?.search;
+    if (
+      !(override?.enabled ?? defaults?.enabled ?? true) ||
+      !usesLocalEmbeddings(override, defaults)
+    ) {
+      continue;
+    }
+    const candidate = resolveLlamaCppEmbeddingModel({
+      modelPath: override?.local?.modelPath ?? defaults?.local?.modelPath,
+      modelCacheDir: cacheDir,
+    });
+    if (model && sharedModelSource(candidate) !== sharedModelSource(model)) {
+      return {
+        error:
+          "These agents use different local embedding models for memory search. Choose the same model for each agent that shares llama.cpp. Learn more at https://docs.openclaw.ai/plugins/llama-cpp#requests-and-local-embeddings",
+      };
+    }
+    model ??= candidate;
+  }
+  return { model };
 }
 
 export function preserveLlamaCppEmbeddingModel(cfg: OpenClawConfig): OpenClawConfig {

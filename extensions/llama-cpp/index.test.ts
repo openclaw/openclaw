@@ -323,6 +323,21 @@ describe("llama.cpp provider plugin", () => {
     }
   });
 
+  it("refuses conflicting agent models before changing the shared embedding preset", async () => {
+    const local = { modelPath: "/models/a.gguf" };
+    const config = {
+      ...fixture.config,
+      memory: { search: { provider: "local", local } },
+      agents: {
+        entries: { a: {}, b: { memory: { search: { local: { modelPath: "/models/b.gguf" } } } } },
+      },
+    };
+    await expect(createEmbedding({ ...fixture.options, config, local })).rejects.toThrow(
+      "different local embedding models",
+    );
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
     const acquireLocalService = vi.fn(async () => ({ release: vi.fn() }));
     const options = { ...fixture.options, acquireLocalService };

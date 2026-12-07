@@ -218,7 +218,7 @@ describe("managed llama.cpp non-interactive onboarding", () => {
           },
         },
       },
-      error: "Configured agents resolve to different",
+      error: "different local embedding models",
     },
   ])("rejects $name before downloads", async ({ config, error }) => {
     const ctx = setupContext();

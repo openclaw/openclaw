@@ -14,6 +14,7 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { resolveSharedLlamaCppEmbeddingModel } from "./embedding-config.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
@@ -40,15 +41,23 @@ async function prepareEmbeddingServer(
   embeddingSource: string,
 ): Promise<void> {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
-  // Direct commands do not consume the managed preset, so a new default cannot
-  // replace their loaded model or safely identify its existing vector space.
-  if (!resolveLlamaCppPresetPath(provider.localService) && !options.local?.modelPath?.trim()) {
+  const cacheDir = resolveLlamaCppModelCacheDir(provider);
+  if (resolveLlamaCppPresetPath(provider.localService)) {
+    const { error } = await resolveSharedLlamaCppEmbeddingModel(
+      options.config,
+      cacheDir,
+      embeddingSource,
+    );
+    if (error) {
+      throw new Error(error);
+    }
+  } else if (!options.local?.modelPath?.trim()) {
+    // A direct command owns its loaded model independently of the managed preset.
     throw new Error(
       "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
     );
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
-  const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
     source: embeddingSource,
     cacheDir,
