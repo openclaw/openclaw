@@ -59,6 +59,7 @@ type AdmissionOptions = Partial<{
   syntheticAssistant: boolean;
   ownsCompaction: boolean;
   oversizedAssembly: boolean;
+  engineRequest: boolean;
   compatibleBudget: boolean;
   strictReplay: boolean;
   responseSchema: boolean;
@@ -144,29 +145,31 @@ describe("provider request admission", () => {
     options: AdmissionOptions;
   };
   it.each`
-    name                                   | usage     | chars      | cap       | fits     | options
-    ${"compatible reasoning budget"}       | ${1_500}  | ${15_500}  | ${16_000} | ${true}  | ${{ compatibleBudget: true }}
-    ${"compatible strict tool IDs"}        | ${1_500}  | ${15_500}  | ${16_000} | ${true}  | ${{ compatibleBudget: true, strictReplay: true }}
-    ${"unchanged schema"}                  | ${24_000} | ${100}     | ${16_000} | ${true}  | ${{ compatibleBudget: true, responseSchema: true }}
-    ${"oversized engine assembly"}         | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, oversizedAssembly: true }}
-    ${"exaggerated engine estimate"}       | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{ ownsCompaction: true }}
-    ${"oversized engine continuation"}     | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, boundarySafe: true, pressure: "maintenance" }}
-    ${"unchanged measured prefix"}         | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{}}
-    ${"visible completion"}                | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${largerVisible}
-    ${"system tweak"}                      | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakSystem: true }}
-    ${"tool definitions tweak"}            | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakTools: true }}
-    ${"split completion + system tweak"}   | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, asyncFragments: true, tweakSystem: true }}
-    ${"late response identity"}            | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...largerVisible, asyncFragments: true }}
-    ${"synthetic assistant tail"}          | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ syntheticAssistant: true, boundarySafe: true, pressure: "maintenance" }}
-    ${"opaque reasoning"}                  | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000 }}
-    ${"opaque reasoning + system tweak"}   | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000, tweakSystem: true, boundarySafe: true, pressure: "maintenance" }}
-    ${"projected measured tail"}           | ${14_000} | ${100_000} | ${16_000} | ${true}  | ${{}}
-    ${"projected unavailable usage"}       | ${0}      | ${100_000} | ${2_000}  | ${true}  | ${{}}
-    ${"oversized measured tail"}           | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ boundarySafe: true, pressure: "maintenance" }}
-    ${"oversized prompt without usage"}    | ${0}      | ${12_000}  | ${16_000} | ${false} | ${{ growSystem: true }}
-    ${"changed system invalidates prefix"} | ${1_000}  | ${12_000}  | ${16_000} | ${false} | ${{ growSystem: true }}
-    ${"soft pressure, open tool batch"}    | ${23_000} | ${12_000}  | ${16_000} | ${true}  | ${{ boundarySafe: false }}
-    ${"over window, open tool batch"}      | ${33_000} | ${2_000}   | ${16_000} | ${false} | ${{ boundarySafe: false, pressure: "overflow" }}
+    name                                    | usage     | chars      | cap       | fits     | options
+    ${"compatible reasoning budget"}        | ${1_500}  | ${15_500}  | ${16_000} | ${true}  | ${{ compatibleBudget: true }}
+    ${"compatible strict tool IDs"}         | ${1_500}  | ${15_500}  | ${16_000} | ${true}  | ${{ compatibleBudget: true, strictReplay: true }}
+    ${"unchanged schema"}                   | ${24_000} | ${100}     | ${16_000} | ${true}  | ${{ compatibleBudget: true, responseSchema: true }}
+    ${"oversized engine assembly"}          | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, oversizedAssembly: true }}
+    ${"exaggerated engine estimate"}        | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{ ownsCompaction: true }}
+    ${"engine continuation inside reserve"} | ${23_000} | ${12_000}  | ${16_000} | ${true}  | ${{ ownsCompaction: true, boundarySafe: true }}
+    ${"over-window engine continuation"}    | ${33_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, boundarySafe: true, pressure: "overflow" }}
+    ${"settled engine compaction request"}  | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, engineRequest: true, boundarySafe: true, pressure: "maintenance" }}
+    ${"unchanged measured prefix"}          | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{}}
+    ${"visible completion"}                 | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${largerVisible}
+    ${"system tweak"}                       | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakSystem: true }}
+    ${"tool definitions tweak"}             | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakTools: true }}
+    ${"split completion + system tweak"}    | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, asyncFragments: true, tweakSystem: true }}
+    ${"late response identity"}             | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...largerVisible, asyncFragments: true }}
+    ${"synthetic assistant tail"}           | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ syntheticAssistant: true, boundarySafe: true, pressure: "maintenance" }}
+    ${"opaque reasoning"}                   | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000 }}
+    ${"opaque reasoning + system tweak"}    | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000, tweakSystem: true, boundarySafe: true, pressure: "maintenance" }}
+    ${"projected measured tail"}            | ${14_000} | ${100_000} | ${16_000} | ${true}  | ${{}}
+    ${"projected unavailable usage"}        | ${0}      | ${100_000} | ${2_000}  | ${true}  | ${{}}
+    ${"oversized measured tail"}            | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ boundarySafe: true, pressure: "maintenance" }}
+    ${"oversized prompt without usage"}     | ${0}      | ${12_000}  | ${16_000} | ${false} | ${{ growSystem: true }}
+    ${"changed system invalidates prefix"}  | ${1_000}  | ${12_000}  | ${16_000} | ${false} | ${{ growSystem: true }}
+    ${"soft pressure, open tool batch"}     | ${23_000} | ${12_000}  | ${16_000} | ${true}  | ${{ boundarySafe: false }}
+    ${"over window, open tool batch"}       | ${33_000} | ${2_000}   | ${16_000} | ${false} | ${{ boundarySafe: false, pressure: "overflow" }}
   `(
     "admits only fitting provider requests: $name",
     async ({
@@ -185,6 +188,7 @@ describe("provider request admission", () => {
         syntheticAssistant,
         ownsCompaction,
         oversizedAssembly,
+        engineRequest,
         compatibleBudget,
         strictReplay,
         responseSchema,
@@ -295,6 +299,7 @@ describe("provider request admission", () => {
                   ]
                 : messages,
               estimatedTokens: oversizedAssembly ? 1 : 1_000_000,
+              requestCompaction: engineRequest,
             }),
             compact: async () => ({ ok: false, compacted: false }),
           }
@@ -312,7 +317,7 @@ describe("provider request admission", () => {
       });
       const projectionState = createToolResultPromptProjectionState();
       const guards = installEmbeddedAttemptContextGuards({
-        compactionEnabled: false,
+        compactionEnabled: engineRequest === true,
         activeContextEngine,
         activeSession: session,
         agentDir: "/fixture/agent",
@@ -535,6 +540,14 @@ describe("provider request admission", () => {
         if (pressure) {
           expect(pendingPrecheck?.pressure).toBe(pressure);
         }
+        if (engineRequest) {
+          expect(pendingPrecheck).toMatchObject({ engineCompactionRequested: true });
+          expect(
+            sessionManager
+              .buildSessionContext()
+              .messages.filter((message) => message.role === "toolResult"),
+          ).toHaveLength(1);
+        }
         if (oversizedAssembly) {
           expect(pendingPrecheck).toMatchObject({
             route: "compact_only",
@@ -592,9 +605,9 @@ describe("warm summary admission at the request boundary", () => {
   const realTokens = (text: string) => Math.ceil(text.length / 4);
 
   it.each`
-    name                                                              | dense    | warmSent
-    ${"prices the summary request on the trigger's measured anchor"}  | ${true}  | ${true}
-    ${"falls back when the summary instruction overflows the window"} | ${false} | ${false}
+    name                                                                      | dense    | warmSent
+    ${"prices the summary request on the trigger's measured anchor"}          | ${true}  | ${true}
+    ${"falls back when the summary instruction and output exceed the window"} | ${false} | ${false}
   `("$name", async ({ dense, warmSent }: { dense: boolean; warmSent: boolean }) => {
     const fixture = await createFixture({ exerciseTerminalMerges: false });
     const runId = fixture.input.attempt.runId;
@@ -602,7 +615,7 @@ describe("warm summary admission at the request boundary", () => {
       clearBoundaryMaintenanceDeferral(runId);
       clearBoundaryMaintenance(runId);
     });
-    const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
+    const model = { ...testModel, contextWindow: 32_768, maxTokens: dense ? 512 : 8_192 };
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
       retry: { enabled: false },
@@ -673,7 +686,7 @@ describe("warm summary admission at the request boundary", () => {
     session.agent.streamFn = (_model, context) => {
       const results = context.messages.filter((message) => message.role === "toolResult");
       // Provider-measured prompt size. The control jumps close to the window after one round,
-      // so the trigger request still fits and only the appended instruction overflows.
+      // so the foreground still fits, but the instruction and reserved output do not.
       const measured = dense
         ? 1_000 +
           results.reduce(

@@ -441,6 +441,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       onCompactionRequest: (requested) => {
         engineRequestedCompaction = requested;
       },
+      onActiveTurnRewrite: () => declarePromptHistoryRewrite({ ...attempt, reason: "pruning" }),
       runtimeSettings,
     });
   }
@@ -557,7 +558,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           ?.role === "toolResult" &&
         activeSession.agent.state.pendingToolCalls.size === 0;
       const maintenanceDue = engineOwnsCompaction
-        ? engineMaintenanceDue === true
+        ? engineMaintenanceDue
         : decision.route !== "fits";
       const pressure = decideContextPressure({
         estimatedPromptTokens: decision.estimatedPromptTokens,

@@ -79,7 +79,9 @@ it("sizes the first cold summary request for measured density without spending i
   expect(result).toEqual({ ok: true, value: "summary" });
   expect(stream).toHaveBeenCalledTimes(1);
   expect(stream.mock.calls[0]?.[2]?.maxTokens).toBe(2_000);
-  expect(estimateStringChars(conversationOf(prompts[0]!))).toBeLessThan(15_000);
+  const [summaryPrompt] = prompts;
+  assert(summaryPrompt);
+  expect(estimateStringChars(conversationOf(summaryPrompt))).toBeLessThan(15_000);
 });
 
 function toolCallMessage(

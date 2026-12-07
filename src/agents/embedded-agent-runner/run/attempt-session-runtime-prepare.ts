@@ -514,6 +514,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   // Guard hooks execute during prompt submission, after transport preparation.
   const contextGuards = installEmbeddedAttemptContextGuards({
     ...sessionPreparation,
+    compactionEnabled: preparedAgentSession.compactionEnabled,
     activeSession,
     computerContextEpoch,
     spillOwner: toolBase.spillOwner,

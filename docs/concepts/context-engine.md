@@ -333,6 +333,16 @@ before the current turn, with a token budget that reserves space for pending use
 and tool messages. The host appends those pending messages to the assembled history before
 the next model request, so they remain visible without entering the engine's store.
 
+To compact tool output from the active turn too, set
+`info.activeTurnProjection: "tool-results"`. For admitted turns, tool-loop
+`assemble()` then receives the accepted history followed by the active turn.
+Return the active turn last and in order, changing only the `content` of tool
+results. The host retains the original user, assistant, and runtime-context
+messages. If the projection changes other active-turn fields, the host logs a
+warning and falls back to the unassembled view. The active turn still reaches
+the engine’s store through `commitTurn()`. Rewriting tool output already sent to
+the provider changes the cached prefix; keep projections byte-stable afterwards.
+
 Engines that own compaction (`info.ownsCompaction: true`) get the tool-loop
 `assemble()` call, admitted or not. It also receives (engines that declare
 `info.acceptedHostParams` must list `runtimeContext` and `budget`):
@@ -370,7 +380,13 @@ rejects as too large still goes to overflow recovery. Pre-turn assembly ignores
 this field. Engines that do not own compaction keep the host's automatic
 checkpoint at the request boundary and do not get this call.
 
-Tool-loop assembly runs before every model request in the turn. Keep its output
+The tool-loop `tokenBudget` is in local estimate units. After a matching provider
+measurement, the host scales the budget by the measured-to-estimated ratio of
+the previous view, using the capped tool results the provider would see. The
+scale never raises the budget. Without active-turn projection, it also subtracts
+space for the pending exchange; with projection it covers the whole returned view.
+
+Tool-loop assembly runs before model requests in the turn. Keep its output
 byte-stable between requests: do not render `budget` numbers into the assembled
 messages, or each request breaks the provider prompt cache. If tool-loop assembly
 throws, OpenClaw logs a warning with the engine id and sends the unassembled
@@ -529,9 +545,11 @@ protects engines that would corrupt state if they ran in an unsupported host.
     the first, before sending it. When a request extends a matching measured
     prefix from the current run, the host anchors its estimate to that provider
     usage and counts the appended content. Otherwise, it estimates the actual system
-    prompt, messages, and tools afresh. Requests that exceed the host's prompt
-    budget enter recovery before reaching the provider. The engine's
-    `estimatedTokens` does not control this decision.
+    prompt, messages, and tools afresh. Assembled requests over the model’s
+    context window enter the existing bounded overflow recovery before reaching
+    the provider. Fitting requests do not trigger host maintenance based only on
+    reserve pressure; an engine can request it at a settled tool boundary.
+    The engine’s `estimatedTokens` does not control admission.
 
   </Accordion>
   <Accordion title="ownsCompaction: false or unset">
