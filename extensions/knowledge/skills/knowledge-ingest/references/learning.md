@@ -107,12 +107,6 @@ checkpoint before processing any files.
    completed paths. Skip the completed paths before reading them. Supply hashes
    from the authorized workspace when the tool cannot read it, such as in a sandbox.
    If a hash is unavailable, process the file normally and leave its progress unmarked.
-   For LanceDB, call the same tool with `operation: "lancedb"`. It returns the
-   text and creation time of this agent’s pending rows. Use the returned
-   `lancedb:<id>` as the source citation. Pass each returned `nextCursor` as `cursor`, including
-   after a page of completed rows. If the result has a `lanceDbStatus`, finish
-   the selected workspace files and report that LanceDB was skipped or could
-   not be read. Never open the database with file or shell tools.
 3. Read each remaining workspace file with the host file tools and take durable
    decisions, preferences, facts, commitments, and lessons. A daily note's
    date is the item's date unless the text gives another. From `DREAMS.md`,
@@ -122,10 +116,18 @@ checkpoint before processing any files.
 4. Use `knowledge_remember` to save a file's new source claims together when
    they fit in one call. Retain only the cited passages as the excerpt. Save
    `DREAMS.md` inferences with `knowledge_create_claim`, citing the entry.
-   After finishing a hashed file or LanceDB row, including a source with no new facts, call
+   After finishing a hashed file, including a file with no new facts, call
    `knowledge_memory_import_progress` with `operation: "complete"` and the
    source’s returned path and hash before moving on. If the turn stops before this call
    succeeds, the next run checks the file again and skips facts Knowledge
    already has.
-5. Report files read and skipped and items saved or already known. End with
+5. For **Saved memories**, call `knowledge_memory_import_progress` with
+   `operation: "lancedb"` after finishing the workspace files. Each pending row
+   contains its source text and creation time. Use `knowledge_remember` for its
+   new facts, citing the returned `lancedb:<id>`. Complete that row with its
+   returned path and hash, including when all its facts are already known.
+   Finish the page before passing `nextCursor` as `cursor`. Continue even if
+   a page contains only completed rows. If the tool reports a `lanceDbStatus`,
+   say which memories it could not read. Never open the database with file or shell tools.
+6. Report files and rows processed or skipped and items saved or already known. End with
    `done` once every selected file and row is accounted for.

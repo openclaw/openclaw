@@ -1,5 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveExistingMemorySource } from "./existing-memory-source.js";
+import { isRecallableMemoryText } from "./memory-policy.js";
 import { readMemoryTable } from "./memory-stats.js";
 
 /** The importer reads the previous provider without activating its capture hooks or creating a table. */
@@ -19,5 +21,21 @@ export async function readMemoryImportPage(params: {
     cursor: params.cursor,
     signal: params.signal,
   });
-  return result?.page;
+  const page = asOptionalRecord(result?.page);
+  if (!page || !Array.isArray(page.entries) || typeof page.hasMore !== "boolean") {
+    throw new Error("LanceDB returned an invalid memory page.");
+  }
+  const entries = [];
+  let lastId: string | undefined;
+  for (const entry of page.entries) {
+    const { id, text, createdAt } = asOptionalRecord(entry) ?? {};
+    if (typeof id !== "string" || typeof text !== "string" || typeof createdAt !== "number") {
+      throw new Error("A LanceDB memory is missing its ID, text, or creation date.");
+    }
+    lastId = id;
+    if (isRecallableMemoryText(text)) {
+      entries.push({ id, text, createdAt });
+    }
+  }
+  return { entries, ...(page.hasMore ? { nextCursor: lastId } : {}) };
 }

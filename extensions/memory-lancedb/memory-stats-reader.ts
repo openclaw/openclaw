@@ -14,7 +14,6 @@ type MemoryStatsRequest = {
 // Four full-size stored memories fit the feature tool's 256 KiB JSON response even with escaped text.
 const importPageSize = 4;
 async function readPage(table: Table, predicate: string, cursor?: string) {
-  const { isRecallableMemoryText } = await import("./memory-policy.js");
   // A deletion behind the cursor cannot shift the next unread row past this page.
   const rows = await table
     .query()
@@ -23,20 +22,11 @@ async function readPage(table: Table, predicate: string, cursor?: string) {
     .orderBy({ columnName: "id", ascending: true })
     .limit(importPageSize + 1)
     .toArray();
-  const entries: { id: string; text: string; createdAt: number }[] = [];
-  let lastId: string | undefined;
-  for (const { id, text, createdAt } of rows.slice(0, importPageSize)) {
-    if (typeof id !== "string" || typeof text !== "string" || typeof createdAt !== "number") {
-      throw new Error("A LanceDB memory is missing its ID, text, or creation date.");
-    }
-    lastId = id;
-    if (isRecallableMemoryText(text)) {
-      entries.push({ id, text, createdAt });
-    }
-  }
   return {
-    entries,
-    ...(rows.length > importPageSize ? { nextCursor: lastId } : {}),
+    entries: rows
+      .slice(0, importPageSize)
+      .map(({ id, text, createdAt }) => ({ id, text, createdAt })),
+    hasMore: rows.length > importPageSize,
   };
 }
 
@@ -54,7 +44,7 @@ export async function runMemoryStatsReader(
     count?: number;
     page?: Awaited<ReturnType<typeof readPage>>;
     error?: string;
-  } = !input.page ? { count: 0 } : { page: { entries: [] } };
+  } = !input.page ? { count: 0 } : { page: { entries: [], hasMore: false } };
   try {
     const localPath = resolveLocalTablePath(input.dbPath);
     if (localPath === null || existsSync(localPath)) {

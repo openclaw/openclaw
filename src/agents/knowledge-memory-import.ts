@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { readMemoryImportPage } from "../../extensions/memory-lancedb/api.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
@@ -18,12 +17,6 @@ import {
 } from "../plugins/plugin-setup-module.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surface-runtime.js";
 
-function hasImportReader(
-  module: unknown,
-): module is { readMemoryImportPage: typeof readMemoryImportPage } {
-  return isRecord(module) && typeof module.readMemoryImportPage === "function";
-}
-
 /** The selected memory slot belongs to Knowledge. Read the previous provider's data
  * through its installed public surface without starting its tools or capture hooks. */
 export async function readLanceDbImportPage(
@@ -31,7 +24,7 @@ export async function readLanceDbImportPage(
   agentId: string,
   cursor?: string,
   signal?: AbortSignal,
-) {
+): Promise<unknown> {
   const id = "memory-lancedb";
   const stateDir = resolveStateDir();
   const registry = loadPluginManifestRegistryForPluginRegistry({
@@ -68,7 +61,7 @@ export async function readLanceDbImportPage(
             stateOperations: false,
           });
           const reader = loader.initialize(() => loader(source));
-          if (!hasImportReader(reader)) {
+          if (!isRecord(reader) || typeof reader.readMemoryImportPage !== "function") {
             throw new Error("Update the Memory (LanceDB) plugin to import its saved memories.");
           }
           return reader.readMemoryImportPage({
