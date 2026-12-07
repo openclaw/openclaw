@@ -16,7 +16,9 @@ import { readUpstreamUserText } from "./upstream-prompt-provenance.js";
 
 const MAX_RESPONSE_ITEMS = 200;
 const MAX_PROJECTION_BYTES = 512 * 1024;
-const MAX_TEXT_BYTES = 64 * 1024;
+// Optional prior history omits a turn with a field above this. Current-turn
+// evidence is mandatory, so its fields are bounded only by the aggregate budget.
+const MAX_PRIOR_TEXT_BYTES = 64 * 1024;
 // Projected names replay as function_call history items, which Codex
 // thread/inject_items deserializes as free-form strings (ResponseItem::FunctionCall).
 // Codex records MCP and connector calls under dotted namespaced ids
@@ -51,13 +53,16 @@ class HistoryProjection {
   completedResults = 0;
   omitted = false;
   bytes = 0;
+  private readonly maxTextBytes: number;
 
   constructor(
     private readonly seenCallIds: Set<string>,
     private readonly oversized: "reject" | "omit",
-  ) {}
+  ) {
+    this.maxTextBytes = oversized === "reject" ? MAX_PROJECTION_BYTES : MAX_PRIOR_TEXT_BYTES;
+  }
 
-  private readBoundedText(value: unknown, maxBytes = MAX_TEXT_BYTES): string | undefined {
+  private readBoundedText(value: unknown, maxBytes = this.maxTextBytes): string | undefined {
     if (typeof value !== "string" || !value.trim()) {
       return undefined;
     }
@@ -67,7 +72,7 @@ class HistoryProjection {
     return value;
   }
 
-  private requireBoundedText(value: unknown, maxBytes = MAX_TEXT_BYTES): string {
+  private requireBoundedText(value: unknown, maxBytes = this.maxTextBytes): string {
     const text = this.readBoundedText(value, maxBytes);
     if (!text) {
       throw new CodexHistoryRejection("invalid_content");
@@ -225,7 +230,7 @@ class HistoryProjection {
       }
       if (!this.omitted) {
         bytes += Buffer.byteLength(text, "utf8") + (parts.length > 0 ? 1 : 0);
-        if (bytes > MAX_TEXT_BYTES) {
+        if (bytes > this.maxTextBytes) {
           this.exceedLimit("field_limit");
         }
       }
@@ -247,8 +252,8 @@ class HistoryProjection {
     const output = this.requireBoundedText(
       isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText,
       isError
-        ? MAX_TEXT_BYTES + Buffer.byteLength(TOOL_ERROR_STATUS_PREFIX, "utf8")
-        : MAX_TEXT_BYTES,
+        ? this.maxTextBytes + Buffer.byteLength(TOOL_ERROR_STATUS_PREFIX, "utf8")
+        : this.maxTextBytes,
     );
     this.recordResult(id, name);
     this.appendItem({ type: "function_call_output", call_id: id, output });
@@ -333,7 +338,10 @@ class HistoryProjection {
   }
 }
 
-/** Current-turn evidence must be complete; it is never trimmed to fit a budget. */
+/**
+ * Current-turn evidence must be complete; it is never trimmed to fit a budget.
+ * Any field may use the aggregate budget, because the turn cannot be omitted.
+ */
 export function projectSettledCodexMessages(
   messages: Iterable<AgentMessage>,
   seenCallIds = new Set<string>(),

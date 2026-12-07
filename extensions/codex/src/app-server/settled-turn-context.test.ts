@@ -266,6 +266,39 @@ it.each([
   },
 );
 
+it("captures a large current-turn tool result and omits earlier history to fit it", async () => {
+  // Incident shape: a session with earlier tool work, then a turn whose MCP read
+  // returned more than 64 KiB and ended without a final assistant message.
+  const report = "x".repeat(460 * 1024);
+  const prior = [
+    user("Check yesterday's orders.", "turn-1:prompt"),
+    call("call-1", "turn-1:tool:call-1:call", "orders.report"),
+    result("call-1", "y".repeat(60 * 1024), "turn-1:tool:call-1:result", "orders.report"),
+    user("Thanks.", "turn-1b:prompt"),
+  ];
+  const settledMessages = [
+    user("Summarize today's orders.", "turn-2:prompt"),
+    call("call-2", "turn-2:tool:call-2:call", "orders.report"),
+    result("call-2", report, "turn-2:tool:call-2:result", "orders.report"),
+  ];
+  const historyMessages = [...prior, ...settledMessages];
+  const before = structuredClone(historyMessages);
+
+  const context = await captureContext(settledMessages, historyMessages);
+
+  expect(context?.data).toBeDefined();
+  const serialized = JSON.stringify(context?.data);
+  expect(serialized).toContain("Earlier conversation was omitted");
+  expect(serialized).not.toContain('"call_id":"call-1"');
+  expect(context?.data.slice(-4)).toEqual([
+    userItem("Thanks."),
+    userItem("Summarize today's orders."),
+    { type: "function_call", call_id: "call-2", name: "orders.report", arguments: "{}" },
+    { type: "function_call_output", call_id: "call-2", output: report },
+  ]);
+  expect(historyMessages).toEqual(before);
+});
+
 it.each([false, true])(
   "keeps tool pairs atomic across steering (oversized=%s)",
   async (oversized) => {

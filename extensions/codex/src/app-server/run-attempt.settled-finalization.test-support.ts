@@ -283,6 +283,38 @@ export function registerSettledFinalizationTests(_fixtures: SettledFinalizationF
       { type: "function_call_output", call_id: "tool-settled", output: "sent-to-alice\n" },
     ]);
   });
+  it.each([
+    { encoding: "ASCII", output: "x".repeat(100_000) },
+    { encoding: "UTF-8", output: "猫".repeat(30_000) },
+  ])(
+    "captures complete settled evidence for a $encoding tool output above 64 KiB",
+    async ({ output }) => {
+      const { params, workspaceDir } = await settledParams(
+        `settled-large-output-${output.length}`,
+        "Summarize the report.",
+      );
+      const harness = createStartedThreadHarness();
+      const run = runCodexAppServerAttempt(params);
+      await harness.waitForMethod("turn/start");
+      // The turn settles after its tool work without a final assistant message.
+      await Promise.all([
+        ...commandEvents(workspaceDir, output).map((event) => harness.notify(event)),
+        harness.notify(turnCompleted({ id: "turn-1", status: "completed" })),
+      ]);
+
+      const result = await run;
+
+      expect(harness.requests.filter((request) => request.method === "turn/start")).toHaveLength(1);
+      expect(result.settledTurnFinalizationContext).toMatchObject({
+        source: "harness",
+        data: [
+          expect.objectContaining({ role: "user" }),
+          expect.objectContaining({ type: "function_call", call_id: "tool-settled" }),
+          { type: "function_call_output", call_id: "tool-settled", output: `${output}\n` },
+        ],
+      });
+    },
+  );
   it("captures settled tool evidence when an active native compaction fails terminally", async () => {
     const { params, workspaceDir } = await settledParams(
       "settled-compaction-failure",

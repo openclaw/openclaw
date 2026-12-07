@@ -113,8 +113,8 @@ describe("readCodexMirroredSessionHistoryMessages", () => {
   it.each([
     { incognito: false, reason: "item_limit", count: 201, text: "prior" },
     { incognito: true, reason: "item_limit", count: 201, text: "prior" },
-    { incognito: false, reason: "field_limit", count: 1, text: "x".repeat(65537) },
-    { incognito: true, reason: "field_limit", count: 1, text: "x".repeat(65537) },
+    { incognito: false, reason: "field_limit", count: 1, text: "x".repeat(512 * 1024 + 1) },
+    { incognito: true, reason: "field_limit", count: 1, text: "x".repeat(512 * 1024 + 1) },
   ])(
     "retains $reason in capture diagnostics (incognito=$incognito)",
     async ({ incognito, reason, count, text }) => {
@@ -240,7 +240,7 @@ describe("readCodexMirroredSessionHistoryMessages", () => {
           attachCodexMirrorIdentity(
             {
               role: "assistant",
-              content: [{ type: "text", text: "x".repeat(65537) }],
+              content: [{ type: "text", text: "x".repeat(512 * 1024 + 1) }],
               timestamp: 3,
             } as AgentMessage,
             "settled:oversized",

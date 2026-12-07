@@ -66,8 +66,10 @@ admitted prompt that disappeared. Messages explicitly excluded from model
 context remain outside native prompt annotation.
 
 Recovery reserves its existing limits for the complete current turn, then keeps
-the nearest whole earlier exchanges that fit. Older exchanges can be omitted,
-including a whole exchange that is too large. A notice identifies missing history
+the nearest whole earlier exchanges that fit. A single current-turn field, such
+as a large tool result, can use the whole current-turn budget. Older exchanges
+can be omitted, including a whole exchange that is too large or has a field over
+64 KiB. A notice identifies missing history
 when space permits; the finalizer is always instructed to state uncertainty about
 missing facts. If an earlier tool exchange remains unfinished at the verified
 current-turn boundary, recovery omits all earlier context rather than splitting

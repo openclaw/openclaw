@@ -363,10 +363,71 @@ describe("projectSettledCodexMessages", () => {
   it("rejects oversized text instead of truncating it", () => {
     expect(() =>
       projectSettledCodexMessages([
-        message({ role: "user", content: "x".repeat(64 * 1024 + 1) }),
+        message({ role: "user", content: "x".repeat(512 * 1024 + 1) }),
         toolCall(),
         toolResult(),
       ]),
     ).toThrow("field_limit");
+  });
+
+  it.each([
+    { name: "at the former field limit", parts: ["x".repeat(64 * 1024)] },
+    { name: "one byte above it", parts: ["x".repeat(64 * 1024 + 1)] },
+    { name: "a large MCP read", parts: ["x".repeat(100_000)] },
+    { name: "multipart text above it", parts: ["a".repeat(40 * 1024), "b".repeat(40 * 1024)] },
+    { name: "multibyte UTF-8 above it", parts: ["猫".repeat(30_000)] },
+  ])("keeps a complete current-turn tool result $name", ({ parts }) => {
+    const items = projectSettledCodexMessages([
+      message({ role: "user", content: "Summarize the order report." }),
+      toolCall(),
+      toolResult(
+        "call-1",
+        parts.map((text) => ({ type: "text", text })),
+      ),
+    ]);
+
+    expect(items.at(-1)).toEqual({
+      type: "function_call_output",
+      call_id: "call-1",
+      output: parts.join("\n"),
+    });
+  });
+
+  it("keeps the failure marker on a large current-turn error result", () => {
+    const resultText = "x".repeat(200 * 1024);
+    const output = projectSettledCodexMessages([
+      toolCall(),
+      message({
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "message",
+        isError: true,
+        content: [{ type: "text", text: resultText }],
+      }),
+    ]).at(-1) as { output?: string };
+
+    expect(output.output).toBe(`[Tool result status: error]\n${resultText}`);
+  });
+
+  it.each([
+    {
+      name: "one field above the aggregate budget",
+      results: ["x".repeat(512 * 1024 + 1)],
+      error: "field_limit",
+    },
+    {
+      name: "large fields that together exceed it",
+      results: ["x".repeat(300 * 1024), "x".repeat(300 * 1024)],
+      error: "byte_limit",
+    },
+  ])("still rejects $name", ({ results, error }) => {
+    expect(() =>
+      projectSettledCodexMessages(
+        results.flatMap((text, index) => [
+          toolCall(`call-${index}`),
+          toolResult(`call-${index}`, [{ type: "text", text }]),
+        ]),
+      ),
+    ).toThrow(error);
   });
 });
