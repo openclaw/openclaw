@@ -288,13 +288,7 @@ function PendingSessionCreateContent(
                   keyed
                   fallback={<ChatComposer {...view().composer} questions={questions} />}
                 >
-                  {(composer) => (
-                    <CreationComposer
-                      composer={composer}
-                      mobileComposer={props.mergedChrome}
-                      onOpenImage={openImage}
-                    />
-                  )}
+                  {(composer) => <CreationComposer composer={composer} onOpenImage={openImage} />}
                 </Show>
               </div>
             </div>

@@ -11,11 +11,7 @@ import {
 } from "solid-js";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
-import {
-  isMobileNavLayout,
-  mergeChatPageChrome,
-  mergeNewSessionPageChrome,
-} from "../../app/mobile-nav-layout.ts";
+import { mergeNewSessionPageChrome } from "../../app/mobile-nav-layout.ts";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -150,7 +146,6 @@ function DraftBlock(props: {
   revision: () => object;
   options: () => ReturnType<NewSessionPageOwner["composerOptions"]>;
   submitting: boolean;
-  mobileComposer: boolean;
 }) {
   const submission = () => props.page().submission;
   const place = () => props.page().place;
@@ -281,7 +276,6 @@ function DraftBlock(props: {
         />
       </Show>
       <NewSessionComposer
-        mobileComposer={props.mobileComposer}
         contextControls={
           <div class="new-session-page__triggers">
             <Loading fallback={<PickerSkeleton tray checkout={place().checkoutVisible} />}>
@@ -427,7 +421,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
         page={page}
         revision={revision}
         options={options}
-        mobileComposer={mobileComposer()}
         submitting={saving() || page().submission.submitting}
       />
     </NewSessionComposerTextareaContext>
@@ -512,14 +505,8 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   const readChatHeader = () =>
     mergeNewSessionPageChrome(host.closest(".shell--onboarding") !== null);
   const [chatHeader, setChatHeader] = createSignal(readChatHeader());
-  const readMobileComposer = () =>
-    mergeChatPageChrome(isMobileNavLayout(), host.closest(".shell--onboarding") !== null);
-  const [mobileComposer, setMobileComposer] = createSignal(readMobileComposer());
   onSettled(() =>
-    listen(host.ownerDocument.defaultView!, "resize", () => {
-      setChatHeader(readChatHeader());
-      setMobileComposer(readMobileComposer());
-    }),
+    listen(host.ownerDocument.defaultView!, "resize", () => setChatHeader(readChatHeader())),
   );
   const panel = () => page().attachmentPanel;
   const lightbox = () => page().imageLightbox;
@@ -604,7 +591,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
                     <Loading fallback={<CreationComposerLoading />}>
                       <CreationComposer
                         composer={composer()}
-                        mobileComposer={mobileComposer()}
                         onOpenImage={owner.setImageLightbox}
                       />
                     </Loading>
