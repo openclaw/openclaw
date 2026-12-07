@@ -69,12 +69,12 @@ it("folds the small promisor tail before large history packs", async () => {
       await Promise.all(names.map(async (name) => (await stat(path.join(directory, name))).size))
     ).reduce((sum, size) => sum + size, 0);
   const inputBytes = await bytes(tail);
-  // Real packs, scaled admission only: 4/5/9/11 GiB history and a sub-GiB tail.
+  // Real packs, scaled admission only: 512+ MiB history and a sub-budget tail.
   using sizes = vi.spyOn(fs, "stat");
   sizes.mockImplementation(async (...args) => {
     const result = await stat(...args);
     if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".pack")) {
-      result.size = Number(result.size) * 32768;
+      result.size = Number(result.size) * 4096;
     }
     return result;
   });
@@ -304,12 +304,12 @@ it.each([false, true])(
     for (let i = 0; i < 6; i++) {
       await pack([...base, await blob(Buffer.from(`history-${i}`))]);
     }
-    // Scale only admission bytes to exercise the 16 GiB limit with tiny real Git packs.
+    // Scale only admission bytes to require several batches of tiny real Git packs.
     using sizes = vi.spyOn(fs, "stat");
     sizes.mockImplementation(async (...args) => {
       const result = await stat(...args);
       if (result && String(args[0]).startsWith(directory) && String(args[0]).endsWith(".pack")) {
-        result.size = Number(result.size) * 32768;
+        result.size = Number(result.size) * 512;
       }
       return result;
     });

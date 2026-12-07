@@ -21,7 +21,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { cleanTemporaryPacks } from "./git-pack-cleanup.js";
-import { writeConsolidatedPack } from "./git-pack-consolidation.js";
+import { runBoundedPackGit, writeConsolidatedPack } from "./git-pack-consolidation.js";
 import * as git from "./git.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
@@ -29,11 +29,8 @@ import type { ManagedWorktreeGcResult } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 const operation: GitProcessOperation = "worktree.maintenance";
 const WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000;
-const PACK_BATCH_BYTES = 16 * 1024 * 1024 * 1024;
-// Index size bounds object metadata even when many tiny blobs compress well.
-const PACK_BATCH_INDEX_BYTES = 128 * 1024 * 1024;
+const PACK_BATCH_MEMORY_BYTES = 256 * 1024 * 1024;
 const PACK_BATCH_COUNT = 1024;
-const PACK_BATCH_TIMEOUT_MS = WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS;
 const PACK_RETIREMENT_BUDGET_MS = 250;
 const OBJECT_REPAIR_TIMEOUT_MS = 5 * 60 * 1000;
 const OBJECT_REPAIR_BATCH_SIZE = 256;
@@ -274,22 +271,16 @@ async function consolidatePacks(
   let objectFormat: string | undefined;
   const verify = async (selected: string[]) => {
     objectFormat ??= await git.requireGit(repoRoot, ["rev-parse", "--show-object-format"], options);
-    const verifyDeadline = performance.now() + PACK_BATCH_TIMEOUT_MS;
+    const verifyDeadline = performance.now() + WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS;
     for (let offset = 0; offset < selected.length; offset += 128) {
       const timeoutMs = Math.ceil(verifyDeadline - performance.now());
       if (timeoutMs <= 0) {
         throw new Error("Git pack verification exceeded its thirty-minute budget");
       }
       // Relative names and bounded argv also fit Windows' command-line limit.
-      await git.requireGit(
+      const result = await runBoundedPackGit(
         directory,
-        [
-          "-c",
-          "pack.threads=1",
-          "verify-pack",
-          `--object-format=${objectFormat}`,
-          ...selected.slice(offset, offset + 128),
-        ],
+        ["verify-pack", `--object-format=${objectFormat}`, ...selected.slice(offset, offset + 128)],
         {
           ...options,
           timeoutMs,
@@ -298,7 +289,12 @@ async function consolidatePacks(
           env: { ...options.env, GIT_CEILING_DIRECTORIES: path.dirname(directory) },
         },
       );
+      if (!result) {
+        return false;
+      }
+      requireGitCommandOutput("git verify-pack", result);
     }
+    return true;
   };
   const retire = async ({ hash, selected }: PackRetirement) => {
     let remaining: string[] = [];
@@ -364,7 +360,7 @@ async function consolidatePacks(
     await writeConfigMachineStateAsync(retirementKey, null, { env });
     pending = null;
   }
-  const packs: Array<{ name: string; size: number; indexBytes: number; promisor: boolean }> = [];
+  const packs: Array<{ name: string; size: number; memoryBytes: number; promisor: boolean }> = [];
   if (!pending) {
     for (const name of names) {
       // Git also publishes indexed loose-* packs; dot-temporary packs stay excluded.
@@ -389,12 +385,13 @@ async function consolidatePacks(
       packs.push({
         name,
         size: stat.size,
-        indexBytes: index.size,
+        // Even v1 SHA-1 indexes charge at least 24 bytes per object. Allow
+        // 768 bytes per object for Git's metadata, plus the packed input bytes.
+        memoryBytes: stat.size + 32 * index.size,
         promisor: present.has(`${stem}.promisor`),
       });
     }
-    // Half a batch of individually small inputs fits the existing byte/index
-    // budgets. Count each pack class separately; they must never be combined.
+    // Half a batch of individually small inputs fits the memory budget.
     if (
       onlyIfBacklogged &&
       ![true, false].some(
@@ -402,8 +399,7 @@ async function consolidatePacks(
           packs.filter(
             (pack) =>
               pack.promisor === promisor &&
-              pack.size <= PACK_BATCH_BYTES / PACK_BATCH_COUNT &&
-              pack.indexBytes <= PACK_BATCH_INDEX_BYTES / PACK_BATCH_COUNT,
+              pack.memoryBytes <= PACK_BATCH_MEMORY_BYTES / PACK_BATCH_COUNT,
           ).length >=
           PACK_BATCH_COUNT / 2,
       )
@@ -425,49 +421,62 @@ async function consolidatePacks(
   if (pending) {
     // Resume the admitted retirement, not geometric selection: its verified union
     // can dominate the remaining inputs or put them over the next batch's limits.
-    await verify([`pack-${pending.hash}.pack`]);
-    retirementPending = await retire(pending);
+    if (await verify([`pack-${pending.hash}.pack`])) {
+      retirementPending = await retire(pending);
+    }
   } else {
     packs.sort((a, b) => a.size - b.size || a.name.localeCompare(b.name));
     for (const promisor of [true, false]) {
-      const candidates = packs.filter(
-        (pack) => pack.promisor === promisor && pack.indexBytes <= PACK_BATCH_INDEX_BYTES,
-      );
+      let overBudget = false;
+      const fits = (bytes: number) => {
+        overBudget ||= bytes > PACK_BATCH_MEMORY_BYTES;
+        return bytes <= PACK_BATCH_MEMORY_BYTES;
+      };
+      const candidates = packs.filter((pack) => pack.promisor === promisor);
       const start = candidates.findIndex(
         (pack, i) =>
           i > 0 &&
           pack.size < 2 * candidates[i - 1]!.size &&
-          pack.size + candidates[i - 1]!.size <= PACK_BATCH_BYTES &&
-          pack.indexBytes + candidates[i - 1]!.indexBytes <= PACK_BATCH_INDEX_BYTES,
+          fits(pack.memoryBytes + candidates[i - 1]!.memoryBytes),
       );
       const batch = [];
       let bytes = 0;
-      let indexBytes = 0;
+      let memoryBytes = 0;
       // Fold the cheapest break first; a stable larger pack can wait for a later pass.
       for (let i = start - 1; i >= 0 && i < candidates.length; i++) {
         const pack = candidates[i]!;
         if (
           (i > start && pack.size >= 2 * candidates[i - 1]!.size) ||
-          bytes + pack.size > PACK_BATCH_BYTES ||
-          indexBytes + pack.indexBytes > PACK_BATCH_INDEX_BYTES ||
-          batch.length >= PACK_BATCH_COUNT
+          batch.length >= PACK_BATCH_COUNT ||
+          !fits(memoryBytes + pack.memoryBytes)
         ) {
           break;
         }
         batch.push(pack);
         bytes += pack.size;
-        indexBytes += pack.indexBytes;
+        memoryBytes += pack.memoryBytes;
+      }
+      if (overBudget) {
+        log.warn(
+          `Skipped Git pack consolidation in ${repoRoot}: batch exceeds the 256 MiB memory budget; excluded inputs retained.`,
+        );
       }
       if (batch.length < 2) {
         continue;
       }
       const selected = batch.map((pack) => pack.name);
       // Validate only selected inputs. The streaming writer does not check source CRCs.
-      await verify(selected);
-      const hash = await writeConsolidatedPack(repoRoot, directory, selected, bytes, promisor, {
-        ...options,
-        timeoutMs: PACK_BATCH_TIMEOUT_MS,
-      });
+      if (!(await verify(selected))) {
+        continue;
+      }
+      const hash = await writeConsolidatedPack(
+        repoRoot,
+        directory,
+        selected,
+        bytes,
+        promisor,
+        options,
+      );
       if (!hash) {
         continue;
       }

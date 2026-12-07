@@ -507,13 +507,12 @@ describe("worktree Git maintenance", () => {
   });
 
   it.each([
-    { label: "index", packBytes: 240_000_000, indexBytes: 20_000_000 },
-    { label: "pack", packBytes: 5_600_000_000, indexBytes: 20_000_000 },
+    { label: "object metadata", packBytes: 1_000_000, indexBytes: 5_000_000 },
+    { label: "pack data", packBytes: 150_000_000, indexBytes: 5_000 },
   ])(
-    "consolidates a backlog exceeding the old $label budget",
+    "retains packs whose $label would put a fold over the memory budget",
     async ({ packBytes, indexBytes }) => {
-      // This proves byte-budget admission; retirement deadlines are covered separately.
-      vi.spyOn(performance, "now").mockReturnValue(0);
+      const logs = captureWarnings("worktree-pack-memory");
       const repo = await initRepo(tempDirs.make("worktree-backlog-"));
       const { objects, packs: stems } = await packBlobs(repo, [
         "backlog-a",
@@ -533,13 +532,16 @@ describe("worktree Git maintenance", () => {
         }
         return result;
       });
+      const before = await packNames(repo);
       const progress = new WorktreeGcProgress();
       await createWorktreeGitMaintenance(env)({ progress });
+      expect(await packNames(repo)).toEqual(before);
       expect(progress.result.gitMaintenance).toMatchObject({
         stage: "completed",
         packsBefore: 3,
-        packsAfter: 1,
+        packsAfter: 3,
       });
+      expect(await logs.findText("memory budget; excluded inputs retained")).toBeDefined();
       expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
     },
   );
