@@ -63,5 +63,18 @@ describe("worker runtime imports during admission", () => {
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ mode, passed: true });
+    if (mode === "accepted") {
+      const phases = result.stderr
+        .split("\n")
+        .filter((line) => line.startsWith('{"level":"debug","type":"worker-startup"'))
+        .map((line) => JSON.parse(line).phase);
+      expect(phases).toEqual([
+        "connect-start",
+        "socket-open",
+        "hello-sent",
+        "hello-ok-received",
+        "turn-runtime-imported",
+      ]);
+    }
   });
 });

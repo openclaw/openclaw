@@ -516,8 +516,6 @@ only the exact unconsumed pending input can be re-admitted.
 
 A new turn for your native child starts only after Gateway admission
 and input preparation. If admission rejects the turn, the send returns an error
-and the turn does not start. A requested state watch is installed only after
-successful admission.
 
 For native-child followups with in-process one-way result delivery, yielding to
 accepted children keeps the same logical result obligation. Its exact admitted continuation returns
@@ -539,10 +537,7 @@ receipts before admitting another execution.
 Task resume returns `status: "accepted"`, `mode: "resume"`, the successor `runId`,
 the original `taskRunId`, and `completion: "task"`. The existing task owner delivers
 the eventual result once; the tool does not wait for the answer or start a separate
-reply delivery. Automatic resume accepts ordinary `watch` and `timeoutSeconds`
-arguments but leaves all result delivery with the existing task instead of adding
-an inline wait or a second watcher. Explicit `mode: "resume"` rejects `watch: true`
-and positive waits. Resume requires trusted in-process
+reply delivery. Automatic resume accepts ordinary `timeoutSeconds` arguments but leaves all result delivery with the existing task instead of adding an inline wait. Explicit `mode: "resume"` rejects positive waits. Resume requires trusted in-process
 Gateway admission. Unrelated callers, completed tasks, and changed child sessions
 are rejected rather than falling back to ordinary messaging.
 Controller ownership remains bound to the originally recorded session store.
@@ -592,7 +587,7 @@ it waits behind active work instead of joining that execution.
 
 If a retry with the same request ID finds that the original admission is still pending, the
 tool returns an error with `sentBeforeError: true` and the existing run ID, without
-installing a watch. Inspect that run before retrying.
+starting a replacement turn. Inspect that run before retrying.
 
 Delegated turns write to the target session's transcript, including replies and workspace
 conflict reports from device-hosted workers. The requesting session keeps its own transcript.
@@ -650,16 +645,12 @@ An operator with `operator.sessions.write` can use `mode: "steer"` or `mode: "no
 
 Child coordination stays in agent context and raw transcripts. The receiving chat hides child reports and automatic coordination replies, while normal task-completion summaries and direct human answers remain visible. Historical messages without source provenance cannot be classified as child traffic.
 
-Pass `watch: true` to also register the sender as a state-change watcher of the target. Watching additionally requires normal status visibility; a send-only rule does not authorize a subscription to otherwise hidden session state. Once registered, when another actor later sends the target a direct human message or changes its goal, the sender receives a system notice pointing at `session_status` `changesSince`. Registration happens after successful dispatch, targets the session that actually received the message, and starts at its current state version, so only later changes produce notices. The result reports `watched: true` when registration succeeded. See [Session state awareness](/concepts/session-state).
-
 Every nonblocking send that starts a new turn for your existing native child gives the current
-requester turn a completion claim before the tool returns; `watch` is not required.
+requester turn a completion claim before the tool returns.
 Call `sessions_yield` after acceptance to wait for that completion, including
 when the follow-up is queued behind the child's active run. The normal child
 settlement path delivers the result once. Sends without a requester turn keep
-the ordinary reply-delivery behavior. A watched steer can claim an existing child's
-pending announcing completion for the current turn without creating another
-completion or changing the child's task identity.
+the ordinary reply-delivery behavior.
 If steering was admitted but its completion can no longer be claimed, the tool
 returns an error with `sentBeforeError: true`. Inspect the target before retrying;
 the guidance was already admitted.
@@ -682,7 +673,7 @@ When route metadata is available, `session_status` also includes a visible `Rout
 
 ## Session state changes
 
-OpenClaw keeps a durable signal log of material session state changes (direct human messages to watched sessions, child-run outcomes, goal changes, compaction). `sessions_list` rows and `session_status` expose the session's `stateVersion`, and `session_status` accepts `changesSince: <version>` to return the typed events after that version, with exact `historyGap` signaling when the requested version predates retained history. Watchers — spawn parents automatically, `sessions_send watch: true` explicitly — receive one coalesced stale-state notice when another actor changes a watched session.
+OpenClaw keeps a durable signal log of material session state changes (direct human messages to watched sessions, child-run outcomes, goal changes, compaction). `sessions_list` rows and `session_status` expose the session's `stateVersion`, and `session_status` accepts `changesSince: <version>` to return the typed events after that version, with exact `historyGap` signaling when the requested version predates retained history. Eligible watchers receive one coalesced stale-state notice when another actor changes a watched session.
 
 State-change events omit repeated session/agent IDs and expose only model-useful payload fields (`outcome`, `channel`, or `turns`). The event summary and actor/run identifiers remain available for reconciliation.
 
@@ -746,7 +737,7 @@ explicit parent lineage remains readable during that work; a legacy
 `spawnedBy`-only link yields to the verified active controller. When that work
 ends, the retained parent can continue the child under its current authority.
 Incognito, sharing revocation, sandbox, agent-policy, and exact-session identity
-checks still apply. Watching requires status visibility independently of send access.
+checks still apply.
 
 These scopes remain the read and control boundary. An explicit per-agent
 `tools.agentToAgent.send` match can permit only cross-agent sends under `self`,

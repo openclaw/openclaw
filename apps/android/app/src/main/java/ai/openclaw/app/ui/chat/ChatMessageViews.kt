@@ -372,7 +372,7 @@ fun ChatOutboxBubble(
   val statusLabel =
     when (item.status) {
       ChatOutboxStatus.Queued -> {
-        nativeString("Queued — sends when reconnected")
+        nativeString("Queued")
       }
 
       ChatOutboxStatus.Sending -> {
