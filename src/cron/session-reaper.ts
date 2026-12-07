@@ -5,7 +5,6 @@ import {
   hasPendingGeneratedMediaTaskForSessionKey,
 } from "../agents/media-generation-activity.js";
 import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry-read-cache.js";
-import { parseDurationMs } from "../cli/parse-duration.js";
 import {
   applySessionEntryLifecycleMutation,
   type SessionEntryLifecycleRemoval,
@@ -29,8 +28,10 @@ import { prepareCronDescendantDeletion } from "./isolated-agent/run-subagent-reg
 import { deleteCronSessionViaGateway } from "./isolated-agent/session-cleanup.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import type { Logger } from "./service/state.js";
-
-const DEFAULT_RETENTION_MS = 24 * 3_600_000; // 24 hours
+import {
+  DEFAULT_CRON_SESSION_RETENTION_MS,
+  resolveCronSessionRetentionMs,
+} from "./session-retention.js";
 
 /** Minimum interval between reaper sweeps (avoid running every timer tick). */
 const MIN_SWEEP_INTERVAL_MS = 5 * 60_000; // 5 minutes
@@ -75,30 +76,6 @@ function ensureReaperSubscription(): void {
 
 function reaperTargetKey(agentId: string, storePath: string): string {
   return `${normalizeAgentId(agentId)}\0${path.resolve(storePath)}`;
-}
-
-/** Resolves cron run-session retention; `false` disables pruning, bad strings fall back safely. */
-function resolveRetentionMs(cronConfig?: CronConfig): number | null {
-  if (cronConfig?.sessionRetention === false) {
-    return null; // pruning disabled
-  }
-  const raw = cronConfig?.sessionRetention;
-  if (typeof raw === "string" && raw.trim()) {
-    try {
-      const ms = parseDurationMs(raw.trim(), { defaultUnit: "h" });
-      // A zero retention ("0h") is a disable signal, not "prune everything":
-      // cutoff would equal now and the next sweep would delete every cron run
-      // session. Negative durations never get here (the parser rejects them);
-      // the <= 0 check stays defensive.
-      if (ms <= 0) {
-        return null;
-      }
-      return ms;
-    } catch {
-      return DEFAULT_RETENTION_MS;
-    }
-  }
-  return DEFAULT_RETENTION_MS;
 }
 
 type ReaperResult = {
@@ -162,7 +139,10 @@ export async function sweepCronRunSessions(params: {
   nowMs?: number;
   log: Logger;
 }): Promise<ReaperResult> {
-  const retentionMs = resolveRetentionMs(params.cronConfig);
+  const retentionMs = resolveCronSessionRetentionMs(
+    params.cronConfig,
+    DEFAULT_CRON_SESSION_RETENTION_MS,
+  );
   if (retentionMs === null) {
     return { swept: false, pruned: 0 };
   }

@@ -18,10 +18,12 @@ import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../state/agent-d
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { listClosingAgentDatabaseTargets } from "../state/openclaw-agent-db-resources.js";
+import { resolveCronSessionRetentionMs } from "./session-retention.js";
 import { loadCronJobsStoreWithConfigJobsReadOnly } from "./store/read-only.js";
 
 const log = createSubsystemLogger("cron/maintenance");
 
+/** Backstop window when `cron.sessionRetention` is unset; configured values replace it. */
 const SESSION_REGISTRY_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 type SessionRegistryMaintenanceStoreIdentity = {
@@ -48,7 +50,8 @@ type SessionRegistryMaintenanceStoreSummary =
     });
 
 type SessionRegistryMaintenanceSummary = {
-  retentionMs: number;
+  /** Effective cron run-session retention; `null` when pruning is disabled. */
+  retentionMs: number | null;
   runningCronJobs: number;
   pruned: number;
   skippedStores: number;
@@ -104,17 +107,30 @@ export async function runSessionRegistryMaintenance(params: {
 }): Promise<SessionRegistryMaintenanceSummary> {
   params.assertCurrent?.();
   const cfg = getRuntimeConfig();
+  const retentionMs = resolveCronSessionRetentionMs(cfg.cron, SESSION_REGISTRY_RETENTION_MS);
   const runningCronJobs = await readRunningCronJobIds(params.cronStorePath);
   params.assertCurrent?.();
   if (!runningCronJobs.ok) {
     return {
-      retentionMs: SESSION_REGISTRY_RETENTION_MS,
+      retentionMs,
       runningCronJobs: 0,
       pruned: 0,
       skippedStores: 0,
       stores: [],
       nextSweepAtMs: Date.now() + 60_000,
       skippedReason: `cron store unreadable: ${runningCronJobs.reason}`,
+    };
+  }
+  if (retentionMs === null) {
+    // Pruning is disabled: skip store discovery entirely, but re-read the setting
+    // hourly so re-enabling cron.sessionRetention applies without a Gateway restart.
+    return {
+      retentionMs,
+      runningCronJobs: runningCronJobs.count,
+      pruned: 0,
+      skippedStores: 0,
+      stores: [],
+      nextSweepAtMs: Date.now() + 60 * 60_000,
     };
   }
   const env = process.env;
@@ -152,7 +168,7 @@ export async function runSessionRegistryMaintenance(params: {
         return {
           nextSweepAtMs: Date.now() + 60_000,
           skippedReason: "agent database closing",
-          retentionMs: SESSION_REGISTRY_RETENTION_MS,
+          retentionMs,
           runningCronJobs: runningCronJobs.count,
           pruned: 0,
           skippedStores: stores.length,
@@ -236,7 +252,7 @@ export async function runSessionRegistryMaintenance(params: {
         const result = await runSessionRegistryMaintenanceForStore({
           ...target,
           apply: params.apply,
-          retentionMs: SESSION_REGISTRY_RETENTION_MS,
+          retentionMs,
           runningCronJobIds: runningCronJobs.ids,
           childStores: eligibleTargets,
           assertCurrent,
@@ -265,7 +281,7 @@ export async function runSessionRegistryMaintenance(params: {
       return {
         nextSweepAtMs: deadlines.length > 0 ? Math.min(...deadlines) : null,
         ...(incompleteInventory ? { skippedReason: "session child inventory incomplete" } : {}),
-        retentionMs: SESSION_REGISTRY_RETENTION_MS,
+        retentionMs,
         runningCronJobs: runningCronJobs.count,
         pruned: stores.reduce((total, store) => total + ("pruned" in store ? store.pruned : 0), 0),
         skippedStores: stores.filter((store) => "skippedReason" in store).length,

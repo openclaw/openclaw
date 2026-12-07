@@ -77,6 +77,16 @@ describe("runSessionRegistryMaintenance", () => {
     expect(loadSessionEntry(stale)).toBeDefined();
   });
 
+  it("keeps expired cron run sessions when cron.sessionRetention disables pruning", async () => {
+    await configure({ cron: { sessionRetention: false } });
+    const stale = await writeStaleCronSession("main");
+
+    const summary = await maintain();
+
+    expect(summary.pruned).toBe(0);
+    expect(loadSessionEntry(stale)).toBeDefined();
+  });
+
   it.each([
     "agent-database-inspection-pending",
     "agent-database-inspection-failed",
