@@ -867,6 +867,36 @@ it("shares local and worker claim revocation across database aliases", async () 
   }
 });
 
+it("reads an owner-only local claim through the commit-path authority reader, not raw SQL", async () => {
+  // #178098: plain-local turn claims are retained by the Gateway placement owner and never
+  // written to SQLite. The worker transcript commit path resolves its claim through
+  // placement-store.prepareTurnClaimAuthority -> readProjection -> withLocalPlacementTurns,
+  // so it must still see the owner-only claim even though the raw row carries none.
+  const claim = await store.claimTurn({
+    sessionId: "session-owner-only",
+    agentId: "main",
+    sessionKey: "agent:main:owner-only",
+    claimId: "claim-owner-only",
+    runId: "run-owner-only",
+    owner: { kind: "local" },
+  });
+  const persisted = new DatabaseSync(database.path, { readOnly: true });
+  try {
+    const raw = persisted
+      .prepare("SELECT turn_claim_id FROM worker_session_placements WHERE session_id = ?")
+      .get(claim.sessionId) as { turn_claim_id: string | null } | undefined;
+    expect(raw?.turn_claim_id ?? null).toBeNull();
+  } finally {
+    persisted.close();
+  }
+  const authority = await store.prepareTurnClaimAuthority(claim);
+  try {
+    expect(authority.isCurrent()).toBe(true);
+  } finally {
+    authority.release();
+  }
+});
+
 it("does not adopt an identical claim from a replacement database", async () => {
   const active = await advanceToActive();
   const input = workerClaimInput("replaced-database", active);
