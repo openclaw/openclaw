@@ -17,6 +17,7 @@ import {
   WebSocket,
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
+import { splitCacheRoute } from "./inference-cache-route.js";
 import { createCodexInferenceContext } from "./inference-context.js";
 import {
   authorizationFailure,
@@ -27,7 +28,6 @@ import {
   type CodexInferenceModelExecution,
   type CodexInferenceModelRequest,
 } from "./inference-dispatch.js";
-import { splitCacheRoute } from "./inference-provider-config.js";
 import {
   OVERLOAD_BODY,
   OVERLOAD_HEADERS,

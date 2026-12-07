@@ -9,9 +9,9 @@ import {
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
+import { withCacheRoute } from "./inference-cache-route.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { isTerminalResponse } from "./inference-dispatch.js";
-import { withCacheRoute } from "./inference-provider-config.js";
 import { createCodexInferenceProxy, type CodexInferenceProxy } from "./inference-proxy.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";

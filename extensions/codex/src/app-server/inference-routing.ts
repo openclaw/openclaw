@@ -7,6 +7,7 @@ import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
+import { isRouteBaseUrl, withCacheRoute } from "./inference-cache-route.js";
 import { supportsInferenceEnvironment } from "./inference-environment.js";
 import {
   configuredProviders,
@@ -15,9 +16,7 @@ import {
   providerKind,
   readProviderBaseUrl,
   readProviderField,
-  withCacheRoute,
   withProviderBaseUrl,
-  isRouteBaseUrl,
   type ProviderKind,
 } from "./inference-provider-config.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
