@@ -315,7 +315,11 @@ answered, sent so that the provider generates no output:
   Copilot Claude): `max_tokens: 0` without streaming. The reply is empty and
   bills no output tokens.
 - OpenAI Responses: `prompt_cache_options.prewarm: true`, with the lifetime the
-  session already sends.
+  session already sends. When the session's turns continue a stored response
+  chain (`previous_response_id`), the prewarm continues from the session's last
+  response and sends only its placeholder item, so it reads the same prefix the
+  next turn will. Without a live chain (for example after a Gateway restart) it
+  sends the full history.
 
 The prewarm reads the cached prefix and so restarts its lifetime. Nothing is
 written to the transcript. Each prewarm records its usage as an internal
