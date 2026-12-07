@@ -41,7 +41,6 @@ support.setupWorkerEnvironmentServiceSuite((config) => {
 });
 
 it("refreshes an authorized recipe reserve through presence before exact dispatch", async () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
   const git = await gitFixture();
   const source = path.join(git.root, "source");
   let head = git.baseCommit;
