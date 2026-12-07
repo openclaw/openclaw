@@ -14,12 +14,18 @@ const { rawDataToString } = await import(websocketDataUrl);
 assert(["rejected", "cancelled", "import-error", "accepted"].includes(mode));
 const previousStateDir = process.env.OPENCLAW_STATE_DIR;
 const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
-const names = ["embedded", "inference"];
+const names = ["embedded", "inference", "github"];
 const importsStarted = new Map(names.map((name) => [name, Promise.withResolvers()]));
 const importsFinished = new Map(names.map((name) => [name, Promise.withResolvers()]));
 const work = [];
 let preparationStarted = false;
 let preparationCleaned = false;
+const githubStarted = Promise.withResolvers();
+let githubSignal;
+process.on("worker-github:started", (signal) => {
+  githubSignal = signal;
+  githubStarted.resolve();
+});
 process.on("worker-preparation:started", () => {
   preparationStarted = true;
 });
@@ -42,6 +48,7 @@ const hooks = nodeModule.registerHooks({
         ? {
             "embedded-agent.runtime.js": "embedded",
             "inference-stream.runtime.js": "inference",
+            "github-binding.runtime.js": "github",
           }[new URL(specifier, context.parentURL).pathname.split("/").at(-1)]
         : undefined;
     if (!name) {
@@ -58,6 +65,16 @@ const hooks = nodeModule.registerHooks({
     const source =
       `import { once } from "node:events";` +
       `${preparation}
+         ${
+           name === "github"
+             ? `export async function prepareWorkerGitHubEnvironment({ signal }) {
+           const released = once(process, "worker-github:release");
+           process.emit("worker-github:started", signal);
+           await released;
+           return { managedLocalIdentity: true };
+         }`
+             : ""
+         }
          ${
            name === "embedded"
              ? `export async function prepareWorkerEmbeddedTurn() {
@@ -123,6 +140,12 @@ const descriptor = parseWorkerLaunchDescriptor({
     transcript: { baseLeafId: null, nextSeq: 1 },
     liveEvents: { ackedSeq: 0, nextSeq: 1 },
     toolAuthority: { allowedToolNames: [] },
+    github: {
+      token: "synthetic-import-github-token",
+      login: "import-fixture",
+      branch: "openclaw/import-session",
+      remoteUrl: "https://github.com/fixture/import.git",
+    },
   },
 });
 let settled = false;
@@ -148,6 +171,8 @@ try {
   );
   await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
   assert.deepEqual(work, [], "Importing must not start turn work before hello");
+  release("github");
+  await githubStarted.promise;
   if (mode !== "import-error") {
     release("embedded");
     release("inference");
@@ -233,12 +258,24 @@ try {
     assert.equal(await importsFinished.get("embedded").promise, runtimeStateDir);
     release("inference");
     assert.equal(await importsFinished.get("inference").promise, runtimeStateDir);
+    await disconnected.promise;
   } else {
     assert.equal(settled, false, "Cleanup must join pending descriptor preparation");
     assert.equal(process.env.OPENCLAW_STATE_DIR, runtimeStateDir);
     assert((await stat(runtimeStateDir)).isDirectory());
     process.emit("worker-preparation:release");
   }
+  await setImmediate();
+  assert.equal(settled, false, "Cleanup and turn execution must join pending GitHub binding");
+  assert.equal(work.includes("embedded"), false, "The turn must wait for checkout reconciliation");
+  if (mode !== "accepted") {
+    assert.equal(
+      githubSignal.aborted,
+      true,
+      "Early GitHub work must be cancelled on failed startup",
+    );
+  }
+  process.emit("worker-github:release");
   await disconnected.promise;
   const outcome = await run;
   if (mode === "accepted") {
@@ -267,10 +304,12 @@ try {
   console.log(JSON.stringify({ mode, passed: true }));
 } finally {
   controller.abort();
-  process.emit("worker-preparation:release");
   for (const name of names) {
     release(name);
   }
+  await setImmediate();
+  process.emit("worker-preparation:release");
+  process.emit("worker-github:release");
   await run;
   for (const socket of gateway.clients) {
     socket.terminate();

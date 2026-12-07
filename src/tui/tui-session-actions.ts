@@ -510,8 +510,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
       for (const receipt of record.inputReceipts ?? []) {
         if (
-          receipt.state === "pending" &&
-          receipt.cancelled &&
+          (receipt.state === "consumed" || receipt.cancelled) &&
           submit.clearPendingSubmit(state, receipt.runId)
         ) {
           dropPendingRun(receipt.runId);

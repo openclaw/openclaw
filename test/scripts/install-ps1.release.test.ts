@@ -83,7 +83,7 @@ if (Object.hasOwn(outputs, command)) {
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "entry.js"), "// installed package\n");
   if (process.env.OPENCLAW_TEST_USABLE_COMMAND !== "1") fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
-} else if (!["openclaw gateway install --force --port 19437", "openclaw gateway restart", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
+} else if (!["openclaw gateway install --force --port 19437", "openclaw gateway start", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
   throw new Error("Unexpected fixture command: " + command);
 }
 `,
@@ -1609,7 +1609,7 @@ try {
               expect(cliCalls, label).toEqual([
                 "daemon status --json",
                 "gateway install --force --port 19437",
-                "gateway restart",
+                "gateway start",
                 "gateway status --json",
                 "doctor --fix --non-interactive",
                 "--version",

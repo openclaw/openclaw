@@ -3285,7 +3285,7 @@ esac
           'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
           'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
           'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
-          'gateway install '*) touch "$HOME/started" ;;
+          'gateway start' | 'gateway install '*) touch "$HOME/started" ;;
         esac
       }
       refresh_gateway_service_if_loaded
@@ -3342,7 +3342,7 @@ esac
       expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
         "daemon status --no-probe --json",
         "gateway install --force --port 28789",
-        "gateway status --deep",
+        "gateway start",
       ]);
     },
   );

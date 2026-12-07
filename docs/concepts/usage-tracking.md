@@ -81,6 +81,8 @@ Detailed report batches share one short wait per agent for pending usage updates
 Session reports have a 15-second data-read budget. If it expires, completed
 batches remain visible as a partial report, with a hint to narrow the date
 range or select a session. Partial totals are not complete billing totals.
+If OpenClaw reaches its memory limit while reading usage, narrow the date range
+or select one session and try again.
 Disconnecting still cancels the request without publishing a response. The
 `usage.cost` method has the same 15-second budget; when no summary is available
 in time, it returns an unavailable error rather than zero totals. Its

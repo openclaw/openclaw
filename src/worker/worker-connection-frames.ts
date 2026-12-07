@@ -298,6 +298,7 @@ export class WorkerConnectionFrameDispatcher {
     params: WorkerRequestParams[K],
     beforeResolve?: (frame: WorkerResponseFrames[K]) => void,
     timeoutMs?: number,
+    onWritten?: () => void,
   ): Promise<WorkerResponseFrames[K]> {
     const id = randomUUID();
     const spec = WORKER_REQUEST_SPECS[kind];
@@ -385,6 +386,7 @@ export class WorkerConnectionFrameDispatcher {
         }
         if (!error) {
           sent = true;
+          onWritten?.();
           return;
         }
         const failed = this.pending.take(id, pending);

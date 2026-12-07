@@ -64,10 +64,22 @@ The node also logs `Worker Gateway proxy phase` at `upstream-open` and `upstream
 Compare those timestamps with the child's connection records to separate upstream opening from local relay attachment.
 Container-hosted turns connect directly to the Gateway.
 Then compare `turn-runtime-imported`, `prompt-tools-ready`, and `turn-admit-sent` to locate local preparation time.
-The node forwards up to 32 startup records per turn to its `node/worker` debug logs, including successful turns.
+The node forwards up to 64 startup records per turn to its `node/worker` debug logs, including successful turns.
 Enable debug logging on the node to retain them. These records contain no prompts, credentials, endpoints, or message content.
 
 Runtime imports start while hello is pending. After hello finishes sending, the device also materializes delivered skills and resolves host prompt facts. Tool construction still waits for admission. The `turn-runtime-imported` record marks when admitted startup consumes the loaded runtime, so the gap after `hello-ok-received` shows only the remaining import wait.
+
+Compare `preparation-start` and `preparation-ready` with hello to see how much preparation overlaps admission.
+The `skills-*` records separate lock acquisition (including durable lock publication) from materializing files.
+The lock has no retry wait. Host records identify machine-name, shell, repository-root, and OS-label preparation.
+Skill materialization and asynchronous host lookups overlap; don't add their durations together.
+
+For a turn with a GitHub identity, `github-*` records separate runtime import, private profile files,
+local checkout setup, remote fetch, and checkout reconciliation. `github-fetch-end` means the command returned;
+`github-checkout-end` also appears after a best-effort checkout failure. Check warnings for the outcome.
+The remaining records locate in-memory session and transcript setup, placement tools, browser setup,
+tool-surface projection, prompt assembly, and agent/session construction before `prompt-tools-ready`.
+These turns use an in-memory transcript; session setup doesn't open a local transcript database.
 
 Enable Gateway debug logging to compare `worker hello ingress` and `worker hello-ok sent` records with the same `connId`. The sent record includes admission time (`admissionMs`), total handler time (`elapsedMs`), and response size (`bytes`). These durations end when the response is queued for sending and exclude its network transmission time.
 
