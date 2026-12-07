@@ -4,6 +4,7 @@ import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { ChatPaneSession } from "./chat-pane-session.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import type { ReplyMessageStatus } from "./components/chat-reply-preview.ts";
 
 registerChatMessageMetadataEnglish();
@@ -99,6 +100,20 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       return;
     }
     const { sessionKey, currentSessionId } = state;
+    if (
+      !route &&
+      this.active &&
+      this.presented &&
+      currentSessionId &&
+      !state.chatMessages.some((message) => persistedMessageEntryId(message) === messageId)
+    ) {
+      const destination = new URL(window.location.href);
+      destination.searchParams.set("message", messageId);
+      destination.searchParams.set("transcript", currentSessionId);
+      destination.hash = "";
+      this.context.replace("chat", destination);
+      return;
+    }
     const navigation = Symbol("message-navigation");
     this.activeReplyNavigation = navigation;
     this.replyNavigationSessionKey = sessionKey;
