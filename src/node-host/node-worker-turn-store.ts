@@ -1,3 +1,4 @@
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { NodeWorkerSupervisorIdentity } from "../worker/node-supervisor-protocol.js";
 import { nodeWorkerTurnMatchesIdentity } from "../worker/node-supervisor-protocol.js";
 import type { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
@@ -6,6 +7,8 @@ import type {
   NodeWorkerTurnReceipt,
 } from "./node-worker-journal.types.js";
 import type { NodeWorkerTurnKernel } from "./node-worker-turn-store.kernel.js";
+
+const log = createSubsystemLogger("node/worker");
 
 export type { NodeWorkerTurnReceipt } from "./node-worker-journal.types.js";
 
@@ -23,7 +26,15 @@ export class NodeWorkerTurnStore {
     params: Parameters<NodeWorkerTurnKernel["claim"]>[0],
     authority?: NodeWorkerJournalAuthority,
   ): Promise<ReturnType<NodeWorkerTurnKernel["claim"]>> {
-    return this.worker.execute({ type: "nodeWorker.turn.claim", input: [params] }, authority);
+    return this.worker
+      .execute({ type: "nodeWorker.turn.claim", input: [params] }, authority)
+      .then((receipt) => {
+        log.debug("Worker launch phase", {
+          phase: "durable-turn-claim-end",
+          launchId: params.claim.launchId,
+        });
+        return receipt;
+      });
   }
 
   async getMatching(

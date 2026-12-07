@@ -71,7 +71,6 @@ describe("cloud bundle target preflight", () => {
   ] as const)(
     "checks $name before preparing artifacts or running provider commands",
     async ({ install, platforms, refused, arch, reserve }) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
       support.getDevelopmentProfile().install = install;
       const providerCommand = vi.fn(async () => {
         throw new Error("provider command reached");
