@@ -247,6 +247,25 @@ function matchesCustomTrigger(text: string, customTriggers?: string[]): boolean 
   return customTriggers.some((trigger) => lower.includes(trigger.toLocaleLowerCase()));
 }
 
+const EXPLICIT_STORAGE_QUESTION_PATTERN =
+  /\b(?:remember|save|store|note)\s+(?:that|this|to)\b|记住|記住|记下|記下|覚えて|記憶して|기억해/i;
+
+function looksLikeRecallQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.endsWith("?") && !trimmed.endsWith("？")) {
+    return false;
+  }
+  // Keep multi-sentence inputs that include a declarative statement before a question.
+  if (/[.!。！](?:\s|$)/.test(trimmed.slice(0, -1))) {
+    return false;
+  }
+  // Keep polite storage requests like "Can you remember that I prefer dark mode?".
+  if (EXPLICIT_STORAGE_QUESTION_PATTERN.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
 export function shouldCapture(
   text: string,
   options?: { customTriggers?: string[]; maxChars?: number },
@@ -274,9 +293,11 @@ export function shouldCapture(
   if (looksLikePromptInjection(text)) {
     return false;
   }
-  const hasTrigger =
-    MEMORY_TRIGGERS.some((r) => r.test(text)) ||
-    matchesCustomTrigger(text, options?.customTriggers);
+  const hasCustomTrigger = matchesCustomTrigger(text, options?.customTriggers);
+  if (!hasCustomTrigger && looksLikeRecallQuestion(text)) {
+    return false;
+  }
+  const hasTrigger = hasCustomTrigger || MEMORY_TRIGGERS.some((r) => r.test(text));
   return hasTrigger && (text.length >= 10 || CJK_TEXT.test(text));
 }
 
