@@ -26,9 +26,10 @@ const INITIAL_PROMPT = "Start the reload proof.";
 const TARGET_MESSAGE = "Hold this target turn across the runtime reload.";
 const TARGET_REPLY = "TARGET_REPLY_AFTER_RELOAD";
 const DISPATCH_COMPLETE = "SENDER_DISPATCH_COMPLETE";
+const NEXT_PROMPT = "Start new requester work after the reload.";
 
 type ModelCall = {
-  kind: "dispatch" | "dispatch-complete" | "target" | "reply";
+  kind: "dispatch" | "dispatch-complete" | "target" | "reply" | "next-turn";
   model: string;
   raw: string;
 };
@@ -92,6 +93,9 @@ async function startProvider() {
     if (raw.includes(TARGET_REPLY)) {
       calls.push({ kind: "reply", model: modelId, raw });
       textResponse(response, "Requester received the target result.");
+    } else if (raw.includes(NEXT_PROMPT)) {
+      calls.push({ kind: "next-turn", model: modelId, raw });
+      textResponse(response, "Requester continued after the reload.");
     } else if (raw.includes(INITIAL_PROMPT) && raw.includes("function_call_output")) {
       calls.push({ kind: "dispatch-complete", model: modelId, raw });
       const result = readTargetToolResult(raw);
@@ -134,7 +138,7 @@ async function startProvider() {
 
 describe("sessions_send across prepared runtime reload", () => {
   it(
-    "finishes model-A work and re-admits one detached requester reply on model B",
+    "finishes model-A peer work without copying its reply and starts new work on model B",
     { timeout: 90_000 },
     async () => {
       const provider = await startProvider();
@@ -274,13 +278,7 @@ describe("sessions_send across prepared runtime reload", () => {
         terminalReply: { disposition: "visible", text: TARGET_REPLY },
       });
 
-      phase = "waiting for detached reply";
-      await expect
-        .poll(() => provider.calls.filter((call) => call.kind === "reply").length, {
-          timeout: 20_000,
-          interval: 50,
-        })
-        .toBe(1);
+      phase = "waiting for detached work to settle";
       await expect
         .poll(
           () =>
@@ -289,6 +287,24 @@ describe("sessions_send across prepared runtime reload", () => {
           { timeout: 20_000, interval: 50 },
         )
         .toBe(0);
+
+      phase = "starting new requester work on model B";
+      await expect(
+        withTestTimeout(
+          gateway.client.request<AgentResult>(
+            "agent",
+            {
+              sessionKey: SENDER_SESSION,
+              message: NEXT_PROMPT,
+              deliver: false,
+              idempotencyKey: randomUUID(),
+            },
+            { expectFinal: true },
+          ),
+          20_000,
+          "post-reload requester turn timed out",
+        ),
+      ).resolves.toMatchObject({ status: "ok" });
 
       const target = readSessionStoreSummaryReadOnly(
         { agentId: "target", env: process.env },
@@ -301,15 +317,16 @@ describe("sessions_send across prepared runtime reload", () => {
           expect.objectContaining({ kind: "dispatch", model: "model-a" }),
           expect.objectContaining({ kind: "target", model: "model-a" }),
           expect.objectContaining({ kind: "dispatch-complete", model: "model-a" }),
-          expect.objectContaining({ kind: "reply", model: "model-b" }),
+          expect.objectContaining({ kind: "next-turn", model: "model-b" }),
         ]),
       );
       const dispatchComplete = provider.calls.find((call) => call.kind === "dispatch-complete");
       expect(dispatchComplete).toBeDefined();
       expect(readTargetToolResult(dispatchComplete?.raw ?? "")).toMatchObject({
         targetDisposition: "queued",
+        delivery: { status: "skipped" },
       });
-      expect(provider.calls.filter((call) => call.kind === "reply")).toHaveLength(1);
+      expect(provider.calls.filter((call) => call.kind === "reply")).toHaveLength(0);
       expect(provider.calls.filter((call) => call.kind === "target")).toHaveLength(1);
       expect(provider.calls).toHaveLength(4);
     },
