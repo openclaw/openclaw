@@ -382,7 +382,7 @@ it("rejects helper connections beyond the bounded socket set", async () => {
   expect(overflow.destroyed).toBe(true);
 });
 
-it("acts and listens through one copy when FaceTime has loaded the helper twice", async () => {
+it("acts through one copy when FaceTime has loaded the helper twice", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const first = await connectHelper();
   const second = new HelperClient(await connectClient());
@@ -400,14 +400,10 @@ it("acts and listens through one copy when FaceTime has loaded the helper twice"
   await expect(result).resolves.toMatchObject({ helpersContacted: 1, topologyComplete: true });
   expect(secondReceived).not.toHaveBeenCalled();
 
-  const event = { event: "ft-call-status-changed", data: { call_uuid: "call-twice" } };
-  second.send(event);
-  first.send(event);
+  // Only the copy loaded last reports call status, and it may be the one actions skip.
+  second.send({ event: "ft-call-status-changed", data: { call_uuid: "call-twice" } });
   await waitFor(() => onMessage.mock.calls.length === 1);
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  expect(onMessage).toHaveBeenCalledOnce();
+  expect(onMessage.mock.calls[0]?.[0]).toMatchObject({ data: { call_uuid: "call-twice" } });
 
   // The other copy takes over when the first disconnects.
   const closed = waitForSocketEvent(first.socket, "close");

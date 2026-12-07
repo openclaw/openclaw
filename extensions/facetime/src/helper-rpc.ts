@@ -208,10 +208,11 @@ export class FaceTimeHelperSocketServer {
   }
 
   // One FaceTime process can hold two copies of the helper: each injection loads a fresh
-  // copy, and a retry after a copy that was slow to connect leaves both running. Both see
-  // the same calls, so an action sent to both races them and the loser fails the answer.
-  // Act and listen through the first copy each process admitted; a later copy takes over
-  // only when that one disconnects.
+  // copy, and a retry after a copy that was slow to connect leaves both running. Both act
+  // on the same calls, so an action sent to both races them and the loser fails the answer.
+  // Act through the first copy each process admitted; a later copy takes over only when
+  // that one disconnects. Events are still accepted from every copy: only the copy loaded
+  // last reports call status, and connection order does not say which one that is.
   #callHelperSockets(): net.Socket[] {
     const byProcess = new Map<string, net.Socket>();
     for (const [socket, peer] of this.#socketPeers) {
@@ -344,7 +345,7 @@ export class FaceTimeHelperSocketServer {
       return;
     }
     const peer = this.#socketPeers.get(socket);
-    if (peer && this.#callHelperSockets().includes(socket)) {
+    if (peer && isCallHelper(peer.bundleIdentifier)) {
       void this.params.onMessage(payload, peer);
     }
   }
@@ -481,7 +482,7 @@ export class FaceTimeHelperSocketServer {
     }
     this.#warnedDuplicateProcesses.add(key);
     this.params.logger.warn?.(
-      "[facetime] FaceTime has loaded the OpenClaw helper twice; calls use the first copy. Restart FaceTime to unload the other.",
+      "[facetime] FaceTime has loaded the OpenClaw helper twice; call actions use one copy. Restart FaceTime to unload the other.",
     );
   }
 
