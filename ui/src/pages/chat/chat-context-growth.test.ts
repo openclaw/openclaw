@@ -17,4 +17,14 @@ describe("indexContextGrowth", () => {
     ]);
     expect([...growth]).toEqual([["unique-call", { tokens: 200, shared: false }]]);
   });
+
+  it("leaves out a measured call whose ID a later unmeasured call reuses", () => {
+    const growth = indexContextGrowth([
+      call(1000, ["shared-call"]),
+      call(1500, []),
+      { role: "user", content: "Again." },
+      call(1600, ["shared-call"]),
+    ]);
+    expect([...growth]).toEqual([]);
+  });
 });

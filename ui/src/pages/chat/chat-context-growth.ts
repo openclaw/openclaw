@@ -58,18 +58,29 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
 
 export function indexContextGrowth(messages: readonly unknown[]): ContextGrowth {
   return growthIndex(messages, [], () => {
-    const growth = new Map<string, { tokens: number; shared: boolean }>();
+    const seen = new Set<string>();
     const reused = new Set<string>();
-    for (const step of contextGrowthSteps(messages)) {
-      for (const card of step.cards) {
-        if (growth.has(card.callId!)) {
-          reused.add(card.callId!);
+    for (const message of messages) {
+      if (asNullableRecord(message)?.role !== "assistant") {
+        continue;
+      }
+      for (const callId of new Set(extractToolCardsCached(message).map((card) => card.callId))) {
+        if (!callId) {
+          continue;
         }
-        growth.set(card.callId!, { tokens: step.tokens, shared: step.cards.length > 1 });
+        if (seen.has(callId)) {
+          reused.add(callId);
+        }
+        seen.add(callId);
       }
     }
-    for (const callId of reused) {
-      growth.delete(callId);
+    const growth = new Map<string, { tokens: number; shared: boolean }>();
+    for (const step of contextGrowthSteps(messages)) {
+      for (const card of step.cards) {
+        if (!reused.has(card.callId!)) {
+          growth.set(card.callId!, { tokens: step.tokens, shared: step.cards.length > 1 });
+        }
+      }
     }
     return growth;
   });
