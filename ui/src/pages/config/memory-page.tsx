@@ -12,7 +12,7 @@ import {
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
 import { routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -177,6 +177,8 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       retireMutationPresentation();
     }
     const connected = snapshot.phase === "connected";
+    // Without operator.read, the plugin catalog is unavailable.
+    const readable = connected && hasOperatorReadAccess(snapshot.hello?.auth ?? null);
     const bootId = snapshot.hello?.server?.bootId;
     const generation = snapshot.pluginCapabilities?.generation;
     const pluginsChanged = generation !== pagePluginGeneration;
@@ -186,7 +188,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       pageConnection.connected === connected &&
       pageConnection.bootId === bootId
     ) {
-      if (pluginsChanged && client && connected) {
+      if (pluginsChanged && client && readable) {
         refreshPluginReads(client, pageConnection);
       }
       return;
@@ -203,7 +205,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       draft.refreshWarnings = {};
     });
     retireSettingsReads();
-    if (!client || !connected) {
+    if (!client || !readable) {
       catalogState.value = { kind: "unavailable" };
       catalogState.read = catalogState.value;
       catalogSource.publish();

@@ -374,6 +374,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextSystemTools",
                 "contextMcpTools",
                 "contextClientTools",
+                "contextLatestSteps",
+                "contextEarlierSteps",
+                "contextStepMore",
                 "contextAvailableOnDemand",
                 "contextDeferredEstimate",
               ]
@@ -541,7 +544,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           : key === "openFile"
             ? ["openDetails", "openDetailsTooltip"]
             : key === "exitCode"
-              ? ["noOutputFailed"]
+              ? ["noOutputFailed", "contextAdded", "contextAddedShared"]
               : [];
     for (const contentKey of contentKeys) {
       toolCards[contentKey] = toolContent[contentKey];

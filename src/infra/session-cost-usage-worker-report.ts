@@ -35,7 +35,10 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { isTransientSqliteError } from "./unhandled-rejections.js";
 import { WorkerTaskError } from "./worker-task-pool.js";
 
-type RollupScan = Omit<Parameters<typeof scanUsageCostRollupInWorker>[0], "file" | "previous">;
+type RollupScan = Omit<
+  Parameters<typeof scanUsageCostRollupInWorker>[0],
+  "file" | "previous" | "sqliteRollup"
+>;
 
 /** Prepare bounded cache inputs synchronously inside their shared read snapshot. */
 export function prepareUsageCostReportEntry(params: {
@@ -166,6 +169,7 @@ export async function readUsageCostReportEntry(params: {
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
     file: snapshotFile,
+    sqliteRollup: { kind: "exact", startMs, endMs },
     checkProgress,
     resolveCosts: async (pairs) => {
       checkProgress();
