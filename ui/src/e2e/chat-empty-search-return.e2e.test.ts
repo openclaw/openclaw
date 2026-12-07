@@ -296,6 +296,28 @@ suite.define(() => {
     });
   });
 
+  it("reveals a match below the visible rows of a JSON tree", async () => {
+    await suite.withPage({ viewport: { width: 1250, height: 900 } }, async ({ page }) => {
+      const query = "canary-4821";
+      const fields = Object.fromEntries(
+        Array.from({ length: 60 }, (_, i) => [`field${i + 1}`, i === 59 ? query : i]),
+      );
+      await installMockGateway(page, {
+        historyMessages: [chatMessage("assistant", "```json\n" + JSON.stringify(fields) + "\n```")],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const match = pane
+        .locator(".code-block-json-tree")
+        .getByText(JSON.stringify(query), { exact: true });
+      await match.waitFor();
+      await browserExpect(match).not.toBeInViewport();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+      await browserExpect(match).toBeInViewport({ ratio: 1 });
+    });
+  });
+
   it("reveals the whole matching phrase in a wide Markdown table", async () => {
     await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
       const headers = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);

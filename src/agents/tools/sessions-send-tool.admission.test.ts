@@ -1,7 +1,7 @@
 import { validateAgentParams, formatValidationErrors } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -44,7 +44,6 @@ import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-pr
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -69,7 +68,6 @@ import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import * as sessionsSendExecutor from "./sessions-send-executor.js";
-import * as sessionsSendFollowup from "./sessions-send-followup-custody.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -235,7 +233,6 @@ async function trackActualReplyFlow() {
 
 describe("sessions_send dispatch admission", () => {
   let state: OpenClawTestState;
-  let registerWatch: MockInstance<typeof sessionStateEvents.registerSessionStateWatch>;
 
   beforeEach(async () => {
     state = await createOpenClawTestState({ scenario: "minimal" });
@@ -243,7 +240,6 @@ describe("sessions_send dispatch admission", () => {
     setActivePluginRegistry(createSessionConversationTestRegistry());
     resetGatewayWorkAdmission();
     vi.mocked(runSessionsSendA2AFlow).mockReset();
-    registerWatch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch");
     for (const [sessionKey, sessionId] of [
       [requesterSessionKey, "requester-session"],
       [targetSessionKey, "target-session"],
@@ -254,7 +250,6 @@ describe("sessions_send dispatch admission", () => {
 
   afterEach(async () => {
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-    registerWatch.mockRestore();
     resetGatewayWorkAdmission();
     await state.cleanup();
   });
@@ -489,7 +484,6 @@ describe("sessions_send dispatch admission", () => {
         expect(peekSystemEvents(child)).toEqual([]);
       }
       expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
-      expect(registerWatch).not.toHaveBeenCalled();
     },
   );
 
@@ -816,147 +810,79 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
-  it.each([
-    { name: "top-level Slack", sourceKey: requesterSessionKey, threadId: undefined },
-    {
-      name: "legacy DM numeric thread",
-      sourceKey: "agent:main:telegram:direct:peer-1",
-      threadId: 42,
-    },
-    {
-      name: "current source over fallback",
-      sourceKey: requesterSessionKey,
-      threadId: "42",
-      fallback: true,
-    },
-    { name: "opaque self-send", sourceKey: "agent:main:direct:identity-linked-person", self: true },
-  ])("preserves the admitted $name route after a later inbound turn", async (scenario) => {
-    const { sourceKey } = scenario;
-    const self = "self" in scenario;
-    const fallback = "fallback" in scenario;
-    const targetKey = self ? sourceKey : targetSessionKey;
-    const slack = scenario.name === "top-level Slack";
-    const sourceId = self ? "self-session" : "requester-session";
-    const targetId = self ? sourceId : "target-session";
+  it("preserves the admitted self-send route after a later inbound turn", async () => {
+    const sourceKey = "agent:main:direct:identity-linked-person";
+    const sourceId = "self-session";
     const originalRoute = { channel: "telegram", accountId: "default", to: "original-recipient" };
-    if (slack) {
-      originalRoute.channel = "slack";
-    }
     const laterRoute = { channel: "telegram", accountId: "other", to: "later-recipient" };
     const entry = { sessionId: sourceId, updatedAt: 1, lifecycleRevision: "original-generation" };
     const settled = await trackActualReplyFlow();
     await putSession(sourceKey, {
       ...entry,
-      ...(self ? { delivery: normalizeSessionDeliveryState({ context: originalRoute }) } : {}),
+      delivery: normalizeSessionDeliveryState({ context: originalRoute }),
     });
-    if (!self) {
-      await putSession(targetKey, { sessionId: targetId, updatedAt: 1, spawnedBy: sourceKey });
-    }
-    let completion: Record<string, unknown> | undefined;
     const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
       switch (request.method) {
         case "sessions.resolve":
-          return { key: targetKey, agentId: "main" };
+          return { key: sourceKey, agentId: "main" };
         case "sessions.list":
-          return {
-            sessions: [
-              {
-                key: targetKey,
-                agentId: "main",
-                ...(self ? { deliveryContext: laterRoute } : { kind: "direct" }),
-              },
-            ],
-          };
+          return { sessions: [{ key: sourceKey, agentId: "main", deliveryContext: laterRoute }] };
         case "agent.wait":
-          return completeRun(request, targetKey, targetId);
+          return completeRun(request, sourceKey, sourceId);
         case "agent":
-          if (!isRecord(request.params)) {
-            throw new Error("Expected agent request parameters");
-          }
-          if (request.params.sessionKey === targetKey) {
-            await putSession(sourceKey, {
-              ...entry,
-              updatedAt: 2,
-              delivery: normalizeSessionDeliveryState({ context: laterRoute }),
-            });
-            return { runId };
-          }
-          completion = request.params;
-          return { runId: "completion-run" };
+          await putSession(sourceKey, {
+            ...entry,
+            updatedAt: 2,
+            delivery: normalizeSessionDeliveryState({ context: laterRoute }),
+          });
+          return { runId };
         case "send":
-          if (self) {
-            return { messageId: "final-reply" };
-          }
+          return { messageId: "final-reply" };
       }
       return unexpectedRequest(request);
     });
     const restoreGateway = interceptGateway(callGateway);
-    // Cross-session routing has a transport fixture, not a native custody receipt.
-    const prepareFollowup = self
-      ? undefined
-      : vi.spyOn(sessionsSendFollowup, "prepareSessionsSendFollowup").mockResolvedValue(undefined);
     try {
       const tool = createOpenClawTools({
         agentSessionKey: sourceKey,
         sessionId: sourceId,
         agentChannel: originalRoute.channel,
         agentAccountId: originalRoute.accountId,
-        agentTo: self ? undefined : fallback ? "stale-recipient" : originalRoute.to,
-        agentThreadId: self ? undefined : fallback ? 99 : scenario.threadId,
-        currentMessagingTarget: self || fallback ? originalRoute.to : undefined,
-        currentChannelId: fallback ? "native-channel-id" : undefined,
-        currentThreadTs: fallback ? "42" : slack ? "1793210000.000100" : undefined,
-        currentMessageId: slack ? "1793210000.000100" : undefined,
-        replyToMode: slack ? "off" : undefined,
+        currentMessagingTarget: originalRoute.to,
         config,
         disableMessageTool: true,
         disablePluginTools: true,
         wrapBeforeToolCallHook: false,
       }).find((candidate) => candidate.name === "sessions_send");
       expect(tool).toBeDefined();
-      const result = await execute(tool!, self ? "self-followup" : "send-routed-task", {
-        sessionKey: targetKey,
-      });
+      const result = await execute(tool!, "self-followup", { sessionKey: sourceKey });
       expect(result.details).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
       await settled.promise;
-      if (!self) {
-        expect(completion).toMatchObject({
-          sessionKey: sourceKey,
-          expectedExistingSessionId: sourceId,
-          expectedExistingSessionLifecycleRevision: entry.lifecycleRevision,
+      expect.soft(requestParams(callGateway, "agent")).toEqual([
+        expect.objectContaining({
           ...originalRoute,
-          threadId: slack ? undefined : "42",
+          sessionKey: sourceKey,
           deliver: false,
           sourceReplyDeliveryMode: "message_tool_only",
-        });
-      } else {
-        expect.soft(requestParams(callGateway, "agent")).toEqual([
-          expect.objectContaining({
-            ...originalRoute,
-            sessionKey: sourceKey,
-            deliver: false,
-            sourceReplyDeliveryMode: "message_tool_only",
-            inputProvenance: expect.objectContaining({
-              kind: "inter_session",
-              sourceSessionKey: sourceKey,
-            }),
+          inputProvenance: expect.objectContaining({
+            kind: "inter_session",
+            sourceSessionKey: sourceKey,
           }),
-        ]);
-        expect
-          .soft(requestParams(callGateway, "send"))
-          .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
-        const [sendParams] = requestParams(callGateway, "send");
-        // The send follows the chat by key; it carries no transcript id to compare later.
-        expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
-          agentId: "main",
-          storePath: expect.any(String),
-          sessionKey: sourceKey,
-        });
-        expect(sendParams).toHaveProperty("idempotencyKey", `sessions-send:${runId}`);
-        expect(sendParams).not.toHaveProperty("sessionGeneration");
-      }
+        }),
+      ]);
+      expect
+        .soft(requestParams(callGateway, "send"))
+        .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
+      const [sendParams] = requestParams(callGateway, "send");
+      // The send follows the chat by key; it carries no transcript id to compare later.
+      expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
+        agentId: "main",
+        storePath: expect.any(String),
+        sessionKey: sourceKey,
+      });
+      expect(sendParams).toHaveProperty("idempotencyKey", `sessions-send:${runId}`);
+      expect(sendParams).not.toHaveProperty("sessionGeneration");
     } finally {
-      prepareFollowup?.mockRestore();
       restoreGateway();
     }
   });
@@ -981,7 +907,7 @@ describe("sessions_send dispatch admission", () => {
   });
 
   it.each(["rejected", "revoked", "pending"] as const)(
-    "does not install a watch or start A2A when admission is %s",
+    "does not start A2A when admission is %s",
     async (admission) => {
       const controller = new AbortController();
       const rejection = "Task admission failed before dispatch";
@@ -1004,7 +930,6 @@ describe("sessions_send dispatch admission", () => {
       const result = await execute(
         createTool({ callGateway, signal: controller.signal }),
         "send-followup",
-        { watch: true, timeoutSeconds: 1 },
       );
       expect.soft(result.details).toMatchObject({
         status: "error",
@@ -1023,7 +948,6 @@ describe("sessions_send dispatch admission", () => {
       } else {
         expect.soft(result.details).not.toHaveProperty("sentBeforeError");
       }
-      expect.soft(registerWatch).not.toHaveBeenCalled();
       expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);
       expect.soft(requestParams(callGateway, "agent.wait")).toHaveLength(0);

@@ -13,10 +13,11 @@ const runtimeUrl = resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.runtim
 
 describe("worker runtime imports during admission", () => {
   it.each([
-    ["rejected", "rejects hello without preparing the turn runtime"],
-    ["cancelled", "cancels hello without preparing the turn runtime"],
+    ["rejected", "joins imports without running a rejected turn"],
+    ["cancelled", "joins imports without running a cancelled turn"],
     ["import-error", "surfaces import failure and joins pending imports and workspace reads"],
-    ["accepted", "prepares runtimes and workspace files after accepted hello before the turn"],
+    ["accepted", "imports during hello and runs the turn only after admission"],
+    ["prepared", "loads the turn runtime without the Gateway model-profile registry"],
   ])("%s: %s", async (mode) => {
     const root = tempDirs.make("worker-runtime-imports-");
     const workspace = path.join(root, "workspace");
@@ -25,13 +26,24 @@ describe("worker runtime imports during admission", () => {
       (workerArgv) => [
         "--unhandled-rejections=strict",
         ...workerArgv(runtimeUrl).slice(0, -1),
-        fileURLToPath(new URL("./worker.runtime-imports.test-support.mjs", import.meta.url)),
-        mode,
-        workspace,
-        runtimeUrl.href,
-        resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.launchDescriptor).href,
-        resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.admission).href,
-        resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.websocketData).href,
+        fileURLToPath(
+          new URL(
+            mode === "prepared"
+              ? "./worker-turn-imports.test-support.mjs"
+              : "./worker.runtime-imports.test-support.mjs",
+            import.meta.url,
+          ),
+        ),
+        ...(mode === "prepared"
+          ? [runtimeUrl.href]
+          : [
+              mode,
+              workspace,
+              runtimeUrl.href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.launchDescriptor).href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.admission).href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.websocketData).href,
+            ]),
       ],
       {
         PATH: process.env.PATH,
@@ -51,5 +63,18 @@ describe("worker runtime imports during admission", () => {
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ mode, passed: true });
+    if (mode === "accepted") {
+      const phases = result.stderr
+        .split("\n")
+        .filter((line) => line.startsWith('{"level":"debug","type":"worker-startup"'))
+        .map((line) => JSON.parse(line).phase);
+      expect(phases).toEqual([
+        "connect-start",
+        "socket-open",
+        "hello-sent",
+        "hello-ok-received",
+        "turn-runtime-imported",
+      ]);
+    }
   });
 });

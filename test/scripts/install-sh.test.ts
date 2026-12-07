@@ -3252,6 +3252,7 @@ esac
 
   it.runIf(process.platform === "linux").each([
     { loaded: false, runtime: { state: "active" } },
+    { loaded: false, runtime: { state: "failed", subState: "failed" } },
     { loaded: true, runtime: { state: "activating", subState: "auto-restart" } },
     { loaded: false, runtime: { state: "activating", subState: "auto-restart" } },
   ])("verifies the Gateway without activating it: %j", (service) => {

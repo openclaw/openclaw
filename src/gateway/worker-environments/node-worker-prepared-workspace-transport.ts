@@ -146,11 +146,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
           },
         });
       const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
-      if (
-        !project ||
-        !("source" in project) ||
-        (!snapshot && (!record.preparation || record.preparation.consumedAtMs != null))
-      ) {
+      if (!project || !("source" in project)) {
         await register();
         return;
       }

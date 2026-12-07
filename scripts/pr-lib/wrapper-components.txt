@@ -1636,6 +1636,7 @@ src/logging/redact-json-tokens.ts
 src/logging/redact-json.ts
 src/logging/redact-linear-matchers.ts
 src/logging/redact-mask.ts
+src/logging/redact-pairing.ts
 src/logging/redact-pattern-runtime.ts
 src/logging/redact-patterns.ts
 src/logging/redact-pem.ts
@@ -1663,6 +1664,7 @@ src/model-catalog/remote-overlay.ts
 src/model-catalog/remote-startup-snapshot.ts
 src/model-catalog/remote-store.read.worker.ts
 src/model-catalog/remote-store.ts
+src/pairing/join-code.ts
 src/plugin-sdk/channel-route.ts
 src/plugin-sdk/doctor-migration-plan-adapter.ts
 src/plugin-sdk/facade-loader.ts
@@ -1671,8 +1673,12 @@ src/plugin-sdk/file-lock.ts
 src/plugin-sdk/keyed-async-queue.ts
 src/plugin-sdk/message-tool-delivery-hints.ts
 src/plugin-state/plugin-blob-store.types.ts
+src/plugin-state/plugin-state-command-lifecycle.ts
 src/plugin-state/plugin-state-error-cause.ts
 src/plugin-state/plugin-state-error.ts
+src/plugin-state/plugin-state-operation-epochs.ts
+src/plugin-state/plugin-state-operation-error.ts
+src/plugin-state/plugin-state-store.kernel.ts
 src/plugin-state/plugin-state-worker-contract.ts
 src/plugins/activation-planner.ts
 src/plugins/activation-source-config.ts
@@ -2018,6 +2024,7 @@ src/process/linux-oom-score-spawn.ts
 src/process/linux-oom-score.ts
 src/process/output-drain.ts
 src/process/process-deadline.ts
+src/process/process-execution-witness.ts
 src/process/scoped-child-reaper.ts
 src/process/spawn-broker/child-completion.ts
 src/process/spawn-broker/child-diagnostics.ts
@@ -2701,6 +2708,7 @@ packages/ai/src/model-utils.ts
 packages/ai/src/provider-options.ts
 packages/ai/src/provider-types.ts
 packages/ai/src/providers/anthropic-model-contract.ts
+packages/ai/src/providers/anthropic-progress-update.ts
 packages/ai/src/providers/github-copilot-request-facts.ts
 packages/ai/src/providers/openai-reasoning-effort.ts
 packages/ai/src/providers/openai-responses-terminal-usage.ts
@@ -3154,6 +3162,7 @@ src/infra/schema-migration-diagnostics.ts
 src/canvas/wrap.ts
 src/plugin-sdk/widget-html.ts
 src/shared/html-escape.ts
+src/shared/widget-base-styles.ts
 src/shared/widget-media.ts
 src/shared/worker-desktop-descriptor.ts
 src/gateway/worker-environments/local-workspace-cas.ts

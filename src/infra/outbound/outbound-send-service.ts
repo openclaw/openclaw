@@ -232,7 +232,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           };
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await runPluginActionHistoryScope(() =>
+      pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
         tryHandleWithPluginAction({
           ctx: pluginCtx,
           action: "send",

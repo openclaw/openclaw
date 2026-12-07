@@ -62,6 +62,7 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     fields,
     runs: parseStrictNonNegativeInteger(fields.get("runs")),
     runtime,
+    propertyTokens: fields.get("properties")?.split(/[\s|]+/),
     arguments: argumentsBlock
       ?.split("\n")
       .filter((line) => line.startsWith("\t\t"))

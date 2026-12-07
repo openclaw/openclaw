@@ -30,9 +30,9 @@ OpenClaw serializes inbound auto-reply runs (all channels) through a tiny in-pro
 
 ## Defaults
 
-When unset, all inbound channel surfaces use:
+When unset, inbound channel surfaces use:
 
-- `mode: "steer"`
+- `mode: "steer"`, except Slack DMs default to `"followup"` so a second message gets its own turn.
 - `allowCollaborativeSteering: true`
 - a built-in 500ms debounce for steer, followup, and collect batching
 - `cap: 20`
@@ -52,6 +52,8 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
 
 Messages from channels using durable ingress admission, including Discord and Telegram, keep separate followup turns: `collect` behaves like `followup` there. Each message owns an exclusive admission lifecycle so one source cannot commit before another rejects a combined turn. Compatible Gateway `chat.send` inputs use non-exclusive lifecycles and can still collect.
+
+Slack’s [inbound debounce](/concepts/messages#inbound-debouncing) still combines compatible messages before they enter the reply queue when enabled. An explicit queue mode overrides the Slack DM default.
 
 For runtime-specific timing and dependency behavior, see [Steering queue](/concepts/queue-steering). For the explicit `/steer <message>` command, see [Steer](/tools/steer).
 

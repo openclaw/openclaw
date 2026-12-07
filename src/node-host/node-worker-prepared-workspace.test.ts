@@ -4,9 +4,10 @@ import fsp from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
+import { startNodeWorkspaceTransferTestServer } from "../gateway/worker-environments/node-workspace-transfer.test-support.js";
 import { prepareRepositoryCheckpoint } from "../gateway/worker-environments/prepared-repository-checkpoint.js";
 import * as workspaceManifestWorker from "../gateway/worker-environments/workspace-manifest-worker.js";
 import { captureWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
@@ -17,6 +18,7 @@ import {
 import { workspaceProcessTestEntrypoints } from "../gateway/worker-environments/workspace-process-runtime.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import * as processExec from "../process/exec.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -29,6 +31,8 @@ import type {
   NodeWorkerPreparedWorkspaceInput,
 } from "../worker/node-workspace-prepared-protocol.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../worker/node-workspace-protocol.js";
+import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
+import { buildBundleFixture } from "./node-worker-bundle-installer.test-support.js";
 import { NodeWorkerPreparedWorkspaceStore } from "./node-worker-prepared-workspace-store.js";
 import { waitForNodeWorkerTerminal } from "./node-worker-supervisor.fixture.test-support.js";
 import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
@@ -180,7 +184,17 @@ async function serveManifest(raw: string | Buffer, blobs = new Map<string, Buffe
       res.writeHead(200).end(raw);
     } else {
       const blob = blobs.get(req.url?.split("/").at(-1) ?? "");
-      res.writeHead(blob ? 200 : 404).end(blob);
+      res
+        .writeHead(
+          blob ? 200 : 404,
+          blob
+            ? {
+                "content-length": String(blob.length),
+                "x-openclaw-content-sha256": createHash("sha256").update(blob).digest("hex"),
+              }
+            : {},
+        )
+        .end(blob);
     }
   });
   return {
@@ -339,6 +353,278 @@ describe("prepared node workspace ownership", () => {
     expect(bound.result.code, bound.result.stderr).toBe(0);
     expect(bound.count).toBe(0);
   });
+
+  it.for([
+    "idle",
+    "prewarm",
+    "service-inspection",
+    "idle-prewarm",
+    "checkpoint",
+    "checkpoint-abort",
+    "supervised",
+    "command",
+    "stdio",
+    "active",
+    "unknown",
+    "restart",
+    "refresh",
+  ] as const)(
+    "reuses only an untouched READY witness in a fresh node: %s",
+    async (mode, { signal }) => {
+      const f = await fixture(true);
+      const stats = path.join(f.root, "claim-stats");
+      const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
+      const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
+      const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
+      const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
+      const inspectionUrl = resolveRuntimeWorkerUrl(
+        workspaceProcessTestEntrypoints.serviceInspection,
+      );
+      const bundle =
+        mode === "prewarm" || mode === "idle-prewarm"
+          ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+          : undefined;
+      await using bundleServer = bundle
+        ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
+        : undefined;
+      await using checkpoint =
+        mode === "checkpoint" || mode === "checkpoint-abort"
+          ? await (async () => {
+              const transfer = createNodeWorkspaceTransferService({
+                temporaryRoot: path.join(f.root, "transfers"),
+                getOwner: () => ({
+                  credential: undefined,
+                  environment: {
+                    ownerEpoch: 2,
+                    provisionOperationId: "preparation",
+                    attachedSessionIds: [],
+                    destroyRequestedAtMs: null,
+                    state: "provisioning",
+                  },
+                }),
+              });
+              const server = await startNodeWorkspaceTransferTestServer(transfer);
+              if (mode === "checkpoint") {
+                const uploads = new Set<string>();
+                const bothReceiving = createDeferred();
+                const receiveUpload = transfer.receiveUpload.bind(transfer);
+                vi.spyOn(transfer, "receiveUpload").mockImplementation(async (request) => {
+                  if (request.authorization.route.kind === "reconcile") {
+                    uploads.add(request.authorization.route.baseManifestRef);
+                    if (uploads.size === 2) {
+                      bothReceiving.resolve();
+                    }
+                    // Registration must send both real uploads before either can finish.
+                    await withinTest(bothReceiving.promise, signal);
+                  }
+                  return receiveUpload(request);
+                });
+              }
+              await transfer.prepareRepository({
+                environmentId: binding.environmentId,
+                ownerEpoch: 2,
+                provisionOperationId: "preparation",
+                sessionId: null,
+                baseCommit: f.baseCommit,
+                baseManifestRef: f.registration.sourceManifestRef,
+                isAuthorized: () => true,
+              });
+              return {
+                gateway: { url: server.gatewayUrl },
+                tokens: {
+                  checkpointToken: transfer.prepareUpload(
+                    binding.environmentId,
+                    f.registration.sourceManifestRef,
+                    () => {},
+                    2,
+                  ),
+                  publicationToken: transfer.prepareUpload(
+                    binding.environmentId,
+                    NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+                    () => {},
+                  ),
+                },
+                async [Symbol.asyncDispose]() {
+                  await server.close();
+                  await transfer.closeAll();
+                },
+              };
+            })()
+          : undefined;
+      const result = await processExec.runCommandWithTimeout(
+        [
+          resolveTestNodeExecPath(),
+          "--import",
+          "./scripts/tsx.mjs",
+          "--import",
+          "./src/node-host/node-worker-prepared-workspace.process.test-support.ts",
+          "--input-type=module",
+          "-e",
+          `
+          import fs from 'node:fs';
+          import { NodeWorkerWorkspaceRuntime } from ${JSON.stringify(workspaceUrl.href)};
+          import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(stateUrl.href)};
+          const { registration, binding, mode, prewarm, gateway } = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const options = { env: process.env, ephemeral: true };
+          let runtime = new NodeWorkerWorkspaceRuntime(options);
+          let activeRun;
+          try {
+            if (mode === 'checkpoint-abort') {
+              const { default: http } = await import('node:http');
+              const request = http.request;
+              const cancellation = new AbortController();
+              let cancelled = false;
+              http.request = (...args) => {
+                const pending = request(...args);
+                pending.once('response', response => response.once('end', () => cancellation.abort()));
+                return pending;
+              };
+              try {
+                await runtime.prepare(registration, cancellation.signal, gateway);
+              } catch (error) {
+                if (!cancellation.signal.aborted) throw error;
+                cancelled = true;
+              } finally { http.request = request; }
+              if (!cancelled) throw new Error('checkpoint ignored cancellation');
+              if (process.platform !== 'win32') {
+                const directory = registration.homeDir + '/.openclaw-worker/quiescence';
+                const stranded = fs.readdirSync(directory).filter(name => name.endsWith('.json'));
+                // Clean a failed negative control before reporting it; leave no watchdog behind.
+                if (stranded.length) {
+                  const { workspaceQuiescenceArgv } = await import('./src/gateway/worker-environments/workspace-quiescence-scripts.ts');
+                  const { runWorkspaceCommand } = await import('./src/node-host/node-worker-workspace-commands.ts');
+                  const { withCommandProcessScope } = await import('./src/process/exec-spawn.ts');
+                  for (const file of stranded) {
+                    const { nonce } = JSON.parse(fs.readFileSync(directory + '/' + file, 'utf8'));
+                    await withCommandProcessScope(() => runWorkspaceCommand({
+                      workspaceDir: registration.workspaceDir, homeDir: registration.homeDir,
+                      argv: workspaceQuiescenceArgv(registration.workspaceDir, { action: 'release', nonce }, 'shared-host'),
+                    }));
+                  }
+                  throw new Error('cancelled checkpoint stranded its quiescence lease');
+                }
+              }
+              // Gateway fallback registers completed setup without reusing the spent upload token.
+              delete registration.initialCheckpointCapture;
+            }
+            const inspect = async () => {
+              const platform = process.platform;
+              Object.defineProperty(process, 'platform', { value: 'linux' });
+              try {
+                const { inspectCliGatewayServiceInstallation } = await import(${JSON.stringify(inspectionUrl.href)});
+                await inspectCliGatewayServiceInstallation(process.env);
+              } finally { Object.defineProperty(process, 'platform', { value: platform }); }
+            };
+            if (mode === 'service-inspection') await inspect();
+            if (prewarm && mode === 'prewarm') {
+              const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(installerUrl.href)});
+              await new NodeWorkerBundleInstaller({ root: registration.homeDir + '/bundles' }).ensure(prewarm);
+            }
+            if (mode === 'active') {
+              const { getProcessSupervisor } = await import('./src/process/supervisor/index.ts');
+              let ready;
+              const started = new Promise(resolve => { ready = resolve; });
+              activeRun = await getProcessSupervisor().spawn({
+                mode: 'child', stdinMode: 'pipe-open',
+                argv: [process.execPath, '-e', "process.stdin.once('data', () => { require('node:fs').writeFileSync(process.argv[1], 'active edit'); process.exit(0); }); process.stdout.write('ready');", registration.workspaceDir + '/source.txt'],
+                onStdout: () => ready(),
+              });
+              await started;
+            } else if (mode === 'unknown') {
+              const { runCommandWithTimeout } = await import('./src/process/exec.ts');
+              await runCommandWithTimeout([process.execPath, '-e', ''], { timeoutMs: 10000 });
+            }
+            await runtime.prepare(registration, undefined, gateway);
+            fs.writeFileSync(process.env.OPENCLAW_PREPARED_TEST_STATS, '');
+            if (mode === 'service-inspection' || mode === 'command') await inspect();
+            if (prewarm && mode === 'idle-prewarm') {
+              const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(installerUrl.href)});
+              await new NodeWorkerBundleInstaller({ root: registration.homeDir + '/bundles' }).ensure(prewarm);
+            }
+            if (activeRun) {
+              activeRun.stdin.write('edit');
+              activeRun.stdin.end();
+              await activeRun.wait();
+              await activeRun.waitForExtinction?.();
+              activeRun = undefined;
+              if (fs.readFileSync(registration.workspaceDir + '/source.txt', 'utf8') !== 'active edit') throw new Error('active process did not edit the workspace');
+            } else if (mode === 'supervised' || mode === 'command' || mode === 'stdio') {
+              const argv = [process.execPath, '-e', "require('node:fs').writeFileSync(process.argv[1], 'node-owned edit')", registration.workspaceDir + '/source.txt'];
+              if (mode === 'supervised') {
+                const { getProcessSupervisor } = await import('./src/process/supervisor/index.ts');
+                const run = await getProcessSupervisor().spawn({ mode: 'child', argv });
+                await run.wait();
+                await run.waitForExtinction?.();
+              } else if (mode === 'stdio') {
+                const { createOwnedStdioProcess } = await import(${JSON.stringify(ownedStdioUrl.href)});
+                const run = await createOwnedStdioProcess({ argv });
+                await run.wait();
+                await run.waitForExtinction?.();
+              } else {
+                const { runCommandWithTimeout } = await import('./src/process/exec.ts');
+                const edited = await runCommandWithTimeout(argv, { timeoutMs: 10000 });
+                if (edited.code !== 0) throw new Error(edited.stderr);
+              }
+            } else if (!['idle', 'prewarm', 'service-inspection', 'idle-prewarm', 'checkpoint', 'checkpoint-abort'].includes(mode)) {
+              fs.writeFileSync(registration.workspaceDir + '/source.txt', 'external edit');
+              if (mode === 'restart') runtime = new NodeWorkerWorkspaceRuntime(options);
+              else if (mode === 'refresh') {
+                try { await runtime.prepare(registration); throw new Error('refresh accepted changed setup'); }
+                catch (error) { if (!error.message.includes('does not match its manifest')) throw error; }
+              }
+            }
+            try {
+              const bound = await runtime.prepare(binding);
+              console.log(JSON.stringify({ verified: bound.verifiedInitialState }));
+            } catch (error) { console.log(JSON.stringify({ error: error.message })); }
+          } finally {
+            if (activeRun) { activeRun.cancel(); await activeRun.waitForExtinction?.(); }
+            await closeOpenClawStateDatabaseAsync();
+          }
+          `,
+        ],
+        {
+          baseEnv: {
+            ...f.env,
+            OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
+            OPENCLAW_PREPARED_TEST_STATS: stats,
+          },
+          input: JSON.stringify({
+            registration: {
+              ...f.registration,
+              ...(checkpoint ? { initialCheckpointCapture: checkpoint.tokens } : {}),
+            },
+            binding,
+            mode,
+            gateway: checkpoint?.gateway,
+            ...(bundle && bundleServer
+              ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
+              : {}),
+          }),
+          timeoutMs: 30_000,
+        },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      const body = JSON.parse(result.stdout.trim());
+      const observations = await fsp.readFile(stats, "utf8");
+      if (
+        [
+          "idle",
+          "prewarm",
+          "service-inspection",
+          "idle-prewarm",
+          "checkpoint",
+          "checkpoint-abort",
+        ].includes(mode)
+      ) {
+        expect(body).toEqual({ verified: true });
+        expect(observations).toBe("");
+      } else {
+        expect(body.error).toContain("does not match its manifest");
+        expect(observations).toContain("stat\n");
+      }
+    },
+  );
 
   it("verifies completed setup before readiness and claim, preserving edits on replay and restart", async () => {
     const f = await fixture(true);
@@ -569,7 +855,46 @@ describe("prepared node workspace ownership", () => {
       ).rejects.toMatchObject({
         code: "ENOENT",
       });
-      await supervisor.launch({ ...input, sessionKey: binding.sessionKey }, TEST_WORKER_ENDPOINT);
+      const capture = createDiagnosticLogRecordCapture();
+      setLoggerOverride({
+        level: "debug",
+        consoleLevel: "silent",
+        file: path.join(f.root, "launch.log"),
+      });
+      try {
+        await supervisor.launch({ ...input, sessionKey: binding.sessionKey }, TEST_WORKER_ENDPOINT);
+        await capture.flush();
+        const phases = capture.records.filter((record) => record.message === "Worker launch phase");
+        expect(phases.map((record) => record.attributes?.phase)).toEqual([
+          "prepared-workspace-acquire-start",
+          "prepared-workspace-acquire-end",
+          "initialization-end",
+          "previous-turn-lookup-end",
+          "capacity-claim-end",
+          "durable-turn-claim-end",
+          "relay-spawn-requested",
+        ]);
+        for (const record of phases) {
+          expect(record.level).toBe("DEBUG");
+          expect(record.attributes).toEqual({
+            subsystem: "node/worker",
+            phase: record.attributes?.phase,
+            launchId: input.launchId,
+            ...(["durable-turn-claim-end", "relay-spawn-requested"].includes(
+              String(record.attributes?.phase),
+            )
+              ? {}
+              : { elapsedMs: expect.any(Number) }),
+          });
+        }
+        const elapsed = phases.flatMap((record) =>
+          typeof record.attributes?.elapsedMs === "number" ? [record.attributes.elapsedMs] : [],
+        );
+        expect(elapsed).toEqual(elapsed.toSorted((a, b) => a - b));
+      } finally {
+        capture.cleanup();
+        setLoggerOverride(null);
+      }
       expect((await waitForNodeWorkerTerminal(supervisor, input.launchId)).state).toBe("completed");
       const childEnv = JSON.parse(
         await fsp.readFile(path.join(f.workspaceDir, "prepared-turn.env.json"), "utf8"),
