@@ -1,8 +1,15 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import {
+  prepareModelPromptProjection,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
+import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
+import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
 import type { SessionPendingInput, SessionPendingInputRow } from "./session-pending-input.types.js";
 
 export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
@@ -14,38 +21,151 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   return value as PersistedUserTurnMessage;
 }
 
-/** Retain the explicit Stop fact with the existing pending message, outside model history. */
-export function markSessionPendingInputCancelledByUser(messageJson: string): string {
-  const message = parseSessionPendingInputMessage(messageJson);
-  return JSON.stringify({
-    ...message,
-    __openclaw: { ...message["__openclaw"], pendingInputCancelledByUser: true },
-  });
+/** A host projection may narrow replay eligibility, never replace the accepted text. */
+export function withPendingInputContextExclusion(
+  accepted: PersistedUserTurnMessage,
+  projection: unknown,
+): PersistedUserTurnMessage {
+  return accepted.excludeFromContext !== true &&
+    asOptionalRecord(projection)?.excludeFromContext === true
+    ? { ...accepted, excludeFromContext: true }
+    : accepted;
 }
 
-/** Stop and dismissal keep the row as a record; redelivery must never execute it again. */
-export function isSessionPendingInputRetiredByUser(messageJson: string): boolean {
-  const message = parseSessionPendingInputMessage(messageJson);
-  return message.display === false || message["__openclaw"]?.pendingInputCancelledByUser === true;
+/** Keep accepted bytes immutable; the stored turn supplies its model-context projection. */
+export function pendingInputWithStoredProjection(
+  admitted: PersistedUserTurnMessage,
+  stored: unknown,
+): PersistedUserTurnMessage {
+  const message = withPendingInputContextExclusion(admitted, stored);
+  const projection = readModelPromptProjection(stored);
+  return projection === undefined
+    ? message
+    : (prepareModelPromptProjection(message, projection) ?? message);
+}
+
+export function resolvePendingInputRelocation(
+  admitted: PersistedUserTurnMessage,
+  source: unknown,
+  copy: unknown,
+): PersistedUserTurnMessage {
+  const expected = pendingInputWithStoredProjection(admitted, source);
+  const storedJson = JSON.stringify(source);
+  if (storedJson !== JSON.stringify(expected) || storedJson !== JSON.stringify(copy)) {
+    throw new Error("Pending input relocation does not match its admitted transcript entry");
+  }
+  return expected;
+}
+
+/** Kinds of result a producer stores for a chat; see `src/sessions/owed.ts`. */
+export type OwedKind = "exec";
+
+/** The owed kind of a stored pending-input message, or undefined for ordinary input. */
+export function readOwedKind(messageJson: string): OwedKind | undefined {
+  return asOptionalRecord(JSON.parse(messageJson))?.kind === "exec" ? "exec" : undefined;
+}
+
+/** Shipped pre-kind exec wakes can be saved for display, never used as authority. */
+export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage): boolean {
+  const kind = asOptionalRecord(message)?.kind;
+  return (
+    kind === "exec" ||
+    (kind === undefined &&
+      isExecCompletionInputProvenance(message.provenance) &&
+      typeof message.idempotencyKey === "string" &&
+      message.idempotencyKey.startsWith("exec:"))
+  );
+}
+
+/** Adoption records the absence explicitly; other unavailable sources retain their own cause. */
+export function isMissingOwedExecRequester(source: unknown): boolean {
+  const value = asOptionalRecord(source);
+  return source == null || (value?.kind === "unavailable" && value.reason === "no-source");
+}
+
+/**
+ * A restage keeps an ordinary row's canonical bytes. An owed row takes the adopting turn's bytes
+ * (a shared turn's joined text) and keeps its owed fields (kind, origin facts), so restart
+ * recovery still knows it.
+ */
+export function restagePendingInputMessageJson(stored: string, next: string): string {
+  const row = asOptionalRecord(JSON.parse(stored));
+  if (!row || readOwedKind(stored) === undefined) {
+    return stored;
+  }
+  const { kind, originFacts } = row;
+  return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
+}
+
+/** Receipt for input a committed transcript already holds: it grants no execution. */
+export function consumedPendingInputReceipt(
+  inputId: string,
+  message: PersistedUserTurnMessage,
+  refusal: string,
+  completion?: AgentRunTerminalOutcome,
+): PendingInputCustodyReceipt {
+  return {
+    state: "consumed",
+    inputId,
+    message,
+    ...(completion ? { completion } : {}),
+    run: () => {
+      throw new Error(refusal);
+    },
+    finish: () => {},
+    release: () => {},
+    relinquish: () => {},
+  };
 }
 
 export function isFinalInputCompletion(outcome: AgentRunTerminalOutcome): boolean {
   return (
+    outcome.activeSteer !== undefined ||
     outcome.reason === "completed" ||
     (outcome.reason === "cancelled" && outcome.stopReason !== "restart")
   );
+}
+
+/** Endings a channel redelivery or Doctor merge may treat as not deliberately retired. */
+export function isRetryableSessionPendingInputEndCause(
+  cause: SessionPendingInputRow["end_cause"],
+): boolean {
+  return cause == null || cause === "failed" || cause === "restart-unrecoverable";
+}
+
+export function readSessionPendingInputEndCause(
+  row: Pick<SessionPendingInputRow, "end_cause">,
+): SessionPendingInputEndCause | undefined {
+  switch (row.end_cause) {
+    case null:
+    case undefined:
+      return undefined;
+    case "user-stop":
+    case "delete":
+    case "reset":
+    case "revoked":
+    case "restart-unrecoverable":
+    case "overflow":
+    case "policy-refused":
+    case "failed":
+      return row.end_cause;
+    default:
+      throw new Error("Pending input has an invalid end cause");
+  }
 }
 
 export function projectSessionPendingInput(row: SessionPendingInputRow): SessionPendingInput {
   if (row.state !== "queued" && row.state !== "interrupted" && row.state !== "cancelled") {
     throw new Error("Pending input has an invalid disposition");
   }
+  const endCause = readSessionPendingInputEndCause(row);
   return {
     id: row.input_id,
     runId: row.run_id,
     message: parseSessionPendingInputMessage(row.message_json),
     acceptedAt: row.accepted_at,
     state: row.state,
+    ...(endCause ? { endCause } : {}),
   };
 }
 

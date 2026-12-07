@@ -1,4 +1,6 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
+  clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
@@ -7,15 +9,22 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import {
+  mergeProviderRequestHeaders,
+  normalizeBaseUrl,
+} from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
   MediaUnderstandingScopeConfig,
 } from "../config/types.tools.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 import { resolveEffectiveMediaEntryCapabilities } from "./entry-capabilities.js";
@@ -23,6 +32,7 @@ import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
   entry: MediaUnderstandingModelConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
 };
 
@@ -89,7 +99,40 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
+  request?: { timeoutMs?: number };
 };
+
+export type ResolveImageModelHeaders = (
+  entry: MediaUnderstandingModelConfig,
+) => Promise<NonNullable<MediaUnderstandingModelConfig["request"]>["headers"]>;
+
+export async function resolveImageRequestEndpoint(
+  config: MediaUnderstandingConfig | undefined,
+  entry: MediaUnderstandingModelConfig | undefined,
+  resolveModelHeaders?: ResolveImageModelHeaders,
+) {
+  const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
+  const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
+  if (!baseUrl) {
+    return undefined;
+  }
+  const image = baseUrl === imageBaseUrl ? config : undefined;
+  const selected = mergeProviderRequestHeaders(
+    image?.headers,
+    image?.request?.headers,
+    entry?.headers,
+    entry && resolveModelHeaders ? await resolveModelHeaders(entry) : entry?.request?.headers,
+  );
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(selected ?? {})) {
+    if (typeof value === "string") {
+      headers[name] = value;
+    } else {
+      assertSecretInputResolved({ value, path: `request.headers.${name}` });
+    }
+  }
+  return { baseUrl, headers };
+}
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
   const { capability, entry, cfg } = params;
@@ -120,12 +163,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
   const maxChars = resolveMaxChars(params);
-  const timeoutMs = resolveTimeoutMs(
-    entry.timeoutSeconds ??
-      params.config?.timeoutSeconds ??
-      cfg.tools?.media?.[capability]?.timeoutSeconds,
-    MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
-  );
+  const timeoutMs =
+    clampPositiveTimerTimeoutMs(params.request?.timeoutMs) ??
+    resolveTimeoutMs(
+      entry.timeoutSeconds ??
+        params.config?.timeoutSeconds ??
+        cfg.tools?.media?.[capability]?.timeoutSeconds,
+      MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
+    );
   const configuredPrompt = (
     entry.prompt ??
     params.config?.prompt ??
@@ -164,6 +209,7 @@ export function resolveScopeDecision(params: {
     const matchChannel = normalizeOptionalLowercaseString(match.channel);
     const matchChatType = normalizeChatType(match.chatType);
     const matchPrefix = normalizeOptionalLowercaseString(match.keyPrefix);
+    const matchRawPrefix = normalizeOptionalLowercaseString(match.rawKeyPrefix);
 
     if (matchChannel && matchChannel !== channel) {
       continue;
@@ -171,7 +217,14 @@ export function resolveScopeDecision(params: {
     if (matchChatType && matchChatType !== chatType) {
       continue;
     }
-    if (matchPrefix && !sessionKey.startsWith(matchPrefix)) {
+    if (matchRawPrefix && !sessionKey.startsWith(matchRawPrefix)) {
+      continue;
+    }
+    if (
+      matchPrefix &&
+      !sessionKey.startsWith(matchPrefix) &&
+      !toAgentRequestSessionKey(sessionKey)?.startsWith(matchPrefix)
+    ) {
       continue;
     }
     return rule.action;
@@ -185,6 +238,8 @@ export function resolveModelEntries(params: {
   capability: MediaUnderstandingCapability;
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
+  modelOverride?: ProviderModelRef;
+  defaultAudioModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -203,7 +258,11 @@ export function resolveModelEntries(params: {
       return;
     }
     if (caps.includes(capability)) {
-      entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
+      entries.push({
+        entry,
+        configuredModelIndex: index,
+        secretOwnerId: runtimeMediaModelSecretOwnerId(index),
+      });
     }
   });
   const preferred = config?.preferredModel;
@@ -213,6 +272,28 @@ export function resolveModelEntries(params: {
         preferredMediaModelRank(right.entry, preferred) -
         preferredMediaModelRank(left.entry, preferred),
     );
+  }
+  if (params.modelOverride) {
+    // An explicit model is a pin (docs/cli/infer.md): it is the only attempt, and it reuses a
+    // configured descriptor (credential owner, transport) only for the same provider/model.
+    const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
+    const model = params.modelOverride.model.trim();
+    const candidates = entries.filter(
+      ({ entry }) =>
+        (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
+    );
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (capability === "audio" && params.defaultAudioModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }

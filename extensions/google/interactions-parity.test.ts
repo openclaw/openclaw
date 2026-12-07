@@ -1,4 +1,4 @@
-import type { Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleProvider } from "./provider-registration.js";
 
@@ -38,6 +38,87 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it("keeps runtime context append-only through a tool loop", async () => {
+    const id = "gemini-4-neon";
+    const requestModel = { ...model, id };
+    const provider = buildGoogleProvider();
+    const selected = select(requestModel);
+    assert(selected, "Google must own the Interactions stream");
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "google",
+      modelId: id,
+      streamFn: selected,
+    });
+    assert(wrapped, "Google must provide the transport wrapper");
+    const payloads: Array<{ input: unknown[] }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        if (typeof init?.body !== "string") {
+          throw new Error("Expected serialized Interactions input");
+        }
+        payloads.push(JSON.parse(init.body));
+        return success();
+      }),
+    );
+    const first = await (
+      await wrapped(requestModel, context, { apiKey: "synthetic-key" })
+    ).result();
+    const messages: Context["messages"] = [
+      ...context.messages,
+      first,
+      { role: "user", content: "Which project is current?", timestamp: 1 },
+      {
+        role: "user",
+        content: "The current project is amber.",
+        timestamp: 2,
+        runtimeContext: {},
+      },
+    ];
+    const toolContext = {
+      messages,
+      tools: [{ name: "lookup", description: "Look up", parameters: { type: "object" } }],
+    };
+    const result = await (
+      await wrapped(requestModel, toolContext, { apiKey: "synthetic-key" })
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    const toolLoop = await (
+      await wrapped(
+        requestModel,
+        {
+          ...toolContext,
+          messages: [
+            ...messages,
+            {
+              ...result,
+              content: [{ type: "toolCall", id: "lookup_1", name: "lookup", arguments: {} }],
+              stopReason: "toolUse",
+            },
+            {
+              role: "toolResult",
+              toolCallId: "lookup_1",
+              toolName: "lookup",
+              content: [{ type: "text", text: "Amber project details" }],
+              isError: false,
+              timestamp: 3,
+            },
+          ],
+        },
+        { apiKey: "synthetic-key" },
+      )
+    ).result();
+    expect(toolLoop.stopReason).toBe("stop");
+    const request = payloads[1]?.input;
+    expect(payloads[2]?.input.slice(0, request?.length)).toEqual(request);
+    expect(request).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "hello" }] },
+      { type: "model_output", content: [{ type: "text", text: "recovered" }] },
+      { type: "user_input", content: [{ type: "text", text: "Which project is current?" }] },
+      { type: "user_input", content: [{ type: "text", text: "The current project is amber." }] },
+    ]);
+  });
+
   it.each([
     { proxy: { mode: "explicit-proxy", url: "http://8.8.8.8:8080" } },
     { tls: { insecureSkipVerify: false } },

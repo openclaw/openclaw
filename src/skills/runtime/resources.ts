@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,10 @@ import { acquireFileLock } from "../../infra/file-lock.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../../plugins/bundled-dir.js";
+import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
+import { isPathInside } from "../../plugins/path-safety.js";
+import { pluginCacheRealpathSync } from "../../plugins/plugin-cache-files.js";
 import {
   copyExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
@@ -40,19 +45,16 @@ import {
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
-import {
-  createSyntheticSourceInfo,
-  escapeSkillXml,
-  type Skill,
-} from "../loading/skill-contract.js";
+import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
-import { parseSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
+import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
+import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import { resolveSkillResourceCandidates } from "./resource-candidates.js";
+import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
 
@@ -90,6 +92,21 @@ export async function resolveExplicitSkillResource(
   );
 }
 
+function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
+  if (resolveSkillTelemetrySource(skill) === "bundled") {
+    return true;
+  }
+  // Plugin skills retain a generated plugin-skills symlink; trust its opened target.
+  const bundledPluginsDir = areBundledPluginsDisabled() ? undefined : resolveBundledPluginsDir();
+  if (
+    bundledPluginsDir &&
+    isPathInside(pluginCacheRealpathSync(bundledPluginsDir) ?? bundledPluginsDir, rootRealPath)
+  ) {
+    return true;
+  }
+  return !shouldRejectHardlinkedPluginFiles({ origin: "workspace", rootDir: rootRealPath });
+}
+
 export async function readSkillResourceFiles(
   skill: Skill,
   options: {
@@ -100,6 +117,7 @@ export async function readSkillResourceFiles(
   try {
     return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
       symlinks: "follow-within-root",
+      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {
@@ -196,7 +214,7 @@ export async function prepareSkillResourceDelivery(
       )
     : [];
   library.assertCurrent();
-  const candidates = resolveSkillResourceCandidates(snapshot, libraryEntries)!;
+  const candidates = resolveSkillResourceCandidates(snapshot, libraryEntries);
   for (const selected of explicitSelections) {
     if (
       selected.path.startsWith("node://") ||
@@ -377,7 +395,21 @@ export async function prepareSkillResourceDelivery(
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
       description: skill.description,
       revision: bundle.revision,
-      files,
+      // Delivery is turn-local: favor wire size over the library reader's one-byte strings.
+      // Node RPCs escape this JSON again inside paramsJSON; binary resources stay base64.
+      files: bundle.files.map(({ path: filePath, bytes, executable }) => {
+        const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+        const file: SkillLibraryFile =
+          text !== undefined &&
+          Buffer.byteLength(JSON.stringify(JSON.stringify(text))) <=
+            Math.ceil(bytes.length / 3) * 4 + 6
+            ? { path: filePath, content: text }
+            : { path: filePath, content: bytes.toString("base64"), encoding: "base64" };
+        if (executable) {
+          file.executable = true;
+        }
+        return file;
+      }),
     });
   }
   const delivery = {
@@ -494,41 +526,39 @@ export async function materializeSkillResources(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
         text,
       );
+    const snapshot = {
+      skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
+      resolvedSkills,
+      discoverySkills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
+      prompt: formatSkillsForPromptBounded({
+        skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
+        preserveOrder: true,
+      }),
+    };
+    prepareSkillReadIndex(snapshot);
     return {
       directory,
-      snapshot: {
-        skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
-        resolvedSkills,
-        discoverySkills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
-        prompt: formatSkillsForPromptBounded({
-          skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
-          preserveOrder: true,
-        }),
-      },
+      snapshot,
+      // Prompts and user text both arrive here. Only the one catalog block maps by name (its XML
+      // locations may be compact); all other text, location-shaped or not, gets raw path rewrites.
       rewriteReferences: (text: string) => {
-        let cursor = Math.max(0, text.indexOf("<available_skills>\n"));
-        const parts = [rewritePaths(text.slice(0, cursor))];
-        for (const { name, location } of parseSkillsPromptCatalog(text)) {
-          const nameStart = text.indexOf(`<name>${escapeSkillXml(name)}</name>`, cursor);
-          const tag = `<location>${escapeSkillXml(location)}</location>`;
-          const start = nameStart < 0 ? -1 : text.indexOf(tag, nameStart);
-          if (start < 0) {
-            continue;
-          }
-          const named = pathMappings.filter((mapping) => mapping[2] === name);
-          const exact = named.filter(([source]) => source === location);
-          const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
-          const targets = [...new Set(candidates.map(([, target]) => target))];
-          const target = targets.length === 1 ? targets[0]! : location;
-          // Catalog locations are XML and may be compact; other references retain raw path syntax.
-          parts.push(
-            rewritePaths(text.slice(cursor, start)),
-            `<location>${escapeSkillXml(target)}</location>`,
+        const mapped = mapSkillsPromptCatalog(
+          text,
+          (name, location) => {
+            const named = pathMappings.filter((mapping) => mapping[2] === name);
+            const exact = named.filter(([source]) => source === location);
+            const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
+            const targets = [...new Set(candidates.map(([, target]) => target))];
+            return targets.length === 1 ? { location: targets[0]! } : undefined;
+          },
+          rewritePaths,
+        );
+        if (mapped === undefined && `\n${text}\n`.split("\n<available_skills>\n").length > 2) {
+          log.warn(
+            "Skill catalog locations not moved: the prompt holds more than one <available_skills> block (a workspace file likely contains a catalog-shaped example). Remove it so skills can be read.",
           );
-          cursor = start + tag.length;
         }
-        parts.push(rewritePaths(text.slice(cursor)));
-        return parts.join("");
+        return mapped ?? rewritePaths(text);
       },
       cleanup,
     };

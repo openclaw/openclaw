@@ -5,28 +5,48 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     view: {
-      activityDetails: "View activity details",
       workingDetails: "Agent is working. View details",
     },
     composer: {
+      textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
-      usePrediction: "Use suggestion",
-      predictionShortcut: "Tab",
-      dismissPrediction: "Dismiss suggestion",
+      workspaceRemoved: "This conversation’s workspace was removed.",
+      predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
+      proposal: {
+        use: "Use",
+        dismiss: "Dismiss",
+        dismissKey: "Esc",
+        useKey: "Tab",
+        undo: "Undo",
+        notSent: "not sent",
+        replacesDraft: "replaces your draft · not sent",
+        accepted: "Draft replaced",
+        available:
+          "{title}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
+        unavailable:
+          "This composer can’t show suggested drafts. Switch back to the built-in composer and try again.",
+      },
+      task: {
+        cancel: "Cancel",
+        starting: "Starting",
+        failedTitle: "Couldn’t finish",
+        draftUnchanged: "your draft is unchanged",
+        retry: "Try again",
+        working: "{title}. Your draft won’t change until you choose.",
+        failed: "{title} couldn’t finish. Your draft is unchanged.",
+      },
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model…",
-      responding: "{name} is responding…",
-      sendingMessage: "Sending message…",
-      working: "{name} is working…",
+      preparingModel: "Preparing model",
+      responding: "{name} is responding",
+      sendingMessage: "Sending message",
+      working: "{name} is working",
       runDone: "Done",
       runInterrupted: "Interrupted",
       localCancellationCaveat: "Cancellation requested; the local model may still be finishing.",
-      compactingContext: "Compacting context…",
-      contextCompacted: "Context compacted",
       fallbackActive: "Fallback active: {model}",
       modelFallbackEvent: "Model fallback: {from} → {to}",
       modelRestoredEvent: "Returned to selected model: {from} → {to}",
@@ -64,10 +84,6 @@ const catalog = {
         adminBlocked: "You need admin access to manage MCP servers.",
         savingBlocked: "Saving… Try again in a moment.",
       },
-      overrides: {
-        count: "{count} overrides",
-        countOne: "{count} override",
-      },
       contextUsage: {
         title: "Context usage details",
         percentUsed: "Context: {pct}% used",
@@ -78,6 +94,10 @@ const catalog = {
         inputShort: "In",
         outputShort: "Out",
         costShort: "Cost",
+        cacheShort: "Cache",
+        cacheHitRate: "Prompt tokens read from cache",
+        sessionTotal: "Session total",
+        unpriced: "Unpriced",
         quotaAccountUnknown: "Quota account unknown",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
@@ -97,6 +117,8 @@ const catalog = {
       cameraBusy: "The camera is busy or unavailable to the browser.",
       cameraFallback: "Camera {number}",
       cameraInput: "Camera",
+      cameraInsecureContext:
+        "Camera access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       cameraListUnsupported: "This browser cannot list cameras.",
       cameraNoneFound: "No camera was found.",
       cameraPageInactive: "Cameras are unavailable while this page is inactive.",
@@ -112,7 +134,10 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       microphoneInput: "Microphone input",
+      microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
+      microphoneInsecureContext:
+        "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       microphoneListUnsupported: "This browser cannot list microphone inputs.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
@@ -123,14 +148,12 @@ const catalog = {
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
+      splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
+      splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
-      holdToRecordSetting: "Hold the mic button to dictate",
-      holdToDictate: "Hold to dictate",
-      holdToRecordSettingDescription:
-        "Hold until dictation starts, then release and keep speaking. Tap Stop to insert the transcript.",
       dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
       dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
@@ -138,8 +161,9 @@ const catalog = {
       dictationInterruptedRecovery:
         "Captured text was inserted. Check your connection and try again.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
-      dictationFinalizing: "Finishing dictation…",
+      dictationFinalizing: "Transcribing…",
       dictationListening: "Listening…",
+      dictationStarting: "Starting microphone…",
       dictationStopAndKeep: "Stop and keep text",
       realtimeTalkCancellationRejected: "Realtime output cancellation was not accepted.",
       realtimeTalkMissingTurnIdentity: "Realtime output is missing its turn identity.",
@@ -150,8 +174,6 @@ const catalog = {
         "The selected microphone is unavailable. Choose another input or System default.",
       selectedCameraUnavailable:
         "The selected camera is unavailable. Choose another camera or System default.",
-      startVoiceInput: "Start voice input",
-      voiceGestureHint: "Tap for voice chat · Hold to dictate",
       stillListening: "Still listening",
       stopVoiceInput: "Stop voice input",
       systemDefaultMicrophone: "System default",
@@ -164,6 +186,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      removeFailed:
+        "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
+      discardFailed:
+        "Couldn’t confirm that your browser discarded this message. If Discard is still available, try it again.",
       draftStorageFailed:
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
@@ -193,7 +219,7 @@ const catalog = {
       retryQueuedMessage: "Retry queued message",
       discard: "Discard",
       discardPendingMessage:
-        "Discard this local pending copy. This does not cancel a message already received by the Gateway.",
+        "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
       resume: "Resume",
@@ -211,7 +237,7 @@ const catalog = {
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
-        pausedByStopReason: "You stopped the run",
+        pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
@@ -225,13 +251,16 @@ const catalog = {
       empty: "No people found",
       truncated: "Keep typing to find more people.",
       online: "Online",
+      invitePending: "Invited · pending",
+      inviteNew: "Invite someone new…",
       unavailable: "Could not load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
-      selectedLabel: "Will notify",
-      selected: "Will notify: {names}",
+      selectedLabel: "Notify or invite",
+      invite:
+        "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
       remove: "Remove mention",
       restoreFailed:
         "Mention selection could not be restored. Edit this message and select its recipients again.",
@@ -264,7 +293,7 @@ const catalog = {
       outboxPayloadCapacity:
         "Browser attachment storage is full. Try a smaller batch or send/discard queued messages to free space. No new message was sent; your input is retained.",
       outboxPayloadUnavailable:
-        "Browser attachment storage is unavailable. Allow browser storage and close older dashboard tabs before reconnecting and retrying. No new message was sent.",
+        "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent.",
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The session switched branches — review and resend.",
@@ -306,15 +335,17 @@ const catalog = {
         "Could not preview this file. Text previews require UTF-8 files up to 256 KiB. Download it to read the full file.",
       htmlPreviewUnavailable:
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
+      emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Could not attach file. Try again.",
       imagesOnly: "Side chat accepts image attachments only.",
       tooLarge: "Too large to send: {names}{more}",
       tooLargeToast: "File too large. Try a smaller file.",
       openOriginal: "Open original",
+      compressionRequired: "Video is too large to send. Compress a copy or remove it.",
+      compressingVideo: "Compressing video…",
       compressToFit: "Compress to fit",
       retryCompression: "Retry compression",
-      compressionHint:
-        "Video is too large. Compress a copy on this device; the original stays unchanged.",
+      compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
       compressing: "Compressing · {progress}%",
       compressionUnsupported: "This browser cannot compress this video.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",
@@ -323,10 +354,12 @@ const catalog = {
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
+      retryFor: "{action} {name}",
       failureDeliveryFailed: "Delivery failed. Try sending this file again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
+      showInChatFor: "Show {name} in chat",
       failureInvalidReference:
         "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
       failureFileNotFound: "File not found. Check the path and try again.",

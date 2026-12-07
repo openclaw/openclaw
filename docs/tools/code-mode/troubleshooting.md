@@ -51,11 +51,6 @@ checks. Correct the source and submit a new `exec`; OpenClaw does not repair
 or replay it automatically. Exceptions thrown by valid guest code, including
 `SyntaxError`, remain runtime failures.
 
-The current parser has a known limitation with division immediately after an
-optional keyword-named property, such as `value?.return / 2 / 3`. This is valid
-JavaScript, but source preparation rejects it before tool dispatch. Parenthesize
-the property access: `(value?.return) / 2 / 3`.
-
 Errors returned to the guest are plain data; host `Error` instances, stack
 objects and prototypes are not passed through the JSON result bridge. This
 bridge contract does not make the Node executor a security boundary; see
@@ -130,7 +125,12 @@ infrastructure failures, and output-contract violations remain errors. A bridge
 rejection is logged once at its host boundary, including when the guest catches
 it; an uncaught rejection does not add a second projected error record.
 The server record includes a bounded error category and failure kind, without
-message or tool content. Serialized worker errors are restored before
+message or tool content. When a catalog tool rejects input, the warning names
+its callable. Schema rejections also report why validation failed and the
+nearest declared field, or `<root>` for the whole input. Undeclared keys,
+argument values, and tool error messages stay out of the warning. A tool that
+rejects otherwise valid input may not identify a field.
+Serialized worker errors are restored before
 classification; `errorCategory: "object"` in older builds can represent an
 ordinary input or guest Error serialized across the worker boundary.
 It includes session, agent-run, Code Mode run, outer tool-call, bridge-request,

@@ -1,7 +1,6 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
-import type { AssistantMessage, ThinkingContent } from "../llm/types.js";
+import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
   isAssistantTextContentBlockType,
@@ -16,6 +15,7 @@ import {
   createTextProjection,
   trimTextFilter,
   trimTextPreservingCode,
+  type TextFilter,
 } from "../shared/text/text-projection.js";
 import {
   sanitizeUserFacingText,
@@ -26,7 +26,7 @@ import type { AgentMessage } from "./runtime/index.js";
 
 export { stripDowngradedToolCallText } from "../shared/text/downgraded-tool-call-text.js";
 
-export function isAssistantMessage(msg: AgentMessage | undefined): msg is AssistantMessage {
+export function isAssistantMessage(msg: AgentMessage | undefined): msg is AssistantHistoryMessage {
   return msg?.role === "assistant";
 }
 
@@ -74,19 +74,49 @@ export function createAssistantVisibleStreamText(
   ]);
 }
 
-function finalizeAssistantExtraction(
-  errorContext: boolean,
-  extracted: string,
-  projection?: ReturnType<typeof createTextProjection>,
-): string {
-  if (errorContext) {
-    return renderUserFacingText(extracted, { errorContext: true });
+export function createAssistantCommentaryProjection(
+  earlierParts: readonly string[] = [],
+  breaks: readonly number[] = [],
+) {
+  const join = (parts: readonly string[]) =>
+    parts
+      .map((part) => trimTextPreservingCode(part))
+      .filter(Boolean)
+      .join("\n");
+  const prepend = (prefix: string): TextFilter[] =>
+    prefix
+      ? [
+          {
+            transform: (tail) => (tail ? `${prefix}\n${tail}` : prefix),
+            create() {
+              let hadTail = false;
+              return ({ text, delta }) => {
+                const append = !hadTail && text && delta !== null ? `\n${delta}` : delta;
+                hadTail = Boolean(text);
+                return { text: text ? `${prefix}\n${text}` : prefix, delta: append };
+              };
+            },
+          },
+        ]
+      : [];
+  let start = 0;
+  const visiblePrefix: string[] = [];
+  for (const end of breaks) {
+    visiblePrefix.push(sanitizeAssistantText(join(earlierParts.slice(start, end)), "commentary"));
+    start = end;
   }
-  return projection
-    ? (extracted.startsWith(projection.source)
-        ? projection.append(extracted.slice(projection.source.length), extracted)
-        : projection.replace(extracted)
-      ).text
+  return createTextProjection([
+    trimTextFilter("both", { preserveCodeIndentation: true }),
+    ...prepend(join(earlierParts.slice(start))),
+    ...assistantVisibleTextFilters("delivery"),
+    ...prepend(visiblePrefix.filter(Boolean).join("\n")),
+    ...userFacingTextFilters(),
+  ]);
+}
+
+function finalizeAssistantExtraction(errorContext: boolean, extracted: string): string {
+  return errorContext
+    ? renderUserFacingText(extracted, { errorContext: true })
     : sanitizeUserFacingText(extracted);
 }
 
@@ -100,7 +130,6 @@ function prepareEmbeddedAssistantTextForPhase(
   msg: AssistantTextSource,
   requestedPhase: AssistantPhase,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
-  projection?: ReturnType<typeof createTextProjection>,
 ): () => string {
   // Replacement callbacks own their text; source snapshots project inside their callback.
   const nativeToolMarkerBlocks =
@@ -110,7 +139,7 @@ function prepareEmbeddedAssistantTextForPhase(
   const prepareRender = (selectedPhase: AssistantPhase | undefined, renderText: () => string) => {
     const errorContext = msg.stopReason === "error";
     return () => {
-      const extracted = finalizeAssistantExtraction(errorContext, renderText(), projection);
+      const extracted = finalizeAssistantExtraction(errorContext, renderText());
       return selectedPhase === "final_answer" && !extracted.trim() ? "" : extracted;
     };
   };
@@ -230,14 +259,13 @@ export function extractAssistantVisibleText(
 }
 
 export function extractAssistantCommentaryText(
-  msg: AssistantMessage,
+  msg: AssistantTextSource,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
-  projection?: ReturnType<typeof createTextProjection>,
 ): string {
-  return prepareEmbeddedAssistantTextForPhase(msg, "commentary", prepareText, projection)();
+  return prepareEmbeddedAssistantTextForPhase(msg, "commentary", prepareText)();
 }
 
-export function extractEmbeddedAssistantText(msg: AssistantMessage): string {
+export function extractEmbeddedAssistantText(msg: AssistantHistoryMessage): string {
   const extracted =
     extractTextFromChatContent(msg.content, {
       sanitizeText: (text) => sanitizeAssistantText(text),
@@ -247,12 +275,12 @@ export function extractEmbeddedAssistantText(msg: AssistantMessage): string {
   // Only apply keyword-based error rewrites when the assistant message is actually an error.
   // Otherwise normal prose that *mentions* errors (e.g. "context overflow") can get clobbered.
   // Gate on stopReason only — a non-error response with an errorMessage set (e.g. from a
-  // background tool failure) should not have its content rewritten (#13935).
+  // background tool failure) should not have its content rewritten.
   return finalizeAssistantExtraction(msg.stopReason === "error", extracted);
 }
 
 /** Extract native thinking block text; signature-only blocks (no summary) surface nothing. */
-export function extractAssistantThinking(msg: AssistantMessage): string {
+export function extractAssistantThinking(msg: AssistantHistoryMessage): string {
   if (!Array.isArray(msg.content)) {
     return "";
   }
@@ -286,7 +314,7 @@ export function createAssistantThinkingStream() {
     get text() {
       return reasoningText;
     },
-    update(input: string | AssistantMessage["content"], fallback?: string) {
+    update(input: string | AssistantHistoryMessage["content"], fallback?: string) {
       let tail: ThinkingContent | undefined;
       let prefixLength = 0;
       let prefixUnchanged = typeof input !== "string" && reasoningRaw !== undefined;
@@ -455,7 +483,7 @@ function splitThinkingTaggedText(text: string): ThinkTaggedSplitBlock[] | null {
   return blocks.some((block) => block.type === "thinking") ? blocks : null;
 }
 
-export function promoteThinkingTagsToBlocks(message: AssistantMessage): void {
+export function promoteThinkingTagsToBlocks(message: AssistantHistoryMessage): void {
   if (
     !Array.isArray(message.content) ||
     message.content.some((block) => block && typeof block === "object" && block.type === "thinking")
@@ -463,7 +491,7 @@ export function promoteThinkingTagsToBlocks(message: AssistantMessage): void {
     return;
   }
 
-  const next: AssistantMessage["content"] = [];
+  const next: AssistantHistoryMessage["content"] = [];
   let changed = false;
 
   for (const block of message.content) {
@@ -493,7 +521,6 @@ export function promoteThinkingTagsToBlocks(message: AssistantMessage): void {
     return;
   }
   message.content = next;
-  stripCompactionReplayCheckpointInPlace(message);
 }
 
 export function extractThinkingFromTaggedText(text: string): string {

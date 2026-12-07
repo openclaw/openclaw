@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import {
@@ -10,14 +11,17 @@ import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { AgentDatabaseOperations } from "../../state/openclaw-agent-execution-contract.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { retainConversationBindingFacts } from "./conversation-binding-facts.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
-import { normalizeStoredConversationRef } from "./conversation-record-policy.js";
+import {
+  isUnobservedDirectParticipant,
+  normalizeStoredConversationRef,
+} from "./conversation-record-policy.js";
 import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { withConversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
@@ -363,9 +367,17 @@ export async function registerConversationAddresses(
       });
     },
   };
-  const execution = captureOpenClawAgentDatabaseExecution(options);
+  const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
+    (execution) => ok(execution),
+    (error: unknown) => err<never, unknown>(error),
+  );
   try {
     return await runOpenClawAgentWorkerWrite(options, async () => {
+      const acquired = await captured;
+      if (!acquired.ok) {
+        throw acquired.error;
+      }
+      const execution = acquired.value;
       const eligible = selectCurrent();
       input.identities = input.identities.filter((_, index) => eligible[index]);
       if (input.identities.length === 0) {
@@ -401,7 +413,10 @@ export async function registerConversationAddresses(
       );
     });
   } finally {
-    await execution.release();
+    const acquired = await captured;
+    if (acquired.ok) {
+      await acquired.value.release();
+    }
   }
 }
 
@@ -441,11 +456,19 @@ export async function withConversationAuthority<T>(
     return await select(facts)();
   }
   const { options } = pinConversationDatabaseScope(scope);
-  const execution = captureOpenClawAgentDatabaseExecution(options);
+  const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
+    (execution) => ok(execution),
+    (error: unknown) => err<never, unknown>(error),
+  );
   let consumed: Promise<{ ok: true; value: T } | { ok: false; error: unknown }> | undefined;
   try {
     try {
       await runOpenClawAgentWorkerWrite(options, async () => {
+        const acquired = await captured;
+        if (!acquired.ok) {
+          throw acquired.error;
+        }
+        const execution = acquired.value;
         const settled = await execution.runExisting(
           {
             assertCurrent() {},
@@ -492,7 +515,10 @@ export async function withConversationAuthority<T>(
         }
       });
     } finally {
-      await execution.release();
+      const acquired = await captured;
+      if (acquired.ok) {
+        await acquired.value.release();
+      }
     }
   } catch (cause) {
     if (!consumed) {
@@ -563,11 +589,14 @@ export async function resolveCurrentConversationSessionAsync(
     : undefined;
 }
 
-/** Finds an unambiguous live owner using recorded delivery coordinates, never inferred peer kind. */
+/** Finds the one chat session (inbound or exact route bound) for recorded delivery coordinates. */
 export async function resolveCurrentConversationByDelivery(
   scope: ConversationRegistryScope,
   address: { channel: string; accountId: string; target: string; threadId?: string },
-): Promise<{ conversation?: ConversationRecord; ambiguous?: true }> {
+): Promise<
+  | { conversation?: ConversationRecord; ambiguous?: false }
+  | { ambiguous: true; primaryToConfirm?: ConversationRecord }
+> {
   const conversations = await readConversationsAsync(scope, {
     channel: address.channel,
     deliveryAddress: address,
@@ -582,6 +611,15 @@ export async function resolveCurrentConversationByDelivery(
         candidate.conversationRef !== conversation?.conversationRef,
     )
   ) {
+    // Only an exact channel route can distinguish a group or channel from a stale DM hint.
+    // Two primary bindings, two DMs, or an observed participant are genuinely ambiguous.
+    const primary = conversations.find((row) => row.role === "primary" && row.kind !== "direct");
+    if (
+      primary &&
+      conversations.every((row) => row === primary || isUnobservedDirectParticipant(row))
+    ) {
+      return { ambiguous: true, primaryToConfirm: primary };
+    }
     return { ambiguous: true };
   }
   return { conversation };

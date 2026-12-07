@@ -64,7 +64,7 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
   `fetchedAt`, `tookMs`, and `text`
 - Optional `cached: true` on a cache hit
 - Optional `spill: { path, chars, truncated? }` when truncated content was written
-  to a private temporary file; `truncated` is present only when that file contains
+  to a private file in the conversation's temp folder; `truncated` is present only when that file contains
   partial source content
 
 `length` is the wrapped `text` length. `rawLength` is the extracted content length
@@ -91,7 +91,8 @@ truncated. The caller's requested URL is preserved.
     header. Blocks private/internal hostnames and re-checks redirects.
   </Step>
   <Step title="Extract">
-    Runs Readability (main-content extraction) on the HTML response.
+    Runs Readability (main-content extraction) on a background worker so HTML
+    parsing does not block the Gateway.
   </Step>
   <Step title="Fallback (optional)">
     If Readability fails and a fetch provider is available, retries through
@@ -99,7 +100,8 @@ truncated. The caller's requested URL is preserved.
   </Step>
   <Step title="Cache">
     Results are cached for 15 minutes (configurable) to reduce repeated
-    fetches of the same URL.
+    fetches of the same URL. A result is reused only if it was fetched with the
+    same effective `maxResponseBytes` limit.
   </Step>
 </Steps>
 
@@ -133,6 +135,10 @@ ignores cancellation. Already-canceled calls reject even when a cached result
 exists. If cancellation occurs during fetching, fallback processing, or
 connection cleanup, OpenClaw rejects the call instead of returning success or
 adding a result to the fetch cache.
+
+Readability extraction stops waiting when the fetch is canceled or its request
+timeout expires. Extraction already admitted to a worker finishes under the
+existing HTML limits; its late result is discarded.
 
 ## Config
 
@@ -169,6 +175,8 @@ adding a result to the fetch cache.
 ```
 
 ## Firecrawl fallback
+
+For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. If a redirect removes the filename, the original link still identifies the document when the response and final URL do not. When the response type and selected filename do not identify a known format, `web_fetch` checks a bounded prefix of the downloaded bytes, so script URLs can still return readable documents. Specific content types and recognized filenames, including text filenames, retain precedence. If no provider is available, it reports that it cannot read the document instead of returning the file as text. CSV downloads served with the legacy Excel content type (`application/vnd.ms-excel`) can still be read directly, without a provider.
 
 If Readability extraction fails, `web_fetch` can fall back to
 [Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:
@@ -229,6 +237,11 @@ Current runtime behavior:
   official Firecrawl plugin; third-party external fetch plugins stay excluded.
 - If Readability is disabled, `web_fetch` skips straight to the selected
   provider fallback. If no provider is available, the request fails.
+- Providers follow redirects on their own, outside the host policy. When
+  `ssrfPolicy.blockedHostnames` or a hostname allowlist is set, `web_fetch`
+  skips the provider fallback and returns the direct-fetch error. Otherwise a
+  provider result whose reported final URL is on a blocked or private host is
+  refused.
 
 ## Custom request headers
 
@@ -312,6 +325,9 @@ arguments to retrieve the omitted content. Saved output retains the untrusted-co
 warning and is capped at 2,000,000 characters; `spill.truncated` indicates an
 incomplete saved response.
 
+This also applies when Firecrawl extracts a document: a short inline limit does
+not discard the rest of the extracted text from the saved file.
+
 Local Docker and Podman sandboxes save this output in their existing private
 input-staging area, accessible through the sandbox reader. Cached saved paths remain
 scoped to the requesting session and sandbox workspace. Recovery also works when
@@ -330,7 +346,7 @@ path. An unsuccessful save is not cached.
   32000-10000000) before parsing; oversized responses are truncated with a warning
 - Private/internal hostnames are blocked
 - `tools.web.fetch.ssrfPolicy.allowedHostnames` allows exact trusted hosts while leaving other private/internal targets blocked
-- `tools.web.fetch.ssrfPolicy.blockedHostnames` denies exact hosts and wildcard subdomains before DNS and allow rules, including on redirects and with private-network access enabled. For example, `["tracker.example.com", "*.ads.example.com"]` blocks those hosts without requiring a full allowlist. Wildcards do not match the apex; add `ads.example.com` separately to block it. Matching ignores case and trailing dots; use ASCII/Punycode for internationalized domains. Empty or unset adds no denials
+- `tools.web.fetch.ssrfPolicy.blockedHostnames` denies exact hosts and wildcard subdomains before DNS and allow rules, including on redirects and with private-network access enabled. For example, `["tracker.example.com", "*.ads.example.com"]` blocks those hosts without requiring a full allowlist. Wildcards do not match the apex; add `ads.example.com` separately to block it. Matching ignores case and trailing dots; use ASCII/Punycode for internationalized domains. Empty or unset adds no denials. The same deny list also applies when OpenClaw downloads remote media to send to a channel, including `message` tool attachments and sends and channel reply media; the other `ssrfPolicy` settings do not
 - `tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork` broadly permits private-network targets; enable it only when model-selected URLs are trusted in this deployment
 - `tools.web.fetch.ssrfPolicy.allowRfc2544BenchmarkRange` and
   `tools.web.fetch.ssrfPolicy.allowIpv6UniqueLocalRange` are narrow opt-ins

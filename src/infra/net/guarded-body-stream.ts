@@ -42,6 +42,8 @@ type BodyStreamOptions = {
   cleanup: () => Promise<void> | void;
   refreshTimeout?: () => void;
   signal?: AbortSignal;
+  /** Adds request-owner diagnostics before releasing the failed body's resources. */
+  mapError?: (error: unknown) => Promise<unknown>;
 };
 
 function wrapBodyStream(
@@ -93,12 +95,13 @@ function wrapBodyStream(
             if (finalized) {
               return;
             }
+            const failure = params.mapError ? await params.mapError(error) : error;
             // The SDK response contract exposes release failures; guarded streams
             // report the source failure immediately and release resources best-effort.
             if (errorSource === "release") {
               await finalize();
             }
-            controller.error(error);
+            controller.error(failure);
             await finalize();
           };
           onChunk = (chunk) => {
@@ -141,33 +144,47 @@ export function wrapGuardedBodyStream(params: BodyStreamOptions): ReadableStream
 }
 
 /** Preserves post-header request cancellation around runtime fetch body streams. */
-export function responseWithAbortSignal(response: Response, signal?: AbortSignal): Response {
+export function responseWithAbortSignal(
+  response: Response,
+  signal?: AbortSignal,
+  cleanup: () => void = () => {},
+): Response {
   if (!response.body || !signal) {
+    cleanup();
     return response;
   }
   const wrapped = new Response(
-    wrapBodyStream({ body: response.body, cleanup: () => {}, signal }, "cancellation"),
+    wrapBodyStream({ body: response.body, cleanup, signal }, "cancellation"),
     {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
     },
   );
-  const applyMetadata = (target: Response): Response => {
-    Object.defineProperties(target, {
-      headers: { value: response.headers },
-      url: { value: response.url },
-      redirected: { value: response.redirected },
-      type: { value: response.type },
-      clone: {
-        configurable: true,
-        value: (): Response => applyMetadata(Response.prototype.clone.call(target)),
-        writable: true,
-      },
-    });
-    return target;
-  };
-  return applyMetadata(wrapped);
+  return preserveResponseMetadata(response, wrapped, response.headers);
+}
+
+function preserveResponseMetadata(
+  response: Response,
+  target: Response,
+  headers?: Headers,
+): Response {
+  // Abort wrappers retain the original header guard; release wrappers keep native header copies.
+  if (headers) {
+    Object.defineProperty(target, "headers", { value: headers });
+  }
+  Object.defineProperties(target, {
+    url: { value: response.url },
+    redirected: { value: response.redirected },
+    type: { value: response.type },
+    clone: {
+      configurable: true,
+      value: (): Response =>
+        preserveResponseMetadata(response, Response.prototype.clone.call(target), headers),
+      writable: true,
+    },
+  });
+  return target;
 }
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
@@ -184,9 +201,12 @@ export function responseWithRelease(response: Response, release: () => Promise<v
     });
     return response;
   }
-  return new Response(wrapBodyStream({ body: response.body, cleanup: release }, "release"), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return preserveResponseMetadata(
+    response,
+    new Response(wrapBodyStream({ body: response.body, cleanup: release }, "release"), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+  );
 }

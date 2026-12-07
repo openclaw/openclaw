@@ -36,6 +36,8 @@ export class RealVault {
       records: import("./model.js").LoadedRecord[],
       access: VaultAccess,
       evidence: import("./evidence-files.js").EvidenceInspector,
+      manifest: Manifest,
+      files: ScanCache["files"],
     ) => void,
   ) {}
   async identity() {
@@ -132,12 +134,12 @@ export class RealVault {
         access.scope,
         missing,
         this.observe
-          ? (records, _, evidence) => this.observe!(records, access, evidence)
+          ? (records, _, evidence, files) =>
+              this.observe!(records, access, evidence, before.manifest, files)
           : undefined,
         cache,
       ),
     );
-    access.assertCurrent();
     const after = await this.identity();
     if (
       JSON.stringify(after) !== JSON.stringify(before) ||
@@ -146,6 +148,7 @@ export class RealVault {
     ) {
       throw unavailable();
     }
+    access.assertCurrent();
     return result;
   }
 }

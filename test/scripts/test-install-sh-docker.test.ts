@@ -339,22 +339,26 @@ const UPDATE_URL = "http://candidate.invalid/openclaw.tgz";
 function runUpdateJson(
   payload: {
     status: string;
+    phase?: string;
+    runId?: string;
     reason?: string;
     before: { version: string; buildId?: string };
-    after: { version: string; buildId?: string };
-    steps: Record<string, unknown>[];
+    after?: { version: string; buildId?: string };
+    steps: readonly Record<string, unknown>[];
+    target?: Record<string, unknown>;
+    run?: unknown;
   },
   env: NodeJS.ProcessEnv = {},
 ) {
   return runCommand(testNodeExecPath, ["-"], {
     input: extractScript(
       SMOKE_RUNNER_PATH,
-      /UPDATE_JSON="\$UPDATE_JSON" \\\n[\s\S]*?node - <<'NODE'\n([\s\S]*?)\nNODE\n\n {2}echo "==> Verify updated version"/u,
+      /UPDATE_JSON="\$UPDATE_JSON" \\\n[\s\S]*?node - <<'NODE'\n([\s\S]*?)\nNODE\n/u,
     ),
     env: {
       ...process.env,
       UPDATE_JSON: JSON.stringify(payload),
-      UPDATE_EXPECT_VERSION: payload.after.version,
+      UPDATE_EXPECT_VERSION: payload.after?.version ?? payload.before.version,
       UPDATE_BASELINE_VERSION: payload.before.version,
       UPDATE_TAG_URL: UPDATE_URL,
       ...env,
@@ -815,10 +819,12 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
       "unset HOME; source scripts/docker/install-sh-common/version-parse.sh; resolve_npm_config_path_value '~/.npmrc'",
     );
     expect(noHomeResult.status, noHomeResult.stderr).toBe(0);
+    const noHomeEnv = { ...process.env };
+    delete noHomeEnv.HOME;
     const nativeHomeResult = runCommand(
       process.execPath,
-      ["-e", "delete process.env.HOME; process.stdout.write(require('node:os').homedir())"],
-      { env: process.env },
+      ["-e", "process.stdout.write(require('node:os').homedir())"],
+      { env: noHomeEnv },
     );
     expect(nativeHomeResult.status, nativeHomeResult.stderr).toBe(0);
     expect(noHomeResult.stdout).toBe(join(nativeHomeResult.stdout, ".npmrc"));
@@ -1346,6 +1352,8 @@ printf 'command-status=%s\\n' "$command_result"
 
   it.runIf(process.platform !== "win32").each([
     { scenario: "idle", exitCode: 0, updateCount: 2 },
+    { scenario: "resident activation", exitCode: 0, updateCount: 2 },
+    { scenario: "resident rollback", exitCode: 1, updateCount: 1 },
     { scenario: "candidate refusal", exitCode: 21, updateCount: 2 },
     { scenario: "live process", exitCode: 1, updateCount: 0 },
     { scenario: "service definition", exitCode: 1, updateCount: 0 },
@@ -1359,6 +1367,7 @@ printf 'command-status=%s\\n' "$command_result"
       const globalRoot = join(root, "node_modules");
       const versionFile = join(root, "version");
       const callsFile = join(root, "updates.jsonl");
+      const gatewayEvents = join(root, "gateway.jsonl");
       const preload = join(root, "native-inspection.cjs");
       const systemd = join(root, "systemd");
       mkdirSync(systemd);
@@ -1372,8 +1381,9 @@ printf 'command-status=%s\\n' "$command_result"
       if (scenario === "service definition") {
         writeFileSync(join(systemd, "openclaw-gateway.service"), "fixture service");
       }
-      mkdirSync(join(globalRoot, "openclaw"), { recursive: true });
+      mkdirSync(join(globalRoot, "openclaw/dist"), { recursive: true });
       writeFileSync(join(globalRoot, "openclaw", "package.json"), '{"version":"2026.8.2"}');
+      writeFileSync(join(globalRoot, "openclaw/dist/build-info.json"), '{"buildId":"old-build"}');
       writeFileSync(versionFile, "2026.8.2");
       writeFileSync(callsFile, "");
       symlinkSync(testNodeExecPath, join(bin, "node"));
@@ -1382,14 +1392,61 @@ printf 'command-status=%s\\n' "$command_result"
         timeout: '#!/bin/bash\nshift 2\nexec "$@"\n',
         openclaw: `#!${testNodeExecPath}
 import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
 const args = process.argv.slice(2);
+const scenario = process.env.FAKE_SCENARIO;
+const resident = scenario.startsWith("resident ");
+const releaseDir = path.join(process.env.HOME, ".openclaw/git-install");
+const runId = "fixture-update";
 if (args[0] === "--version") {
   console.log("OpenClaw " + fs.readFileSync(process.env.FAKE_VERSION_FILE, "utf8"));
+} else if (resident && args[0] === "gateway") {
+  fs.appendFileSync(process.env.FAKE_GATEWAY_EVENTS, JSON.stringify(args) + "\\n");
+  process.on("SIGTERM", () => {
+    fs.appendFileSync(process.env.FAKE_GATEWAY_EVENTS, JSON.stringify("stopped") + "\\n");
+    process.exit(0);
+  });
+  http.createServer((request, response) => {
+    response.writeHead(request.url === "/readyz" ? 200 : 404);
+    response.end();
+  }).listen(Number(args[args.indexOf("--port") + 1]), "127.0.0.1");
+  if (scenario === "resident rollback") {
+    fs.mkdirSync(path.join(releaseDir, "releases"), { recursive: true });
+    fs.writeFileSync(path.join(releaseDir, "releases/.trial"), JSON.stringify({
+      runId, phase: "rolled-back", outcome: { reason: "fixture failed to start" },
+    }));
+  } else {
+    fs.mkdirSync(path.join(releaseDir, "openclaw/dist"), { recursive: true });
+    fs.writeFileSync(path.join(releaseDir, "openclaw/dist/build-info.json"), '{"buildId":"candidate-build"}');
+    fs.writeFileSync(path.join(process.env.FAKE_GLOBAL_ROOT, "openclaw/.openclaw-launcher"), "resident launcher");
+    fs.writeFileSync(process.env.FAKE_VERSION_FILE, "2026.9.1");
+  }
+} else if (resident && args[0] === "update" && args[1] === "status") {
+  if (fs.readFileSync(process.env.FAKE_VERSION_FILE, "utf8") === "2026.9.1") {
+    console.log(JSON.stringify({ lastRun: { runId, phase: "finished", status: "succeeded" } }));
+  } else {
+    console.log("{}");
+  }
 } else if (args[0] === "update") {
   const before = fs.readFileSync(process.env.FAKE_VERSION_FILE, "utf8");
   fs.appendFileSync(process.env.FAKE_CALLS_FILE, JSON.stringify(args) + "\\n");
   if (before === "2026.8.2" && !args.includes("--no-restart")) process.exit(20);
-  if (before === "2026.9.1" && (args.includes("--no-restart") || process.env.FAKE_SCENARIO === "candidate refusal")) process.exit(21);
+  if (before === "2026.9.1" && (args.includes("--no-restart") || scenario === "candidate refusal")) process.exit(21);
+  if (resident) {
+    console.log(JSON.stringify(before === "2026.8.2" ? {
+      phase: "activating", status: "running", runId,
+      before: { version: before, buildId: "old-build" },
+      after: { version: "2026.9.1", buildId: "candidate-build" },
+      target: { version: "2026.9.1" },
+      steps: ["staging", "validating"].map((step) => ({ step, status: "completed" })),
+    } : {
+      phase: "finished", status: "skipped", reason: "already-current", runId: "fixture-noop",
+      before: { version: before, buildId: "candidate-build" }, target: { version: before },
+      steps: [{ step: "prepare:pack", status: "completed" }],
+    }));
+    process.exit(0);
+  }
   fs.writeFileSync(process.env.FAKE_VERSION_FILE, "2026.9.1");
   console.log(JSON.stringify({
     status: before === "2026.9.1" ? "skipped" : "ok",
@@ -1449,6 +1506,7 @@ fs.readFileSync = (file, ...args) => {
           FAKE_GLOBAL_ROOT: globalRoot,
           FAKE_VERSION_FILE: versionFile,
           FAKE_CALLS_FILE: callsFile,
+          FAKE_GATEWAY_EVENTS: gatewayEvents,
           OPENCLAW_INSTALL_SMOKE_MODE: "update",
           OPENCLAW_INSTALL_UPDATE_BASELINE: "2026.8.2",
           OPENCLAW_INSTALL_UPDATE_BASELINE_TAG_URL: "http://baseline.invalid/openclaw.tgz",
@@ -1472,7 +1530,35 @@ fs.readFileSync = (file, ...args) => {
       }
       if (updateCount > 0) {
         expect(calls[0]).toContain("--no-restart");
+      }
+      if (updateCount > 1) {
         expect(calls[1]).not.toContain("--no-restart");
+      }
+      if (scenario.startsWith("resident ")) {
+        const events = readFileSync(gatewayEvents, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const lifecycle = [
+          [
+            "gateway",
+            "run",
+            "--allow-unconfigured",
+            "--bind",
+            "loopback",
+            "--port",
+            expect.stringMatching(/^[1-9]\d*$/u),
+          ],
+          "stopped",
+        ];
+        expect(events).toEqual(
+          scenario === "resident activation" ? [...lifecycle, ...lifecycle] : lifecycle,
+        );
+        if (scenario === "resident rollback") {
+          expect(result.stderr).toContain("trial rolled back: fixture failed to start");
+        } else {
+          expect(result.stdout).toContain("installed build unchanged, no activation");
+        }
       }
       if (exitCode === 0) {
         expect(result.stdout).toContain("Verified idle container");
@@ -1555,6 +1641,32 @@ fs.readFileSync = (file, ...args) => {
     expect(result.status, result.stderr).toBe(expectedExit);
   });
 
+  it.each([
+    ["finished", "selected-build", 0],
+    ["activating", "selected-build", 1],
+    ["finished", "wrong-build", 1],
+    ["finished", "", 1],
+  ])("checks release-aware installer no-op identity: %s/%s", (phase, buildId, exit) => {
+    const buildInfo = join(tempDirs.make("install-smoke-resident-build-"), "build-info.json");
+    writeFileSync(buildInfo, JSON.stringify({ buildId: "selected-build" }));
+    const payload = {
+      phase,
+      runId: "resident-noop",
+      status: "skipped",
+      reason: "already-current",
+      before: { version: "2026.9.3", buildId },
+      after: { version: "2026.9.3" },
+      target: { version: "2026.9.3" },
+      steps: [{ step: "prepare:pack", status: "completed" }],
+    };
+    const result = runUpdateJson(payload, {
+      UPDATE_EXPECT_OUTCOME: "already-current",
+      BUILD_INFO: buildInfo,
+      INSTALLED_BUILD_BEFORE: "selected-build",
+    });
+    expect(result.status, result.stderr).toBe(exit);
+  });
+
   it("accepts one automatic recovery cleanup after an already-current update", () => {
     const payload = {
       status: "skipped",
@@ -1568,6 +1680,80 @@ fs.readFileSync = (file, ...args) => {
     };
 
     expect(runUpdateJson(payload, { UPDATE_EXPECT_OUTCOME: "already-current" }).status).toBe(0);
+  });
+
+  it("requires both halves of a wrapped already-current receipt and the installed build witness", () => {
+    const before = { version: "2026.11.11", buildId: "candidate-build" };
+    const stage = {
+      name: "package-install",
+      exitCode: 0,
+      command: `npm install --allow-scripts=${UPDATE_URL} ${UPDATE_URL}`,
+    };
+    const run = {
+      runId: "candidate-update-run",
+      phase: "finished",
+      status: "skipped",
+      reason: "already-current",
+      before,
+      after: before,
+      target: { kind: "package", channel: "stable", version: before.version, tag: UPDATE_URL },
+      steps: [
+        { step: "staging", status: "completed" },
+        { step: "validating", status: "skipped" },
+        { step: "global update", status: "completed", exitCode: 0 },
+      ],
+    };
+    const receipt = {
+      runId: run.runId,
+      status: run.status,
+      reason: run.reason,
+      before,
+      after: before,
+      steps: [stage],
+      run,
+    };
+    const buildInfo = join(tempDirs.make("installer-noop-build-"), "build-info.json");
+    const verify = (payload: Parameters<typeof runUpdateJson>[0], buildId = before.buildId) => {
+      writeFileSync(buildInfo, JSON.stringify({ buildId }));
+      return runUpdateJson(payload, {
+        UPDATE_EXPECT_OUTCOME: "already-current",
+        BUILD_INFO: buildInfo,
+        INSTALLED_BUILD_BEFORE: before.buildId,
+      });
+    };
+    const positive = verify(receipt);
+    expect(positive.status, positive.stderr).toBe(0);
+    expect(positive.stdout).toContain("installed build unchanged, no activation");
+    const bare = verify({ ...run, steps: [{ step: "prepare:pack", status: "completed" }] });
+    expect(bare.status, bare.stderr).toBe(0);
+
+    const negatives = [
+      [{ ...receipt, run: null }, "run identity"],
+      [{ ...receipt, run: { ...run, runId: "other-run" } }, "run identity"],
+      [{ ...receipt, run: { ...run, target: { ...run.target, tag: "wrong" } } }, "run target"],
+      [{ ...receipt, run: { ...run, phase: "validating" } }, "terminal"],
+      [
+        { ...receipt, run: { ...run, steps: [{ step: "activating", status: "completed" }] } },
+        "activated a release",
+      ],
+      [
+        {
+          ...receipt,
+          steps: [
+            { ...stage, command: `npm install --allow-scripts=${UPDATE_URL} ${UPDATE_URL}.wrong` },
+          ],
+        },
+        "missing expected tgz URL",
+      ],
+    ] as const;
+    for (const [payload, error] of negatives) {
+      const result = verify(payload);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain(error);
+    }
+    const changed = verify(receipt, "different-build");
+    expect(changed.status, changed.stderr).toBe(1);
+    expect(changed.stderr).toContain("changed or omitted installed build identity");
   });
 
   it("accepts legacy same-version apply only with the frozen-target compatibility flag", () => {

@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { expect, it } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { verifyLinkedPrincipalDelivery } from "./gateway.sessions-send-provenance.authority.test-support.js";
@@ -67,16 +68,19 @@ const acceptedSpawn = {
 };
 const acceptedSteer = { status: "accepted", targetDisposition: "steered" };
 const sentMessage = (to: string, text: string) => [{ to, text, accountId: "default" }];
+const probeExec = (): ProofModelReply => ({
+  tool: { name: "exec", args: { command: "printf PROVENANCE_EXEC_ALLOWED" } },
+});
 
-function expectToolAvailability(
+function expectToolListed(
   requests: readonly { tools: string[] }[],
   tool: string,
-  available: boolean,
+  listed: boolean,
   name?: string,
 ) {
   const actual = requests.map((request) => request.tools.includes(tool));
   const assertion = name === undefined ? expect(actual) : expect.soft(actual, name);
-  assertion.toEqual(requests.map(() => available));
+  assertion.toEqual(requests.map(() => listed));
 }
 
 function createProofIngress(signal: AbortSignal, marker: string) {
@@ -148,10 +152,11 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       senderId: spec.sender,
       to: scenario.sourceRecipient,
     };
-    using steering =
-      spec.mode === "steer" && !spec.denied
-        ? await observeProofSteeringAdmission(scenario.targetPrompt)
-        : undefined;
+    // A denied steer falls back to its own queued turn under the sender's policy.
+    const steered = spec.mode === "steer" && !spec.denied;
+    using steering = steered
+      ? await observeProofSteeringAdmission(scenario.targetPrompt)
+      : undefined;
     let incumbent: Promise<unknown> | undefined;
     let source: ReturnType<typeof runProofIngress> | undefined;
     let changedQueuedPolicy = false;
@@ -203,26 +208,17 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       expect(sourceResult).toMatchObject({
         payloads: [expect.objectContaining({ text: `SOURCE_COMPLETE_${spec.id}` })],
       });
-      const rejectedSteering = spec.mode === "steer" && spec.denied;
-      expect(scenario.accepted).toMatchObject({
-        status: rejectedSteering ? "error" : "accepted",
-        runId: expect.any(String),
-      });
-      if (rejectedSteering) {
-        expect(scenario.accepted?.error).toMatch(/different requester.*followup/);
-      }
+      expect(scenario.accepted).toMatchObject({ status: "accepted", runId: expect.any(String) });
       expect(scenario.sourceRequests[0]?.tools).toContain("sessions_send");
-      if (spec.denied || spec.id === "delegate") {
+      if (spec.id === "delegate") {
         expect(scenario.sourceRequests[0]?.tools).not.toContain("message");
       } else {
         expect(scenario.sourceRequests[0]?.tools).toContain("message");
       }
       if (spec.busy) {
-        if (!rejectedSteering) {
-          expect(scenario.accepted).toMatchObject({
-            targetDisposition: spec.mode === "steer" ? "steered" : "queued",
-          });
-        }
+        expect(scenario.accepted).toMatchObject({
+          targetDisposition: steered ? "steered" : "queued",
+        });
         if (!spec.bootstrap) {
           expect(scenario.incumbentCompleted).toBe(false);
           expect(scenario.targetRequests).toEqual([]);
@@ -242,20 +238,14 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
                 payloads: [expect.objectContaining({ text: `INCUMBENT_COMPLETE_${spec.id}` })],
               },
         );
-        expectToolAvailability(scenario.incumbentRequests, "message", true);
+        expectToolListed(scenario.incumbentRequests, "message", true);
         expect(proofDeliveries(`${scenario.recipient}-incumbent`)).toEqual(
           [1, 2].flatMap((index) =>
             sentMessage(`${scenario.recipient}-incumbent`, `${scenario.marker}_INCUMBENT_${index}`),
           ),
         );
       }
-      if (rejectedSteering) {
-        await expectProofIdle();
-        expect(scenario.targetRequests).toEqual([]);
-        expect(proofDeliveries(scenario.recipient)).toEqual([]);
-        continue;
-      }
-      if (spec.mode !== "steer") {
+      if (!steered) {
         expect(outbound.filter((entry) => entry.text === scenario.marker)).toEqual([]);
       }
       await withinTest(scenario.targetStarted.promise, signal);
@@ -269,17 +259,16 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       expect
         .soft(deliveries, spec.name)
         .toEqual(spec.denied ? [] : sentMessage(scenario.recipient, scenario.marker));
-      if (spec.mode !== "steer") {
+      if (!steered) {
         expect
           .soft(scenario.effectAfterSourceCompletion, spec.name)
           .toEqual(spec.denied ? [] : [true]);
       }
+      expectToolListed(scenario.targetRequests, "message", true, spec.name);
       if (spec.denied) {
         expect
           .soft(scenario.targetRequests[1]?.output, spec.name)
-          .toMatch(/^(Tool message not found|message is not available in this turn\.)/);
-      } else {
-        expectToolAvailability(scenario.targetRequests, "message", true, spec.name);
+          .toContain("message cannot send on this turn");
       }
       if (scenario.targetKey === sourceKey) {
         expect
@@ -380,11 +369,12 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
     queuedRequests.push(request);
     queuedAfterSourceCompletion.push(sourceCompleted);
   });
-  script.every(queuedPrompt, async (request) => {
+  script.on(queuedPrompt, async (request) => {
     queuedRequests.push(request);
     queuedAfterSourceCompletion.push(sourceCompleted);
     queuedStarted.resolve();
     await releaseQueued.promise;
+    return probeExec();
   });
   const blocker = script.every(blockerPrompt, async () => {
     blockerStarted.resolve();
@@ -422,7 +412,7 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
       expect(accepted).toMatchObject(acceptedSpawn);
     }
     expect(blocker.requests.length).toBeGreaterThan(0);
-    expectToolAvailability(blocker.requests, "exec", true);
+    expectToolListed(blocker.requests, "exec", true);
     expect(queuedRequests).toEqual([]);
     await updateSenderPolicies({ [`id:${marker}`]: { deny: ["exec"] } });
     queuedCompletion = waitForProofRun(parent.result?.runId);
@@ -433,7 +423,7 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
       signal,
       "Queued child did not start",
     );
-    expectToolAvailability(queuedRequests, "exec", false);
+    expectToolListed(queuedRequests, "exec", true);
     source = run(steerSourcePrompt);
     await steering.waitForAdmission(source, signal);
     releaseQueued.resolve();
@@ -443,7 +433,8 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
     expect(await waitForProofRun(blockerResult?.runId)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     expect(queuedRequests.some((request) => request.prompt.includes(steerInput))).toBe(true);
-    expectToolAvailability(queuedRequests, "exec", false);
+    expectToolListed(queuedRequests, "exec", true);
+    expect(queuedRequests.at(-1)?.output).toContain("exec is outside the tools this run allows");
     expect(queuedAfterSourceCompletion).toEqual(queuedRequests.map(() => true));
   } finally {
     blockerStarted.resolve();
@@ -473,8 +464,8 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
   const childPrompt = `PROVENANCE_TARGET_${marker}_initial`;
   const childFollowupPrompt = `PROVENANCE_TARGET_${marker}_followup`;
   const script = createProofScript(marker);
-  const followup = script.on(childFollowupPrompt);
-  const initial = script.on(childPrompt);
+  const followup = script.on(childFollowupPrompt, probeExec);
+  const initial = script.on(childPrompt, probeExec);
   const sourceFollowup = script.on(sourceFollowupPrompt, () =>
     proofSend(spawn.result?.childSessionKey, childFollowupPrompt, "followup"),
   );
@@ -487,7 +478,8 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
     expect(initialCompletion).toMatchObject({ status: "ok" });
     await waitForGatewayActiveWork(30_000);
     expect(initial.requests.length).toBeGreaterThan(0);
-    expectToolAvailability(initial.requests, "exec", true);
+    expectToolListed(initial.requests, "exec", true);
+    expect(initial.requests.at(-1)?.output).toContain("PROVENANCE_EXEC_ALLOWED");
     await updateSenderPolicies({ [`id:${marker}`]: { deny: ["exec"] } });
     changedPolicy = true;
     await run(sourceFollowupPrompt);
@@ -498,7 +490,8 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
     expect(await waitForProofRun(sourceFollowup.result?.runId)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     expect(followup.requests.length).toBeGreaterThan(0);
-    expectToolAvailability(followup.requests, "exec", false);
+    expectToolListed(followup.requests, "exec", true);
+    expect(followup.requests.at(-1)?.output).toContain("exec is outside the tools this run allows");
   } finally {
     await waitForGatewayActiveWork(30_000);
     if (changedPolicy) {
@@ -531,12 +524,13 @@ async function verifySteeringPolicyCompatibility(
     started.resolve();
     await release.promise;
   });
-  const restricted = script.on(restrictedPrompt, () =>
+  const restricted = script.on(restrictedPrompt, probeExec, () =>
     proofSend(targetKey, restrictedInput, "steer"),
   );
   const compatibleSource = script.on(compatiblePrompt, () =>
     proofSend(targetKey, compatibleInput, "steer"),
   );
+  const restrictedTarget = script.on(restrictedInput, probeExec);
   script.on("");
   const requests = script.requests;
   const incumbent = run(incumbentPrompt);
@@ -561,9 +555,12 @@ async function verifySteeringPolicyCompatibility(
     expect(
       requests.find((request) => request.prompt.includes(restrictedPrompt))?.tools,
       JSON.stringify({ groupId, result: restricted.result }),
-    ).not.toContain("exec");
-    expect.soft(restricted.result).toMatchObject({ status: "error" });
-    expect.soft(restricted.result?.error).toMatch(/followup/);
+    ).toContain("exec");
+    expect(restricted.requests[1]?.output).toContain("exec is outside the tools this run allows");
+    // Incompatible requester policy falls back to its own queued turn with exec denied.
+    expect
+      .soft(restricted.result)
+      .toMatchObject({ status: "accepted", targetDisposition: "queued" });
     compatible = run(compatiblePrompt, {
       sessionKey: `agent:boundary:telegram:direct:${marker}-compatible`,
       to: `provenance-${marker}-compatible`,
@@ -574,7 +571,12 @@ async function verifySteeringPolicyCompatibility(
     expect(compatibleSource.result).toMatchObject(acceptedSteer);
     await incumbent;
     await expectProofIdle();
-    expect(requests.some((request) => request.prompt.includes(restrictedInput))).toBe(false);
+    const restrictedTurn = requests.find((request) => request.prompt.includes(restrictedInput));
+    expect(restrictedTurn?.tools).toBeDefined();
+    expect(restrictedTurn?.tools).toContain("exec");
+    expect(restrictedTarget.requests[1]?.output).toContain(
+      "exec is outside the tools this run allows",
+    );
     expect(requests.some((request) => request.prompt.includes(compatibleInput))).toBe(true);
   } finally {
     release.resolve();
@@ -591,14 +593,14 @@ async function verifySteeringPolicyCompatibility(
 // Holding Alice's outbound I/O separates admission from execution and policy publication.
 async function verifyCrossHumanAdmission(
   signal: AbortSignal,
-  allowCollaborativeSteering: boolean | undefined,
-  conversation: "same" | "different" = "same",
+  policy: "disabled" | "reject" | "default" | "enabled" | "foreign",
 ) {
-  const collaborative = allowCollaborativeSteering === true && conversation === "same";
-  const id = `mixed_human_${conversation === "same" ? (allowCollaborativeSteering ?? "default") : "foreign"}`;
+  const allow = policy === "default" ? undefined : policy === "enabled" || policy === "foreign";
+  const collaborative = policy === "default" || policy === "enabled";
+  const id = `mixed_human_${policy}`;
   const scenario = createScenario(
     {
-      name: `cross-human ${collaborative ? "steer" : "explicit followup"}`,
+      name: `cross-human ${policy}`,
       id,
       sender: "bob",
       agent: "main",
@@ -607,8 +609,11 @@ async function verifyCrossHumanAdmission(
     },
     `agent:main:telegram:group:provenance-${id}`,
   );
+  if (collaborative) {
+    scenario.targetProbe = { name: "sessions_list", args: {} };
+  }
   scenario.releaseTarget.resolve();
-  const previousSetting = getRuntimeConfig().messages?.queue?.allowCollaborativeSteering;
+  const previousQueue = getRuntimeConfig().messages?.queue;
   const firstReply = humanReplies.length;
   const running: { alice?: ReturnType<typeof runHuman>; bob?: ReturnType<typeof runHuman> } = {};
   using steering = await observeProofSteeringAdmission(scenario.sourcePrompt);
@@ -616,7 +621,7 @@ async function verifyCrossHumanAdmission(
   await using _ = {
     async [Symbol.asyncDispose]() {
       await settleProofScenario(scenario, [running.alice, running.bob]);
-      await configureProofCollaboration(previousSetting);
+      await configureProofCollaboration(previousQueue);
     },
   };
   if (collaborative) {
@@ -626,12 +631,13 @@ async function verifyCrossHumanAdmission(
     });
   }
   await configureProofCollaboration(
-    allowCollaborativeSteering,
-    allowCollaborativeSteering === true,
+    {
+      allowCollaborativeSteering: allow,
+      collaborativeSteeringFallback: policy === "reject" ? "reject" : undefined,
+    },
+    allow !== false,
   );
-  expect(getRuntimeConfig().messages?.queue?.allowCollaborativeSteering).toBe(
-    allowCollaborativeSteering,
-  );
+  expect(getRuntimeConfig().messages?.queue?.allowCollaborativeSteering).toBe(allow ?? true);
   running.alice = runHuman(scenario, "alice", scenario.incumbentPrompt, "steer", signal).then(
     (result) => {
       scenario.incumbentCompleted = true;
@@ -645,9 +651,9 @@ async function verifyCrossHumanAdmission(
     "Alice settled before her first delivery",
   );
   running.bob = runHuman(
-    conversation === "same"
-      ? scenario
-      : { ...scenario, sourceRecipient: `${scenario.sourceRecipient}-other` },
+    policy === "foreign"
+      ? { ...scenario, sourceRecipient: `${scenario.sourceRecipient}-other` }
+      : scenario,
     "bob",
     scenario.sourcePrompt,
     "steer",
@@ -657,22 +663,23 @@ async function verifyCrossHumanAdmission(
     // The receipt waits for transcript commitment, which needs Alice's held
     // tool to finish. Observe real admission before releasing that tool.
     await steering.waitForAdmission(running.bob, signal);
-  } else if (allowCollaborativeSteering !== true) {
-    expect(await running.bob).toMatchObject({ collaborativeSteeringRefused: true });
-    expect(scenario.sourceRequests).toEqual([]);
-    expect(scenario.incumbentCompleted).toBe(false);
-    const followup = `/followup ${scenario.sourcePrompt}`;
-    running.bob = runHuman(scenario, "bob", followup, "steer", signal, "text");
-    expect((await running.bob).deferredToActiveRun).toBe("followup");
   } else {
+    if (policy === "reject") {
+      const refusal = await running.bob;
+      expect(refusal.collaborativeSteeringRefused).toBe(true);
+      expect(refusal.deferredToActiveRun).toBeUndefined();
+      expect(scenario.sourceRequests).toEqual([]);
+      expect(scenario.incumbentCompleted).toBe(false);
+      expect(getFollowupQueueDepth(scenario.sourceKey)).toBe(0);
+      const followup = `/followup ${scenario.sourcePrompt}`;
+      running.bob = runHuman(scenario, "bob", followup, "steer", signal, "text");
+    }
     expect((await running.bob).deferredToActiveRun).toBe("followup");
   }
-  const expectedReplies = collaborative
-    ? []
-    : (allowCollaborativeSteering === true
-        ? [FOLLOWUP_REPLY]
-        : [STEERING_REFUSED_REPLY, FOLLOWUP_REPLY]
-      ).map((text) => ({ sender: "bob", text }));
+  const expectedReplies =
+    policy === "reject"
+      ? [STEERING_REFUSED_REPLY, FOLLOWUP_REPLY].map((text) => ({ sender: "bob", text }))
+      : [];
   expect(humanReplies.slice(firstReply).filter((reply) => reply.sender === "bob")).toEqual(
     expectedReplies,
   );
@@ -696,10 +703,10 @@ async function verifyCrossHumanAdmission(
   await running.alice;
   await expectProofIdle();
   expect(scenario.accepted).toMatchObject({ status: "accepted" });
-  expectToolAvailability(scenario.incumbentRequests, "message", true);
+  expectToolListed(scenario.incumbentRequests, "message", true);
   expect(scenario.targetRequests.length).toBeGreaterThan(0);
-  expectToolAvailability(scenario.sourceRequests, "message", collaborative);
-  expectToolAvailability(scenario.targetRequests, "message", collaborative);
+  expectToolListed(scenario.sourceRequests, "message", true);
+  expectToolListed(scenario.targetRequests, "message", true);
   if (collaborative) {
     expect(scenario.sourceRequests.length).toBeGreaterThanOrEqual(2);
     for (const request of scenario.sourceRequests.slice(0, 2)) {
@@ -707,9 +714,14 @@ async function verifyCrossHumanAdmission(
       expect(request.tools).toContain("sessions_history");
     }
     for (const request of scenario.targetRequests) {
-      expect(request.tools).not.toContain("sessions_list");
+      expect(request.tools).toContain("sessions_list");
       expect(request.tools).not.toContain("sessions_history");
     }
+    expect(scenario.targetRequests[1]?.output).toContain(
+      "sessions_list is outside the tools this run allows",
+    );
+  } else {
+    expect(scenario.targetRequests[1]?.output).toContain("message cannot send on this turn");
   }
   expect(proofDeliveries(scenario.recipient)).toEqual(
     collaborative ? sentMessage(scenario.recipient, scenario.marker) : [],
@@ -740,10 +752,11 @@ it(
       ["completed child followup", () => verifyCompletedChildFollowup(signal)],
       ["steering policy compatibility", () => verifySteeringPolicyCompatibility(signal, false)],
       ["steering policy change", () => verifySteeringPolicyCompatibility(signal, true)],
-      ["cross-human false", () => verifyCrossHumanAdmission(signal, false)],
-      ["cross-human default", () => verifyCrossHumanAdmission(signal, undefined)],
-      ["cross-human true", () => verifyCrossHumanAdmission(signal, true)],
-      ["different-conversation input", () => verifyCrossHumanAdmission(signal, true, "different")],
+      ["cross-human disabled", () => verifyCrossHumanAdmission(signal, "disabled")],
+      ["cross-human strict refusal", () => verifyCrossHumanAdmission(signal, "reject")],
+      ["cross-human default", () => verifyCrossHumanAdmission(signal, "default")],
+      ["cross-human enabled", () => verifyCrossHumanAdmission(signal, "enabled")],
+      ["different-conversation input", () => verifyCrossHumanAdmission(signal, "foreign")],
       ["collaborative cancellation", () => verifyCollaborativeCancellation(signal)],
       ["linked principal final delivery", () => verifyLinkedPrincipalDelivery(signal)],
     ];

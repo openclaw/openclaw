@@ -35,6 +35,7 @@ import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timin
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 import {
   buildDeveloperInstructions,
+  prepareCodexThreadPrompt,
   resolveCodexOpenClawBaseInstructions,
 } from "./thread-prompt.js";
 import {
@@ -247,9 +248,14 @@ export async function materializePendingSupervisionBranch(
     const nativeAttempt = { ...params.attempt, modelId: nativeModel };
     const nativeStartOptions = {
       ...params,
+      preserveNativeCollaboration: true,
       model: nativeModel,
       modelProvider: nativeModelProvider,
       nativeModelProvider,
+      preparedRuntimePrompt: prepareCodexThreadPrompt(nativeAttempt, {
+        provider: nativeModelProvider,
+        modelId: nativeModel,
+      }),
     };
     const startParams = await buildThreadStartParams(nativeAttempt, nativeStartOptions);
     // Rendered from the probed native model, which the pre-startup estimate could not know.

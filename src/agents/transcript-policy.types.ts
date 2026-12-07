@@ -12,11 +12,12 @@ export type TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: boolean;
   repairToolUseResultPairing: boolean;
   preserveSignatures: boolean;
-  appendOnlyRuntimeContext?: boolean;
-  inHistorySystemUpdates?: boolean;
+  /** The transport sends the whole projected request; retained turn instructions may be referenced. */
+  supportsTurnInstructionReferences?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks: boolean;
   dropReasoningFromHistory?: boolean;

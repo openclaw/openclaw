@@ -80,10 +80,7 @@ describe("CommandPalette pending searches", () => {
         method === "sessions.search" ? transcript.promise : catalog.promise,
       );
       const list = vi.fn(() => metadata.promise);
-      const { palette, query, queryAll } = await mountSearch(
-        { methods: ["sessions.search"], request },
-        list,
-      );
+      const { palette, query } = await mountSearch({ methods: ["sessions.search"], request }, list);
       await enterQuery(palette, "zzfixtureunique");
       await settlePalette(palette, dispatched ? 200 : 199);
       expect(list).toHaveBeenCalledTimes(dispatched ? 1 : 0);
@@ -108,12 +105,16 @@ describe("CommandPalette pending searches", () => {
       expectPalettePromptMode(palette);
       expect(input.value).toBe(prompt);
 
+      // An automatic Compose holds until the draft is emptied.
+      setInputValue(input, "zzfixtureunique");
+      await palette.updateComplete;
+      expectPalettePromptMode(palette);
+      setInputValue(input, "");
       setInputValue(input, "zzfixtureunique");
       await palette.updateComplete;
       expect(query('[inert][aria-hidden="true"]')).toBeNull();
-      if (dispatched) {
-        expect(queryAll('[role="option"]')).toHaveLength(0);
-      }
+      // Emptying the draft settled the navigation list; no stale row may return.
+      expect(palette.querySelector('[role="listbox"]')?.textContent).not.toContain("stale");
       expect(query(".cmd-palette__source-error")).toBeNull();
       expect(list).toHaveBeenCalledTimes(dispatched ? 1 : 0);
       expect(request).toHaveBeenCalledTimes(dispatched ? 2 : 0);
@@ -139,8 +140,10 @@ describe("CommandPalette pending searches", () => {
     expect(results.getAttribute("aria-busy")).toBe("false");
     expect(palette.textContent).not.toContain("Searching sessions");
     const empty = query(".cmd-palette__no-results")!;
-    expect(empty.querySelector("h2")?.textContent).toBe("No results match your search.");
-    expect(empty.textContent).toContain("to start a new session.");
+    expect(empty.querySelector(".empty-state__title")?.textContent).toBe(
+      "No results match your search.",
+    );
+    expect(empty.textContent).toContain("to compose a new session.");
     expect(empty.querySelector("button")).toBeNull();
   });
 
@@ -162,7 +165,7 @@ describe("CommandPalette pending searches", () => {
       expect(findPaletteOption(palette, "Plugins")).toBeDefined();
       expect(query('[aria-busy="true"]')).toBeNull();
       await searchPalette(palette, "zzcatalog");
-      expect(palette.textContent).toContain("Searching commands");
+      expect(palette.textContent.includes("Searching commands")).toBe(source === "plugins");
       expect(palette.textContent).not.toMatch(/Searching sessions|No results/);
       setInputValue(paletteInput(palette), "z");
       await palette.updateComplete;
@@ -180,9 +183,9 @@ describe("CommandPalette pending searches", () => {
       expect(paletteInput(palette).value).toBe("plugins");
       expect(findPaletteOption(palette, "Plugins")).toBeDefined();
       expect(findPaletteOption(palette, "New session", true)).toBeUndefined();
-      expect(palette.textContent).toContain("Searching commands");
+      expect(palette.textContent.includes("Searching commands")).toBe(source === "plugins");
       expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe(
-        "true",
+        source === "plugins" ? "true" : "false",
       );
       setInputValue(paletteInput(palette), "zzcatalog");
       catalog.resolve(loaded);
@@ -202,7 +205,6 @@ describe("CommandPalette pending searches", () => {
     ["partial", {}, "Couldn’t search messages"],
     ["model failure", {}, "Couldn’t search models"],
     ["indexing", { indexing: true }, "Results may be incomplete. Search again shortly."],
-    ["archived", { archivedTranscriptsExcluded: 2 }, "Archived sessions"],
   ] as const)(
     "does not announce empty success for %s transcript results",
     async (name, result, notice) => {
@@ -233,6 +235,28 @@ describe("CommandPalette pending searches", () => {
       expect(query(".cmd-palette__no-results")).toBeNull();
     },
   );
+
+  it("shows the empty state when cold-stored transcripts were skipped", async () => {
+    const roster = createSessionResult("agent:main:fixture", "Unused");
+    const list = vi.fn<ApplicationContext["sessions"]["list"]>(async (options) =>
+      options?.search ? { ...roster, sessions: [] } : roster,
+    );
+    const { palette, query } = await mountSearch(
+      {
+        methods: ["sessions.search"],
+        request: (method) =>
+          method === "sessions.search"
+            ? { results: [], archivedTranscriptsExcluded: 2 }
+            : { models: [] },
+      },
+      list,
+    );
+    await searchPalette(palette, "zzfixtureunique");
+    expect(query(".cmd-palette__no-results")?.textContent).toContain(
+      "No results match your search.",
+    );
+    expect(palette.textContent).not.toContain("Archived sessions");
+  });
 
   it("does not let an old query settle or select rows during a newer debounce", async () => {
     const old = createDeferred<SessionsListResult | null>();
@@ -302,6 +326,103 @@ describe("CommandPalette pending searches", () => {
       expect(findPaletteOption(palette, "zzfixtureunique stale")).toBeUndefined();
     },
   );
+
+  it("retries a failed inventory while another source is still pending", async () => {
+    const skills = createDeferred<{ skills: { skillKey: string; name: string }[] }>();
+    const plugins = createDeferred<{
+      plugins: { id: string; name: string; installed: boolean }[];
+    }>();
+    let pluginReads = 0;
+    const request = vi.fn(async (method: string) => {
+      if (method === "skills.status") {
+        return skills.promise;
+      }
+      if (method === "plugins.list") {
+        if (++pluginReads === 1) {
+          throw new Error("Fixture inventory failure");
+        }
+        return plugins.promise;
+      }
+      return { models: [] };
+    });
+    const { palette, query } = await mountSearch({
+      methods: ["plugins.list", "skills.status"],
+      request,
+    });
+    await searchPalette(palette, "Field Notes Plugin");
+    expect(query(".cmd-palette__source-error")?.textContent).toContain("Couldn’t search plugins.");
+
+    for (const value of ["Field Notes Plug", "Field Notes"]) {
+      setInputValue(paletteInput(palette), value);
+      await settlePalette(palette);
+      expect(pluginReads).toBe(2);
+      expect(request.mock.calls.filter(([method]) => method === "skills.status")).toHaveLength(1);
+    }
+    plugins.resolve({
+      plugins: [{ id: "field-notes", name: "Field Notes Plugin", installed: true }],
+    });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "Field Notes Plugin")).toBeDefined();
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+
+    skills.resolve({ skills: [{ skillKey: "field-notes", name: "Field Notes Skill" }] });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "Field Notes Skill")).toBeDefined();
+    expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("retains accepted skills on refresh failure and retires the retry on agent switch", async () => {
+    const skills = (name: string) => ({ skills: [{ skillKey: "field-notes", name }] });
+    const retired = createDeferred<ReturnType<typeof skills>>();
+    let mainRead = 0;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method !== "skills.status") {
+        return { models: [], plugins: [] };
+      }
+      if (
+        params &&
+        typeof params === "object" &&
+        "agentId" in params &&
+        params.agentId === "research"
+      ) {
+        return skills("Field Notes Research");
+      }
+      switch (++mainRead) {
+        case 1:
+          return skills("Field Notes Main");
+        case 2:
+          throw new Error("Fixture refresh failure");
+        default:
+          return retired.promise;
+      }
+    });
+    const { context, emit, palette, query } = await mountSearch({
+      methods: ["skills.status", "plugins.list"],
+      request,
+    });
+    await searchPalette(palette, "Field Notes");
+    expect(findPaletteOption(palette, "Field Notes Main")).toBeDefined();
+    emit("chat.metadata.changed", { commandsChanged: true });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "Field Notes Main")).toBeDefined();
+    expect(query(".cmd-palette__source-error")?.textContent).toContain("Couldn’t search skills.");
+
+    setInputValue(paletteInput(palette), "Field Notes ");
+    await settlePalette(palette);
+    expect(mainRead).toBe(3);
+    expect(request.mock.calls.filter(([method]) => method === "plugins.list")).toHaveLength(2);
+    context.agentSelection.set("research");
+    await settlePalette(palette);
+    expect(findPaletteOption(palette, "Field Notes Main")).toBeUndefined();
+    expect(findPaletteOption(palette, "Field Notes Research")?.getAttribute("href")).toBe(
+      "/skills/installed/field-notes?agent=research",
+    );
+    retired.reject(new Error("Late failure should not be shown on Research"));
+    await settlePalette(palette, 0);
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    expect(findPaletteOption(palette, "Field Notes Research")).toBeDefined();
+  });
 });
 
 describe("CommandPalette session search", () => {

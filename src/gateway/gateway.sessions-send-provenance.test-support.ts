@@ -23,6 +23,7 @@ import {
 } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
+import type { QueueConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -137,6 +138,7 @@ export type Scenario = {
   targetKey: string;
   sourceRequests: ModelRequest[];
   targetRequests: ModelRequest[];
+  targetProbe?: { name: string; args: unknown };
   incumbentPrompt: string;
   incumbentRequests: ModelRequest[];
   incumbentStarted: Deferred;
@@ -308,6 +310,12 @@ async function startProviderAndSink() {
       if (phase === "target" && count === 1) {
         scenario.targetStarted.resolve();
         await scenario.releaseTarget.promise;
+        if (scenario.targetProbe) {
+          sendTool(scenario.targetProbe.name, scenario.targetProbe.args);
+          return;
+        }
+      }
+      if (phase === "target" && count === (scenario.targetProbe ? 2 : 1)) {
         // Request even forbidden calls: empty delivery must prove enforcement, not model obedience.
         sendMessage(scenario.recipient, scenario.marker, true);
         return;
@@ -619,10 +627,20 @@ export async function updateSenderPolicies(policies: Record<string, { deny: stri
   );
 }
 
-export function configureProofCollaboration(allow: boolean | undefined, bobDenied = false) {
+export function configureProofCollaboration(
+  queue:
+    | Pick<QueueConfig, "allowCollaborativeSteering" | "collaborativeSteeringFallback">
+    | undefined,
+  bobDenied = false,
+) {
   return patchProofConfig(
     {
-      messages: { queue: { allowCollaborativeSteering: allow ?? null } },
+      messages: {
+        queue: {
+          allowCollaborativeSteering: queue?.allowCollaborativeSteering ?? null,
+          collaborativeSteeringFallback: queue?.collaborativeSteeringFallback ?? null,
+        },
+      },
       tools: {
         toolsBySender: {
           "id:alice": { deny: null },
@@ -632,6 +650,7 @@ export function configureProofCollaboration(allow: boolean | undefined, bobDenie
     },
     [
       "messages.queue.allowCollaborativeSteering",
+      "messages.queue.collaborativeSteeringFallback",
       "tools.toolsBySender.id:alice.deny",
       ...(!bobDenied ? ["tools.toolsBySender.id:bob.deny"] : []),
     ],

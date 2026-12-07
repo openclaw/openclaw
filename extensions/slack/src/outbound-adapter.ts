@@ -43,8 +43,8 @@ import {
   type SlackReplyBlockResolution,
   type SlackReplyBlockSegment,
 } from "./reply-blocks.js";
-import { mergeSlackSendResults } from "./send-results.js";
-import type { SlackSendIdentity, SlackSendResult } from "./send.js";
+import { mergeSlackSendResults, type SlackSendResult } from "./send-results.js";
+import type { SlackSendIdentity } from "./send.js";
 import { parseSlackTarget } from "./target-parsing.js";
 import { resolveSlackThreadTsValue } from "./thread-ts.js";
 

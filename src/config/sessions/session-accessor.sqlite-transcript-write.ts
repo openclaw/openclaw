@@ -86,7 +86,9 @@ export async function rewriteTranscriptEventRowsExact(
             if (currentGeneration !== params.expectedGeneration) {
               return null;
             }
-            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows);
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows, {
+              previousGeneration: currentGeneration,
+            });
             const generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
             return generation ? { generation } : null;
           },

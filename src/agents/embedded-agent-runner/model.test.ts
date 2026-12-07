@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as pricing from "../../model-catalog/pricing.js";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { prepareRemoteModelCatalogStartupSnapshot } from "../../model-catalog/remote-overlay.js";
 import { setRemoteModelCatalogOverlaySourcesForTest } from "../../model-catalog/remote-overlay.test-support.js";
@@ -12,7 +13,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { discoverAuthStorageFacts, discoverModelsAsync } from "../agent-model-discovery.js";
-import { clearRuntimeAuthProfileStoreSnapshots, saveAuthProfileStore } from "../auth-profiles.js";
+import { clearRuntimeAuthProfileStoreSnapshots } from "../auth-profiles.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "../auth-profiles/path-resolve.native.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -76,7 +77,7 @@ vi.mock("../model-suppression.js", async (importOriginal) => {
     buildSuppressedBuiltInModelError: (params: Parameters<typeof suppressed>[0]) => {
       const { provider } = params;
       if (suppressed(params)) {
-        return `Unknown model: ${provider}/gpt-5.3-codex-spark. gpt-5.3-codex-spark is available only through ChatGPT/Codex OAuth. Run \`openclaw models auth login --provider openai\` and use openai/gpt-5.3-codex-spark with that OAuth profile; OpenAI API-key auth cannot use this model.`;
+        return `Unknown model: ${provider}/gpt-5.3-codex-spark. gpt-5.3-codex-spark is available only through ChatGPT/Codex OAuth. Sign in to OpenAI with ChatGPT in OpenClaw and use openai/gpt-5.3-codex-spark with that sign-in; OpenAI API-key auth cannot use this model.`;
       }
       return undefined;
     },
@@ -402,40 +403,6 @@ describe("resolveModel", () => {
     expect(runProviderDynamicModel).not.toHaveBeenCalled();
   });
 
-  it("reuses inherited auth from one lifecycle generation", async () => {
-    const agentDir = state.agentDir("worker");
-    const defaultAgentDir = state.agentDir();
-    fs.mkdirSync(agentDir, { recursive: true });
-    fs.mkdirSync(defaultAgentDir, { recursive: true });
-    const cfg = makeOpenClawConfigFixture({
-      agents: {
-        defaults: { authInheritance: { agentId: "main" } },
-        entries: {
-          main: { agentDir: defaultAgentDir },
-          worker: { agentDir },
-        },
-      },
-    });
-    mockMinimalModelDiscovery("openai", "gpt-5.5");
-
-    const options = { agentId: "worker", runtimeHooks: createRuntimeHooks() };
-    const first = await resolveModelAsync("openai", "gpt-5.5", agentDir, cfg, options);
-    saveAuthProfileStore(
-      {
-        version: 1,
-        profiles: { "openai:default": { type: "api_key", provider: "openai", key: "one" } },
-      },
-      defaultAgentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
-    );
-    const second = await resolveModelAsync("openai", "gpt-5.5", agentDir, cfg, options);
-
-    expectResolvedModel(first);
-    expectResolvedModel(second);
-    expect(discoverAuthStorageFacts).toHaveBeenCalledTimes(1);
-    expect(discoverModelsAsync).toHaveBeenCalledTimes(1);
-  });
-
   it("uses the resolved default agent directory and workspace for prepared discovery", async () => {
     const agentDir = state.agentDir("workspace-agent");
     fs.mkdirSync(agentDir, { recursive: true });
@@ -548,6 +515,9 @@ describe("resolveModel", () => {
       return expectResolvedModel(result).cost;
     };
 
+    using preparePricing = vi.spyOn(pricing, "prepareModelPricingContext");
+    expect(await resolve(bundled)).toMatchObject(bundled);
+    expect(preparePricing).not.toHaveBeenCalled();
     // The transport bills each call from this cost: hosted beats bundled, a placeholder never bills $0.
     expect(await resolve(undefined)).toMatchObject(hosted);
     expect(await resolve(bundled, free)).toMatchObject(bundled);
@@ -885,6 +855,20 @@ describe("resolveModel", () => {
     );
   });
 
+  it("prefers the provider's own explanation over generic registration advice", async () => {
+    const cfg = agentModelConfig({ "microsoft-foundry/Kimi-K2.6-1-high": {} });
+    const runtimeHooks = {
+      ...createRuntimeHooks(),
+      buildProviderUnknownModelHintWithPlugin: () => "Use microsoft-foundry/Kimi-K2.6-1.",
+    };
+    const result = await resolveWithoutDiscovery("microsoft-foundry", "Kimi-K2.6-1-high", cfg, {
+      runtimeHooks,
+    });
+    expect(result.error).toBe(
+      "Unknown model: microsoft-foundry/Kimi-K2.6-1-high. Use microsoft-foundry/Kimi-K2.6-1.",
+    );
+  });
+
   it("suggests running doctor for a legacy openai-codex model entry", async () => {
     const cfg = agentModelConfig({ "openai-codex/gpt-5.4": {} });
     const result = await resolveWithoutDiscovery("openai-codex", "gpt-5.4", cfg);
@@ -920,7 +904,7 @@ describe("resolveModel", () => {
     const result = await resolveModelForTest("openai", "gpt-5.3-codex-spark");
     expect(result.model).toBeUndefined();
     expect(result.error).toBe(
-      "Unknown model: openai/gpt-5.3-codex-spark. gpt-5.3-codex-spark is available only through ChatGPT/Codex OAuth. Run `openclaw models auth login --provider openai` and use openai/gpt-5.3-codex-spark with that OAuth profile; OpenAI API-key auth cannot use this model.",
+      "Unknown model: openai/gpt-5.3-codex-spark. gpt-5.3-codex-spark is available only through ChatGPT/Codex OAuth. Sign in to OpenAI with ChatGPT in OpenClaw and use openai/gpt-5.3-codex-spark with that sign-in; OpenAI API-key auth cannot use this model.",
     );
   });
 

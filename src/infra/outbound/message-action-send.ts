@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -10,7 +9,6 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
-  type ReplyMediaAttachment,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
@@ -35,6 +33,7 @@ import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachmen
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -56,12 +55,12 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
-import { recordGatewayActionSend } from "./message-action-gateway-transcript.js";
 import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
   applySendPayloadPartsToActionParams,
+  resolveReplyMediaAttachmentType,
   type SendPayloadParts,
   updateSendPayloadPartsFromReplyPayload,
   withSendNormalization,
@@ -85,15 +84,19 @@ const loadMessageActionTtsRuntime = createLazyRuntimeModule(
   () => import("../../tts/tts.runtime.js"),
 );
 
-function resolveReplyMediaAttachmentType(value: unknown): ReplyMediaAttachment["type"] {
-  return value === "image" || value === "audio" || value === "video" || value === "file"
-    ? value
-    : undefined;
+function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
 }
 
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
+  resolvedChannelData?: ReplyPayload["channelData"];
+  appendedReplyText?: string;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -139,12 +142,16 @@ export async function buildMessagePayload(params: {
   const voiceText = readToolStringParam(actionParams, "voiceText");
   const voiceProvider = readToolStringParam(actionParams, "voiceProvider");
   const voiceId = readToolStringParam(actionParams, "voiceId");
+  const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
   let message =
     readToolStringParam(actionParams, "message", {
-      required: !hasMediaHint && !hasPresentation && !hasInteractive && !location && !voiceText,
+      required: needsText && !params.resolvedChannelData && !params.appendedReplyText,
       allowEmpty: true,
       trim: false,
     }) ?? "";
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, caption);
+  }
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   message = message.replace(/\\n/g, (match, offset: number) =>
     isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
@@ -209,6 +216,10 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
+  // Append verified text after processing authored directives, never as another directive.
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, params.appendedReplyText);
+  }
   const updateActionMessage = () => {
     if (message || !hasPresentation) {
       actionParams.message = message;
@@ -232,7 +243,8 @@ export async function buildMessagePayload(params: {
       hasBuffer ||
       mergedMediaUrls.length > 0 ||
       hasPresentation ||
-      hasInteractive),
+      hasInteractive ||
+      readClawHubRecommendations(params.resolvedChannelData).length > 0),
   );
   const normalization =
     hasLocationConflict && input.actionOrigin === "message-tool"
@@ -280,6 +292,7 @@ export async function buildMessagePayload(params: {
       presentation: actionParams.presentation,
       interactive: actionParams.interactive,
       location,
+      channelData: params.resolvedChannelData,
     })
   ) {
     throw new Error("send requires text or media or location");
@@ -304,7 +317,7 @@ export async function buildMessagePayload(params: {
     rawDelivery && typeof rawDelivery === "object" && !Array.isArray(rawDelivery)
       ? (rawDelivery as ReplyPayloadDelivery)
       : undefined;
-  const channelData = asOptionalRecord(actionParams.channelData);
+  const channelData = params.resolvedChannelData ?? asOptionalRecord(actionParams.channelData);
   const presentation = normalizeMessagePresentation(actionParams.presentation);
   const interactive = normalizeLegacyInteractiveReply(actionParams.interactive);
   const payload: ReplyPayload = {
@@ -446,7 +459,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sessionKey,
+          currentSessionKey: input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
@@ -478,14 +491,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       channel,
       accountId,
       route: outboundRoute,
-      sourceSessionKey: input.sessionKey,
+      sourceSessionKey: input.sourceReplySessionKey,
     });
   };
   throwIfAborted(abortSignal);
 
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
-    const sessionKey = input.sessionKey?.trim();
+    const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
       try {
@@ -609,29 +622,8 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         }),
       });
   if (gatewayPluginAction) {
-    const deliveryFact = projectPluginMessageDeliveryFact(gatewayPluginAction.payload);
-    if (!deliveryFact || deliveryFact.status === "settled") {
-      await commitOutboundSessionRoute();
-      // The Gateway owns source-reply history; other conversations get the
-      // confirmed send through the destination history owner.
-      if (!dryRun && outboundRoute && !deliveryFact?.partialDelivery) {
-        await recordGatewayActionSend({
-          cfg,
-          channel,
-          to,
-          accountId: ctx.accountId ?? undefined,
-          route: outboundRoute,
-          producerSessionKey: input.sourceReplySessionKey ?? input.sessionKey,
-          agentId,
-          payload: sendPayload.payload,
-          deliveryId:
-            normalizeOptionalString(params.idempotencyKey) ??
-            input.deliveryIntentId ??
-            randomUUID(),
-          signal: ctx.abortSignal,
-        });
-      }
-    }
+    // The Gateway commits the route and transcript together. Repeating the route
+    // write here opens a second process-local owner behind its resident session.
     return await annotateSourceDelivery(
       withSendNormalization(gatewayPluginAction, sendPayload.normalization),
       ctx,
@@ -731,7 +723,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         accountId,
         agentId,
         currentAccountId: input.messageActionAuthorization?.requesterAccountId,
-        sessionKey: input.sourceReplySessionKey ?? input.sessionKey,
+        sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         toolContext: input.messageActionAuthorization?.toolContext,
         idempotencyKey: ctx.idempotencyKey,
@@ -739,7 +731,10 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         toolCallId: input.sourceReplyToolCallId,
         deliveredPayload: send.payload,
         deliveredPayloads: send.deliveredPayloads,
+        mediaAccess,
+        abortSignal: ctx.abortSignal,
         replyToIsExplicit: reply?.source === "explicit",
+        runId: input.runId,
       });
     } catch (error) {
       // Delivery is already committed; a transcript failure must not resend it.

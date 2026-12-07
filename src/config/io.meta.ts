@@ -12,14 +12,14 @@ import { writeConfigMachineStateAsync } from "../state/config-machine-state-asyn
 // Maintains config metadata fields written alongside user config.
 import { VERSION } from "../version.js";
 import { getConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
+import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
 import { materializeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
 import { stampSkillWorkshopPluginMigration } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
-import { materializeUtilityModelSeparation } from "./utility-model-separation-migration.js";
 
-/** Metadata keys automatically stamped on config writes. */
+/** Metadata owned by config writes and migration flows, not direct CLI mutations. */
 export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "lastTouchedVersion"],
   ["meta", "migrations", "modelPolicyAllowlist"],
@@ -73,7 +73,7 @@ export function projectWebhookMigrationIncludeWrite(
 
 export function stampConfigWriteMetadata(
   cfg: OpenClawConfig,
-  version: string = VERSION,
+  version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
@@ -82,10 +82,7 @@ export function stampConfigWriteMetadata(
       ? cfg
       : materializeSkillLibraryToolSplit(
           stampSkillWorkshopPluginMigration(
-            materializeUtilityModelSeparation(
-              materializeModelPolicyAllowlist(cfg, previousConfig).config,
-              previousConfig,
-            ).config,
+            materializeModelPolicyAllowlist(cfg, previousConfig).config,
             previousConfig,
           ),
           previousConfig,
@@ -98,8 +95,6 @@ export function stampConfigWriteMetadata(
     const removedMarker =
       (beforeMeta?.migrations?.modelPolicyAllowlist &&
         !afterMeta?.migrations?.modelPolicyAllowlist) ||
-      (beforeMeta?.migrations?.utilityModelSeparation &&
-        !afterMeta?.migrations?.utilityModelSeparation) ||
       (beforeMeta?.migrations?.skillWorkshopPlugin &&
         !afterMeta?.migrations?.skillWorkshopPlugin) ||
       (beforeMeta?.migrations?.skillLibraryToolSplit &&
@@ -110,7 +105,13 @@ export function stampConfigWriteMetadata(
     ...migrationStamped,
     meta: {
       ...migrationStamped.meta,
-      lastTouchedVersion: version,
+      lastTouchedVersion:
+        version ??
+        resolveConfigWriteTouchedVersion(
+          migrationStamped,
+          previousConfig === undefined ? cfg : previousConfig,
+          VERSION,
+        ),
     },
   };
 }

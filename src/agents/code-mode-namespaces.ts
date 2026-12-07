@@ -148,6 +148,8 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+export class McpNamespaceSchemaInputError extends Error {}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -177,7 +179,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new Error(
+    throw new McpNamespaceSchemaInputError(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
@@ -378,6 +380,7 @@ interface AgentRunOptions {
   label?: string;
   model?: string;
   thinking?: string;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   fastMode?: boolean | "auto" | "ultrafast";
   agentId?: string;
   schema?: AgentJsonSchema;

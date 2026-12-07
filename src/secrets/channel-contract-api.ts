@@ -5,8 +5,10 @@ import { fileURLToPath } from "node:url";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
-import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { isManifestOwnerTrustedForInspection } from "../plugins/manifest-owner-policy.js";
+import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { pluginCacheExistsSync } from "../plugins/plugin-cache-files.js";
 import { getPluginCacheRoot } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
@@ -147,6 +149,7 @@ export function loadChannelSecretContractApi(params: {
   env?: NodeJS.ProcessEnv;
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
   bundledOnly?: boolean;
+  manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): BundledChannelSecretContractApi | undefined {
   const bundled = loadBundledChannelSecretContractApi(params.channelId);
   if (bundled || params.bundledOnly) {
@@ -160,11 +163,16 @@ export function loadChannelSecretContractApi(params: {
   try {
     const channelId = params.channelId;
     const config = params.config;
+    const normalizedConfig = normalizePluginsConfig(config.plugins);
     const loadablePluginOrigins = params.loadablePluginOrigins;
-    const manifestRegistry = resolveConfigWidePluginManifestRegistry({ config, env });
+    const manifestRegistry =
+      params.manifestRegistry ?? resolveConfigWidePluginManifestRegistry({ config, env });
     records = manifestRegistry.plugins
       .filter((record) => record.origin !== "bundled")
       .filter((record) => recordOwnsChannel(record, channelId))
+      .filter((plugin) =>
+        isManifestOwnerTrustedForInspection({ plugin, normalizedConfig, rootConfig: config }),
+      )
       .filter((record) => !loadablePluginOrigins || loadablePluginOrigins.has(record.id))
       .toSorted((left, right) => {
         if (left.id === channelId && right.id !== channelId) {

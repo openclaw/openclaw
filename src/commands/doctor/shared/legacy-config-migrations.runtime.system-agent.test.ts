@@ -3,6 +3,7 @@ import { resolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.j
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { resolveLegacyHeartbeatAgents } from "../../doctor-heartbeat-legacy.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
@@ -18,7 +19,10 @@ beforeAll(async () => {
 });
 afterAll(() => restore?.());
 const migrate = (raw: unknown) =>
-  applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
+  applyLegacyDoctorMigrations(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
 const config = (agents: NonNullable<OpenClawConfigWithLegacyRoster["agents"]>) => ({ agents });
 const heartbeatIds = (cfg: OpenClawConfigWithLegacyRoster) =>
   resolveLegacyHeartbeatAgents(cfg).map(({ agentId }) => agentId);
@@ -49,7 +53,10 @@ it.each(["entries", "list"])("restores ownership from markerless %s rosters", (s
   expect(findLegacyConfigIssues(raw)).not.toContainEqual(
     expect.objectContaining({ path: "agents" }),
   );
-  const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+  const result = migrateLegacyConfig(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
   expect(result.config).not.toBeNull();
   expectOwner(result.config!, "main");
   expect(heartbeatIds(result.config!)).toEqual(["main"]);

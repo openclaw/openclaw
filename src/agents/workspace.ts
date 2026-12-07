@@ -41,6 +41,7 @@ import {
   createLoadedWorkspaceBootstrapFile,
   readWorkspaceFileWithGuards,
 } from "./workspace-file-read.js";
+import { runWorkspaceFilesystemOperation } from "./workspace-filesystem.js";
 import { ensureGitRepo } from "./workspace-git.js";
 import { LEGACY_WORKSPACE_STATE_CURRENT_FILENAME } from "./workspace-legacy-state.js";
 import {
@@ -48,7 +49,11 @@ import {
   maybeWriteWorkspaceAttestation,
   runWorkspacePreparation,
 } from "./workspace-preparation.js";
-import { captureWorkspaceStateFilesystemGuard } from "./workspace-state-guard.js";
+import {
+  captureWorkspaceFilesystemEvidence,
+  validateWorkspaceFilesystemEvidence,
+  type WorkspaceFilesystemEvidence,
+} from "./workspace-state-guard.js";
 import { WorkspaceVanishedError } from "./workspace-state-identity.js";
 import { readCanonicalWorkspaceStateSnapshot } from "./workspace-state-read.js";
 import {
@@ -65,6 +70,7 @@ import {
   fileDiffersFromTemplate,
   isGeneratedTemplateContent,
   loadWorkspaceTemplate,
+  readWorkspaceBootstrapEvidence,
 } from "./workspace-template-load.js";
 export {
   DEFAULT_AGENTS_FILENAME,
@@ -126,20 +132,19 @@ export function isExpectedAbsentBootstrapFile(name: string): boolean {
   return OPTIONAL_BOOTSTRAP_FILENAMES.has(name) || name === DEFAULT_MEMORY_FILENAME;
 }
 
+const isAccessible = (filePath: string) =>
+  fs.access(filePath).then(
+    () => true,
+    () => false,
+  );
+
 async function hasWorkspaceUserContentEvidence(
   dir: string,
   opts?: { includeGit?: boolean },
 ): Promise<boolean> {
-  const indicators = [path.join(dir, "memory")];
-  if (opts?.includeGit) {
-    indicators.push(path.join(dir, ".git"));
-  }
-  for (const indicator of indicators) {
-    try {
-      await fs.access(indicator);
+  for (const indicator of opts?.includeGit ? ["memory", ".git"] : ["memory"]) {
+    if (await isAccessible(path.join(dir, indicator))) {
       return true;
-    } catch {
-      // continue
     }
   }
   if (await exactWorkspaceEntryExists(dir, DEFAULT_MEMORY_FILENAME)) {
@@ -155,11 +160,8 @@ async function hasWorkspaceSkillEvidence(dir: string): Promise<boolean> {
       if (!entry.isDirectory()) {
         continue;
       }
-      try {
-        await fs.access(path.join(dir, "skills", entry.name, "SKILL.md"));
+      if (await isAccessible(path.join(dir, "skills", entry.name, "SKILL.md"))) {
         return true;
-      } catch {
-        // continue
       }
     }
   } catch {
@@ -220,7 +222,7 @@ async function workspaceRequiredBootstrapLooksCustomized(
   const generatedHashes = opts?.generatedHashes;
   if (generatedHashes && generatedHashes.size > 0) {
     try {
-      const content = await fs.readFile(path.join(dir, DEFAULT_AGENTS_FILENAME), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, DEFAULT_AGENTS_FILENAME));
       return (
         sha256Hex(content) !== generatedHashes.get(DEFAULT_AGENTS_FILENAME) &&
         !(await isGeneratedTemplateContent(DEFAULT_AGENTS_FILENAME, content))
@@ -247,7 +249,7 @@ async function workspaceAttestedGeneratedFilesIntact(
       continue;
     }
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       if (sha256Hex(content) !== generatedHash) {
         return false;
       }
@@ -272,8 +274,7 @@ async function reconcileWorkspaceBootstrapCompletionState(params: {
   bootstrapExists: boolean;
   guard?: WorkspaceStateGuard;
 }): Promise<WorkspaceBootstrapCompletionReconcileResult> {
-  const assertEvidence = captureWorkspaceStateFilesystemGuard(params.dir);
-  const beforeFileMutation = createWorkspaceFileMutationGuard(params.guard);
+  const evidence = await captureWorkspaceFilesystemEvidence(params.dir, true);
   const { bootstrapExists } = params;
 
   // Explicitly seeded and customized first-run instructions own completion;
@@ -301,19 +302,20 @@ async function reconcileWorkspaceBootstrapCompletionState(params: {
   const persistedState = await mergeWorkspaceSetupState(params.dir, repairedState, undefined, {
     recoveryHoldPredicate: params.guard?.recoveryHoldPredicate,
     beforeLegacyApply: params.guard?.beforeLegacyApply,
-    assertCurrent: () => {
-      params.guard?.assertHost?.();
-      assertEvidence();
-    },
+    assertCurrent: params.guard?.assertHost,
+    filesystem: [...(params.guard?.filesystem ?? []), evidence],
+    stateOwnerPath: params.guard?.stateOwnerPath,
   });
+  await validateWorkspaceFilesystemEvidence(evidence);
   params.guard?.assertHost?.();
-  assertEvidence();
   if (!bootstrapExists) {
     return { repaired: true, bootstrapExists: false, state: persistedState };
   }
-  beforeFileMutation?.();
   try {
-    await fs.rm(params.bootstrapPath, { force: true });
+    await runWorkspaceFilesystemOperation(
+      { kind: "remove", dir: params.dir, name: path.basename(params.bootstrapPath) },
+      params.guard,
+    );
     return { repaired: true, bootstrapExists: false, state: persistedState };
   } catch {
     // Completion state is authoritative; stale BOOTSTRAP cleanup is best-effort.
@@ -334,7 +336,7 @@ async function collectGeneratedBootstrapHashes(
   }
   for (const fileName of GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES) {
     try {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
+      const content = await readWorkspaceBootstrapEvidence(path.join(dir, fileName));
       const contentHash = sha256Hex(content);
       if (
         contentHash === previousHashes?.get(fileName) ||
@@ -436,7 +438,7 @@ type EnsureAgentWorkspaceParams = {
    * Workspace provisioning mode. "runtime-managed-implicit" marks a workspace
    * owned by a runtime-managed (ACP) agent without an explicit workspace and
    * with a distinct authoritative cwd: only the directory is provisioned, and
-   * bootstrap files, workspace setup state, and `git init` are skipped (#92015).
+   * bootstrap files, workspace setup state, and `git init` are skipped.
    */
   provisioning?: "standard" | "runtime-managed-implicit";
 };
@@ -469,16 +471,13 @@ export async function ensureAgentWorkspace(
   if (getAgentWorkspaceAccess(dir)) {
     return ensureAgentWorkspaceOwned(captured);
   }
-  return runWorkspacePreparation(dir, (assertFilesystem) => {
+  return runWorkspacePreparation(dir, (filesystem) => {
     captured.guard?.assertHost?.();
     return ensureAgentWorkspaceOwned({
       ...captured,
       guard: {
         ...captured.guard,
-        assertHost: () => {
-          captured.guard?.assertHost?.();
-          assertFilesystem();
-        },
+        filesystem: [...(captured.guard?.filesystem ?? []), filesystem],
       },
     });
   });
@@ -495,31 +494,28 @@ export async function ensureSandboxWorkspace(
   const seed = seedFrom ? resolveUserPath(seedFrom) : undefined;
   const skipOptional = skipOptionalBootstrapFiles && [...skipOptionalBootstrapFiles];
   const capturedGuard = captureWorkspacePreparationGuard(guard);
-  const beforeMutation = createWorkspaceFileMutationGuard(capturedGuard);
+  const beforeMutation = createWorkspaceFileMutationGuard({
+    ...capturedGuard,
+    beforeLegacyApply: undefined,
+  });
   const assertCallerCurrent = beforeMutation ? retainMutationAuthority(beforeMutation) : undefined;
-  await runWorkspacePreparation(dir, async (assertFilesystem) => {
-    const assertHost = () => {
-      capturedGuard?.assertHost?.();
-      assertFilesystem();
+  await runWorkspacePreparation(dir, async (filesystem) => {
+    const preparationGuard = {
+      ...capturedGuard,
+      filesystem: [...(capturedGuard?.filesystem ?? []), filesystem],
     };
-    const assertCurrent = () => {
-      assertCallerCurrent?.();
-      assertFilesystem();
-    };
-    assertHost();
-    const { copyWorkspaceBootstrapFiles } = await import("./workspace-bootstrap-copy.js");
-    assertHost();
-    await copyWorkspaceBootstrapFiles(dir, seed, assertCurrent);
+    capturedGuard?.assertHost?.();
+    await runWorkspaceFilesystemOperation(
+      { kind: "copy", dir, seed },
+      { ...preparationGuard, assertHost: assertCallerCurrent },
+    );
     await ensureAgentWorkspaceOwned({
       dir,
       ensureBootstrapFiles: !skipBootstrap,
       skipOptionalBootstrapFiles: skipOptional,
-      guard: {
-        ...capturedGuard,
-        assertHost,
-      },
+      guard: preparationGuard,
     });
-    assertCurrent();
+    assertCallerCurrent?.();
   });
 }
 
@@ -529,24 +525,22 @@ async function ensureAgentWorkspaceOwned(
   const dir = params.dir;
   const guard = params?.guard;
   const assertHost = guard?.assertHost;
-  const beforeFileMutation = createWorkspaceFileMutationGuard(guard);
-  let assertExpiryEvidence: () => void;
+  let expiryEvidence: WorkspaceFilesystemEvidence;
   const clearExpiredState = async () => {
     assertHost?.();
     if (
       !(await clearExpiredWorkspaceStateForVanishedWorkspace(dir, undefined, {
         recoveryHoldPredicate: guard?.recoveryHoldPredicate,
         beforeLegacyApply: guard?.beforeLegacyApply,
-        assertCurrent: () => {
-          assertHost?.();
-          assertExpiryEvidence();
-        },
+        assertCurrent: assertHost,
+        filesystem: [...(guard?.filesystem ?? []), expiryEvidence],
+        stateOwnerPath: guard?.stateOwnerPath,
       }))
     ) {
       throw new WorkspaceVanishedError({ workspaceDir: dir });
     }
+    await validateWorkspaceFilesystemEvidence(expiryEvidence);
     assertHost?.();
-    assertExpiryEvidence();
   };
   const purpose = params?.purpose?.trim();
   if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {
@@ -562,9 +556,8 @@ async function ensureAgentWorkspaceOwned(
   if (params?.provisioning === "runtime-managed-implicit") {
     // The workspace belongs to a runtime-managed agent with a distinct cwd.
     // Provision the directory (cwd fallback, media staging) without scaffolding
-    // bootstrap files, setup state, or a nested git repository (#92015).
-    beforeFileMutation?.();
-    await fs.mkdir(dir, { recursive: true });
+    // bootstrap files, setup state, or a nested git repository.
+    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
     assertHost?.();
     return { dir, bootstrapPending: false };
   }
@@ -574,8 +567,8 @@ async function ensureAgentWorkspaceOwned(
   const recentSetupState = hasRecentWorkspaceSetupState(initialState);
   // Recent attestation forbids expiry. Its content inventory cannot authorize
   // reseeding, so retain only the directory identity on that path.
-  assertExpiryEvidence = captureWorkspaceStateFilesystemGuard(dir, !recentAttestation);
-  const workspaceExists = await pathExists(dir);
+  expiryEvidence = await captureWorkspaceFilesystemEvidence(dir, !recentAttestation);
+  const workspaceExists = expiryEvidence.root[1] !== undefined;
 
   if (!workspaceExists) {
     if (recentAttestation) {
@@ -587,10 +580,11 @@ async function ensureAgentWorkspaceOwned(
     await clearExpiredState();
   }
 
-  beforeFileMutation?.();
-  await fs.mkdir(dir, { recursive: true });
+  if (!expiryEvidence.root[1]?.isDirectory) {
+    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir }, guard);
+  }
   assertHost?.();
-  assertExpiryEvidence = captureWorkspaceStateFilesystemGuard(dir, !recentAttestation);
+  expiryEvidence = await captureWorkspaceFilesystemEvidence(dir, !recentAttestation);
 
   const bootstrapPath = path.join(dir, DEFAULT_BOOTSTRAP_FILENAME);
   if (!params?.ensureBootstrapFiles || initialState.setup.bootstrapDeferred) {
@@ -616,7 +610,7 @@ async function ensureAgentWorkspaceOwned(
         path.join(dir, DEFAULT_AGENTS_FILENAME),
         () => loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME),
         purpose,
-        beforeFileMutation,
+        guard,
       );
     }
     if (hasContentEvidence || purpose) {
@@ -636,24 +630,23 @@ async function ensureAgentWorkspaceOwned(
   const userPath = path.join(dir, DEFAULT_USER_FILENAME);
 
   const existing = await Promise.all(
-    [agentsPath, soulPath, identityPath, userPath, path.join(dir, "memory")].map((filePath) =>
-      fs.access(filePath).then(
-        () => true,
-        () => false,
-      ),
-    ),
+    [agentsPath, soulPath, identityPath, userPath, path.join(dir, "memory")].map(isAccessible),
   );
   const isBrandNewWorkspace =
     existing.every((exists) => !exists) && !(await hasWorkspaceUserContentEvidence(dir));
 
   if (isBrandNewWorkspace) {
-    if (recentAttestation) {
+    // Only an initialized workspace can vanish; skip-bootstrap runs attest without initializing.
+    const initialized = hasWorkspaceSetupStateMarker(initialState.setup);
+    if (initialized && (recentAttestation || recentSetupState)) {
       throw new WorkspaceVanishedError({ workspaceDir: dir });
     }
-    reseedingExpiredWorkspaceState = initialState.setupExists || Boolean(initialState.attestation);
-    // A wiped workspace can leave its directory (or only .git) behind. Clear
-    // expired SQLite evidence before deciding whether setup already completed.
-    await clearExpiredState();
+    if (!recentAttestation) {
+      reseedingExpiredWorkspaceState = initialized;
+      // A wiped workspace can leave its directory (or only .git) behind. Clear
+      // expired SQLite evidence before deciding whether setup already completed.
+      await clearExpiredState();
+    }
   }
 
   if (initialState.attestation && !isBrandNewWorkspace) {
@@ -711,15 +704,15 @@ async function ensureAgentWorkspaceOwned(
       skipOptionalBootstrapFiles.add(filename);
     }
   }
-  await publishAgentInstructions(agentsPath, loadAgentsTemplate, purpose, beforeFileMutation);
+  await publishAgentInstructions(agentsPath, loadAgentsTemplate, purpose, guard);
   if (!skipOptionalBootstrapFiles.has(DEFAULT_SOUL_FILENAME)) {
-    await publishBootstrapFile(soulPath, loadSoulTemplate, beforeFileMutation);
+    await publishBootstrapFile(soulPath, loadSoulTemplate, guard);
   }
   const identityPathCreated = !skipOptionalBootstrapFiles.has(DEFAULT_IDENTITY_FILENAME)
-    ? await publishBootstrapFile(identityPath, loadIdentityTemplate, beforeFileMutation)
+    ? await publishBootstrapFile(identityPath, loadIdentityTemplate, guard)
     : false;
   if (!skipOptionalBootstrapFiles.has(DEFAULT_USER_FILENAME)) {
-    await publishBootstrapFile(userPath, loadUserTemplate, beforeFileMutation);
+    await publishBootstrapFile(userPath, loadUserTemplate, guard);
   }
 
   const setupSnapshot = await readCanonicalWorkspaceStateSnapshot(dir, undefined, guard);
@@ -754,30 +747,21 @@ async function ensureAgentWorkspaceOwned(
 
   if (!state.bootstrapSeededAt && !state.setupCompletedAt && !bootstrapExists) {
     // If USER/IDENTITY diverged from templates, or if user-content indicators
-    // exist, treat setup as complete and avoid recreating BOOTSTRAP.
-    const hasRecentAttestedCustomization = recentAttestation
-      ? await workspaceRequiredBootstrapLooksCustomized(dir, {
-          generatedHashes: recentAttestation.generatedHashes,
-        })
-      : false;
+    // exist, treat setup as complete and avoid recreating BOOTSTRAP. Without
+    // setup state any attestation came from a no-seed run, so its hashes never
+    // describe seeded files and are not consulted.
     if (
-      hasRecentAttestedCustomization ||
-      (await workspaceProfileLooksConfigured({
+      await workspaceProfileLooksConfigured({
         dir,
-        generatedHashes: setupSnapshot.attestation?.generatedHashes,
         // A preexisting Git repository is user evidence. Git metadata left by
         // an expired, wiped OpenClaw workspace is not completion evidence.
         includeGitEvidence: !reseedingExpiredWorkspaceState,
-      }))
+      })
     ) {
       markState({ setupCompletedAt: nowIso() });
     } else {
       const bootstrapTemplate = await loadWorkspaceTemplate(DEFAULT_BOOTSTRAP_FILENAME);
-      const wroteBootstrap = await publishBootstrapFile(
-        bootstrapPath,
-        bootstrapTemplate,
-        beforeFileMutation,
-      );
+      const wroteBootstrap = await publishBootstrapFile(bootstrapPath, bootstrapTemplate, guard);
       bootstrapExists = wroteBootstrap || (await pathExists(bootstrapPath));
       if (bootstrapExists && !state.bootstrapSeededAt) {
         markState({ bootstrapSeededAt: nowIso() });
@@ -791,9 +775,11 @@ async function ensureAgentWorkspaceOwned(
       assertCurrent: assertHost,
       recoveryHoldPredicate: guard?.recoveryHoldPredicate,
       beforeLegacyApply: guard?.beforeLegacyApply,
+      filesystem: guard?.filesystem,
+      stateOwnerPath: guard?.stateOwnerPath,
     });
   }
-  await ensureGitRepo(dir, isBrandNewWorkspace, beforeFileMutation);
+  await ensureGitRepo(dir, isBrandNewWorkspace, guard);
   await maybeWriteWorkspaceAttestation(
     dir,
     initialState.attestation,
@@ -1048,5 +1034,3 @@ export async function loadExtraBootstrapFilesWithDiagnostics(
   }
   return { files, diagnostics };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

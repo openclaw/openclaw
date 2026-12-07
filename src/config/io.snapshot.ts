@@ -178,6 +178,7 @@ async function readConfigSnapshot(
           {
             path: "",
             errorCode: "CONFIG_SOURCE_INVALID",
+            source: configPath,
             message: `JSON5 parse failed: ${parsedRes.error}`,
           },
           {},
@@ -222,6 +223,9 @@ async function readConfigSnapshot(
               error instanceof ConfigIncludeReadError || !(error instanceof ConfigIncludeError)
                 ? "CONFIG_READ_FAILED"
                 : "CONFIG_SOURCE_INVALID",
+            ...(error instanceof ConfigIncludeError && error.parseErrorPath
+              ? { source: error.parseErrorPath }
+              : {}),
             message,
           },
           coerceConfig(effectiveParsed),
@@ -458,6 +462,7 @@ async function readConfigSnapshot(
 export async function prepareConfigRecoveryFromContext(
   context: ConfigIoContext,
   current: ConfigFileSnapshot,
+  intent?: "doctor-repair",
 ): Promise<PreparedConfigRecovery | null> {
   return await withArtifactPreservingStateReads(async () => {
     if (
@@ -483,12 +488,14 @@ export async function prepareConfigRecoveryFromContext(
       context.transformRecoveryCandidate,
     );
     const plan = await prepareSuspiciousConfigRead({
+      intent,
       deps: previewContext.deps,
       measure: previewContext.deps.measure,
       configPath: context.configPath,
       raw: current.raw,
       parsed: current.parsed,
       prepareBackup: previewContext.prepareRecoveryBackupCandidate,
+      prepareBackupAsync: previewContext.prepareRecoveryBackupCandidateAsync,
     });
     if (!plan) {
       return null;
@@ -503,7 +510,14 @@ export async function prepareConfigRecoveryFromContext(
       if (isConfigReadFailure(snapshot)) {
         throw createConfigReadError(snapshot);
       }
-      return snapshot.valid ? { snapshot, pluginMetadataSnapshot, apply: plan.apply } : null;
+      return snapshot.valid
+        ? {
+            snapshot,
+            pluginMetadataSnapshot,
+            assertBackupUnchanged: plan.assertBackupUnchanged,
+            apply: plan.apply,
+          }
+        : null;
     } finally {
       // The prepared writer keeps the selected environment; candidate env.vars are preview-only.
       restoreEnvChangesIfUnchanged({

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
+import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
@@ -17,6 +18,7 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
+import { log } from "../logger.js";
 import {
   createRetryController,
   type RetryRunParams,
@@ -85,6 +87,28 @@ it("does not announce or schedule a retry after the reply watchdog stops the ope
   controller = createRetryController({ runParams: { abortSignal: abort.signal } });
   abort.abort(error);
   await expect(controller.maybeRetryTransient({ reason: "timeout", onRetry })).rejects.toBe(error);
+  expectNoRetry();
+});
+
+it("makes one model request for a classified memory failure without scheduling a retry", async () => {
+  let requests = 0;
+  const request = async () => {
+    requests += 1;
+    return classifyFailoverSignalCore({
+      status: 500,
+      message: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    });
+  };
+  for (;;) {
+    const classification = await request();
+    if (classification?.kind !== "reason") {
+      throw new Error("Expected a classified provider failure");
+    }
+    if (!(await controller.maybeRetryTransient({ reason: classification.reason, onRetry }))) {
+      break;
+    }
+  }
+  expect(requests).toBe(1);
   expectNoRetry();
 });
 
@@ -232,10 +256,11 @@ it.each([-90_000, 0, 90_000])(
 
 it.each([
   ["fallback", undefined, 30_000, "rate_limit", 9_897_000, false],
-  ["replay-unsafe", false, 30_000, "rate_limit", 9_897_000, true],
+  ["replay-unsafe", false, 30_000, "rate_limit", 9_897_000, false],
   ["disabled cap", undefined, 0, "rate_limit", 9_897_000, true],
   ["absent cap", undefined, undefined, "rate_limit", 9_897_000, true],
   ["inside cap", undefined, 30_000, "rate_limit", 20_000, true],
+  ["replay-unsafe at cap", false, 30_000, "rate_limit", 30_000, true],
   ["non-rate limit", undefined, 30_000, "server_error", 60_000, true],
   ["unrepresentable", undefined, undefined, "rate_limit", Infinity, false],
 ] as const)(
@@ -247,20 +272,13 @@ it.each([
       runParams: { timeoutMs: 2_147_483_647 },
     });
     await checkRetry(
-      {
-        reason,
-        retryAfterMs,
-        maxRetryDelayMs,
-        failoverEligible,
-        onRetry,
-      },
+      { reason, retryAfterMs, maxRetryDelayMs, failoverEligible, onRetry },
       expected,
     );
     if (expected) {
       expect(sleep).toHaveBeenCalledWith(Math.max(1_000, retryAfterMs), undefined);
     } else {
-      expect(sleep).not.toHaveBeenCalled();
-      expect(onRetry).not.toHaveBeenCalled();
+      expectNoRetry();
     }
   },
 );
@@ -394,3 +412,36 @@ it("hands the watchdog rate-limit copy for the retries already completed", async
     undefined,
   ]);
 });
+
+it("leaves no outage window behind when a provider-stated wait refuses the first retry", async () => {
+  const advanceTime = clock();
+  await checkRetry({ reason: "overloaded", retryAfterMs: 120_000 }, false);
+  advanceTime(95_000);
+  await checkRetry({ reason: "overloaded" });
+  expect(sleep).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["no fallback and no configured cap: stops", false, undefined, false],
+  ["no fallback, wait within the configured cap: waits once", false, 180_000, true],
+  ["a fallback can take over: moves on", true, 180_000, false],
+] as const)(
+  "handles an overload whose provider-stated wait exceeds the retry window (%s)",
+  async (_label, fallbackConfigured, maxRetryDelayMs, retried) => {
+    clock();
+    controller = createRetryController({ fallbackConfigured });
+    const warn = vi.mocked(log.warn);
+    warn.mockClear();
+    await checkRetry({ reason: "overloaded", retryAfterMs: 120_000, maxRetryDelayMs }, retried);
+    if (retried) {
+      expect(sleep).toHaveBeenCalledWith(120_000, undefined);
+      // One stated wait per outage: the next failure is back inside the 90 s window.
+      await checkRetry({ reason: "overloaded", retryAfterMs: 120_000, maxRetryDelayMs }, false);
+    } else {
+      expect(sleep).not.toHaveBeenCalled();
+    }
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("provider-stated wait of 120s exceeds the retry window"),
+    );
+  },
+);

@@ -44,7 +44,11 @@ type WorkerWorkspaceReconciliationPlan = Omit<WorkerWorkspaceReconciliationJourn
 
 export type WorkerWorkspaceReconciliationJournalAdapter = {
   load(): Promise<WorkerWorkspaceReconciliationJournal | undefined>;
-  begin(journal: WorkerWorkspaceReconciliationJournal): Promise<void>;
+  /** Omitted when the owner recovers from its existing forward receipt. */
+  begin?(
+    journal: WorkerWorkspaceReconciliationJournal,
+    publicationPack?: Uint8Array<ArrayBuffer>,
+  ): Promise<void>;
   commit(manifestRef: string): Promise<void>;
   abort(): Promise<void>;
 };
@@ -68,6 +72,8 @@ export function manifestPath(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value ||
+    !value.isWellFormed() ||
+    value.endsWith("/") ||
     value.includes("\\") ||
     path.posix.isAbsolute(value) ||
     path.posix.normalize(value) !== value ||

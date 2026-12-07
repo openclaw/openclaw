@@ -1,6 +1,7 @@
 import { webhookCallback, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "openclaw/plugin-sdk/agent-runtime";
+import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -12,11 +13,12 @@ import {
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { assert, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { runWithTelegramSpooledReplayUpdate } from "./bot-processing-outcome.js";
 import {
   createBot,
   admitSpooledUpdate,
+  admitSpooledUpdates,
   commandMessage,
   harness,
   chat,
@@ -36,6 +38,10 @@ import { getCachedSticker } from "./sticker-cache.js";
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
   loadPreparedModelCatalog: vi.fn(async () => []),
+}));
+vi.mock("openclaw/plugin-sdk/native-command-registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/native-command-registry")>()),
+  loadCommandArgMenuModelCatalog: vi.fn(async () => []),
 }));
 const requireRecord = createRequireRecord("record", "expected-label-object");
 type TelegramConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["telegram"]>;
@@ -58,6 +64,24 @@ const callback = (id: string, data: string, chat_instance: string, message_id: n
   chat_instance,
   from,
   message: { message_id, date: messageBase.date, chat },
+});
+
+it.each([
+  { text: "Send /model to choose another model.", command: "/model" },
+  { text: "Please explain /status", command: "/status" },
+])("does not promote a mid-message command entity: $text", async ({ text, command }) => {
+  const bot = await configuredBot(openUnstreamed, { commands: { native: true } });
+  await handleMessage(bot, nextTelegramTestMessageId(), {
+    ...commandMessage("/status"),
+    text,
+    entities: [{ type: "bot_command", offset: text.indexOf(command), length: command.length }],
+  });
+  expect(harness.replySpy).toHaveBeenCalledOnce();
+  expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+    CommandBody: text,
+    commandText: text,
+    CommandTurn: { kind: "normal", source: "message" },
+  });
 });
 
 it.each(["forum", "DM"] as const)("routes native commands to the %s topic", async (kind) => {
@@ -206,6 +230,48 @@ it("enforces sender identity for ordinary senderless messages", async () => {
   expect(harness.replySpy.mock.calls.map(([ctx]) => [ctx.SessionKey, ctx.RawBody])).toEqual([
     ["agent:main:main", message.text],
   ]);
+});
+
+it("attributes only directly authored Telegram forum requests without changing requester policy", async () => {
+  const bot = await configuredBot(
+    { groupPolicy: "open", groups: { [groupChat.id]: { requireMention: false } } },
+    { commands: { ownerAllowFrom: [`telegram:${from.id}`] } },
+  );
+  const inlineBot = { id: 92001, is_bot: true, first_name: "Inline bot" };
+  const requests = [
+    { text: "direct request" },
+    { text: "forwarded", forward_origin: { type: "user", sender_user: from, date: 1736380700 } },
+    { text: "relayed", via_bot: inlineBot },
+    { text: "on behalf of a chat", sender_chat: groupChat },
+    { text: "bot-authored", from: inlineBot },
+  ];
+  await admitSpooledUpdates(
+    bot,
+    requests.map((request) => ({
+      update_id: nextTelegramTestMessageId(),
+      message: {
+        ...messageBase,
+        message_id: nextTelegramTestMessageId(),
+        chat: groupChat,
+        is_topic_message: true,
+        message_thread_id: 99,
+        ...request,
+      },
+    })),
+  );
+  const contexts = harness.replySpy.mock.calls.map(([ctx]) => ctx);
+  expect(contexts).toHaveLength(requests.length);
+  expect(new Set(contexts.map((ctx) => ctx.RawBody))).toEqual(new Set(requests.map((r) => r.text)));
+  expect(contexts.find((ctx) => ctx.RawBody === "direct request")).toMatchObject({
+    SessionKey: "agent:main:telegram:group:-10042001:topic:99",
+  });
+  for (const ctx of contexts) {
+    expect(ctx.InputProvenance).toBeUndefined();
+    expect(ctx).not.toHaveProperty("RecordedInputProvenance");
+    expect(readDirectChannelInputProvenance({ ...ctx })?.kind).toBe(
+      ctx.RawBody === "direct request" ? "external_user" : undefined,
+    );
+  }
 });
 
 it("inherits named-account group access and composes exact-topic overrides on wildcard scope", async () => {
@@ -471,7 +537,7 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
         kind === "text"
           ? bounded
           : kind === "voice"
-            ? '[Audio transcript (machine-generated, untrusted)]: "Plan a hiking trip"'
+            ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
             : kind === "photo"
               ? "<media:image>"
               : "<media:audio>",
@@ -682,6 +748,80 @@ it("commits a first sticker description before model admission and never describ
   expect(apiPayloads("sendMessage")).toHaveLength(5);
   expect(await getCachedSticker(lateStickerId)).toMatchObject({
     description: "A sticker after webhook expiry",
+  });
+});
+
+describe("client-created DM topic adoption through the inbound handler", () => {
+  // The client creates topic 500 and delivers the first message to the root chat;
+  // the private chat carries no `is_forum`, so inbound normalization copies the message.
+  const topicCreated = (messageId: number) => ({
+    message_id: messageId,
+    date: 1736380800,
+    chat,
+    from,
+    message_thread_id: messageId,
+    is_topic_message: true,
+    forum_topic_created: { name: "hello", icon_color: 0, is_name_implicit: true },
+  });
+  const rootText = (messageId: number, text: string) => ({
+    ...commandMessage(text),
+    entities: [],
+    message_id: messageId,
+    date: 1736380800,
+  });
+  const dmTopicsConfig = (requireTopic: boolean): OpenClawConfig => ({
+    channels: {
+      telegram: {
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        autoTopicLabel: false,
+        streaming: { mode: "off" },
+        ...(requireTopic ? { direct: { [String(chat.id)]: { requireTopic: true } } } : {}),
+      },
+    },
+  });
+  // Distinct ids per case: durable dedupe would treat reused ids as replays.
+  const updates = (topicId: number) => [
+    { update_id: topicId + 2300, message: topicCreated(topicId) },
+    { update_id: topicId + 2301, message: rootText(topicId + 1, "hello") },
+    { update_id: topicId + 2302, message: rootText(topicId + 2, "later") },
+  ];
+  const turns = () =>
+    new Map(harness.replySpy.mock.calls.map(([ctx]) => [ctx.RawBody, ctx.SessionKey]));
+  const sentThreadIds = () =>
+    new Map(
+      apiCalls.mock.calls
+        .filter(([method]) => method === "sendMessage")
+        .map(([, payload]) => {
+          const { text, message_thread_id } = requireRecord(payload, "sendMessage payload");
+          return [text, message_thread_id];
+        }),
+    );
+
+  it("routes the adopted root message into the created topic and a later one to root", async () => {
+    harness.replySpy.mockImplementation(async (ctx) => ({ text: `re:${ctx.RawBody}` }));
+    const bot = await createBot(false, true, dmTopicsConfig(false), true);
+    await admitSpooledUpdates(bot, updates(500));
+    expect(turns()).toEqual(
+      new Map([
+        ["hello", `agent:main:main:thread:${chat.id}:500`],
+        ["later", "agent:main:main"],
+      ]),
+    );
+    expect(sentThreadIds()).toEqual(
+      new Map([
+        ["re:hello", 500],
+        ["re:later", undefined],
+      ]),
+    );
+  });
+
+  it("admits the adopted root message under requireTopic and drops the bare root message", async () => {
+    harness.replySpy.mockImplementation(async (ctx) => ({ text: `re:${ctx.RawBody}` }));
+    const bot = await createBot(false, true, dmTopicsConfig(true), true);
+    await admitSpooledUpdates(bot, updates(600));
+    expect(turns()).toEqual(new Map([["hello", `agent:main:main:thread:${chat.id}:600`]]));
+    expect(sentThreadIds()).toEqual(new Map([["re:hello", 600]]));
   });
 });
 

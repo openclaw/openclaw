@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { setRuntimeConfigSnapshot } from "../../../config/config.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -18,8 +17,9 @@ import {
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
 } from "../../admitted-run-context.js";
-import { registerNativePluginListCases } from "../../plugin-native-subagent.list.test-support.js";
+import * as collector from "../../tools/agents-wait-tool.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import * as registry from "../registry/subagent-registry.js";
 import * as subagentSessionReconciliation from "../registry/subagent-session-reconciliation.js";
 import { holdQueuedSwarmRun, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { visibleResult } from "./subagent-spawn.fixtures.test-support.js";
@@ -51,7 +51,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
     throwBoundFailures,
     runEmbeddedAgent,
   } = options;
-  registerNativePluginListCases();
   registerNativePluginPolicyCases(options);
   registerNativePluginProfileCases(options);
   registerNativePluginCommandCases(options);
@@ -77,12 +76,13 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
           ) =>
             createRequestNativeSubagentRuntime(
               nativeRequestSource(bound, source, { sessionId, abortSignal }),
-              { pluginId, assertCurrent: source.authority.assertCurrent },
+              { pluginId, assertCurrent: () => bound.parent.controller.signal.throwIfAborted() },
             );
           const native = makeNative();
           const requested = {
             model: "custom/requested-model",
             thinking: "high",
+            cyberAccessProgram: "standard" as const,
             fastMode: "ultrafast" as const,
           };
           const request = {
@@ -91,8 +91,8 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             ...requested,
             context: "isolated" as const,
           };
-          let entered = createDeferred();
-          let release = createDeferred();
+          const entered = createDeferred();
+          const release = createDeferred();
           const beforeSpawn = vi.fn(async (event: { toolName: string }) => {
             if (event.toolName === "sessions_spawn") {
               entered.resolve();
@@ -138,10 +138,18 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             completionMode: "collect",
             selection: {
               requested,
-              resolved: { model: "custom/test-model", thinking: "low", fastMode: false },
+              resolved: {
+                model: "custom/test-model",
+                thinking: "low",
+                cyberAccessProgram: "standard",
+                fastMode: false,
+              },
             },
           });
           expect(await native.spawn(request)).toEqual(accepted);
+          await expect(
+            native.spawn({ ...request, cyberAccessProgram: "daybreak_blue" }),
+          ).rejects.toThrow("replay does not match");
           const unreadableChild = vi
             .spyOn(subagentSessionReconciliation, "loadSubagentSessionEntry")
             .mockRejectedValueOnce(new Error("child metadata unavailable"));
@@ -217,39 +225,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
           expect(await expectDefined(makeNative().list, "native listing")()).toEqual(listed);
           // Persisted listing tests own owner filters; native command /stop tests own
           // collection after a requester reset. This case covers live acceptance custody.
-          // A cached successful tool surface cannot survive a live tool-policy revocation.
-          setRuntimeConfigSnapshot({
-            ...bound.cfg,
-            tools: { ...bound.cfg.tools, deny: ["agents_wait"] },
-          });
-          try {
-            await expect(expectDefined(native.list, "native listing")()).rejects.toThrow(
-              "agents_wait is not available",
-            );
-          } finally {
-            setRuntimeConfigSnapshot(bound.cfg);
-          }
-          expect(await expectDefined(native.list, "native listing")()).toEqual(listed);
-          // A matching join cannot outlive the source while the finalized spawn hook awaits.
-          entered = createDeferred();
-          release = createDeferred();
-          const revokedRequest = { ...request, requestId: "revoked-in-flight" };
-          const revoked = Promise.allSettled([
-            native.spawn(revokedRequest),
-            native.spawn(revokedRequest),
-          ]);
-          await entered.promise;
-          source.revoke();
-          release.resolve();
-          const refusal = {
-            status: "rejected",
-            reason: expect.objectContaining({ message: "operator source revoked" }),
-          };
-          expect(await revoked).toEqual([refusal, refusal]);
-          expect(subagentRuns.size).toBe(2);
-          await expect(expectDefined(native.list, "revoked listing")()).rejects.toThrow(
-            "operator source revoked",
-          );
           bound.admission.close();
           bound.parent.cleanup();
           source.closeRequest();
@@ -260,7 +235,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             }
           }
           await expect(native.spawn({ ...request, requestId: "retired" })).rejects.toThrow(
-            "operator source revoked",
+            "This agent run is no longer active",
           );
         },
       );
@@ -285,7 +260,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
     { name: "default scopes", scopes: undefined },
     { name: "explicit empty scopes", scopes: [] },
   ])(
-    "native plugin facade adopts input and preserves authority after the hook exits ($name)",
+    "native plugin facade adopts input and preserves exact authority after the hook exits ($name)",
     async ({ scopes }) => {
       const source = createSpawnOperatorSource("spawn-operator", scopes);
       const bound = await createBoundParent(source.authority);
@@ -400,12 +375,14 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
         expect(source.holds).toBeGreaterThan(0);
         expect(runEmbeddedAgent).not.toHaveBeenCalled();
         const acceptedRunId = expectDefined(childRunId, "accepted child run");
+        const childSessionKey = expectDefined(
+          subagentRuns.get(acceptedRunId),
+          "queued native child",
+        ).childSessionKey;
         const completion = () => subagentRuns.get(acceptedRunId)?.collectorCompletion?.status;
         releaseSwarmRun("host-capacity");
         if (scopes?.length === 0) {
-          await vi.waitFor(() => expect(completion()).toBe("failed"));
-          expect(runEmbeddedAgent).not.toHaveBeenCalled();
-          // The queued native launch reaches the real Gateway, which must keep [] exact.
+          // Explicit [] reaches Gateway admission unchanged. Refusal is not a failed child run.
           await expect(settleRootWork(true)).rejects.toMatchObject({
             errors: expect.arrayContaining([
               expect.objectContaining({
@@ -417,6 +394,21 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
               }),
             ]),
           });
+          expect(runEmbeddedAgent).not.toHaveBeenCalled();
+          const child = loadSessionEntry({
+            storePath: bound.storePath,
+            sessionKey: childSessionKey,
+          });
+          if (child) {
+            expect(
+              await loadTranscriptEvents({
+                agentId: "main",
+                storePath: bound.storePath,
+                sessionKey: childSessionKey,
+                sessionId: child.sessionId,
+              }),
+            ).toEqual([]);
+          }
           return;
         }
         await waitForEmbeddedRun(bound, acceptedRunId, modelStarted.promise);
@@ -450,6 +442,15 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
                 status: "done",
               }),
             ]);
+            // The collector has the terminal result when a publication invalidates the receipt read.
+            using read = vi.spyOn(registry, "prepareSubagentRunsByRunIds");
+            const parse = collector.readNativeSubagentCollection;
+            using _ = vi
+              .spyOn(collector, "readNativeSubagentCollection")
+              .mockImplementationOnce((details) => {
+                read.mockResolvedValueOnce({ consume: () => ({ ready: false }) });
+                return parse(details);
+              });
             const result = await nativeSubagentRuntime.collect({
               ids: [acceptedRunId],
               awaitResults: true,

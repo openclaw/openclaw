@@ -9,6 +9,7 @@ import {
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerEnvironmentRecord as Environment } from "./store.js";
 import { boundedWorkerError } from "./worker-error.js";
+import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
 /** Environment rows own inventory; activation, explicit builds, and standing policy establish demand. */
 export function createPreparedWorkerPool(options: pool.PoolOptions) {
   const { store, signal, now } = options;
@@ -17,8 +18,15 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
   let presenceInFlight: Promise<void> | undefined;
   let presenceAdmitted = false;
   const preparations = new Map<string, AbortController>();
+  // Targets live only while their refill is queued/running. They carry content,
+  // never demand or caller credentials; the ordinary refill owner admits source.
+  const refillProjects = new Map<string, WorkerProjectSnapshot>();
   let previousDiagnostics = new Set<string>();
-  const presence = createPreparedPoolPresence({ ...options, schedule: () => schedule() });
+  const maintenanceFailures = new Set<string>();
+  const presence = createPreparedPoolPresence(
+    { ...options, schedule: () => schedule() },
+    refillProjects,
+  );
   const runPass = async () => {
     const diagnostics = new Set<string>();
     try {
@@ -33,6 +41,7 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
           }
           diagnostics.add(message);
         },
+        refillProjects,
       );
     } finally {
       // Repeat only after recovery or a changed reason; retain at most one pass's diagnostics.
@@ -55,7 +64,7 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       }
     })());
   };
-  const schedule = async () => {
+  const schedulePass = async () => {
     if (signal.aborted) {
       return;
     }
@@ -81,6 +90,20 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     for (const result of results) {
       if (result.status === "rejected") {
         throw result.reason;
+      }
+    }
+  };
+  const schedule = async () => {
+    try {
+      await schedulePass();
+      maintenanceFailures.clear();
+    } catch (error) {
+      if (!signal.aborted) {
+        const failure = boundedWorkerError(error);
+        if (!maintenanceFailures.has(failure)) {
+          options.warn(`Prepared worker maintenance will retry: ${failure}`);
+        }
+        maintenanceFailures.add(failure);
       }
     }
   };
@@ -137,22 +160,34 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
           })
       : [];
   };
-  const maintain = async (environmentId?: string) => {
+  const maintain = async (environmentId?: string, intent?: WorkerProviderPreparedIntent) => {
     if (signal.aborted) {
       return;
     }
-    if (environmentId) {
-      await noteDemand(environmentId).catch(() => {
-        if (!signal.aborted) {
-          options.warn("Prepared snapshot demand could not be recorded");
-        }
-      });
+    const preparation = environmentId ? store.get(environmentId)?.preparation : undefined;
+    const project = intent && readWorkerProjectSnapshot(intent.profileSnapshot.project);
+    const key =
+      preparation?.consumedAtMs != null &&
+      preparation.key === intent?.profileSnapshot.project?.preparation?.key
+        ? preparation.key
+        : undefined;
+    if (key && project) {
+      refillProjects.set(key, project);
     }
-    await schedule().catch((error: unknown) => {
-      if (!signal.aborted) {
-        options.warn(`Prepared worker maintenance will retry: ${boundedWorkerError(error)}`);
+    try {
+      if (environmentId) {
+        await noteDemand(environmentId).catch(() => {
+          if (!signal.aborted) {
+            options.warn("Prepared snapshot demand could not be recorded");
+          }
+        });
       }
-    });
+      await schedule();
+    } finally {
+      if (key && refillProjects.get(key) === project) {
+        refillProjects.delete(key);
+      }
+    }
   };
   const canPruneDemand = (record: Environment, nowMs: number): boolean => {
     const demandAtMs = pool.demandAt(record);
@@ -179,11 +214,14 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       return false;
     }
   };
-  const cancelPreparation = async (environmentId: string) => {
+  const cancelPreparation = async (environmentId: string, authorize?: () => void) => {
     await store.ready();
     const record = store.get(environmentId);
     const controller = preparations.get(environmentId);
-    if (record?.preparation && (await pool.retirePoolRecord(options, record, "invalidated"))) {
+    if (
+      record?.preparation &&
+      (await pool.retirePoolRecord(options, record, "invalidated", authorize))
+    ) {
       // The durable cancellation fences readiness; the lifecycle retains provider
       // custody until its aborted operation and physical cleanup actually settle.
       controller?.abort();

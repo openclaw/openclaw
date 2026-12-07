@@ -71,6 +71,42 @@ function placementSnapshot(reconciling: readonly string[]): WorkerSessionPlaceme
   };
 }
 
+it("describes a settled workspace when a pending placement read crosses the commit", async () => {
+  const { read } = placementReadView();
+  const key = "worker";
+  const started = createDeferredCore();
+  const pending = createDeferredCore<WorkerSessionPlacementProjection>();
+  const owner = createSessionRowPlacementProjection(
+    {
+      readProjection: vi
+        .fn(async () => placementSnapshot([]))
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return pending.promise;
+        }),
+    },
+    () => undefined,
+  );
+  owner.register(key);
+  const describe = () =>
+    read(owner, key, () => owner.getProjectionFacts(key)?.workspaceResultReconciling);
+  try {
+    const before = describe();
+    await awaitGateBeforeSettlement(
+      started.promise,
+      before,
+      "Pending placement read did not start",
+    );
+    owner.invalidate(key);
+    const after = describe();
+    pending.resolve(placementSnapshot([key]));
+    await before;
+    expect(await after).toBe(false);
+  } finally {
+    owner.dispose();
+  }
+});
+
 it.each(["gateway:rpc:sessions.list", "scheduler:maintenance:session-refresh"])(
   "attributes prepared-row work after readiness waits without relabeling roster consumers: %s",
   async (task) => {

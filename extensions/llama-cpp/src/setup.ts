@@ -26,6 +26,12 @@ import {
   resolveLlamaCppModelCacheDir,
   resolveLlamaCppModelSource,
 } from "./defaults.js";
+import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
+import {
+  pinImplicitLlamaCppEmbeddingModel,
+  preserveLlamaCppEmbeddingModel,
+  usesLocalEmbeddings,
+} from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
   resolveManagedLlamaServerPaths,
@@ -45,6 +51,7 @@ import {
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { recommendLlamaCppModel, resolveLlamaCppModelCandidates } from "./model-catalog.js";
+import { MissingLlamaServerLibraryError } from "./runtime-error.js";
 
 const BYTES_PER_GB = 1_000_000_000;
 const BYTES_PER_MB = 1_000_000;
@@ -102,7 +109,7 @@ async function configuredCandidates(
     allowManifestNormalization: false,
     allowPluginNormalization: false,
   });
-  const primaryId = primary.provider === LLAMA_CPP_PROVIDER_ID ? primary.model : undefined;
+  const primaryId = primary?.provider === LLAMA_CPP_PROVIDER_ID ? primary.model : undefined;
   return candidates.toSorted(
     (a, b) => Number(b.model.id === primaryId) - Number(a.model.id === primaryId),
   );
@@ -149,14 +156,21 @@ function buildSetupResult(params: {
   plan: LlamaCppSetupPlan["kind"];
   defaultModel?: string;
   model?: ModelDefinitionConfig;
+  embeddingModel?: string;
 }): ProviderAuthResult {
   const existing = params.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   const switchingFromExternal = Boolean(existing && !existing.localService);
+  const compatible = preserveLlamaCppEmbeddingModel(params.config);
+  const explicit = params.embeddingModel
+    ? pinImplicitLlamaCppEmbeddingModel(compatible, params.embeddingModel, true)
+    : compatible;
   return {
     profiles: [],
     ...(params.defaultModel ? { defaultModel: params.defaultModel } : {}),
     configPatch: {
       ...buildLlamaCppAuthProfileRemovalPatch(params.config),
+      ...(explicit.memory !== params.config.memory ? { memory: explicit.memory } : {}),
+      ...(explicit.agents !== params.config.agents ? { agents: explicit.agents } : {}),
       models: {
         mode: params.config.models?.mode ?? "merge",
         providers: {
@@ -247,7 +261,11 @@ async function resolveEmbeddingOnlyPlan(
   return localMemoryIntent ? { kind: "embedding-only" } : undefined;
 }
 
-export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<ProviderAuthResult> {
+export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<ProviderAuthResult> {
+  const sourceConfig = input.config;
+  // Setup is a config writer too: rerunning it must not opt existing users into
+  // a different embedding space before the normal update-time Doctor runs.
+  const ctx = { ...input, config: preserveLlamaCppEmbeddingModel(sourceConfig) };
   const existing = ctx.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   const managedExisting = existing?.localService ? existing : undefined;
   const mediaModels = resolveLlamaCppMediaModels(managedExisting);
@@ -258,7 +276,7 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     // Match core memory config: each agent field overrides the top-level default.
     if (
       !(override?.enabled ?? defaults?.enabled ?? true) ||
-      (override?.provider ?? defaults?.provider) !== "local"
+      !usesLocalEmbeddings(override, defaults)
     ) {
       return [];
     }
@@ -278,6 +296,8 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     );
     return { profiles: [] };
   }
+  // Reclaim interrupted staging before free space constrains the recommendation.
+  await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   let asset: LlamaServerAsset;
   let runtimeNote: string | undefined;
@@ -464,7 +484,7 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
       chatModel = { mode: mediaModels ? "preserve" : "remove" };
     }
     const embeddingModelLabel = embeddingModel.isDefault
-      ? "EmbeddingGemma"
+      ? "EmbeddingGemma 2"
       : "configured embedding model";
     const embeddingModelPath = await ensureLlamaCppModel({
       source: embeddingModel.source,
@@ -495,9 +515,10 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     ctx.signal?.throwIfAborted();
     progress.stop("Managed llama.cpp server prepared");
     return buildSetupResult({
-      config: ctx.config,
+      config: sourceConfig,
       managed,
       plan: plan.kind,
+      embeddingModel: embeddingModel.source,
       ...(plan.kind === "chat"
         ? {
             defaultModel: `${LLAMA_CPP_PROVIDER_ID}/${plan.candidate.model.id}`,
@@ -511,7 +532,9 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     throw new Error(
       error instanceof UnsupportedLlamaServerHostError
         ? `Managed llama.cpp setup is unavailable on this host. ${detail}`
-        : `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
+        : error instanceof MissingLlamaServerLibraryError
+          ? `Managed llama.cpp setup failed. ${detail}`
+          : `Managed llama.cpp setup failed. Run openclaw doctor, fix the reported runtime or model issue, then retry. ${detail}`,
       { cause: error },
     );
   }
@@ -522,7 +545,7 @@ export async function configureLlamaCppNonInteractive(
 ) {
   if (ctx.opts.llamaCppEmbeddingOnly !== true) {
     throw new Error(
-      "Managed llama.cpp non-interactive setup requires --llama-cpp-embedding-only to consent to downloading the embedding model and verified server runtime.",
+      "Non-interactive managed llama.cpp setup is embedding-only and requires --llama-cpp-embedding-only to consent to downloading the embedding model and verified server runtime. For chat models, try interactive managed setup with openclaw onboard or connect to your own llama-server with --auth-choice llama-cpp-existing-server.",
     );
   }
   const result = await runLlamaCppSetup({

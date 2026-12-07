@@ -372,6 +372,25 @@ describe("install.sh", () => {
     expect(result.stdout + result.stderr).toContain(message);
   });
 
+  it("stops before pnpm when the selected checkout refuses its source build", () => {
+    const result = runInstallShell(`
+      set -eu
+      source "${SCRIPT_PATH}"
+      repo="$HOME/repo"
+      git init -q "$repo"
+      mkdir -p "$repo/scripts/lib"
+      printf 'process.exitCode = 19;\\n' > "$repo/scripts/lib/tsdown-memory-admission.mts"
+      git -C "$repo" add scripts
+      git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+      resolve_git_openclaw_ref() { git -C "$repo" rev-parse HEAD; }
+      ensure_node() { :; }
+      ensure_pnpm() { echo "unexpected pnpm setup"; return 93; }
+      install_openclaw_from_git "$repo"
+    `);
+    expect(result.status, result.stderr || result.stdout).toBe(19);
+    expect(result.stdout).not.toContain("unexpected pnpm setup");
+  });
+
   it("writes git install wrappers with the resolved Node runtime", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -994,6 +1013,129 @@ NODE
     expect(tool.stdout).toBe(expected ? "--allow-scripts=pnpm@12.0.0" : "");
   });
 
+  it.runIf(process.platform === "darwin")(
+    "keeps the old npm package intact until the replacement finishes installing",
+    () => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OS=macos
+      export npm_config_offline=true npm_config_cache="$HOME/cache" npm_config_prefix="$HOME/prefix"
+      export LIVE="$npm_config_prefix/lib/node_modules/openclaw"
+      mkdir -p "$LIVE" "$HOME/package/dist" "$npm_config_prefix/bin" "$HOME/shims"
+      ln -s "$(node -p 'process.execPath')" "$HOME/selected-node"
+      printf '#!/bin/sh\\nexec "$HOME/selected-node" "$@"\\n' > "$HOME/shims/node"
+      chmod +x "$HOME/shims/node"; export PATH="$HOME/shims:$PATH"
+      foreign="../other/lib/node_modules/openclaw/openclaw.mjs"
+      ln -s "$foreign" "$npm_config_prefix/bin/openclaw"
+      echo '{"buildId":"candidate-build"}' > "$HOME/package/dist/build-info.json"
+      echo '{"name":"openclaw","version":"1.0.0"}' > "$LIVE/package.json"
+      touch "$LIVE/previous-release" "$HOME/gateway-running"
+      cat > "$LIVE/openclaw.mjs" <<'CLI'
+#!/usr/bin/env node
+import fs from "node:fs";
+const loaded = fs.existsSync(process.env.HOME + "/gateway-running");
+console.log(JSON.stringify({ service: { loaded, runtime: { status: loaded ? "running" : "stopped" }, layout: { packageRootReal: fs.realpathSync(process.env.LIVE) } } }));
+CLI
+      chmod +x "$LIVE/openclaw.mjs"
+      cat > "$HOME/package/package.json" <<'JSON'
+{"name":"openclaw","version":"2.0.0","bin":{"openclaw":"openclaw.mjs"},"scripts":{"postinstall":"node check.cjs"}}
+JSON
+      echo 'require("node:fs").accessSync(process.env.LIVE + "/previous-release")' > "$HOME/package/check.cjs"
+      cat > "$HOME/package/openclaw.mjs" <<'CLI'
+#!/bin/sh
+case "$1" in
+  --version) echo 2.0.0 ;;
+  --help) exec node "$(dirname "$0")/dist/entry.js" --help ;;
+  gateway) printf '{"rpc":{"ok":true,"server":{"version":"display-override","buildId":"%s"}}}' "$SERVING_BUILD" ;;
+esac
+CLI
+      chmod +x "$HOME/package/openclaw.mjs"
+      cd "$HOME" && tar -czf broken.tgz package
+      if run_verified_npm_global_install "$HOME/broken.tgz" "$HOME/broken.log"; then exit 1; fi
+      [[ -f "$LIVE/previous-release" ]] || exit 1
+      echo 'require("node:fs").unlinkSync(process.env.HOME + "/gateway-running")' >> package/check.cjs
+      echo 'process.stdout.write("CLI help")' > package/dist/entry.js
+      tar -czf candidate.tgz package
+      OPENCLAW_VERSION=candidate.tgz
+      install_openclaw || exit 1
+      OPENCLAW_BIN="$npm_config_prefix/bin/openclaw"
+      "$OPENCLAW_BIN" --version
+      export SERVING_BUILD=previous-build
+      verify_installation false || exit 1
+      if verify_installation true; then exit 1; fi
+      SERVING_BUILD=candidate-build verify_installation true || exit 1
+      commit_openclaw_bin_backup
+      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$foreign" ]] || exit 1
+      rm "$OPENCLAW_BIN"
+      printf '#!/bin/sh\\nexec "%s" --verbose "$@"\\n' "$LIVE/openclaw.mjs" > "$OPENCLAW_BIN"
+      cp "$OPENCLAW_BIN" "$HOME/wrapper"
+      ensure_openclaw_bin_link "$LIVE/openclaw.mjs" && restore_openclaw_bin_backup &&
+        cmp "$OPENCLAW_BIN" "$HOME/wrapper"
+    `);
+      expect(result.status, result.stderr + result.stdout).toBe(0);
+      expect(result.stdout).toMatch(/^2\.0\.0$/m);
+      expect(result.stdout + result.stderr).toContain(
+        "Could not verify that the Gateway is running the installed OpenClaw release",
+      );
+    },
+  );
+
+  it("requires a legacy Gateway listener to belong to the replacement service", () => {
+    const root = tempDirs.make("openclaw-legacy-listener-");
+    const { dev, ino } = statSync(root, { bigint: true });
+    const status = (ppid: number) =>
+      JSON.stringify({
+        rpc: { ok: true, url: "ws://127.0.0.1:18789" },
+        service: {
+          loaded: true,
+          targetRole: "target",
+          runtime: { status: "running", pid: 202 },
+          layout: { packageRootReal: root },
+        },
+        port: {
+          port: 18789,
+          listeners: [
+            { pid: 303, ppid, address: "127.0.0.1:18789" },
+            { pid: 404, ppid: 1, address: "192.0.2.7:18789" },
+          ],
+        },
+      });
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; NPM_GATEWAY_RELEASE="$EXPECTED"
+      claw() { if [[ "$1" == --version ]]; then echo 2.0.0; else echo "$ANSWER"; fi; }
+      if ANSWER="$FOREIGN" verify_installation true; then exit 9; fi
+      ANSWER="$MANAGED" verify_installation true
+    `,
+      {
+        EXPECTED: JSON.stringify({ directory: `${dev}:${ino}`, pid: 100, listeners: [101] }),
+        FOREIGN: status(1),
+        MANAGED: status(202),
+      },
+    );
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "publishes a complete directory without swap support and restores it on a failed rename",
+    () => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      function /usr/bin/osascript {
+        if [[ "$4" == *NSURLVolumeSupportsSwapRenamingKey* ]]; then echo unsupported
+        else command /usr/bin/osascript "$@"; fi
+      }
+      mkdir -p "$HOME/live" "$HOME/staged"
+      touch "$HOME/staged/new-release"
+      publish_macos_npm_package "$HOME/staged" "$HOME/live" || exit 1
+      if publish_macos_npm_package "$HOME/missing" "$HOME/live"; then exit 1; fi
+      [[ -f "$HOME/live/new-release" ]]
+    `);
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
+
   it("fails before npm mutation on invalid versions and rejects a remaining guard", () => {
     const tmp = tempDirs.make("openclaw-install-lifecycle-fail-");
     const npm = join(tmp, "npm");
@@ -1484,7 +1626,7 @@ EOF
       if [[ ${verifyExit} == 0 ]]; then
         refresh_gateway_service_if_loaded() { printf 'gateway-refresh-called\\n'; }
         run_doctor() { printf 'doctor-called\\n'; return 0; }
-        is_gateway_daemon_loaded() { printf 'gateway-probe-called\\n'; return 1; }
+        gateway_service_refresh_plan() { printf 'gateway-probe-called\\n'; return 1; }
       fi
       resolve_openclaw_version() { printf 'test-version\\n'; }
       maybe_open_dashboard() { :; }
@@ -1504,7 +1646,7 @@ EOF
     },
   );
 
-  it("fails a configured upgrade without printing success when doctor fails", () => {
+  it("fails a named-profile upgrade without printing success when doctor fails", () => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1; OS=linux
@@ -1514,11 +1656,13 @@ EOF
       promote_supported_node_binary() { :; }; ensure_default_node_active_shell() { return 0; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
-      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\nif [ "$1" = doctor ]; then exit 9; fi\nexit 0\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
+      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\ncase "$*" in "config file") echo "$HOME/.openclaw-$OPENCLAW_PROFILE/openclaw.json";; doctor*) exit 9;; esac\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
       resolve_installed_openclaw_bin() { printf '%s\n' "$HOME/.local/bin/openclaw"; }
       warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
-      has_openclaw_config() { return 0; }; refresh_gateway_service_if_loaded() { :; }
-      run_doctor() { return 9; }; resolve_openclaw_version() { printf 'test-version\n'; }
+      export OPENCLAW_PROFILE=work; unset OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
+      mkdir -p "$HOME/.openclaw-work"; echo '{}' > "$HOME/.openclaw-work/openclaw.json"
+      refresh_gateway_service_if_loaded() { :; }
+      resolve_openclaw_version() { printf 'test-version\n'; }
       retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
       main
     `);
@@ -1661,7 +1805,7 @@ EOF
           has_openclaw_config() { [[ "$SCENARIO_CONFIGURED" == 1 ]]; }
           refresh_gateway_service_if_loaded() { printf 'event:service-refresh-mocked\\n'; }
           has_controlling_tty() { return 1; }
-          is_gateway_daemon_loaded() { return 1; }
+          gateway_service_refresh_plan() { echo unloaded; }
           is_promptable() {
             printf 'event:onboarding-handoff-probe\\n'
             return 1
@@ -1758,7 +1902,7 @@ EOF
   );
 
   it("required installer lifecycle: preserves the interactive exec onboarding handoff", () => {
-    expect(script).toMatch(/exec <\/dev\/tty\s+exec "\$claw" onboard/);
+    expect(script).toMatch(/exec <"\$\(controlling_tty_path\)"\s+exec "\$claw" onboard/);
   });
 
   it("keeps the npm owner runnable when a npm-to-git candidate fails", () => {
@@ -1805,6 +1949,13 @@ EOF
       const packageDir = join(tmp, "lib", "node_modules", "openclaw");
       mkdirSync(join(packageDir, "dist"), { recursive: true });
       mkdirSync(bin, { recursive: true });
+      if (launcher === "valid") {
+        writeFileSync(
+          join(bin, "openclaw"),
+          '#!/bin/sh\nexec "$(dirname "$0")/../lib/node_modules/openclaw/openclaw.mjs" "$@"\n',
+          { mode: 0o755 },
+        );
+      }
       if (launcher !== "invalid") {
         writeFileSync(
           join(packageDir, "dist", "entry.js"),
@@ -1906,13 +2057,12 @@ EOF
       expected: "/tmp/openclaw-npm/bin",
     },
     {
-      name: "openclaw daemon status --json",
+      name: "openclaw daemon status --no-probe --json",
       executable: "openclaw",
       timeout: "0.01",
-      fixture: 'if [[ "$1 $2 $3" == "daemon status --json" ]]; then sleep 2; exit 0; fi\nexit 1',
-      invoke:
-        'if is_gateway_daemon_loaded "$FIXTURE_COMMAND"; then printf "loaded\\n"; else printf "not-loaded\\n"; fi',
-      expected: "not-loaded",
+      fixture: "exec sleep 2",
+      invoke: 'gateway_service_refresh_plan "$FIXTURE_COMMAND"',
+      expected: "unknown",
     },
   ])(
     "bounds finalization probe $name",
@@ -2180,7 +2330,7 @@ EOF
       node_binary_has_safe_sqlite() { return 0; }
       node() { printf 'v%s\\n' "$fixture_version"; }
       npm() {
-        [[ "$*" == 'view openclaw@extended-stable engines.node --fetch-timeout=5000 --fetch-retries=0' ]] || exit 91
+        [[ "$*" == 'view openclaw@extended-stable engines.node --fetch-timeout=5000 --fetch-retries=0 --global --no-json' ]] || exit 91
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
@@ -2438,7 +2588,7 @@ EOF
       printf 'fund=false\\n' > "$HOME/.npmrc"
       npm() {
         case "$*" in
-          'config get prefix') printf '%s' "$HOME/missing-system-prefix" ;;
+          'config get prefix --global') printf '%s' "$HOME/missing-system-prefix" ;;
           'config set prefix'*) printf 'prefix=%s\\n' "$4" >> "$HOME/.npmrc" ;;
           *) return 1 ;;
         esac
@@ -2883,6 +3033,114 @@ EOF
     expect(existsSync(join(home, ".bashrc"))).toBe(false);
   });
 
+  it.each([false, true])(
+    "keeps the final shell handoff actionable (PATH ready=%s)",
+    (pathReady) => {
+      const home = tempDirs.make("install-final home-");
+      const binDir = join(home, "npm prefix", "bin");
+      mkdirSync(binDir, { recursive: true });
+      const cliPath = join(binDir, "openclaw");
+      writeFileSync(
+        cliPath,
+        [
+          "#!/bin/sh",
+          'case "$*" in',
+          "  --version) printf '%s\\n' '2026.11.5' ;;",
+          "  doctor*) printf '%s\\n' 'doctor-fixture-complete' ;;",
+          "  'onboard --help') printf '%s\\n' 'onboard-fixture-help' ;;",
+          "  'daemon status --no-probe --json') printf '%s\\n' '{\"service\":{\"loaded\":false}}' ;;",
+          "  'plugins update'*) exit 0 ;;",
+          "  'dashboard --help') exit 1 ;;",
+          "  *) exit 64 ;;",
+          "esac",
+          "",
+        ].join("\n"),
+      );
+      chmodSync(cliPath, 0o755);
+      const originalPath = pathReady ? `${binDir}:/usr/bin:/bin` : "/usr/bin:/bin";
+      const provisioningMocks = [
+        "bootstrap_gum_temp",
+        "print_installer_banner",
+        "print_gum_status",
+        "show_install_plan",
+        "ensure_node",
+        "check_git",
+        "fix_npm_permissions",
+        "prepare_git_wrapper_backup_for_npm",
+        "install_openclaw",
+        "retire_git_wrapper_after_npm_install",
+        "warn_duplicate_openclaw_global_installs",
+      ]
+        .map((name) => `${name}() { :; }`)
+        .join("\n");
+
+      for (const configPresent of [false, true]) {
+        const result = runInstallShell(
+          [
+            `source ${JSON.stringify(SCRIPT_PATH)}`,
+            'export HOME="$FIXTURE_HOME"',
+            'export PATH="$FIXTURE_BIN:$PATH"',
+            'ORIGINAL_PATH="$FIXTURE_ORIGINAL_PATH"',
+            "INSTALL_METHOD=npm",
+            "NO_ONBOARD=1",
+            "NO_PROMPT=1",
+            "VERIFY_INSTALL=1",
+            provisioningMocks,
+            "detect_os_or_die() { OS=linux; }",
+            "detect_openclaw_checkout() { return 1; }",
+            "check_existing_openclaw() { return 1; }",
+            'npm_global_bin_dir() { printf "%s\\n" "$FIXTURE_BIN"; }',
+            `has_openclaw_config() { return ${configPresent ? 0 : 1}; }`,
+            "refresh_gateway_service_if_loaded() { :; }",
+            "main 2>&1",
+          ].join("\n"),
+          {
+            SHELL: "/bin/bash",
+            NVM_DIR: "",
+            FIXTURE_HOME: home,
+            FIXTURE_BIN: binDir,
+            FIXTURE_ORIGINAL_PATH: originalPath,
+          },
+        );
+        const output = stripVTControlCharacters(`${result.stdout}\n${result.stderr}`);
+        expect(result.status, output).toBe(0);
+        const summary = pathReady
+          ? "OpenClaw installed successfully"
+          : "Installed; one shell setup step remains";
+        expect(output).toContain(summary);
+        if (pathReady) {
+          expect(output).not.toContain("Installed; one shell setup step remains");
+          expect(output).not.toContain("export PATH=");
+        } else {
+          expect(output).not.toContain("OpenClaw installed successfully");
+          expect(output).toContain(binDir);
+          const repair = output.match(/For this shell, run:\n {4}(.+)/)?.[1];
+          expect(repair, output).toBeTruthy();
+          const repaired = runInstallShell(`${repair}; openclaw --version`, {
+            HOME: home,
+            PATH: originalPath,
+          });
+          expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+          expect(repaired.stdout).toContain("2026.11.5");
+          expect(output.lastIndexOf("export PATH=")).toBeGreaterThan(output.indexOf(summary));
+        }
+        if (configPresent) {
+          expect(output).toContain("Doctor complete");
+          expect(output.indexOf(summary)).toBeGreaterThan(output.indexOf("Doctor complete"));
+        } else {
+          const handoff = output.match(/Skipping onboard \(requested\); run (.+) onboard later/);
+          expect(handoff, output).not.toBeNull();
+          const help = runInstallShell(`${handoff![1]} onboard --help`, {
+            HOME: home,
+            PATH: originalPath,
+          });
+          expect(help.status, `${help.stdout}\n${help.stderr}`).toBe(0);
+          expect(help.stdout).toContain("onboard-fixture-help");
+        }
+      }
+    },
+  );
+
   it("uses a quoted absolute openclaw path in follow-up commands when npm bin is not on the original PATH", () => {
     const tmp = tempDirs.make("openclaw-install-command-");
     const npmBin = join(tmp, "npm bin");
@@ -2954,14 +3212,23 @@ EOF
     expect(result.stdout).toContain(`npm=${join(npmBin, "openclaw")}`);
   });
 
-  it("uses the selected binary in gateway recovery guidance", () => {
+  it("fails verification and names the selected binary when the Gateway cannot answer", () => {
     const tmp = tempDirs.make("openclaw-install-gateway-guidance-");
     const currentBin = join(tmp, "current bin");
     const staleBin = join(tmp, "stale-bin");
     mkdirSync(currentBin, { recursive: true });
     mkdirSync(staleBin, { recursive: true });
     const openclawBin = join(currentBin, "openclaw");
-    writeFileSync(openclawBin, "#!/bin/sh\nexit 0\n");
+    writeFileSync(
+      openclawBin,
+      `#!/bin/sh
+case "$*" in
+  'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"active"}}}' ;;
+  'daemon status --json') exec sleep 10 ;;
+  'gateway status --deep --require-rpc') exit 1 ;;
+esac
+`,
+    );
     writeFileSync(join(staleBin, "openclaw"), "#!/bin/sh\nexit 0\n");
     chmodSync(openclawBin, 0o755);
     chmodSync(join(staleBin, "openclaw"), 0o755);
@@ -2972,22 +3239,62 @@ EOF
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${currentBin}:/usr/bin:/bin`)}
       VERIFY_INSTALL=1
-      is_gateway_daemon_loaded() { return 0; }
-      run_quiet_step() {
-        case "$1" in
-          "Checking gateway service") return 1 ;;
-          *) return 0 ;;
-        esac
-      }
+      OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS=1
       refresh_gateway_service_if_loaded
-      verify_installation true || true
+      verify_installation true
     `);
 
     const quotedBin = openclawBin.replace(/ /g, "\\ ");
-    expect(result.status).toBe(0);
+    expect(result.status).toBe(1);
     expect(result.stdout).not.toContain(`Run: ${quotedBin} gateway restart`);
-    expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
+    expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep --require-rpc`);
   });
+
+  it.runIf(process.platform === "linux").each([
+    { loaded: false, runtime: { state: "active" } },
+    { loaded: false, runtime: { state: "failed", subState: "failed" } },
+    { loaded: true, runtime: { state: "activating", subState: "auto-restart" } },
+    { loaded: false, runtime: { state: "activating", subState: "auto-restart" } },
+  ])("verifies the Gateway without activating it: %j", (service) => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1 OPENCLAW_BIN=fixture_claw
+      fixture_claw() {
+        case "$*" in
+          'daemon status --no-probe --json') echo '${JSON.stringify({ service })}' ;;
+          'gateway status --deep --require-rpc') return 1 ;;
+          'gateway install '*) touch "$HOME/activated" ;;
+        esac
+      }
+      refresh_gateway_service_if_loaded
+      if [[ -e "$HOME/activated" ]] || gateway_service_should_restart "$OPENCLAW_BIN"; then exit 2; fi
+      verify_installation true
+    `);
+    expect(result.status, result.stderr || result.stdout).toBe(1);
+    expect(result.stdout).toContain("gateway status --deep --require-rpc");
+  });
+
+  it.runIf(process.platform === "linux").each([true, false])(
+    "keeps an inactive service offline (CLI supports offline refresh: %s)",
+    (canStage) => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OPENCLAW_BIN=fixture_claw
+      fixture_claw() {
+        case "$*" in
+          'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
+          'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
+          'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
+          'gateway install '*) touch "$HOME/started" ;;
+        esac
+      }
+      refresh_gateway_service_if_loaded
+      [[ ${canStage ? "-e" : "! -e"} "$HOME/refreshed" && ! -e "$HOME/started" ]]
+    `);
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      expect(result.stdout + result.stderr).not.toContain("Could not refresh");
+    },
+  );
 
   it.each(["none", "unsupported", "missing"])(
     "reports a successful runtime replacement (%s) without restarting again",
@@ -3000,7 +3307,8 @@ EOF
         [
           "#!/bin/sh",
           'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
-          'if [ "$*" = "gateway install --force" ]; then',
+          `if [ "$*" = "daemon status --no-probe --json" ]; then echo '{"service":{"loaded":true,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}'; fi`,
+          'if [ "$1 $2" = "gateway install" ]; then',
           '  printf "%s\\n" "incidental-output-canary"',
           '  if [ "$REPLACED" = unsupported ]; then printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."; fi',
           '  if [ "$REPLACED" = missing ]; then printf "%s\\n" "Replacing missing Gateway service Node (/old/node) with /new/node; refreshing the install."; fi',
@@ -3014,7 +3322,6 @@ EOF
         set -euo pipefail
         source "${SCRIPT_PATH}"
         OPENCLAW_BIN=${JSON.stringify(openclawBin)}
-        is_gateway_daemon_loaded() { return 0; }
         run_quiet_step() {
           local title="$1"
           shift
@@ -3033,7 +3340,8 @@ EOF
       expect(result.stdout + result.stderr).not.toContain("/old/node");
       expect(result.stdout + result.stderr).not.toContain("/new/node");
       expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
-        "gateway install --force",
+        "daemon status --no-probe --json",
+        "gateway install --force --port 28789",
         "gateway status --deep",
       ]);
     },
@@ -3068,7 +3376,7 @@ EOF
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
         `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
-        "is_gateway_daemon_loaded() { return 0; }",
+        "gateway_service_refresh_plan() { echo restart; }",
         "set -x",
         "refresh_gateway_service_if_loaded",
         "printf 'INSTALL_COMPLETE\\n'",
@@ -3168,7 +3476,7 @@ EOF
           "#!/bin/sh",
           'printf "%s\\n" "$*" >> "$NPM_TEST_LOG"',
           'case "$*" in',
-          '  "config get prefix"|"prefix -g") printf "%s\\n" "$NPM_TEST_PREFIX" ;;',
+          '  "config get prefix --global"|"prefix -g") printf "%s\\n" "$NPM_TEST_PREFIX" ;;',
           "  *) exit 97 ;;",
           "esac",
           "",
@@ -3203,7 +3511,7 @@ EOF
       expect(result.stdout).not.toContain("PATH updated in");
       expect(result.stdout).not.toContain("New terminals pick this up automatically");
       expect(readFileSync(npmLog, "utf8").trim().split("\n")).toEqual([
-        "config get prefix",
+        "config get prefix --global",
         "prefix -g",
         "prefix -g",
       ]);
@@ -3307,6 +3615,36 @@ EOF
     expect(result.stdout).toContain("Fish: set -gx PATH ");
     expect(result.stdout).not.toContain("For this shell, run:");
     expect(result.stdout).not.toContain("source ");
+  });
+
+  it.each([
+    "9.9.9-beta.1.tgz",
+    "9.9.9-beta.1.TAR",
+    "9.9.9+build.tar.gz",
+    "./payload.tgz",
+    "https://registry.example/payload.tgz",
+    "undefined",
+  ])("does not promote registry answer %s to a source target", (answer) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      npm() { [[ "$1" == view ]] || return 1; printf '%s\\n' "$fixture_answer"; }
+      fixture_answer=2026.5.12-beta.3+build.1
+      printf 'published=%s\\n' "$(resolve_beta_version)"
+      fixture_answer="$FIXTURE_ANSWER"
+      if resolve_beta_version; then exit 92; fi
+      OPENCLAW_VERSION=beta
+      printf 'ref=%s\\n' "$(resolve_git_openclaw_ref)"
+      printf 'explicit=%s\\n' "$(resolve_package_install_spec openclaw "$FIXTURE_ANSWER")"
+    `,
+      { FIXTURE_ANSWER: answer },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("published=2026.5.12-beta.3+build.1\n");
+    expect(result.stdout).toContain("ref=beta\n");
+    if (answer !== "undefined") {
+      expect(result.stdout).toContain(`explicit=${answer}\n`);
+    }
   });
 
   it("resolves requested git install versions to checkout refs", () => {
@@ -3584,36 +3922,84 @@ exit 0
         : '"$GUM" spin --spinner dot --title "$title" -- "$@" >"$gum_out" 2>"$gum_err" || gum_status=$?',
     );
   });
+
+  // A terminal stdin under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
+  it.each([
+    { gum: false, verbose: "0" },
+    { gum: true, verbose: "0" },
+    { gum: true, verbose: "1" },
+  ])(
+    "quiet steps never hand terminal stdin to the command (gum=$gum, verbose=$verbose)",
+    ({ gum, verbose }) => {
+      const dir = tempDirs.make("openclaw-install-sh-quiet-stdin-");
+      const gumPath = join(dir, "gum");
+      const commandPath = join(dir, "command");
+      const stdinLog = join(dir, "stdin-source");
+      const stdinPath = join(dir, "stdin");
+      writeFileSync(stdinPath, "terminal input\n");
+      writeFileSync(
+        gumPath,
+        '#!/usr/bin/env bash\nwhile [[ "$#" -gt 0 && "$1" != "--" ]]; do shift; done\nshift\n"$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        commandPath,
+        `#!/usr/bin/env bash
+if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo "other" > "${stdinLog}"; fi
+`,
+        { mode: 0o755 },
+      );
+
+      const result = runInstallShell(
+        `
+      set -euo pipefail
+      exec < "$STDIN_FIXTURE_PATH"
+      source "${SCRIPT_PATH}"
+      needs_stdin_isolation() { return 1; }
+      gum_is_tty() { return ${gum ? 0 : 1}; }
+      GUM="${gum ? gumPath : ""}"
+      VERBOSE="${verbose}"
+      run_quiet_step "Configuring NodeSource repository" "${commandPath}"
+    `,
+        { STDIN_FIXTURE_PATH: stdinPath },
+      );
+
+      expect(result.status).toBe(0);
+      expect(readFileSync(stdinLog, "utf8").trim()).toBe("devnull");
+    },
+  );
+
+  it("keeps the interactive Homebrew bootstrap on the terminal", () => {
+    const dir = tempDirs.make("openclaw-install-sh-homebrew-stdin-");
+    const stdinLog = join(dir, "stdin-source");
+    const stdinPath = join(dir, "stdin");
+    writeFileSync(stdinPath, "terminal input\n");
+
+    const result = runInstallShell(
+      `
+      set -euo pipefail
+      exec < "$STDIN_FIXTURE_PATH"
+      source "${SCRIPT_PATH}"
+      OS=macos
+      needs_stdin_isolation() { return 1; }
+      is_macos_admin_user() { return 0; }
+      command() { [[ "$1" == "-v" && "$2" == "brew" ]] && return 1; builtin command "$@"; }
+      run_remote_bash() {
+        if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo "other" > "${stdinLog}"; fi
+      }
+      install_homebrew
+    `,
+      { STDIN_FIXTURE_PATH: stdinPath },
+    );
+
+    expect(result.status).toBe(0);
+    expect(readFileSync(stdinLog, "utf8").trim()).toBe("other");
+  });
 });
 
 describe("install.sh duplicate OpenClaw install detection", () => {
-  it("warns with concrete package paths and versions for duplicate npm roots", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
-      root="$(mktemp -d)"
-      trap 'rm -rf "$root"' EXIT
-      mkdir -p "$root/brew/openclaw" "$root/fnm/openclaw"
-      printf '{"version":"2026.3.7"}\\n' > "$root/brew/openclaw/package.json"
-      printf '{"version":"2026.3.1"}\\n' > "$root/fnm/openclaw/package.json"
-      collect_openclaw_npm_root_candidates() { printf '%s\\n' "$root/brew" "$root/fnm"; }
-      OPENCLAW_BIN="$root/fnm/.bin/openclaw"
-      ui_warn() { echo "WARN: $*"; }
-      warn_duplicate_openclaw_global_installs
-    `);
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Multiple OpenClaw global installs detected");
-    expect(result.stdout).toContain("2026.3.7");
-    expect(result.stdout).toContain("2026.3.1");
-    expect(result.stdout).toContain("/brew/openclaw");
-    expect(result.stdout).toContain("/fnm/openclaw");
-    expect(result.stdout).toContain("Active openclaw:");
-    expect(result.stdout).toContain("npm uninstall -g openclaw");
-  });
-
   it.each([
-    { noPrompt: 0, visible: "1", expected: "/dev/tty" },
+    { noPrompt: 0, visible: "1", expected: "/dev/ttys003" },
     { noPrompt: 0, visible: "0", expected: "/dev/null" },
     { noPrompt: 1, visible: "", expected: "/dev/null" },
   ])(
@@ -3625,12 +4011,29 @@ describe("install.sh duplicate OpenClaw install detection", () => {
       NO_PROMPT=${noPrompt}
       ${noPrompt === 0 ? "needs_stdin_isolation() { return 0; }" : ""}
       has_controlling_tty() { return 0; }
+      controlling_tty_path() { echo /dev/ttys003; }
       resolve_subprocess_stdin_path ${visible}
     `);
       expect(result.status).toBe(0);
       expect(result.stdout.trim()).toBe(expected);
     },
   );
+
+  // A detached Node child aborts on macOS when its inherited stdin is the /dev/tty alias.
+  it.each([
+    { ps: 'echo " null "', expected: "/dev/null" },
+    { ps: 'echo "??"', expected: "/dev/tty" },
+    { ps: "return 1", expected: "/dev/tty" },
+  ])("resolves the terminal device when ps reports $ps", ({ ps, expected }) => {
+    const result = runInstallShell(`
+      set -euo pipefail
+      source "${SCRIPT_PATH}"
+      ps() { ${ps}; }
+      controlling_tty_path
+    `);
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(expected);
+  });
 
   it("captures visible prompt output before resolving subprocess stdin", () => {
     const result = runInstallShell(`

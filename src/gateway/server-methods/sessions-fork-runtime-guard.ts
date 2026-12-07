@@ -4,7 +4,7 @@ import {
   type SessionVisibility,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { listRegisteredAgentHarnesses } from "../../agents/harness/registry.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
+import type { AgentHarness, AgentHarnessImplementation } from "../../agents/harness/types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { prepareSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { readRetainedSessionEntryFacts } from "../../config/sessions/session-entry-read-facts.js";
@@ -57,7 +57,7 @@ export function createLocalMessageCutGuards(params: {
 }
 
 type UpstreamForkHarness = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
 } & (
   | {
       contract: "legacy";
@@ -154,6 +154,7 @@ export async function prepareUpstreamForkCurrentGuard(params: {
         "required"
         ? "required"
         : undefined;
+    // The fork harness is fixed; a source without a model still obeys sandbox requirements.
     const sourceModel = resolveSessionModelRef(currentConfig, sourceEntry, source.agentId);
     const policyHarness =
       currentForkHarness.harness.executionEnvironment === "host-only"
@@ -167,8 +168,8 @@ export async function prepareUpstreamForkCurrentGuard(params: {
       entry: currentSandbox === "required" ? { sandbox: "required" } : {},
       persistedEntry: undefined,
       harness: policyHarness,
-      provider: sourceModel.provider,
-      modelId: sourceModel.model,
+      provider: sourceModel?.provider,
+      modelId: sourceModel?.model,
       callerCanConsent: false,
     });
     if (restriction) {

@@ -302,31 +302,53 @@ describe("filtered sidebar session event refresh", () => {
     expect(bootstrap.foregroundReady).toBe(false);
   });
 
-  it("keeps an owner-filtered refresh pending when the catalog agent changes", async () => {
+  it("keeps the owner-filtered refresh pending for the selected agent when the previous agent settles", async () => {
     const { controller, context, list, selectMembership, selectAgent } =
       createFilteredSessionController("archived", 4, true);
     controller.connect();
-    const release = Promise.withResolvers<void>();
-    cleanups.unshift(() => release.resolve());
+    const main = Promise.withResolvers<void>();
+    const research = Promise.withResolvers<void>();
+    cleanups.unshift(() => {
+      main.resolve();
+      research.resolve();
+    });
     await selectMembership({ ownerId: "profile-ada", involvingMe: false });
-    const query = controller.sessionListQuery("main");
+    const mainQuery = controller.sessionListQuery("main");
+    const researchQuery = controller.sessionListQuery("research");
     const listRows = list.getMockImplementation()!;
-    list.mockImplementationOnce(async (options) => {
-      await release.promise;
+    const researchKey = "agent:research:owner-session";
+    list.mockImplementation(async (options) => {
+      if (options?.ownerId === "profile-ada") {
+        if (options.agentId === "research") {
+          await research.promise;
+          return { ...sessionPage([researchKey]), totalCount: 1, nextOffset: null, hasMore: false };
+        }
+        await main.promise;
+      }
       return listRows(options);
     });
-    const refreshing = controller.refreshSidebarSessions();
-    expect(context.sessions.listSnapshot(query).loading).toBe(true);
+    const refreshingMain = controller.refreshSidebarSessions();
+    expect(context.sessions.listSnapshot(mainQuery).loading).toBe(true);
     expect(controller.sessionsLoading).toBe(true);
 
     selectAgent("research");
-
-    expect(controller.sessionListQuery("research")).toEqual(query);
-    expect(context.sessions.listSnapshot(query).loading).toBe(true);
+    const refreshingResearch = controller.refreshSidebarSessions();
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "research", ownerId: "profile-ada" }),
+    );
+    expect(context.sessions.listSnapshot(mainQuery).loading).toBe(true);
+    expect(context.sessions.listSnapshot(researchQuery).loading).toBe(true);
     expect(controller.sessionsLoading).toBe(true);
-    release.resolve();
-    await refreshing;
+
+    main.resolve();
+    await refreshingMain;
+    expect(controller.sessionsLoading).toBe(true);
+    expect(controller.sessionsResult).toBeNull();
+
+    research.resolve();
+    await refreshingResearch;
     expect(controller.sessionsLoading).toBe(false);
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([researchKey]);
   });
 
   it.each(["archived", "all"] as const)(
@@ -576,6 +598,56 @@ describe("filtered sidebar session event refresh", () => {
       expect(list).not.toHaveBeenCalled();
     },
   );
+
+  it("shares connection slots between child lists and other work as parents change", async () => {
+    const { controller, context, host, list } = await readyController("active", 1, true);
+    const first = "agent:main:first";
+    const collapsed = "agent:main:collapsed";
+    const last = "agent:main:last";
+    const parents = new Set([first, collapsed, last]);
+    vi.spyOn(host, "childSessionParents").mockImplementation(() => parents);
+    const otherWork = createDeferred();
+    const firstReply = createDeferred();
+    const requested: string[] = [];
+    const listRows = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.includeOwnerSessionCounts) {
+        requested.push("owner counts");
+      }
+      const parent = options?.spawnedBy;
+      if (!parent) {
+        return listRows(options);
+      }
+      requested.push(parent);
+      if (parent === first) {
+        await firstReply.promise;
+      }
+      return { ...sessionPage([]), totalCount: 0, nextOffset: null, hasMore: false };
+    });
+    const occupied = context.connectionBootstrap.run(otherWork, () => otherWork.promise);
+    try {
+      controller.refreshPresentation();
+      await vi.waitFor(() => expect(requested).toContain(first));
+      expect(requested).toEqual([first]);
+
+      parents.delete(collapsed);
+      controller.refreshPresentation();
+      const readCounts = () =>
+        context.sessions.list({ source: "sidebar", includeOwnerSessionCounts: true, limit: 1 });
+      const counts = context.connectionBootstrap.run(readCounts, readCounts);
+      otherWork.resolve();
+      await counts;
+      expect(requested).toEqual([first, "owner counts"]);
+
+      firstReply.resolve();
+      await vi.waitFor(() => expect(requested).toEqual([first, "owner counts", last]));
+    } finally {
+      firstReply.resolve();
+      otherWork.resolve();
+      await occupied;
+      await controller.loadChildSessions(first);
+    }
+  });
 
   it("retires an in-flight child snapshot when the status filter changes", async () => {
     const { controller, host, list, selectStatusFilter } = await readyController("archived");

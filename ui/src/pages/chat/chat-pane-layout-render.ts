@@ -8,24 +8,28 @@ import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
 import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
-import { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { ChatPaneHeaderLayout, type PaneDetailsActions } from "./chat-pane-header-layout.ts";
 import type { PaneLayoutData } from "./chat-pane-layout-view.tsx";
-import type { createChatPaneRails } from "./chat-pane-rails.ts";
+import { filesJump, type createChatPaneRails } from "./chat-pane-rails.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
+import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
-import type { ChatDetailsElements } from "./components/chat-details.tsx";
+import {
+  registerChatDetailsElement,
+  type ChatDetailsElements,
+} from "./components/chat-details-geometry.ts";
 import type { SidebarRegionCallbacks } from "./components/chat-sidebar-region-types.ts";
 import { resolveAssistantDisplayAvatar } from "./components/chat-welcome.ts";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
@@ -70,24 +74,7 @@ type ChatPaneLayoutRenderParams = {
 export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   private readonly detailsElements: ChatDetailsElements = {
     getComposerInput: () => getChatComposerState(this.presentationId).composerInput,
-  };
-
-  private registerDetailsElement(
-    name: "pane" | "header" | "frame" | "footer",
-    element: HTMLElement,
-  ) {
-    this.detailsElements[name] = element;
-    return () => {
-      if (this.detailsElements[name] === element) {
-        delete this.detailsElements[name];
-      }
-    };
-  }
-
-  protected readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
-    const destination = this.mobilePresentation.destination;
-    const backTo = destination.area === "details" ? destination : undefined;
-    this.navigateMobileHost({ area: "panels", slot, backTo });
+    focusComposer: () => this.focusComposerInput(),
   };
 
   get composerReady(): boolean {
@@ -99,17 +86,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     if (!this.active || !composer?.isConnected || composer.disabled) {
       return false;
     }
-    composer.focus({ preventScroll: true });
+    focusComposerInput(composer, { preventScroll: true });
     return true;
   }
 
   private toolIcons?: PluginToolIcons;
-  private readonly attachmentCatalog = new PaneAttachmentCatalog();
-
-  override dispose(): void {
-    this.attachmentCatalog.dispose();
-    super.dispose();
-  }
 
   mountToolIcons(readGateway: () => unknown): void {
     this.toolIcons = createChatToolIcons(() => {
@@ -235,19 +216,24 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined;
     const subagentStopInNotice =
       this.sessionPresentation === "desktop" &&
-      !this.onBackToSubagents &&
+      !this.subagentReader &&
       chatProps.disabledBanner?.presentation === "compact";
+    const canShowNewMessages = this.sessionPresentation !== "desktop" || conversationVisible;
     const paneChatProps: ChatProps = merge(chatProps, {
-      onConversationFrameRef: (element) => this.registerDetailsElement("frame", element),
-      onFooterElementRef: (element) => this.registerDetailsElement("footer", element),
+      onConversationFrameRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "frame", element),
+      onFooterElementRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "footer", element),
       disabledBanner:
         subagentStopInNotice && chatProps.disabledBanner
           ? { ...chatProps.disabledBanner, stop: subagentStop }
           : chatProps.disabledBanner,
       mobileComposer: Boolean(mobileHost),
-      showNewMessages:
-        (this.sessionPresentation !== "desktop" || conversationVisible) &&
-        chatProps.showNewMessages,
+      // Composer extensions build session authority from the row; they mount once it exists.
+      sessionAdmitted: Boolean(selectedSession),
+      get showNewMessages() {
+        return canShowNewMessages && chatProps.showNewMessages;
+      },
       mobileActivities: mobileHost
         ? this.mobileChatActivities(state, selectedSession, chatProps)
         : undefined,
@@ -270,16 +256,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
             }
           }
         : undefined,
-      onOpenWorkspaceFile: chatProps.onOpenWorkspaceFile
-        ? (target) => {
-            const result = chatProps.onOpenWorkspaceFile?.(target);
-            // The native file owner admits the preview synchronously before its async read.
-            if (state.connected && state.client) {
-              this.onSidebarPanelOpened("workspace");
-            }
-            return result;
-          }
-        : undefined,
+      ...workspaceLinkPresentation(state, () => this.onSidebarPanelOpened("workspace"), chatProps),
       onOpenWorkspace: () => openPanelSlot("workspace"),
       onOpenSessionDiff: chatProps.onOpenSessionDiff
         ? () => {
@@ -289,29 +266,18 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined,
       onOpenSubagent: ownsSubagentsPanel ? (key) => this.showSubagents(key) : undefined,
       onOpenSubagents: ownsSubagentsPanel ? (focus) => this.showSubagents(null, focus) : undefined,
-      onOpenProcesses: ownsSubagentsPanel ? this.showDetailsProcess : undefined,
+      onOpenProcesses: ownsSubagentsPanel
+        ? this.processesOpener(state, selectedSession)
+        : undefined,
       composerRecovery: recovery,
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.onBackToSubagents)) && this.presented,
+        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
-      latestBrowserTabs: this.active && this.presented ? latestBrowserTabs : undefined,
-      historyState: catalog ? undefined : state,
     } satisfies Partial<ChatProps>);
-    sessionWorkspace.transcriptAttachments = this.attachmentCatalog.read({
-      state,
-      selectedSession,
-      currentAgentId,
-      chatProps,
-      paneChatProps,
-      gateway: this.context.gateway,
-      presentation: this.sessionPresentation,
-      workspacePresented: slotPresentation("workspace").isPresented(),
-      sessionWorkspace,
-    });
     const { headerDetails, subagentHeader } = this.renderHeaderDetails({
       elements: this.detailsElements,
       state,
@@ -341,10 +307,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     this.syncSessionCompanionPresentation(companionPresented.isPresented() && !mobileHost?.exiting);
     // Another pane can own keyboard focus while this desktop remains visible.
     const desktopPresented = slotPresentation("desktop");
+    const desktopAgentId = scopedAgentParamsForSession(state, state.sessionKey).agentId;
     const discoveredDesktopSource = this.activeSessionResources.desktopSource(
       state.client,
       state.sessionKey,
-      scopedAgentParamsForSession(state, state.sessionKey).agentId,
+      desktopAgentId,
       state.connectionEpoch,
       this.resourceSessionObservation()?.row ?? undefined,
     );
@@ -354,7 +321,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         .find((panel) => panel.slot === "desktop")?.environmentId ??
       (discoveredDesktopSource !== undefined
         ? discoveredDesktopSource
-        : resolveChatPaneDesktopTarget(selectedSession));
+        : resolveChatPaneDesktopTarget(selectedSession, desktopAgentId));
     const desktopFocusKey = JSON.stringify([
       state.sessionKey,
       this.connectionGeneration,
@@ -472,6 +439,18 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       dashboard: !this.compact ? this.boardPanelSource(board, sidebarLayout) : null,
       workspace: headerWorkspace,
+      workspaceAttachmentSource: () => ({
+        state,
+        selectedSession,
+        currentAgentId,
+        chatProps,
+        paneChatProps,
+        gateway: this.context.gateway,
+        presentation: this.sessionPresentation,
+        workspacePresented: slotPresentation("workspace").isPresented(),
+        showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
+        sessionWorkspace,
+      }),
       workspacePresented: slotPresentation("workspace"),
       detail: {
         chat: paneChatProps,
@@ -660,14 +639,14 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         externalPanelsToggle,
       });
     }
-    const avatar = resolveAssistantDisplayAvatar(chatProps);
+    const paneWidth = () => this.paneWidth;
     const region = renderSidebarRegion({
       onPanelReady: () => this.flushPendingPanelToggles(),
       mobileScrollFades: this.mobileScrollFades,
       visualPresentation: headerPresentation,
       onRegionElementRef: (element) => {
         this.sidebarRegionElement = element;
-        const release = this.registerDetailsElement("pane", element);
+        const release = registerChatDetailsElement(this.detailsElements, "pane", element);
         return () => {
           release();
           if (this.sidebarRegionElement === element) {
@@ -675,7 +654,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           }
         };
       },
-      onHeaderElementRef: (element) => this.registerDetailsElement("header", element),
+      onHeaderElementRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "header", element),
       onRegionViewRef: (element) => {
         this.sidebarRegionView = element;
         return () => {
@@ -685,11 +665,16 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         };
       },
       presentationId: this.presentationId,
-      presentation: this.compact || this.onBackToSubagents ? undefined : this.sessionPresentation,
+      presentation: this.compact || this.subagentReader ? undefined : this.sessionPresentation,
       mobileHost,
       externalPanelsToggle,
-      conversationTab: { label: chatProps.assistantName, avatar },
-      availableWidth: this.paneWidth,
+      conversationTab: {
+        label: chatProps.assistantName,
+        avatar: resolveAssistantDisplayAvatar(chatProps),
+      },
+      get availableWidth() {
+        return paneWidth();
+      },
       fetchFavicon: resolveChatLinkFaviconFetcher(state),
       callbacks,
       layout: sidebarLayout,
@@ -698,7 +683,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         companionPresented.isPresented() && Boolean(this.companionIntents.focusRequest),
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,
-      narrow: this.paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX,
+      get narrow() {
+        return this.availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX;
+      },
     });
     return {
       region,
@@ -708,10 +695,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       background: {
         context: this.context,
         surface: "session",
-        presented:
-          this.presented &&
-          this.visuallyPresented &&
-          isSidebarSlotVisible(sidebarLayout, "conversation"),
+        presented: this.presented && this.visuallyPresented && conversationVisible,
       },
       overlays: {
         presentation: panePresentation,

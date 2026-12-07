@@ -40,7 +40,7 @@ function nativeOcclusion() {
   const values: boolean[] = [];
   onTestFinished(
     subscribeNativeOverlayOcclusion(
-      (value) => values.push(value),
+      (value) => values.push(value !== "live"),
       () => new DOMRect(0, 0, innerWidth, innerHeight),
     ),
   );
@@ -219,8 +219,9 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await userEvent.keyboard("bo");
       await expect.poll(() => ownerOptions(sidebar)).toEqual(["Bob"]);
       await expect.element(role("combobox", "Search")).toHaveFocus();
+      // Escape clears the query and keeps the field; the next Escape closes.
       await userEvent.keyboard("{Escape}");
-      expect(query(".picker-select__search")).toBeNull();
+      await expect.element(role("combobox", "Search")).toHaveValue("");
       await expect.poll(() => ownerOptions(sidebar)).toHaveLength(4);
       // Focus returns before the closing frame releases native occlusion.
       const ownersHidden = new Promise<void>((resolve) => {
@@ -261,6 +262,7 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.poll(loadStoredSidebarSessionSortMode).toBe("created");
       await tabTo("button", "Hide empty groups: When filtering");
       await tabTo("switch", "Show message preview");
+      await tabTo("link", "View all sessions");
       await tabTo("link", "Session sources");
       await userEvent.keyboard("{Escape}");
       await expect.element(trigger).toHaveFocus();
@@ -271,7 +273,9 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.poll(occlusionTail).toEqual([false, true, false, true]);
       // The phone sheet covers the toolbar; its backdrop dismisses it instead.
       if (width < 560) {
+        const panel = query(".sidebar-session-filter-panel");
         query(".sidebar-session-filter-panel__backdrop")!.click();
+        await finishAnimations(panel);
       } else {
         await trigger.click();
       }

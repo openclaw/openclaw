@@ -2,6 +2,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { MessagePort, Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
@@ -12,7 +13,16 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  getResourceProfile,
+  initializeGatewayResourceProfile,
+} from "../infra/gateway-resource-profile.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { claimsSharedHostSlot } from "../infra/shared-worker-host.js";
+import { sharedHostSqliteKeys } from "../infra/shared-worker-host.types.js";
+import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -28,6 +38,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { revokeAgentDatabaseResources } from "./openclaw-agent-db-resources.js";
 import { withOpenClawAgentDatabaseWrite } from "./openclaw-agent-db-write.js";
 import {
@@ -51,6 +62,7 @@ import { waitForFixtureEntry } from "./openclaw-agent-worker-store.wait.test-sup
 import { runOpenClawAgentWorkerWrite as runWorkerWrite } from "./openclaw-agent-write-admission.js";
 import { retainOpenClawStateDatabaseForIdle } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+import { createStateReadPool } from "./openclaw-state-read-pool.js";
 
 const allow = () => undefined;
 const append = (value: string, input: Omit<AgentOperations["append"]["input"], "value"> = {}) => ({
@@ -187,15 +199,12 @@ it.each([false, true])(
       expect(readLeases()).toEqual(retainedLeases);
       beginGatewayShutdownCleanup();
       const cleanupThread = await following.execute(append("cleanup"), allow);
-      if (retainGeneration) {
-        expect(cleanupThread).toBe(firstThread);
-        expect(readLeases()).toEqual(retainedLeases);
-      } else {
-        expect(readLeases()).toEqual(hostLeases);
-      }
+      expect(cleanupThread).toBe(firstThread);
+      expect(readLeases()).toEqual(retainGeneration ? retainedLeases : hostLeases);
       expectValues(db, ["first", "second", "third", "cleanup"]);
       await following.close();
       await execution?.release();
+      await closeOpenClawAgentDatabasesAsync();
       await vi.waitFor(() => expect(db.isOpen).toBe(false));
       expect(readLeases()).toEqual([]);
       expect(readSqliteDatabaseCleanClose(options.path)).toBe(true);
@@ -543,6 +552,139 @@ function proofDatabase() {
   db.exec("CREATE TABLE worker_proof (value TEXT NOT NULL)");
   return db;
 }
+
+it.each(["standalone", "pinned reader", "external reader"] as const)(
+  "settles the last V2 worker before global drain: %s",
+  async (scenario) => {
+    const host = proofDatabase();
+    await closeOpenClawAgentDatabasesAsync(root);
+    expect(host.isOpen).toBe(false);
+
+    using posts = vi.spyOn(Worker.prototype, "postMessage");
+    const worker = await openV2Worker();
+    const threadId = await worker.execute(append("before"), allow);
+    const native = posts.mock.contexts.find(
+      (target): target is Worker => target instanceof Worker && target.threadId === threadId,
+    );
+    expect(native?.threadId).toBeGreaterThan(0);
+    const opened =
+      scenario === "standalone"
+        ? undefined
+        : openOpenClawAgentDatabaseReadOnly(
+            options,
+            scenario === "pinned reader" ? { lifecycle: "agent" } : {},
+          );
+    if (opened && !opened.found) {
+      throw new Error("Missing agent reader");
+    }
+    const reader = opened?.database;
+    const shared = openOpenClawStateDatabase();
+    const releaseState = retainOpenClawStateDatabaseForIdle(shared);
+    const leases = leaseReader(shared);
+    const sealPath = `${options.path}.seal`;
+    try {
+      expect(leases()).toHaveLength(1);
+      expect(fs.existsSync(sealPath)).toBe(false); // The setup handle's seal cannot satisfy close.
+      if (reader) {
+        reader.db.exec("BEGIN");
+        expectValues(reader.db, ["before"]);
+      }
+      markGatewayRestartDraining();
+      beginGatewayShutdownCleanup();
+      if (reader) {
+        expect(await worker.execute(append("cleanup"), allow)).toBe(threadId);
+      }
+      await worker.close();
+      expect(native?.threadId).toBe(-1);
+      expect(leases()).toHaveLength(0);
+
+      if (reader) {
+        expectValues(reader.db, ["before"]);
+        expect(fs.statSync(`${options.path}-wal`).size).toBeGreaterThan(0);
+        expect(fs.existsSync(sealPath)).toBe(false);
+        await closeOpenClawAgentDatabasesAsync(root);
+        expect(leases()).toHaveLength(0);
+        if (scenario === "external reader") {
+          expectValues(reader.db, ["before"]);
+          expect(fs.existsSync(sealPath)).toBe(false);
+          return;
+        }
+        expect(reader.db.isOpen).toBe(false);
+      }
+      expect(
+        readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
+      ).toBeDefined();
+      const mainOnly = path.join(root, "main-only.sqlite");
+      fs.copyFileSync(options.path, mainOnly);
+      using checkpointed = openNodeSqliteDatabase(mainOnly, { readOnly: true });
+      expectValues(checkpointed, reader ? ["before", "cleanup"] : ["before"]);
+    } finally {
+      reader?.close();
+      resetGatewayWorkAdmission();
+      releaseState();
+    }
+  },
+);
+
+it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", async (phase) => {
+  const profile = getResourceProfile();
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const readUrl = resolveRuntimeProcessEntrypointUrl("stateRead");
+  const pool = createStateReadPool(readUrl);
+  try {
+    proofDatabase();
+    await closeOpenClawAgentDatabasesAsync(root);
+    const writer = await openV2Worker();
+    const thread = await writer.execute(append("before abort"), allow);
+    const state = openOpenClawStateDatabase();
+    const request = {
+      databasePath: state.path,
+      location: state.path,
+      context: { environment: { OPENCLAW_STATE_DIR: root } },
+      command: { type: "updateRuns.list", input: {} },
+      checkFreshAdmission: false,
+    } as const;
+    expect(await pool.run(request, {})).toMatchObject({ ok: true, runs: [] });
+    expect(claimsSharedHostSlot(readUrl)).toBe(false);
+    expect(
+      claimsSharedHostSlot(
+        resolveRuntimeProcessEntrypointUrl("sqliteStore"),
+        sharedHostSqliteKeys.agent,
+      ),
+    ).toBe(false);
+    const controller = new AbortController();
+    const progress = new Int32Array(new SharedArrayBuffer(4));
+    using posts = vi.spyOn(MessagePort.prototype, "postMessage");
+    const prepare = vi.fn(() => Promise.resolve(request));
+    const task = pool.runTask(phase === "preparing" ? prepare : request, {
+      signal: controller.signal,
+      progressSignal: progress,
+    });
+    if (phase === "preparing") {
+      // The slot is assigned, but the input factory's promise cannot deliver until we yield.
+      expect(prepare).toHaveBeenCalledOnce();
+    } else {
+      // A noninteractive read only signals after posting its terminal reply. Keep port delivery queued.
+      expect(Atomics.wait(progress, 0, 0, 5_000)).not.toBe("timed-out");
+    }
+    const reason = new Error("reader stopped");
+    controller.abort(reason);
+    await expect(task.result).rejects.toBe(reason);
+    await task.close({ retire: true });
+    const sent = posts.mock.calls.some(([msg]) => isRecord(msg) && msg.input === request);
+    expect(sent).toBe(phase === "replied");
+    expect(await writer.execute(append("after abort"), allow)).toBe(thread);
+    await writer.close();
+    await closeOpenClawAgentDatabasesAsync(root);
+    expect(
+      readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
+    ).toBeDefined();
+  } finally {
+    await pool.close();
+    initializeGatewayResourceProfile({ profile });
+  }
+});
+
 async function expectReadmission(
   db: ReturnType<typeof proofDatabase>,
   worker: V2Worker,
@@ -558,6 +700,46 @@ function observeTerminal(worker: V2Worker) {
   worker.terminalSignal.addEventListener("abort", () => terminal.resolve(), { once: true });
   return terminal.promise;
 }
+
+it("V2 aborts a throwing admission observer before dispatch and permits a following write", async () => {
+  const db = proofDatabase();
+  const refusal = new Error("controlled admission observer refusal");
+  const observed: admission.SqliteWorkerOperationAdmission[] = [];
+  const onAdmitted = vi.fn();
+  let refuse = true;
+  const worker = await openV2Worker({
+    onAdmitted,
+    observeAdmission(owner) {
+      if (refuse) {
+        observed.push(owner);
+        throw refusal;
+      }
+    },
+  });
+  using dispatch = vi.spyOn(Worker.prototype, "postMessage");
+
+  await expect(worker.execute(append("refused"), allow)).rejects.toBe(refusal);
+  expect(observed).toHaveLength(1);
+  const failed = observed[0];
+  if (!failed) {
+    throw new Error("Expected the actual worker-store admission observer");
+  }
+  expect(() => failed.observeRequests(allow)).toThrow(
+    "SQLite request observation is already bound or closed",
+  );
+  expect(
+    dispatch.mock.calls.some(
+      ([message]) => isRecord(message) && message.operationAdmission === failed.port,
+    ),
+  ).toBe(false);
+  expect(onAdmitted).not.toHaveBeenCalled();
+  expectValues(db, []);
+
+  refuse = false;
+  expect(await worker.execute(append("follower"), allow)).toBeGreaterThan(0);
+  expectValues(db, ["follower"]);
+  await worker.close();
+});
 
 it.each([false, true])(
   "V2 preserves absence and prepares alongside a captured creator: %s",

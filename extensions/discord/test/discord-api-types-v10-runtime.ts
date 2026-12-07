@@ -28,6 +28,7 @@ export const {
   MessageType,
   PermissionFlagsBits,
   PresenceUpdateStatus,
+  RESTJSONErrorCodes,
   Routes,
   StickerFormatType,
   TextInputStyle,

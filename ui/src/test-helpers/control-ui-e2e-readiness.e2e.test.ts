@@ -232,13 +232,12 @@ suite.define(() => {
         await page.getByText("Ready before diagnostics.", { exact: true }).waitFor();
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator("openclaw-terminal-panel");
-        await terminal.locator(".tp-session.is-current").click();
         await terminal.locator(".tp-host canvas").waitFor();
         if (offline) {
           await gateway.setOnline(false);
           await page
             .locator(".sidebar-shell__connection .gateway-status")
-            .getByText("Reconnecting…", { exact: true })
+            .getByText("Reconnecting", { exact: true })
             .waitFor();
         }
         expect(requests).toEqual([]);

@@ -1,5 +1,6 @@
 import type { messagingApi, webhook } from "@line/bot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
@@ -93,7 +94,11 @@ const groups = (named: GroupConfig, wildcard?: GroupConfig): LineAccountConfig =
 });
 
 beforeEach(() => {
-  setLineRuntime(createPluginRuntimeMock());
+  setLineRuntime(
+    createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    }),
+  );
   reportJoin.mockClear();
   getGroupSummary.mockReset();
   getGroupSummary.mockResolvedValue({ groupId, groupName: "Incident Response" });

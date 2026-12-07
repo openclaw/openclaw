@@ -107,6 +107,8 @@ bindings retain their own route activation rules.
 These rules govern new message admissions. An already admitted turn keeps its
 captured policy; changing mention rules or sender allowlists does not suppress
 its reply.
+If a queued request is refused because the requester no longer has channel access,
+the refusal is silent on the channel but recorded in the session for the owner.
 
 The transport must deliver unmentioned messages before OpenClaw can apply the
 policy:
@@ -247,7 +249,7 @@ This does not change group admission, mention gating, or reply routing.
 
 Yes — this works well if your "personal" traffic is **DMs** and your "public" traffic is **groups**.
 
-Why: in single-agent mode, DMs typically land in the **main** session key (`agent:main:main`), while groups use **non-main** session keys (`agent:main:<channel>:group:<id>`) under the default `groupScope: "per-group"`. If you enable sandboxing with `mode: "non-main"`, those group sessions run in the configured sandbox backend while your main DM session stays on-host. Docker is the default backend if you do not choose one.
+In single-agent mode, DMs typically share the **main** conversation (`agent:main:main`). External DMs use a separate per-account runtime policy key, so `mode: "non-main"` sandboxes their tools and reply attachments. Groups use **non-main** session keys (`agent:main:<channel>:group:<id>`) under the default `groupScope: "per-group"` and run in the configured sandbox too. Local main-session turns stay on the host. Docker is the default backend if you don't choose one.
 
 <Warning>
 A room configured with `groupScope: "main"` is a main session and is not
@@ -257,8 +259,8 @@ into main when you rely on that sandbox boundary.
 
 This gives you one agent "brain" (shared workspace + memory), but two execution postures:
 
-- **DMs**: full tools (host)
-- **Groups**: sandbox + restricted tools
+- **Local main-session turns**: full tools on the host
+- **External DMs and separate group sessions**: sandbox and configured restricted tools
 
 <Note>
 If you need truly separate workspaces/personas ("personal" and "public" must never mix), use a second agent + bindings. See [Multi-Agent Routing](/concepts/multi-agent).
@@ -421,10 +423,12 @@ Supported implicit mention facts are channel-specific:
 | Fact                  | Current built-in producers                       |
 | --------------------- | ------------------------------------------------ |
 | Reply to the bot      | Discord, Microsoft Teams, QQBot, Slack, Telegram |
-| Quote of the bot      | LINE, WhatsApp, Zalo personal                    |
+| Quote of the bot      | LINE, Signal, WhatsApp, Zalo personal            |
 | Bot joined the thread | Mattermost, Slack, Tlon                          |
 
-Each fact defaults to enabled when the channel produces it. Among bundled channels, LINE, Mattermost, Slack, and Tlon read the corresponding `implicitMentions` flag; set it to `false` to stop that fact from bypassing mention gating. LINE reads it from the shared `channels.defaults.implicitMentions` block only; it does not accept a channel- or account-scoped `implicitMentions` block of its own. Native explicit mentions remain unaffected. The other bundled producers listed above do not currently read `implicitMentions`, so their facts always count as mentions and the flag cannot turn them off. A flag also has no effect on channels that do not produce that fact.
+Signal quote activation is disabled by default and requires [an account opt-in](/channels/signal#access-control-dms--groups).
+
+For the other channels, each fact defaults to enabled when the channel produces it. Among bundled channels, LINE, Mattermost, Slack, and Tlon read the corresponding `implicitMentions` flag; set it to `false` to stop that fact from bypassing mention gating. LINE reads it from the shared `channels.defaults.implicitMentions` block only; it does not accept a channel- or account-scoped `implicitMentions` block of its own. Native explicit mentions remain unaffected. The other bundled producers listed above do not currently read `implicitMentions`, so their facts always count as mentions and the flag cannot turn them off. A flag also has no effect on channels that do not produce that fact.
 
 ```json5
 {
@@ -554,6 +558,8 @@ Some channel configs support restricting which tools are available **inside a sp
 
 - `tools`: allow/deny tools for the whole group (`allow`, `alsoAllow`, `deny`; deny wins).
 - `toolsBySender`: per-sender overrides within the group. Use explicit key prefixes: `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, and `"*"` wildcard. Use the primary OpenClaw channel ids; aliases such as `teams` normalize to `msteams`. Run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries before starting the Gateway. Because `username:` and `name:` match mutable sender attributes (handles and display names that members can change), prefer `id:` keys for entries that grant extra tools or override group `deny` rules.
+
+In a shared group session, a group-wide `tools` deny and a per-sender `deny` both refuse the tool when it is called; the tool's definition stays visible to the model. MCP server tools follow the same rule: a deny of `bundle-mcp`, `group:plugins`, `<server>__*` or one MCP tool name keeps those tools listed and refuses the call (CLI backends and the Codex harness still drop the denied server for that turn). A group-wide deny does not hide the tool, because a `toolsBySender` entry can give a sender the tool back (see the example below). To hide a tool's existence from some senders, give them a separate agent.
 
 When a sender or group policy restricts the turn's tools, that requester can
 create only hidden helpers of the same agent. Visible and cross-agent sessions
