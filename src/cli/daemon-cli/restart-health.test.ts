@@ -201,6 +201,37 @@ describe("restart health", () => {
     },
   );
 
+  it.each([
+    ["linux", [{ address: "127.0.0.1:18789" }], true],
+    ["darwin", [{ address: "127.0.0.1:18789" }], true],
+    // A listener attributed to another process is still not the runtime's.
+    ["linux", [{ pid: 9100, address: "127.0.0.1:18789" }], false],
+    ["linux", [{ address: "127.0.0.1:18789" }, { pid: 9100, address: "[::1]:18789" }], false],
+    // Windows keeps its own rule for listeners without a visible command line.
+    ["win32", [{ address: "127.0.0.1:18789" }], false],
+  ] as const)(
+    "on %s probes an owned-listener readiness check when listeners are %j",
+    async (platform, listeners, healthy) => {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      classifyPortListener.mockReturnValue("unknown");
+      callGateway.mockImplementation(gatewayHealthResponse());
+      inspectPortUsage.mockResolvedValue(portUsage([...listeners]));
+      const { inspectGatewayRestart } = await import("./restart-health.js");
+
+      // `ss -ltnp` reports the socket without users:(...) when it cannot read the
+      // gateway's /proc/<pid>/fd, as in a sandbox that hides other processes' descriptors.
+      const snapshot = await inspectGatewayRestart({
+        service: makeGatewayService({ status: "running", pid: 8000 }),
+        port: 18789,
+        probeHosts: ["127.0.0.1"],
+        requireOwnedListener: true,
+      });
+
+      expect(snapshot.healthy).toBe(healthy);
+      expect(callGateway).toHaveBeenCalledTimes(healthy ? 1 : 0);
+    },
+  );
+
   it("does not verify a busy port with unavailable listener details when health fails", async () => {
     const service = {
       readRuntime: vi.fn(async () => ({ status: "running", pid: 8000 })),
