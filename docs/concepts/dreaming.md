@@ -163,6 +163,14 @@ timer-safe unlimited setting as agent runs. The selected provider's
 `models.providers.<provider>.timeoutSeconds` still bounds its model requests, so
 keep both budgets long enough for slow local inference.
 
+Consolidation model calls use their own budget,
+`phases.deep.maxConsolidationTimeoutMs`, and fall back to
+`agents.defaults.timeoutSeconds` when that key is not set. The key wins in both
+directions: a smaller value shortens the deadline, a larger one lets a slow
+consolidation finish instead of falling back to append-only promotion. The
+selected provider's `models.providers.<provider>.timeoutSeconds` still bounds
+the individual model request, so raise that limit as well.
+
 <Note>
 The diary is for human reading in the Dreams UI, not a promotion source. Diary/report artifacts are excluded from short-term promotion; only grounded memory snippets are eligible to promote into `MEMORY.md`.
 </Note>
@@ -374,6 +382,9 @@ Separately, the managed Gateway dreaming sidecar may read dreaming **settings** 
 </ParamField>
 <ParamField path="phases.deep.maxPromotedSnippetTokens" type="number" default="160">
   Maximum estimated token count kept from each short-term recall snippet promoted into `MEMORY.md`. Ranking provenance remains visible.
+</ParamField>
+<ParamField path="phases.deep.maxConsolidationTimeoutMs" type="number" default="60000">
+  Time budget in milliseconds for a single deep-dreaming consolidation model call. It takes precedence over `agents.defaults.timeoutSeconds` for that call, and can shorten the deadline as well as lengthen it.
 </ParamField>
 
 <Warning>

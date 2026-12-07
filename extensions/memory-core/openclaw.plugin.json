@@ -245,7 +245,7 @@
                   "maxConsolidationTimeoutMs": {
                     "type": "integer",
                     "minimum": 1000,
-                    "description": "Maximum time budget in milliseconds for a single deep-dreaming consolidation model call. Defaults to the plugin bound (60s), or to agents.defaults.timeoutSeconds when that is configured. Raise it for slow models or a large MEMORY.md - a timeout silently falls back to append-only promotion."
+                    "description": "Maximum time budget in milliseconds for a single deep-dreaming consolidation model call. Takes precedence over agents.defaults.timeoutSeconds for that call and can shorten or lengthen it. Defaults to the plugin bound (60s), or to agents.defaults.timeoutSeconds when that is configured. The provider timeout models.providers.<provider>.timeoutSeconds still bounds the individual model request."
                   },
                   "maxPriorEntryLossFraction": {
                     "type": "number",
