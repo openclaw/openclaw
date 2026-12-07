@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type {
   OpenClawStateDatabaseOptions,
   OpenClawStateSchemaReadAdmission,
@@ -8,11 +9,13 @@ import {
   executeExistingOpenClawStateRead,
   withArtifactPreservingStateReads,
   readCurrentOpenClawStateDatabaseContentVersion,
+  resolveOpenClawStateReadPath,
 } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import type { OpenClawStateReadOptions } from "../state/openclaw-state-read.types.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
+import { hasVerifiedLiveSqliteOwner } from "./sqlite-live-owner.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import {
   decodeRun,
@@ -111,7 +114,7 @@ async function readUpdateRunAsync(
 
 export function listUpdateRuns(
   input: UpdateRunListInput = {},
-  options: OpenClawStateDatabaseOptions = {},
+  options: OpenClawStateDatabaseOptions & { allowNativeRead?: true } = {},
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission,
 ): UpdateRunRecord[] {
   return (
@@ -123,7 +126,9 @@ export function listUpdateRuns(
   );
 }
 
-/** Read current rows on an independent warm owner; cold reads preserve every source byte.
+/** Read current rows on an independent warm owner, natively when a verified live owner
+ * already holds the WAL family, else cold reads preserve every source byte.
+ * Admission runs on every native service query: a live writer must never force a copy.
  * The caller still evaluates admission on every invocation; no grant is cached.
  */
 export function createUpdateRunAdmissionReader(
@@ -147,6 +152,19 @@ export function createUpdateRunAdmissionReader(
     if (warm.available) {
       previous = undefined;
       return warm.value;
+    }
+    const pathname = resolveOpenClawStateReadPath(options);
+    if (
+      fs.existsSync(`${pathname}-wal`) &&
+      fs.existsSync(`${pathname}-shm`) &&
+      hasVerifiedLiveSqliteOwner(pathname, { unknownOwner: "return-false" })
+    ) {
+      previous = undefined;
+      return listUpdateRuns(
+        input,
+        { ...options, allowNativeRead: true },
+        openStateSchemaReadAdmission,
+      );
     }
     const version = readCurrentOpenClawStateDatabaseContentVersion(options);
     if (version !== undefined && previous?.version === version) {
