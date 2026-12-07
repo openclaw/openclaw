@@ -124,15 +124,16 @@ describe("renderUpdates", () => {
         updateAvailable: null,
       },
       "Up to date",
-      null,
+      "Update anyway",
     ],
-  ] as const)("names the %s state and its action", (_status, update, title, action) => {
+  ] as const)("names the %s state and its action", (status, update, title, action) => {
     renderUpdates({ update });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
-    if (action) {
-      expect(button(action, now())?.classList.contains("primary")).toBe(true);
-    } else {
-      expect(now().querySelector("button")).toBeNull();
+    // Up to date still offers a manual update (it may reinstall), just not as the lead action.
+    const lead = button(action, now());
+    expect(lead?.disabled).toBe(false);
+    expect(lead?.classList.contains("primary")).toBe(status === "available");
+    if (status === "current") {
       expect(now().textContent).toContain("2026.8.1 is the latest Stable release.");
     }
   });
@@ -341,25 +342,64 @@ describe("renderUpdates", () => {
   });
 
   it("keeps the current state and policy when the update history read fails, then retries it", async () => {
-    const reads = [createDeferred<never>(), createDeferred<{ runs: [] }>()];
-    const request = vi.fn(() => reads[request.mock.calls.length - 1]!.promise);
+    const failing = createDeferred<{ runs: [] }>();
+    const retried = createDeferred<{ runs: [] }>();
+    const request = vi.fn(() => (request.mock.calls.length === 1 ? failing : retried).promise);
     renderUpdates({ historyClient: { request } as never });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
     // Policy stays usable while the history read is pending.
     expect(toggle("Automatic updates")).toBeDefined();
-    reads[0]!.reject(new Error("Request failed"));
+    failing.reject(new Error("Request failed"));
     await waitForSolid(() =>
       expect(container.textContent).toContain("Couldn’t load recent updates."),
     );
     // The typical-update estimate reads the same history; its failure stays in the timeline.
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
     expect(toggle("Automatic updates")).toBeDefined();
-    button("Retry").click();
-    reads[1]!.resolve({ runs: [] });
+    button("Retry")!.click();
+    retried.resolve({ runs: [] });
     await waitForSolid(() =>
       expect(container.textContent).not.toContain("Couldn’t load recent updates."),
     );
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists the current failed run in the full history", async () => {
+    const run = failedRun();
+    mountUpdates({
+      ...createProps({
+        update: { updateRun: run },
+        historyClient: { request: async () => ({ runs: [run] }) } as never,
+      }),
+      full: true,
+    });
+    await waitForSolid(() =>
+      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+    );
+    expect(container.textContent).not.toContain("No updates recorded yet.");
+  });
+
+  it("warns about a follow-up step that failed after core updated", async () => {
+    const run = createUpdateRunFixture({
+      status: "succeeded",
+      phase: "finished",
+      after: { version: "2026.9.2" },
+      origin: { nextAction: "Run openclaw update plugins." },
+      steps: [
+        { step: "requested", status: "completed" },
+        { step: "plugins", status: "failed", detail: "discord: install failed" },
+      ],
+    });
+    renderUpdates({
+      historyClient: { request: async () => ({ runs: [run] }) } as never,
+    });
+    await waitForSolid(() =>
+      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+    );
+    const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`)!;
+    expect(entry.dataset.tone).toBe("warn");
+    expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
+    expect(entry.textContent).toContain("discord: install failed");
   });
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {

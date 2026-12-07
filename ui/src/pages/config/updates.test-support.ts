@@ -74,8 +74,10 @@ export function createUpdatesViewProps(overrides: UpdatesViewOverrides = {}): Up
   };
 }
 
+type UpdatesPageProps = Parameters<typeof Updates>[0];
+
 export function createUpdatesViewDom() {
-  const [current, publish] = createSignal<UpdatesViewProps | undefined>(undefined, {
+  const [current, publish] = createSignal<UpdatesPageProps | undefined>(undefined, {
     equals: false,
   });
   const view = mountSolid(() =>
@@ -122,7 +124,7 @@ export function createUpdatesViewDom() {
         ),
       };
     },
-    mountUpdates: (props: UpdatesViewProps) => {
+    mountUpdates: (props: UpdatesPageProps) => {
       publish(props);
       flush();
     },

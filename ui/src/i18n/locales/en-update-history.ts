@@ -16,6 +16,9 @@ const enUpdateHistory = {
       rolledBack: "Update to {version} rolled back",
       failed: "Update to {version} didn’t finish",
       skipped: "Update to {version} skipped",
+      partial:
+        "The update finished, but a follow-up step failed. Open the details to see what to retry.",
+      partialNext: "The update finished, but a follow-up step failed. Next: {next}",
       unknownVersion: "a new version",
       quiet: "{count} checks with no new version",
       quietOne: "1 check with no new version",

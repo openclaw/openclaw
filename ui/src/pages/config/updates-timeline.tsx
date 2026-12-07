@@ -277,7 +277,9 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord }) {
             <>
               <dt>{t("updates.history.stoppedAt")}</dt>
               <dd>
-                {t(`updates.history.step.${stepOf(step().step) ?? "prepare"}`)} ·{" "}
+                <Show when={step().step !== "plugins"}>
+                  {t(`updates.history.step.${stepOf(step().step) ?? "prepare"}`)} ·{" "}
+                </Show>
                 <code>{step().step}</code>
               </dd>
             </>
@@ -459,6 +461,9 @@ export function formatUpdateTime(ms: number) {
 function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient | null }) {
   const run = () => props.entry.run;
   const failed = () => run().status === "failed" || run().status === "rolled-back";
+  // Core can succeed while a follow-up step such as plugin maintenance fails.
+  const partial = () =>
+    run().status === "succeeded" && run().steps.some((step) => step.status === "failed");
   const title = () => {
     const version = versionLabel(run());
     return {
@@ -486,15 +491,17 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
     ].filter(Boolean);
   return (
     <UpdateEvent
-      tone={failed() ? "danger" : run().status === "skipped" ? "quiet" : "ok"}
+      tone={failed() ? "danger" : partial() ? "warn" : run().status === "skipped" ? "quiet" : "ok"}
       icon={
-        run().status === "succeeded"
-          ? "check"
-          : run().status === "rolled-back"
-            ? "rotateCcw"
-            : failed()
-              ? "x"
-              : undefined
+        partial()
+          ? "alertTriangle"
+          : run().status === "succeeded"
+            ? "check"
+            : run().status === "rolled-back"
+              ? "rotateCcw"
+              : failed()
+                ? "x"
+                : undefined
       }
       title={(getLocale(), title())}
       when={formatUpdateTime(run().createdAtMs)}
@@ -502,6 +509,13 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
     >
       <Show when={failed()}>
         <p class="updates-event__body">{describeUpdateFailure(run()).summary}</p>
+      </Show>
+      <Show when={partial()}>
+        <p class="updates-event__body">
+          {run().origin.nextAction
+            ? t("updates.history.partialNext", { next: run().origin.nextAction! })
+            : t("updates.history.partial")}
+        </p>
       </Show>
       <p class="updates-event__meta">
         <For each={meta()}>{(part) => <span>{part}</span>}</For>
@@ -515,7 +529,7 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
           >
             <UpdateSteps run={run()} />
           </Show>
-          <Show when={failed()}>
+          <Show when={failed() || partial()}>
             <UpdateFailureDetails run={run()} />
           </Show>
           <Show when={props.client}>

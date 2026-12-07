@@ -675,21 +675,28 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <Show
               when={statusTitle().available || statusTitle().checkFailed || campaign()}
               fallback={
-                <Show when={statusTitle().tone === "ok" && props.gatewayVersion}>
-                  <p class="updates-event__body">
-                    {schedule()?.install?.kind === "git"
-                      ? t("updates.history.now.upToDateGit", {
-                          branch: branch(),
-                          version: props.gatewayVersion!,
-                        })
-                      : t("updates.history.now.upToDatePackage", {
-                          version: props.gatewayVersion!,
-                          channel: t(
-                            `updates.channel.${settings().extendedStable ? "extendedStable" : settings().channel}`,
-                          ),
-                        })}
-                  </p>
-                </Show>
+                <>
+                  <Show when={statusTitle().tone === "ok" && props.gatewayVersion}>
+                    <p class="updates-event__body">
+                      {schedule()?.install?.kind === "git"
+                        ? t("updates.history.now.upToDateGit", {
+                            branch: branch(),
+                            version: props.gatewayVersion!,
+                          })
+                        : t("updates.history.now.upToDatePackage", {
+                            version: props.gatewayVersion!,
+                            channel: t(
+                              `updates.channel.${settings().extendedStable ? "extendedStable" : settings().channel}`,
+                            ),
+                          })}
+                    </p>
+                  </Show>
+                  <Show when={props.canUpdate}>
+                    <div class="updates-actions">
+                      <UpdateButton label={t("updates.history.now.updateAnyway")} />
+                    </div>
+                  </Show>
+                </>
               }
             >
               <div class="settings-group updates-card">
@@ -859,7 +866,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                     history={history}
                     client={props.historyClient ?? null}
                     full={props.full}
-                    excludeRunId={nowRunId()}
+                    excludeRunId={props.full ? undefined : nowRunId()}
                     historyHref={props.historyHref}
                   />
                 </Loading>
