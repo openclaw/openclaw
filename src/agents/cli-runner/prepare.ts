@@ -37,6 +37,7 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import type { SkillReadResources } from "../../skills/runtime/skill-read-index.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
@@ -925,12 +926,21 @@ async function prepareCliRunContextWithinReadFence(
     const mcpClientGrant = mcpClient.grant;
     const bindMcpClientGrantAdmission = (
       admittedRunContext: NonNullable<RunCliAgentParams["admittedRunContext"]>,
+      skillReadResources?: SkillReadResources,
     ) => {
+      // The loopback assembly has no skill snapshot to fall back to, so a
+      // selection with no roots carries nothing and stays off the grant.
+      const grantSkillReadResources =
+        skillReadResources &&
+        (skillReadResources.skills.length || skillReadResources.hostRoots.length)
+          ? skillReadResources
+          : undefined;
       if (
         !bindMcpLoopbackClientGrantAdmission({
           token: mcpClientGrant.token,
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
+          ...(grantSkillReadResources ? { skillReadResources: grantSkillReadResources } : {}),
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1623,7 +1633,10 @@ async function prepareCliRunContextWithinReadFence(
                 );
                 const replacement = await mintProcessGrant();
                 transportCleanup = replacement.cleanup;
-                replacement.bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+                replacement.bindMcpClientGrantAdmission(
+                  preparedParams.admittedRunContext,
+                  preparedSkills.skillReadResources,
+                );
                 const capture = replacement.mcpClientGrantCapture;
                 const overlay = await preparedBackend.renderRecoveryOverlay(capture.transportToken);
                 transportCleanup = sequenceCliCleanups(overlay.cleanup, replacement.cleanup);
@@ -1699,7 +1712,10 @@ async function prepareCliRunContextWithinReadFence(
         },
         workspaceResolution.agentId,
       );
-      grant?.bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+      grant?.bindMcpClientGrantAdmission(
+        preparedParams.admittedRunContext,
+        preparedSkills.skillReadResources,
+      );
       if (!isControlOperation) {
         recordAdmittedModelRoutingDecision({
           admittedRunContext: preparedParams.admittedRunContext,

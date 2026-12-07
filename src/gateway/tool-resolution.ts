@@ -72,6 +72,7 @@ import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
   captureGatewayToolResolutionAuthority,
@@ -131,6 +132,8 @@ export async function resolveGatewayScopedTools(
     nodeExecAvailable?: (node?: string) => boolean;
     pairedNodeComputerUse?: import("../agents/computer-use-node-capabilities.js").PreparedPairedComputerUse;
     skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+    /** Skill read roots the authenticating CLI run already resolved for its own prompt. */
+    skillReadResources?: SkillReadResources;
     /**
      * Configured MCP tools owned by the caller: a run for an exclusive CLI grant,
      * or one standalone invocation. They enter the same policy pipeline as
@@ -506,56 +509,59 @@ export async function resolveGatewayScopedTools(
   const includeMediatedShellTools = mediatedToolFamilies.has("shell");
   const mediatedCodingTools =
     surface === "loopback" && (includeMediatedBaseCodingTools || includeMediatedShellTools)
-      ? await createOpenClawCodingToolsInternalAsync({
-          ...commonToolOptions(),
-          sessionEventSourcePolicy: params.sessionEventSourcePolicy,
-          agentId: policyAgentId,
-          sessionKey: runtimePolicySessionKey,
-          runSessionKey: params.sessionKey,
-          operationalRunInstance: params.admittedRunContext?.operationalRunInstance,
-          cwd: params.cwd?.trim() || workspaceDir,
-          messageProvider: params.messageProvider,
-          messageChannel: params.messageProvider,
-          currentChannelId: params.currentChannelId,
-          currentThreadTs: params.currentThreadTs,
-          channelContext: params.channelContext,
-          groupId: params.groupId,
-          groupChannel: params.groupChannel,
-          groupSpace: params.groupSpace,
-          spawnedBy: params.spawnedBy,
-          senderId: params.channelContext?.sender?.id,
-          senderName: params.senderName,
-          senderUsername: params.senderUsername,
-          senderE164: params.senderE164,
-          conversationToolPolicy: params.conversationToolPolicy,
-          inputProvenance: params.inputProvenance,
-          trustedInternalHandoff: params.trustedInternalHandoff,
-          trigger: params.trigger,
-          approvalReviewerDeviceId: params.approvalReviewerDeviceId,
-          runtimeToolAllowlist: [...mediatedToolNames],
-          exec: execDefaults
-            ? {
-                host: execDefaults.host,
-                // A display mode must not replace an unrepresentable exact policy.
-                mode:
-                  resolveExactExecModeFromPolicy(execDefaults) === null
-                    ? undefined
-                    : execDefaults.mode,
-                security: execDefaults.security,
-                ask: execDefaults.ask,
-                node: execDefaults.node,
-                elevated: params.bashElevated,
-              }
-            : undefined,
-          scheduledToolPolicy: params.scheduledToolPolicy,
-          toolConstructionPlan: {
-            includeBaseCodingTools: includeMediatedBaseCodingTools,
-            includeShellTools: includeMediatedShellTools,
-            includeChannelTools: false,
-            includeOpenClawTools: false,
-            includePluginTools: false,
+      ? await createOpenClawCodingToolsInternalAsync(
+          {
+            ...commonToolOptions(),
+            sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+            agentId: policyAgentId,
+            sessionKey: runtimePolicySessionKey,
+            runSessionKey: params.sessionKey,
+            operationalRunInstance: params.admittedRunContext?.operationalRunInstance,
+            cwd: params.cwd?.trim() || workspaceDir,
+            messageProvider: params.messageProvider,
+            messageChannel: params.messageProvider,
+            currentChannelId: params.currentChannelId,
+            currentThreadTs: params.currentThreadTs,
+            channelContext: params.channelContext,
+            groupId: params.groupId,
+            groupChannel: params.groupChannel,
+            groupSpace: params.groupSpace,
+            spawnedBy: params.spawnedBy,
+            senderId: params.channelContext?.sender?.id,
+            senderName: params.senderName,
+            senderUsername: params.senderUsername,
+            senderE164: params.senderE164,
+            conversationToolPolicy: params.conversationToolPolicy,
+            inputProvenance: params.inputProvenance,
+            trustedInternalHandoff: params.trustedInternalHandoff,
+            trigger: params.trigger,
+            approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+            runtimeToolAllowlist: [...mediatedToolNames],
+            exec: execDefaults
+              ? {
+                  host: execDefaults.host,
+                  // A display mode must not replace an unrepresentable exact policy.
+                  mode:
+                    resolveExactExecModeFromPolicy(execDefaults) === null
+                      ? undefined
+                      : execDefaults.mode,
+                  security: execDefaults.security,
+                  ask: execDefaults.ask,
+                  node: execDefaults.node,
+                  elevated: params.bashElevated,
+                }
+              : undefined,
+            scheduledToolPolicy: params.scheduledToolPolicy,
+            toolConstructionPlan: {
+              includeBaseCodingTools: includeMediatedBaseCodingTools,
+              includeShellTools: includeMediatedShellTools,
+              includeChannelTools: false,
+              includeOpenClawTools: false,
+              includePluginTools: false,
+            },
           },
-        })
+          params.skillReadResources,
+        )
       : [];
   assertCurrent();
   // CLI backends already own their local shell. This extra surface is deliberately
