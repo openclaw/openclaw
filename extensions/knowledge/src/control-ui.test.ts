@@ -268,6 +268,22 @@ it("keeps the default agent when the sidebar selection is not a supported store"
   ).toBeGreaterThan(0);
 });
 
+it("reuses the parallel status request when the sidebar selection is the default agent", async () => {
+  const { request } = mount(
+    [],
+    [],
+    {},
+    {
+      ...multiAgentFleet,
+      selectedAgent: "main",
+    },
+  );
+  await shows("No recent activity");
+  expect(agentSelect().value).toBe("main");
+  expect(proxiedStatus(request)).toBeUndefined();
+  expect(request.mock.calls.filter(([, params]) => params?.actionId === "status").length).toBe(1);
+});
+
 it("keeps an explicit agent link above the sidebar selection", async () => {
   const { request } = mount(
     [],

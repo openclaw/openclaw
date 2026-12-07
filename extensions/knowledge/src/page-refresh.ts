@@ -141,11 +141,14 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       }
       renderStoreContext();
     }
-    // Re-ask when the facts changed the routing: a newly named agent, or a default agent that
-    // differs from earlier facts. First facts naming a default keep the ordinary request.
+    // Re-ask only when the route the facts settle on differs from the agent the parallel
+    // request reads: the backend default when no agent was named. A sidebar selection of
+    // that default keeps the parallel request (as #186993 intended for startup), while a
+    // nondefault selection re-asks through the selected agent's proxied request.
+    const earlyAgent = viewingBefore || (s.storesSnapshot?.defaultAgent ?? "");
     if (
       !statusRequest ||
-      s.viewing !== viewingBefore ||
+      (s.viewing && s.viewing !== earlyAgent) ||
       (factsBefore && s.storesSnapshot?.defaultAgent !== factsBefore.defaultAgent)
     ) {
       statusRequest = feature.invoke("status", {});
