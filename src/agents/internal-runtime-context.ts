@@ -440,6 +440,12 @@ export function findPersistedUserMessageIndex(
     : -1;
 }
 
+/** Compaction may have imported a copy of the turn the host is about to restore. */
+export function historyBeforePersistedUser<T>(messages: T[], key: string | undefined): T[] {
+  const index = findPersistedUserMessageIndex(messages, key);
+  return index < 0 ? messages : messages.slice(0, index);
+}
+
 /** Budget and submission share the carrier projection for the exact recorded turn. */
 export function resolvePendingRuntimeContextReplay<T>(params: {
   messages: readonly unknown[];

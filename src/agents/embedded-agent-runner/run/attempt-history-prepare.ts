@@ -295,6 +295,7 @@ export async function prepareEmbeddedAttemptHistory(
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: pending ? restored.slice(0, turnStart) : restored,
+    retainedUserIdempotencyKey: pending ? admittedKey : undefined,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
@@ -329,13 +330,10 @@ export async function prepareEmbeddedAttemptHistory(
     isOpenAIResponsesApi,
     warn: (message) => log.warn(message),
   });
-  let messages = assembled;
-  if (pending) {
-    // Compaction may have imported a keyed copy. Keep the host's complete turn in its place.
-    const imported = findPersistedUserMessageIndex(assembled, admittedKey);
-    messages = (imported < 0 ? assembled : assembled.slice(0, imported)).concat(pending);
+  const messages = pending ? assembled.concat(pending) : assembled;
+  if (pending && prepared.unwindowedContextEngineMessagesForPrecheck) {
     prepared.unwindowedContextEngineMessagesForPrecheck =
-      prepared.unwindowedContextEngineMessagesForPrecheck?.concat(pending);
+      prepared.unwindowedContextEngineMessagesForPrecheck.concat(pending);
   }
   input.setup.prepStages.mark("context-engine");
   // Seal restored model history once; transcript admission already seals retained messages.

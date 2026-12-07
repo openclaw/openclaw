@@ -14,6 +14,7 @@ import { convertResponsesMessages } from "../../../../packages/ai/src/transports
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import {
   freezeJsonSnapshot,
@@ -627,7 +628,7 @@ it("assembles committed history with the read-only runtime context and preserves
   const [previous] = messages;
   const user = {
     role: "user" as const,
-    content: "Read the file",
+    content: "Read the file. ".repeat(220),
     idempotencyKey: "turn",
     timestamp: 1,
   };
@@ -643,9 +644,12 @@ it("assembles committed history with the read-only runtime context and preserves
     timestamp: 2,
   };
   messages.push(user, call, result);
-  const summary = { role: "user" as const, content: "Earlier history", timestamp: 0 };
+  const summary = { role: "user" as const, content: "Recent history. ".repeat(100), timestamp: 0 };
+  using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+  byteLimit.mockReturnValue(4096);
   const assemble = vi.fn<ContextEngine["assemble"]>(async () => ({
-    messages: [summary],
+    // Compaction imported the admitted user row but has not committed its tool exchange.
+    messages: [{ ...summary, content: "x".repeat(9 * 1024) }, summary, { ...user }],
     estimatedTokens: 0,
   }));
   Object.assign(input, {

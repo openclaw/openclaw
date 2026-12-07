@@ -33,7 +33,10 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
-import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
+import {
+  historyBeforePersistedUser,
+  stripRuntimeContextCustomMessages,
+} from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
@@ -339,6 +342,8 @@ type PreparedHarnessContextEnginePrompt = {
 
 export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
+    /** The caller retains this keyed turn outside the engine's history allowance. */
+    retainedUserIdempotencyKey?: string;
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
@@ -372,19 +377,23 @@ export async function prepareHarnessContextEnginePrompt(
       ? sanitizeToolUseResultPairingForModel(params.messages, params.isOpenAIResponsesApi)
       : params.messages;
     const preassemblyMessages = pipelineMessages.slice();
-    // Repair before the final byte bound: synthetic results also consume budget.
-    // Keep both operations inside the retained source-authority fence.
-    const prepareAssembly = (assembled: AssembleResult) =>
-      boundContextEngineAssembly(
+    // Remove an imported pending turn and repair tool pairing before sizing historical rows.
+    const prepareAssembly = (assembled: AssembleResult) => {
+      const history = historyBeforePersistedUser(
+        assembled.messages,
+        params.retainedUserIdempotencyKey,
+      );
+      return boundContextEngineAssembly(
         {
           ...assembled,
           messages: params.repairToolUseResultPairing
-            ? sanitizeToolUseResultPairingForModel(assembled.messages, params.isOpenAIResponsesApi)
-            : assembled.messages,
+            ? sanitizeToolUseResultPairingForModel(history, params.isOpenAIResponsesApi)
+            : history,
         },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
+    };
     let bounded: AssembleResult;
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(

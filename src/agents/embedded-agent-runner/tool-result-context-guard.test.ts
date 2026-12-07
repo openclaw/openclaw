@@ -358,9 +358,13 @@ describe("installContextEngineLoopHook", () => {
     engine.assemble.mockImplementation(async ({ messages }) => ({
       messages: [
         makeUser("x".repeat(9 * 1024)),
-        ...messages.map((message) =>
-          message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
-        ),
+        history,
+        { ...user },
+        ...messages
+          .slice(1)
+          .map((message) =>
+            message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
+          ),
       ],
       estimatedTokens: 0,
     }));
