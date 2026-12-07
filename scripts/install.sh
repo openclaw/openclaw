@@ -3173,18 +3173,10 @@ maybe_open_dashboard() {
 
 has_openclaw_config() {
     local config_path state_dir
+    config_path="$("$OPENCLAW_BIN" config file)" || return 1
     if [[ -n "${OPENCLAW_CONFIG_PATH:-}" ]]; then
-        config_path="$(resolve_openclaw_user_path "$OPENCLAW_CONFIG_PATH")"
         [[ -f "$config_path" ]]
         return
-    fi
-
-    if [[ -n "${OPENCLAW_STATE_DIR:-}" ]]; then
-        config_path="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")/openclaw.json"
-    elif [[ -n "${OPENCLAW_PROFILE:-}" ]]; then
-        config_path="$("$OPENCLAW_BIN" config file)" || return 1
-    else
-        config_path="$(resolve_openclaw_effective_home)/.openclaw/openclaw.json"
     fi
 
     state_dir="${config_path%/*}"

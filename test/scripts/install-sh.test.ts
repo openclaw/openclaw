@@ -1432,6 +1432,7 @@ EOF
       [
         `cd ${JSON.stringify(process.cwd())}`,
         `source ${JSON.stringify(SCRIPT_PATH)}`,
+        'resolved_config() { printf "%s\\n" "$RESOLVED_CONFIG_PATH"; }; OPENCLAW_BIN=resolved_config',
         'if has_openclaw_config; then printf "configured=1\\n"; else printf "configured=0\\n"; fi',
       ].join("\n"),
       {
@@ -1439,6 +1440,11 @@ EOF
         OPENCLAW_HOME: override === "home" ? overrideDir : undefined,
         OPENCLAW_STATE_DIR: override === "home" ? undefined : overrideDir,
         OPENCLAW_CONFIG_PATH: undefined,
+        RESOLVED_CONFIG_PATH: join(
+          overrideDir,
+          override === "home" ? ".openclaw" : "",
+          "openclaw.json",
+        ),
         TERM: "dumb",
       },
     );
@@ -1523,8 +1529,10 @@ EOF
     },
   );
 
-  it("fails a named-profile upgrade without printing success when doctor fails", () => {
-    const result = runInstallShell(`
+  it.each(["work", ""])(
+    "fails an upgrade without printing success when doctor fails (profile=%j)",
+    (profile) => {
+      const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1; OS=linux
       bootstrap_gum_temp() { :; }; print_installer_banner() { :; }; print_gum_status() { :; }
@@ -1533,21 +1541,24 @@ EOF
       promote_supported_node_binary() { :; }; ensure_default_node_active_shell() { return 0; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
-      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\ncase "$*" in "config file") echo "$HOME/.openclaw-$OPENCLAW_PROFILE/openclaw.json";; doctor*) exit 9;; esac\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
+      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\ncase "$*" in "config file") echo "$FIXTURE_CONFIG_PATH";; doctor*) exit 9;; esac\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
       resolve_installed_openclaw_bin() { printf '%s\n' "$HOME/.local/bin/openclaw"; }
       warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
-      export OPENCLAW_PROFILE=work; unset OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
-      mkdir -p "$HOME/.openclaw-work"; echo '{}' > "$HOME/.openclaw-work/openclaw.json"
+      export OPENCLAW_PROFILE="${profile}"; unset OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
+      export FIXTURE_CONFIG_PATH="$HOME/${profile ? ".openclaw-work" : "custom"}/openclaw.json"
+      mkdir -p "$(dirname "$FIXTURE_CONFIG_PATH")" "$HOME/.openclaw"; echo '{}' > "$FIXTURE_CONFIG_PATH"
+      printf 'OPENCLAW_CONFIG_PATH=%s\n' "$FIXTURE_CONFIG_PATH" > "$HOME/.openclaw/.env"
       refresh_gateway_service_if_loaded() { :; }
       resolve_openclaw_version() { printf 'test-version\n'; }
       retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
       main
     `);
 
-    expect(result.status).toBe(9);
-    expect(result.stdout).not.toContain("installed successfully");
-    expect(result.stdout).not.toContain("Upgrade complete");
-  });
+      expect(result.status).toBe(9);
+      expect(result.stdout).not.toContain("installed successfully");
+      expect(result.stdout).not.toContain("Upgrade complete");
+    },
+  );
 
   it.each([
     { name: "flag", args: "--dry-run", dryRunEnv: "0", dryRun: true },
