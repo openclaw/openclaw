@@ -43,6 +43,7 @@ import { markForwarding } from "./attach-launcher.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
+  detectUpdateInstall,
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
@@ -50,7 +51,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget } from "./target.js";
+import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 /** Prepare, plus a trial that includes the boot migration. */
@@ -312,8 +313,12 @@ export async function runReleaseUpdateCli(
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
-  // Neither an explicit package target nor a first switch is representable by update.run.
-  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch);
+  // A kind switch, explicit artifact and first dev switch use the existing local preparer.
+  const switchingToPackage =
+    opts.channel !== undefined &&
+    resolveTargetKind("git", opts.channel) === "package" &&
+    (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -329,7 +334,7 @@ export async function runReleaseUpdateCli(
   const { channel } = opts;
   if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
-    if (status.installKind === "package") {
+    if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
         kind: "package",
         channel: resolveEffectiveUpdateChannel({
@@ -752,6 +757,7 @@ async function updateWithoutGateway(
     },
     runningVersion: VERSION,
     channel,
+    requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),

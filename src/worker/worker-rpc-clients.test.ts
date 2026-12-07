@@ -219,13 +219,21 @@ it("rejects a message beyond the frame byte ceiling before submitting it", async
 
 it("splits semantic batches at the gateway frame byte ceiling", async () => {
   const { client, ...harness } = transcriptHarness();
+  const submitted = createDeferred();
+  const acknowledged = createDeferred<Awaited<ReturnType<TranscriptRequest>>>();
   harness.commit
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-1"], newLeafId: "leaf-1" }))
-    .mockResolvedValueOnce(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
+    .mockImplementationOnce(() => acknowledged.promise);
   const halfFrame = WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES / 2;
   const messages = [userMessage("a".repeat(halfFrame)), userMessage("b".repeat(halfFrame))];
 
-  await expect(client.commit(messages)).resolves.toEqual({
+  const committed = client.commit(messages, () => submitted.resolve());
+  await submitted.promise;
+  // Inference may follow only the final submitted frame, before its ACK arrives.
+  expect(client.baseLeafId).toBe("leaf-1");
+  expect(harness.commit).toHaveBeenCalledTimes(2);
+  acknowledged.resolve(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
+  await expect(committed).resolves.toEqual({
     entryIds: ["entry-1", "entry-2"],
     newLeafId: "leaf-2",
   });

@@ -19,7 +19,10 @@ import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import { iterateSqliteQuerySync } from "./kysely-sync.js";
-import { parseUsageCostTranscriptRecord } from "./session-cost-usage-pricing.js";
+import {
+  parseUsageCostTranscriptRecord,
+  readLargeUsageCostTranscriptRecord,
+} from "./session-cost-usage-pricing.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
 import { createUsageRollupScan } from "./session-cost-usage-rollup-scan.js";
 import { appendSessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
@@ -31,6 +34,14 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 const USAGE_READ_BYTES_PER_SECOND = 16 * 1024 * 1024;
+export const USAGE_REPLAY_BYTES = 16 * 1024 * 1024;
+
+type ConsumeUsageEvent = (
+  seq: number,
+  event: unknown,
+  usage?: ParsedTranscriptEntry | null,
+  anchorHash?: string,
+) => void;
 
 /** Read bounded transcript pages and release native custody before pacing the next read. */
 export function createUsageCostTranscriptReader(params: {
@@ -105,7 +116,7 @@ export function createUsageCostTranscriptReader(params: {
     marker: SqliteSessionFileMarker,
     afterSeq: number,
     throughSeq: number,
-    consume: (seq: number, event: unknown) => void,
+    consume: ConsumeUsageEvent,
   ): Promise<number> => {
     if (throughSeq <= afterSeq) {
       return afterSeq;
@@ -154,12 +165,28 @@ export function createUsageCostTranscriptReader(params: {
           // Bound each hot page; the consumer retains only usage and navigation fields.
           for (const row of iterateSqliteQuerySync(opened.db, query)) {
             const size = Buffer.byteLength(row.event_json);
-            if (lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
+            const large = size > USAGE_REPLAY_BYTES;
+            if (!large && lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
               break;
             }
-            consume(row.seq, JSON.parse(row.event_json));
+            if (large) {
+              const { event, usage } = readLargeUsageCostTranscriptRecord(row.event_json);
+              // Exact replay only admits transcripts smaller than this row. For large
+              // refreshes hash the original bytes without expanding and re-encoding them.
+              consume(
+                row.seq,
+                event,
+                usage,
+                row.seq === throughSeq ? sha256Base64Url(row.event_json) : undefined,
+              );
+            } else {
+              consume(row.seq, JSON.parse(row.event_json));
+            }
             lastSeq = row.seq;
             bytes += size;
+            if (large) {
+              break;
+            }
           }
           return lastSeq;
         },
@@ -410,7 +437,7 @@ type RollupScanInput = {
     marker: SqliteSessionFileMarker,
     afterSeq: number,
     throughSeq: number,
-    consume: (seq: number, event: unknown) => void,
+    consume: ConsumeUsageEvent,
   ) => Promise<number>;
   checkProgress?: () => void;
 };
@@ -517,12 +544,17 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       let after = startSeq;
       while (after < endSeq) {
         params.checkProgress?.();
-        const lastSeq = await params.readRows(scope, after, endSeq, (seq, event) => {
-          selection.append(seq, event);
-          if (seq === maxSeq) {
-            anchorHash = sqliteCheckpointAnchorHash(event);
-          }
-        });
+        const lastSeq = await params.readRows(
+          scope,
+          after,
+          endSeq,
+          (seq, event, usage, rawAnchor) => {
+            selection.append(seq, event, usage);
+            if (seq === maxSeq) {
+              anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
+            }
+          },
+        );
         params.checkProgress?.();
         if (lastSeq <= after) {
           throw new Error("SQLite transcript changed while scanning: " + params.file.filePath);

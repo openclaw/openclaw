@@ -295,6 +295,7 @@ export class WorkerConnection {
               undefined,
               // The Gateway ends just this operation. Leave a transport window for its reply.
               WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
+              undefined,
               options.signal,
             )
           : this.frames.request("tool-admission", params);

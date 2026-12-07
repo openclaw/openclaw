@@ -422,26 +422,111 @@ it("leaves no outage window behind when a provider-stated wait refuses the first
 });
 
 it.each([
-  ["no fallback and no configured cap: stops", false, undefined, false],
-  ["no fallback, wait within the configured cap: waits once", false, 180_000, true],
-  ["a fallback can take over: moves on", true, 180_000, false],
+  ["no fallback and no configured cap: stops", false, undefined, undefined, false],
+  ["no fallback, wait above default 60s cap: stops", false, undefined, 60_000, false],
+  ["no fallback, wait within configured cap: waits", false, undefined, 900_000, true],
+  ["no fallback, disabled cap (0): waits", false, undefined, 0, true],
+  ["replay-unsafe mid-turn, disabled cap (0): waits", true, false, 0, true],
+  ["a replay-safe fallback can take over: moves on", true, true, 900_000, false],
+  ["a replay-safe fallback with disabled cap (0): moves on", true, true, 0, false],
 ] as const)(
   "handles an overload whose provider-stated wait exceeds the retry window (%s)",
-  async (_label, fallbackConfigured, maxRetryDelayMs, retried) => {
-    clock();
+  async (_label, fallbackConfigured, failoverEligible, maxRetryDelayMs, retried) => {
+    const advanceTime = clock();
+    sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
     controller = createRetryController({ fallbackConfigured });
     const warn = vi.mocked(log.warn);
     warn.mockClear();
-    await checkRetry({ reason: "overloaded", retryAfterMs: 120_000, maxRetryDelayMs }, retried);
+    await checkRetry(
+      { reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs, failoverEligible },
+      retried,
+    );
     if (retried) {
-      expect(sleep).toHaveBeenCalledWith(120_000, undefined);
-      // One stated wait per outage: the next failure is back inside the 90 s window.
-      await checkRetry({ reason: "overloaded", retryAfterMs: 120_000, maxRetryDelayMs }, false);
+      expect(sleep).toHaveBeenCalledWith(344_000, undefined);
     } else {
       expect(sleep).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.stringContaining("provider-stated wait of 344s exceeds the retry window"),
+      );
     }
-    expect(warn).toHaveBeenLastCalledWith(
-      expect.stringContaining("provider-stated wait of 120s exceeds the retry window"),
-    );
   },
 );
+
+it("honors consecutive provider-stated overload waits up to the retry budget without exhausting the outage window", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+  controller.observeAttempt({ providerRetryMaxRetries: 4 });
+
+  // Two consecutive 344s stated waits within maxRetryDelayMs=900s both proceed.
+  await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
+  await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
+  // A subsequent unstated overload still gets the 90s outage window instead of aborting at once.
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
+  // A fourth stated wait still honors the cap; a fifth hits the retry count budget.
+  await checkRetry({ reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 });
+  await checkRetry(
+    { reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 },
+    false,
+  );
+
+  expect(controller.transientRetryCount).toBe(4);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([
+    344_000,
+    344_000,
+    expect.any(Number),
+    180_000,
+  ]);
+});
+
+it("excludes honored provider-stated waits from an already-open outage window while still enforcing 90s on unstated failures", async () => {
+  const advanceTime = clock();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+
+  // Open the 90s outage window with an unstated server error and spend 20s in it.
+  await checkRetry({ reason: "server_error", maxRetryDelayMs: 900_000 });
+  advanceTime(19_000);
+  // Honor a 344s stated overload wait: its sleep must not burn the remaining 70s window.
+  await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
+  // Next unstated failure still fits inside the remaining 70s of the outage window.
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
+  // Advancing past the remaining 70s of unstated outage time closes the window.
+  advanceTime(71_000);
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 }, false);
+});
+
+it("still stops when a provider-stated wait exceeds a positive maxRetryDelayMs or is unrepresentable with cap disabled", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+  const warn = vi.mocked(log.warn);
+  warn.mockClear();
+
+  await checkRetry(
+    { reason: "overloaded", retryAfterMs: 1_000_000, maxRetryDelayMs: 900_000 },
+    false,
+  );
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringContaining(
+      "provider-stated wait of 1000s exceeds retry.provider.maxRetryDelayMs=900000",
+    ),
+  );
+  await checkRetry({ reason: "overloaded", retryAfterMs: Infinity, maxRetryDelayMs: 0 }, false);
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringContaining("floor exceeds representable time"),
+  );
+  expectNoRetry();
+});
+
+it("does not let retryAfterMs=0 bypass an elapsed outage window even with maxRetryDelayMs=0", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 0 });
+  advanceTime(91_000);
+  await checkRetry({ reason: "overloaded", retryAfterMs: 0, maxRetryDelayMs: 0 }, false);
+  expect(sleep).toHaveBeenCalledOnce();
+});

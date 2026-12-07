@@ -116,7 +116,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
     for (const name of ["HOME", "USERPROFILE", "OPENCLAW_HOME", "ZDOTDIR"]) {
       vi.stubEnv(name, support.testState.root);
     }
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
     vi.stubEnv("PATH", "/usr/bin:/bin");
     vi.stubEnv("SHELL", "/bin/sh");
     vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");

@@ -160,6 +160,7 @@ export function setupWorkerEnvironmentServiceSuite(
     );
     testState.nowMs = 1_000;
     testState.providersEnabled = true;
+    vi.stubEnv("OPENCLAW_STATE_DIR", testState.root);
     await openWorkerEnvironmentStore();
     testState.config = {
       cloudWorkers: {

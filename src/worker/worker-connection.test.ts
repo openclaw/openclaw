@@ -252,6 +252,39 @@ it.each(["open", "closing", "replaced"] as const)(
   },
 );
 
+it("denies a slow tool call and consumes only its first late reply on the same socket", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  const assertCurrent = connection.captureToolAdmissionAuthority();
+  const admit = createWorkerToolAdmission(connection, { runId: "run-1" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  const request = once(peer, "message");
+  const decision = admit({ toolName: "exec", toolCallId: "slow", params: {} });
+  const [data] = await request;
+  const { id } = JSON.parse(rawDataToString(data));
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(decision).resolves.toMatchObject({ blocked: true, disposition: "timed_out" });
+  assertCurrent();
+
+  // A successful heartbeat proves the worker processed the preceding late allow.
+  peer.once("message", (message) => {
+    const pulse = JSON.parse(rawDataToString(message));
+    reply(peer, pulse.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+  });
+  reply(peer, id, { outcome: "allow" });
+  await expect(
+    connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" }),
+  ).resolves.toMatchObject({ ok: true });
+  assertCurrent();
+
+  const closed = once(peer, "close");
+  reply(peer, id, { outcome: "allow" });
+  await expect(closed).resolves.toEqual([1008, Buffer.from("invalid-frame")]);
+});
+
 it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
   const { server, endpoint } = await listen();
   const admitted = acceptHello(server);

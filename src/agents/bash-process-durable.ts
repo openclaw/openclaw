@@ -109,8 +109,10 @@ function canWakeRestoredChat(record: DurableProcessRecord): boolean {
     !record.cancellationRequested &&
     !record.notificationSettled &&
     Boolean(record.agentId && record.sessionKey) &&
+    // A cron run's yield resume lives in its executor, which the restart ended.
     !isCronSessionKey(record.sessionKey) &&
-    !isSubagentSessionKey(record.sessionKey)
+    // A worker whose command the restart lost resumes from its restart marker instead.
+    !(record.kind === "ordinary" && isSubagentSessionKey(record.sessionKey))
   );
 }
 function isExecNotifyOnExitEnabled(agentId: string): boolean {
@@ -235,6 +237,7 @@ async function settleLostOrdinaryProcess(
       : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
   );
   session.finalizing = true;
+  session.notifyOnExit = canWakeRestoredChat(record);
   // After a crash, agent database preparation finishes after the listener binds.
   await waitForAgentDatabasePreparation(record.agentId);
   // Eligibility and authority are rechecked against the current session, as for durable outcomes.
@@ -331,6 +334,9 @@ export async function initializeDurableProcesses(
       exited: false,
       truncated: false,
       backgrounded: true,
+      // Only `background: true` services launch durable, so an adopted unit still counts
+      // against the service limits.
+      independentService: true,
       cursorKeyMode: "normal",
     });
     // Prepare the wake at adoption so poll and process lists report it; exit prepares it again.
@@ -389,6 +395,31 @@ export async function disposeDurableProcesses() {
   store = undefined;
 }
 
+/**
+ * The one durable eligibility rule: a Gateway owner, a stored chat session and a host service
+ * manager that can run the unit. Anything else runs as ordinary background exec.
+ */
+export async function canStartDurableExecProcess(
+  session: ProcessSession,
+  env?: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (
+    !store ||
+    !session.agentId ||
+    !session.sessionKey ||
+    // Incognito state stays in memory; a durable row would reach shared storage.
+    isIncognitoSessionKey(session.sessionKey)
+  ) {
+    return false;
+  }
+  return supervisor()
+    .requireHost(env)
+    .then(
+      () => true,
+      () => false,
+    );
+}
+
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
@@ -396,12 +427,9 @@ export async function startDurableExecProcess(
   spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
   if (!store || !session.agentId || !session.sessionKey || input.mode !== "child") {
-    throw new Error(
-      "Durable exec requires a Gateway-host session on Linux with systemd 250 or newer and a reachable user manager, or on macOS in a logged-in GUI session; sandbox, node, worker, and one-shot execution are unsupported.",
-    );
+    throw new Error("Durable process Gateway owner is closed");
   }
   const persistence = store;
-  await supervisor().requireHost(input.env);
   const unitName = supervisor().unitName(session.id);
   const logPath = path.join(await ensureDurableLogDir(spillOwner), `${unitName}.log`);
   const log = await open(logPath, "wx", 0o600);
@@ -456,7 +484,13 @@ export async function startDurableExecProcess(
       "Durable launch was not confirmed. Check this process and the systemd user manager or launchd before repeating work.\n",
     );
   }
-  const run = bind(session, record, persistence);
+  // The unit enforces the timeout; the deadline also bounds a one-shot run's yield on it.
+  const run = bind(
+    session,
+    record,
+    persistence,
+    input.timeoutMs ? record.startedAt + input.timeoutMs : undefined,
+  );
   setDurableProcessObserver(observe);
   return run;
 }
@@ -465,6 +499,7 @@ function bind(
   session: ProcessSession,
   record: DurableProcessRecord,
   persistence: DurableProcessStore,
+  deadlineAtMs?: number,
 ): ManagedRun {
   const broker = getSpawnBroker();
   const { observationSignal } = persistence;
@@ -648,6 +683,7 @@ function bind(
     },
   };
   const activity = {
+    deadlineAtMs,
     get resultSettled() {
       return terminal;
     },

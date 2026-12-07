@@ -400,8 +400,8 @@ NODE
 }
 
 # Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
-# candidate; the next Gateway start activates it. Start one foreground Gateway,
-# require the same update run to settle, then return the container to idle.
+# candidate; the next Gateway start activates it. Require the same update run
+# to settle, then check an ordinary restart before returning the container to idle.
 activate_prepared_update() {
   local run_id="$1"
   local gateway_log gateway_pid gateway_port status_json settled=""
@@ -445,6 +445,29 @@ if (trial?.runId === process.env.RUN_ID && trial.phase === "rolled-back") {
   wait "$gateway_pid" 2>/dev/null || true
   if [[ "$settled" != "succeeded" ]]; then
     echo "ERROR: prepared update $run_id did not settle as succeeded (got ${settled:-no terminal run})" >&2
+    cat "$gateway_log" >&2
+    return 1
+  fi
+  echo "==> Restart activated release without a pending trial"
+  gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
+  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+    >"$gateway_log" 2>&1 &
+  gateway_pid=$!
+  local ready=0
+  for attempt in $(seq 1 150); do
+    if ! kill -0 "$gateway_pid" 2>/dev/null; then
+      break
+    fi
+    if curl -fsS --max-time 5 "http://127.0.0.1:$gateway_port/readyz" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  kill -TERM "$gateway_pid" 2>/dev/null || true
+  wait "$gateway_pid" 2>/dev/null || true
+  if [[ "$ready" != "1" ]]; then
+    echo "ERROR: activated release did not become ready on its next start" >&2
     cat "$gateway_log" >&2
     return 1
   fi

@@ -59,11 +59,19 @@ Desktop-enabled Windows workers use Crabbox's interactive desktop service; see [
 
 Before enrollment, the Gateway prepares a reusable archive from its current built installation, including the node host and trusted plugins required by the selected execution mode. Codex's plugin and managed binary pin travel with it. The archive contains runtime code and package metadata, not Gateway config, authentication profiles, sessions, or process environment.
 
+When a configured cloud node profile supports OpenClaw worker turns, the Gateway prepares its immutable runtime and worker archives while idle. Warmup shares the dispatch producers and creates no cloud devices. The first dispatch reuses their exact digests or joins construction already in progress.
+
+Shutdown cancels queued warmup and drains construction already started. Gateways without configured cloud node profiles do no background artifact preparation. Profiles added after startup use ordinary first-dispatch preparation until the next restart.
+
 The worker bundle and its standalone GitHub launcher include the pinned Windows permission-inspection helper and the package metadata needed for fallback inspection. These assets are covered by the same archive manifest and content verification.
 
 Portable bundles include the bundled QuickJS Code Mode executor and its WebAssembly assets. You can select `executor: "quickjs"` without installing a plugin on the cloud device. Explicit plugin denials still apply. External executor plugins require local execution. See [Code Mode executors](/tools/code-mode/executors).
 
 Archives and fresh installations are verified by content digest, rather than version alone. Session snapshot forks install a missing node runtime during enrollment, avoiding a separate runtime-preparation command. The connected node downloads a missing worker bundle from the Gateway through its existing installer. Snapshot capture and dedicated disk reclamation still prepare the runtime separately. For `install: "bundle"`, the node bootstrap archive includes the preassembled production dependency closure for each prepared OS and CPU. Workers verify the archive size and SHA-256, reject unsafe archive paths and links, extract into private staging, check the manifest pin and target/build identity, then atomically publish the runtime. Cold bundle-mode node-bootstrap caches and cache misses never invoke npm, resolve dependencies, or run package lifecycle scripts. The Gateway checks known target requirements before preparing either archive or provisioning, and rejects missing dependencies with a Gateway preparation hint. When the provider only knows the OS locally, the worker still checks CPU compatibility. Enrollment and archive-download credentials are not passed to extraction tools or the node process.
+
+Device command changes that require reconnecting wait until bundle installation and workspace registration finish. If the device disconnects during provisioning, OpenClaw waits for its next connection and retries bundle installation and workspace registration once. The replacement connection must use the same device pairing.
+
+Recovery stays within the existing provisioning deadline. If recovery fails, the error retains the disconnect cause and tells you to inspect the connection before retrying startup.
 
 When an older runtime is retained, the worker obtains the Gateway's file-digest inventory, copies matching files into private staging, and downloads missing files in one resumable archive request. Copied bytes are hashed as they are written; downloaded files are checked against the same inventory. The assembled inventory must match the Gateway's manifest pin before installation or execution. Retained files and their metadata cannot authorize different content. A cold worker downloads the full archive.
 
@@ -90,6 +98,10 @@ Once the runtime archive is ready, machine allocation and boot overlap lock gene
 Successful worker starts log the `openclaw-bootstrap-*` phase durations at info level in the Gateway log, including download, installation, and verification. The installation phase can overlap the independent worker-bundle download. Unlocked-install fallback warnings also appear in the Gateway log.
 
 The node log separates worker-bundle acquisition, extraction and verification, and first-turn compile-cache prewarm durations.
+
+Dedicated cloud devices start the worker's Gateway connection when a prepared workspace binds to its session, allowing the network handshake to overlap the remaining session setup. An unused connection closes after five seconds or when the workspace is released. This does not start a worker process; worker authentication still happens in its hello frame. Debug logs record DNS lookup, TCP connect, TLS connect, and WebSocket upgrade timings under `Worker Gateway proxy phase`.
+
+Workers send turn admission once their final prompt and restored history are ready, then prepare the executable tool surface while admission is in flight. Inference and tool execution still wait for the Gateway's admission response.
 
 Concurrent workspace installs on the same node share an in-progress integrity scan of the same already prewarmed bundle. Later requests scan the installed files again, so edits or damage still trigger repair. Retention and replacement separate scans; each request keeps its own cancellation and download credentials.
 

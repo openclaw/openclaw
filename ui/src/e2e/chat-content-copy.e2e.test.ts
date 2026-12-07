@@ -157,6 +157,9 @@ suite.define(() => {
             { type: "image", data: imageData, mimeType: "image/png", alt: "Copy boundary image" },
             attachment("video", "copy-boundary.mp4", "video/mp4", videoUrl),
           ]),
+          message("assistant", "copy-display", 3, [
+            { type: "text", text: "Opening explanation.\n\n$$E=mc^2$$\n\nClosing explanation." },
+          ]),
         ],
       });
       await page.goto(`${suite.server.baseUrl}chat`);
@@ -197,6 +200,17 @@ suite.define(() => {
       await fraction.waitFor();
       await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
       await copy(fraction, "Copy", fractionSentence);
+
+      const display = page.locator('.chat-bubble[data-entry-id="copy-display"]');
+      await display.locator(".katex").waitFor();
+      await display
+        .locator(".chat-text")
+        .evaluate((element) => window.getSelection()?.selectAllChildren(element));
+      await copy(
+        display.locator(".katex"),
+        "Copy",
+        "Opening explanation.\n\n$$E=mc^2$$\nClosing explanation.",
+      );
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();

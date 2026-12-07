@@ -102,6 +102,12 @@ it("releases submission before polling, waits on pending, then downloads", async
 it("advertises 1.5 capabilities and preserves aliases, resolution and source aspect ratio", async () => {
   const provider = build();
   const capabilities = {
+    generate: {
+      maxDurationSeconds: 15,
+      resolutions: ["480P", "720P", "1080P"],
+      supportsAspectRatio: true,
+      aspectRatios: expect.arrayContaining(["21:9", "5:2"]),
+    },
     imageToVideo: {
       enabled: true,
       maxInputImages: 1,
@@ -121,7 +127,7 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
     },
   });
   expect(provider.catalogByModel?.[model15]).toMatchObject({
-    modes: ["imageToVideo"],
+    modes: ["generate", "imageToVideo"],
     capabilities,
   });
   for (const [index, model] of models15.entries()) {
@@ -144,6 +150,19 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
   }
 });
 
+it("generates prompt-only Video 1.5 at 1080p", async () => {
+  complete();
+  const result = await generate({ model: model15, resolution: "1080P", aspectRatio: "21:9" });
+  expect(request().body).toEqual({
+    model: model15,
+    prompt: "a lobster",
+    duration: 8,
+    aspect_ratio: "21:9",
+    resolution: "1080p",
+  });
+  expect(result.videos[0]?.buffer?.toString()).toBe("video-bytes");
+});
+
 const error15 = `xAI ${model15}`;
 it.each<[Partial<VideoGenerationRequest>, string]>([
   [{ durationSeconds: 0.4 }, "durationSeconds must be a positive duration"],
@@ -151,14 +170,13 @@ it.each<[Partial<VideoGenerationRequest>, string]>([
     { inputImages: [asset("ref.png", "reference_image"), asset("first.png", "first_frame")] },
     "xAI reference-image video generation requires every image role to be reference_image.",
   ],
-  [{ model: model15 }, `${error15} requires exactly one first-frame image.`],
   [
     { model: models15[1], inputImages: [asset("ref.png", "reference_image")] },
     `${error15} supports only an ordinary or first_frame image.`,
   ],
   [
     { model: models15[2], inputImages: [asset("first.png"), asset("second.png", "first_frame")] },
-    `${error15} requires exactly one first-frame image.`,
+    "xAI image-to-video generation supports at most one first-frame image.",
   ],
   [
     { model: model15, inputVideos: [asset("input.mp4")] },

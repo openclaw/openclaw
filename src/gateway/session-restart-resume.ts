@@ -5,7 +5,10 @@ import {
   resolveSessionYieldedRequesterRunId,
   resolveSessionYieldWait,
 } from "../agents/subagents/registry/subagent-registry-read.js";
-import { settleRestartRetainedSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
+import {
+  findRestartRetainedSubagentRun,
+  settleRestartRetainedSubagentRun,
+} from "../agents/subagents/registry/subagent-registry.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
@@ -497,13 +500,15 @@ async function resumeRestartStore(
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
               skip,
-              windows,
+              // The restart-loop breaker is the resume budget: a run that keeps crashing the
+              // Gateway settles instead of resuming again. Slower loops are not bounded.
+              windows: context.restartLoopBreakerTripped ? undefined : windows,
+              retained:
+                skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
             });
             const { orphanedRun, marker } = resolved;
-            // A child resumes from its own shutdown marker. After a crash (kill -9) a running
-            // child has none and is not resumed; the registry sweep settles it as interrupted.
             const childResume =
-              skip === "subagent" && Boolean(parked || selected.resumeAfterRestart);
+              skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             stale = resolved.stale;
             if (!marker && !stale && !selected.mainRestartRecovery && !orphanedRun) {
               return { result: undefined };
@@ -551,6 +556,9 @@ async function resumeRestartStore(
             sessionKey,
             interrupted ? "orphaned-run-interrupted" : "marker-not-current-or-legacy-ineligible",
           );
+          if (interrupted) {
+            await settleRestartRetainedSubagentRun(sessionKey);
+          }
           continue;
         }
         const { entry, marker, parked, skip, childResume } = resumed;
@@ -699,9 +707,6 @@ async function resumeRestartStore(
               log,
             });
           }
-          // Accepted edge: a child's row is adopted only when its resumed run starts. In that gap
-          // the restart sweep can settle the child as interrupted; its parent is woken once with
-          // that outcome and does not get the resumed run's result.
           await acknowledgeRestartResumeMarker(
             { ...target, agentId, sessionKey },
             entry,

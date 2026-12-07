@@ -61,6 +61,7 @@ import {
 } from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
+import { createWorkerFrameWriteObserver } from "../worker-frame-write.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
 import type { GatewayWsClient, WsHandshakePhase } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
@@ -115,7 +116,7 @@ type WorkerWsMessageHandlerParams = {
   advanceHandshakePhase(phase: WsHandshakePhase): void;
   setCloseCause(cause: string): void;
   setLastFrameMeta(meta: { type?: string; method?: string }): void;
-  logGateway: WorkerLogger;
+  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug" | "isEnabled">;
   logWsControl: WorkerLogger;
   publicAdmission?: PublicWorkerIngressContext;
 };
@@ -125,6 +126,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let modelReportsSupported = false;
+  let transcriptCommitFailed = false;
   const toolOperations = new Set<string>();
   const toolAdmissionOperations = new Map<string, (reason: "cancelled" | "timed_out") => boolean>();
   const connectionToolLifetime = new AbortController();
@@ -188,6 +190,8 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     id: string,
     admissionOpen: boolean,
   ) => {
+    const helloStartedAt = performance.now();
+    params.logGateway.debug("worker hello ingress", { connId: params.connId, atMs: Date.now() });
     if (!admissionOpen || params.isStartupPending?.()) {
       rejectAdmission({
         id,
@@ -283,6 +287,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
           scope: AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION,
           run,
         });
+    const admissionMs = performance.now() - helloStartedAt;
     if (!admission.ok) {
       if (admission.reason === "claim-rejected") {
         return;
@@ -381,7 +386,25 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     params.setHandshakeState("connected");
     params.advanceHandshakePhase("session_attached");
     params.advanceHandshakePhase("hello_payload_prepared");
-    params.send(response);
+    const sent = params.send(
+      response,
+      createWorkerFrameWriteObserver(params.transport, params.logGateway, "Worker hello phase", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+      }),
+    );
+    if (sent.kind === "sent") {
+      params.logGateway.debug("worker hello-ok sent", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+        atMs: Date.now(),
+        elapsedMs: performance.now() - helloStartedAt,
+        admissionMs,
+        bytes: sent.bytes,
+      });
+    }
     if (disposed || params.isClosed()) {
       return;
     }
@@ -491,6 +514,9 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       payload?: unknown,
       error?: Parameters<Parameters<typeof dispatchWorkerRequest>[0]["respond"]>[2],
     ) => {
+      if (!ok && parsed.method === "worker.transcript.commit") {
+        transcriptCommitFailed = true;
+      }
       // An admission can answer cancellation before a slow policy returns.
       if (parsed.method === WORKER_TOOL_ADMISSION_METHOD) {
         if (replied) {
@@ -512,6 +538,12 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         result.kind === "sent" ? result.bytes : undefined,
       );
     };
+    // FIFO settles the commit first; a rejected input must not buy provider work.
+    if (transcriptCommitFailed && parsed.method === WORKER_INFERENCE_METHODS[0]) {
+      respond(false, undefined, workerProtocolError("gateway-unavailable"));
+      diagnostics?.finish("rejected");
+      return;
+    }
     const dispatch = (signal?: AbortSignal) => {
       const invoke = () =>
         dispatchWorkerRequest({

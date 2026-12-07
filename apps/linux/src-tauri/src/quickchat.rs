@@ -1,6 +1,6 @@
 use crate::gateway_ws::{
     routing_target, AgentsListResult, ChatHistoryPage, ChatRoutingTarget, ChatSendResult,
-    GatewayClient, GatewayGeneration,
+    ConfirmedTerminalReply, GatewayClient, GatewayGeneration,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
@@ -387,7 +387,7 @@ impl QuickChatState {
             messages = older;
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
-                Some(HistoryRecovery::CheckSilentReceipt) => {
+                Some(HistoryRecovery::CheckTerminalReceipt) => {
                     // Other runs can be active in the same session. Only this run's
                     // presence in the history snapshot should defer its receipt check.
                     let active_ids = page.session_info.and_then(|row| row.active_run_ids);
@@ -396,16 +396,25 @@ impl QuickChatState {
                     {
                         break;
                     }
-                    if tokio::time::timeout_at(
+                    match tokio::time::timeout_at(
                         deadline.into(),
-                        gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation),
+                        gateway
+                            .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation),
                     )
                     .await
                     .map_err(|_| "Reply recovery timed out.")??
                     {
-                        return Ok(Vec::new());
+                        Some(ConfirmedTerminalReply::Silent) => return Ok(Vec::new()),
+                        Some(ConfirmedTerminalReply::Stopped) => {
+                            // An empty stop has no transcript row; project its confirmed outcome.
+                            return Ok(vec![serde_json::json!({
+                                "role": "assistant",
+                                "content": [],
+                                "openclawAbort": {"aborted": true, "runId": run_id},
+                            })]);
+                        }
+                        None => break,
                     }
-                    break;
                 }
                 None => {}
             }
@@ -797,7 +806,7 @@ fn is_history_failure_notice(message: &Value) -> bool {
             .is_some_and(|summary| !summary.trim().is_empty())
 }
 
-fn allows_silent_receipt_check(message: &Value, key: &str) -> bool {
+fn allows_terminal_receipt_check(message: &Value, key: &str) -> bool {
     let intact = reject_incomplete_history_message(message).is_ok();
     if intact && history_reply_content(message) != HistoryReplyContent::Displayable {
         return true;
@@ -877,7 +886,7 @@ fn allows_silent_receipt_check(message: &Value, key: &str) -> bool {
 #[derive(Debug)]
 enum HistoryRecovery {
     Complete(Vec<Value>),
-    CheckSilentReceipt,
+    CheckTerminalReceipt,
 }
 
 fn reply_recovery_candidate(
@@ -902,7 +911,6 @@ fn reply_recovery_candidate(
                 &user_key,
             )?
         {
-            reject_incomplete_history_message(message)?;
             if anchor.is_some_and(|(previous, value)| {
                 previous.id != position.id
                     || previous.raw_seq != position.raw_seq
@@ -1005,10 +1013,10 @@ fn reply_recovery_candidate(
                 .iter()
                 .filter_map(|field| mirror[*field].as_str())
                 .any(|id| id == anchor.id || identities.contains_key(&(id, None)));
-                !references_turn && allows_silent_receipt_check(message, key)
+                !references_turn && allows_terminal_receipt_check(message, key)
             })
     });
-    Ok(unambiguous.then_some(HistoryRecovery::CheckSilentReceipt))
+    Ok(unambiguous.then_some(HistoryRecovery::CheckTerminalReceipt))
 }
 
 fn resolve_selected_agent(
@@ -1426,9 +1434,10 @@ pub async fn quickchat_confirm_silent_reply(
     gateway_generation: GatewayGeneration,
 ) -> Result<bool, String> {
     require_quickchat_webview(&webview)?;
-    gateway
-        .confirm_silent_reply(run_id, gateway_generation)
-        .await
+    Ok(gateway
+        .confirm_terminal_reply(run_id, gateway_generation)
+        .await?
+        == Some(ConfirmedTerminalReply::Silent))
 }
 
 #[tauri::command]
@@ -1919,35 +1928,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconnect_recovers_silent_reply_while_another_run_is_active() {
-        let mut fixture = RpcFixture::new().await;
-        let state = QuickChatState::new(true);
-        let send = start_send(&state, &fixture, "finish silently");
-        answer_catalog(&mut fixture).await;
-        let (request, reply) = fixture.request("chat.send").await;
-        let run = request["params"]["idempotencyKey"].as_str().unwrap();
-        reply
-            .send(Ok(json!({"runId": run, "status": "started"})))
-            .unwrap();
-        let ack = send.await.unwrap().unwrap().send;
-        fixture.reconnect().await;
-        let gateway = fixture.client.clone();
-        let recover = state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
-        let serve = async {
-            let mut page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
-            page["sessionInfo"] = json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
-            fixture
-                .request("chat.history")
-                .await
-                .1
-                .send(Ok(page))
+    async fn reconnect_recovers_only_confirmed_empty_replies() {
+        for (expected, mut receipt) in [
+            (
+                "silent",
+                json!({"status":"ok","terminalReply":{"disposition":"silent"}}),
+            ),
+            ("stopped", json!({"status":"error","stopReason":"rpc"})),
+            ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
+            (
+                "interrupted",
+                json!({"status":"timeout","stopReason":"rpc"}),
+            ),
+            (
+                "interrupted",
+                json!({"status":"error","stopReason":"timeout"}),
+            ),
+            (
+                "interrupted",
+                json!({"status":"error","stopReason":"restart"}),
+            ),
+            (
+                "interrupted",
+                json!({"status":"error","stopReason":"auth-revoked"}),
+            ),
+            (
+                "interrupted",
+                json!({"status":"error","stopReason":"superseded"}),
+            ),
+            ("interrupted", json!({"status":"error"})),
+            (
+                "interrupted",
+                json!({"runId":"other-run","status":"error","stopReason":"rpc"}),
+            ),
+        ] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let send = start_send(&state, &fixture, "reply without text");
+            answer_catalog(&mut fixture).await;
+            let (request, reply) = fixture.request("chat.send").await;
+            let run = request["params"]["idempotencyKey"].as_str().unwrap();
+            reply
+                .send(Ok(json!({"runId": run, "status": "started"})))
                 .unwrap();
-            let (wait, reply) = fixture.request("agent.wait").await;
-            assert_eq!(wait["params"]["runId"], run);
-            reply.send(Ok(json!({"runId": run, "status": "ok", "terminalReply": {"disposition": "silent"}}))).unwrap();
-        };
-        let (messages, ()) = tokio::join!(recover, serve);
-        assert!(messages.unwrap().is_empty());
+            let ack = send.await.unwrap().unwrap().send;
+            fixture.reconnect().await;
+            let gateway = fixture.client.clone();
+            let recover =
+                state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
+            if receipt.get("runId").is_none() {
+                receipt["runId"] = json!(run);
+            }
+            let serve = async {
+                let mut page =
+                    history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+                page["sessionInfo"] =
+                    json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
+                fixture
+                    .request("chat.history")
+                    .await
+                    .1
+                    .send(Ok(page))
+                    .unwrap();
+                let (wait, reply) = fixture.request("agent.wait").await;
+                assert_eq!(wait["params"]["runId"], run);
+                reply.send(Ok(receipt)).unwrap();
+            };
+            let (messages, ()) = tokio::join!(recover, serve);
+            match expected {
+                "silent" => assert!(messages.unwrap().is_empty()),
+                "stopped" => {
+                    let messages = messages.unwrap();
+                    assert_eq!(messages.len(), 1);
+                    assert_eq!(
+                        messages[0]["openclawAbort"],
+                        json!({"aborted":true,"runId":run})
+                    );
+                    assert_eq!(messages[0]["content"], json!([]));
+                }
+                _ => assert!(messages.is_err()),
+            }
+        }
     }
 
     #[tokio::test]
@@ -2774,7 +2835,11 @@ mod tests {
                     anchor.clone(),
                 ];
             }
-            "anchor-truncated" => messages[0]["__openclaw"]["truncated"] = json!(true),
+            "anchor-display-clipped" => {
+                messages[0]["content"] = json!("Long prompt\n...(truncated)...");
+                messages[0]["__openclaw"]["truncated"] = json!(true);
+                messages[0]["__openclaw"]["reason"] = json!("display-cap");
+            }
             "reply-truncated" => messages[2]["__openclaw"]["truncated"] = json!(true),
             "placeholder" => {
                 messages[2]["content"] = json!("[chat.history omitted: message too large]");
@@ -2823,7 +2888,7 @@ mod tests {
         }
         let success = matches!(
             case,
-            "recent" | "length" | "two-page" | "injected" | "stopped"
+            "recent" | "length" | "two-page" | "injected" | "stopped" | "anchor-display-clipped"
         );
         let mut page = history_page(
             json!(messages),
@@ -2912,7 +2977,14 @@ mod tests {
 
     #[tokio::test]
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
-        for case in ["recent", "length", "two-page", "injected", "stopped"] {
+        for case in [
+            "recent",
+            "length",
+            "two-page",
+            "injected",
+            "stopped",
+            "anchor-display-clipped",
+        ] {
             assert_anchor_recovery_case(case).await;
         }
     }
@@ -2930,7 +3002,6 @@ mod tests {
             "wrong-final",
             "before-anchor",
             "split",
-            "anchor-truncated",
             "reply-truncated",
             "placeholder",
             "source-drift",
