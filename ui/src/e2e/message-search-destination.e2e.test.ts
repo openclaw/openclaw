@@ -151,7 +151,7 @@ suite.define(() => {
         __openclaw: {
           id: "budget-reply",
           seq: 51,
-          replyToId: selected.__openclaw.id,
+          replyToId: selected["__openclaw"].id,
           replyToMessage: { ok: true, message: selected },
         },
       };
