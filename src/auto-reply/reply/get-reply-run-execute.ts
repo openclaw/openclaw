@@ -469,11 +469,7 @@ export async function executePreparedReplyRun(
       ingressProvider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
     }),
     personalBootstrapEligible,
-    providerFailureAudience: resolveProviderFailureAudience(
-      command,
-      messageProvider,
-      replyRoute.chatType,
-    ),
+    providerFailureAudience: resolveProviderFailureAudience(command, messageProvider),
     operatorAuthority: opts?.operatorAuthority,
     sessionPrincipalTurn: opts?.sessionPrincipalTurn,
     transcriptPrompt: transcriptCommandBody,
