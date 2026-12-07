@@ -28,16 +28,18 @@ class ThreadBusyRefusal extends AgentHarnessPreflightError {
 
 async function runWithTimers<T>(promise: Promise<T>): Promise<T> {
   let settled = false;
-  const tracked = promise.finally(() => {
+  const markSettled = () => {
     settled = true;
-  });
-  for (let elapsedMs = 0; elapsedMs <= 10 * 60_000; elapsedMs += 5_000) {
-    if (settled) {
-      break;
-    }
-    await vi.advanceTimersByTimeAsync(5_000);
-  }
-  return await tracked;
+  };
+  void promise.then(markSettled, markSettled);
+  await vi.waitUntil(
+    async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      return settled;
+    },
+    { interval: 1, timeout: 10_000 },
+  );
+  return await promise;
 }
 
 function createTurn(abortSignal?: AbortSignal) {
