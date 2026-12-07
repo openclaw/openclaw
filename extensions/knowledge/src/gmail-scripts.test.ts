@@ -192,6 +192,26 @@ it.each([
     expected: undefined,
   },
   {
+    name: "unreadable supplied text with full HTML",
+    messageText: "� �",
+    html: "<p>Readable alternate body</p>",
+    expected: "Readable alternate body",
+  },
+  {
+    name: "unreadable supplied text without full HTML",
+    messageText: "� �",
+    html: "",
+    expected: undefined,
+  },
+  {
+    name: "named text with unspecified disposition",
+    messageText: undefined,
+    html: "<p>Incomplete HTML</p>",
+    namedInline: true,
+    unspecifiedDisposition: true,
+    expected: undefined,
+  },
+  {
     name: "preview only",
     messageText: undefined,
     html: "<style>p { color: red }</style>",
@@ -213,6 +233,7 @@ it.each([
     badSignature,
     wrongProtocol,
     conflictingRoots,
+    unspecifiedDisposition,
   }) => {
     const dir = tempDirs.make("gmail-body-fallback-");
     const input = path.join(dir, "thread.json");
@@ -273,7 +294,9 @@ it.each([
               {
                 mimeType: "text/plain",
                 filename: "details.txt",
-                headers: [{ name: "Content-Disposition", value: 'inline; filename="details.txt"' }],
+                headers: unspecifiedDisposition
+                  ? [{ name: "Content-Type", value: 'text/plain; name="details.txt"' }]
+                  : [{ name: "Content-Disposition", value: 'inline; filename="details.txt"' }],
                 body: { data: b64("Required inline details") },
               },
             ]
