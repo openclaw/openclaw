@@ -28,7 +28,7 @@ describe("Codex plugin thread config deadline", () => {
       client: { request },
     });
 
-    expect(provider.enabled).toBe(true);
+    expect(provider).toMatchObject({ enabled: true, appsDenied: true });
     const config = await provider.build();
     expect(config.configPatch).toEqual(buildDisabledAppsConfigPatch());
     expect(config.configPatch).toMatchObject({

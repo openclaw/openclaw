@@ -1291,6 +1291,26 @@ describe("canonical descendant lifecycle through real owners", () => {
     );
   }, 180_000);
 
+  it("keeps account apps off a native fork when codexPlugins is omitted", async () => {
+    await withFixture(async (fixture, fork) => {
+      const source = await fixture.adopt();
+      await fixture.turn(source.sessionKey, "canonical");
+      const selected = (await fixture.readEntries(source.sessionKey)).at(-1)!;
+      const result = await withRetainedNativeForkAttempt(fixture, () =>
+        fork(source.sessionKey, selected.entryId),
+      );
+      expect(result, result.message).toMatchObject({ ok: true });
+      const binding = expectDefined(
+        bindingFor(fixture, expectDefined(result.key, "child key")),
+        "child binding",
+      );
+      expect(fixture.native.threads.get(binding.threadId)?.config).toMatchObject({
+        "features.apps": false,
+        apps: { _default: { enabled: false } },
+      });
+    });
+  }, 180_000);
+
   it("forks with the current native model and keeps provider guidance on cold resume", async () => {
     await withFixture(async (fixture, fork) => {
       const source = await fixture.adopt();

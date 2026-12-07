@@ -406,15 +406,22 @@ export function mergeCodexThreadConfigs(
 
 export function isCodexPluginThreadBindingStale(params: {
   codexPluginsEnabled: boolean;
+  appsDenied?: boolean;
   bindingFingerprint?: string;
   bindingInputFingerprint?: string;
   currentInputFingerprint?: string;
   hasBindingPolicyContext?: boolean;
 }): boolean {
+  const stamped = Boolean(
+    params.bindingFingerprint || params.bindingInputFingerprint || params.hasBindingPolicyContext,
+  );
   if (!params.codexPluginsEnabled) {
-    return Boolean(
-      params.bindingFingerprint || params.bindingInputFingerprint || params.hasBindingPolicyContext,
-    );
+    return stamped;
+  }
+  // The deny-all patch rides on the resume config, so a thread bound before any app
+  // policy applied (codexPlugins omitted on older releases) resumes with apps off.
+  if (params.appsDenied && !stamped) {
+    return false;
   }
   if (
     !params.bindingFingerprint ||

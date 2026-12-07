@@ -193,6 +193,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
       // The bound context stores admitted apps only; native config owns excluded
       // app IDs and tool/link overrides that can change between turns.
       requiresCurrentPolicyCheck: Boolean(policy.enabled || params.scheduledRuntimeAuthority),
+      appsDenied: !policy.enabled,
       inputFingerprint,
       enabledPluginConfigKeys,
       accountAppRecoveryEnabled: policy.allowAllPlugins,

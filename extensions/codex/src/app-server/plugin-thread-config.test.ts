@@ -2411,10 +2411,29 @@ describe("Codex plugin thread config", () => {
     { name: "changed input", missing: false, enabled: true, current: "input-2", stale: true },
     { name: "unchanged input", missing: false, enabled: true, current: "input-1", stale: false },
     { name: "disabled plugins", missing: false, enabled: false, current: undefined, stale: true },
-  ])("marks $name stale=$stale", ({ missing, enabled, current, stale }) => {
+    // A thread bound before any app policy resumes under the deny-all patch; one bound
+    // under an admitting policy still rotates when the policy turns deny-all.
+    {
+      name: "unstamped binding under deny-all",
+      missing: true,
+      enabled: true,
+      denied: true,
+      current: "input-2",
+      stale: false,
+    },
+    {
+      name: "stamped binding under deny-all",
+      missing: false,
+      enabled: true,
+      denied: true,
+      current: "input-2",
+      stale: true,
+    },
+  ])("marks $name stale=$stale", ({ missing, enabled, denied, current, stale }) => {
     expect(
       isCodexPluginThreadBindingStale({
         codexPluginsEnabled: enabled,
+        appsDenied: denied,
         currentInputFingerprint: current,
         ...(!missing
           ? {

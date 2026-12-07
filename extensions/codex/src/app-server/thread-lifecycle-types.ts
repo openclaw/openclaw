@@ -55,6 +55,8 @@ export type CodexThreadFinalConfigPatchResult = {
 
 export type CodexPluginThreadConfigProvider = {
   enabled: boolean;
+  /** The policy admits no apps, so its patch only denies; a thread bound before policy stamping can resume under it. */
+  appsDenied?: boolean;
   /** Rebuild before reuse so live policy can narrow or revoke stored authority. */
   requiresCurrentPolicyCheck?: boolean;
   inputFingerprint?: string;
