@@ -310,18 +310,16 @@ it.each([false, true])(
         path: "talk.realtime.providers.inactive.apiKey",
       }),
     });
-    registry.realtime = [
-      realtimeProvider(async () => true, "healthy"),
-      {
-        ...realtimeProvider(unexpectedSession, "inactive"),
-        ...(asyncResolver
-          ? { resolveConfigAsync: async (context) => resolveConfig(context) }
-          : { resolveConfig }),
-        [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
-          resolveBrowserSessionCapabilities: unexpectedSession,
-        },
+    const inactiveProvider: RealtimeVoiceProviderPlugin = {
+      ...realtimeProvider(unexpectedSession, "inactive"),
+      ...(asyncResolver
+        ? { resolveConfigAsync: async (context) => resolveConfig(context) }
+        : { resolveConfig }),
+      [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
+        resolveBrowserSessionCapabilities: unexpectedSession,
       },
-    ];
+    };
+    registry.realtime = [realtimeProvider(async () => true, "healthy"), inactiveProvider];
     expectCatalog(await readCatalog(cfg), "realtime", {
       ready: true,
       activeProvider: "healthy",
@@ -330,10 +328,10 @@ it.each([false, true])(
         { id: "inactive", configured: false },
       ],
     });
-    registry.realtime[1].resolveConfig = () => {
+    inactiveProvider.resolveConfig = () => {
       throw new Error("unrelated provider configuration failure");
     };
-    delete registry.realtime[1].resolveConfigAsync;
+    delete inactiveProvider.resolveConfigAsync;
     expectWarming(await readCatalog(cfg));
   },
 );
