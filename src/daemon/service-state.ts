@@ -241,6 +241,7 @@ async function readGatewayServiceStateWithBinding(
     const scheduledTask = service.readCommand === readScheduledTaskCommand;
     const readOptions = {
       timeoutMs: remainingTimeoutMs("effective service command"),
+      onManualLaunchAgent: args.onManualLaunchAgent,
       onEffectiveExecutable: (executable: string) => {
         effectiveExecutable = executable;
       },

@@ -2,8 +2,11 @@
 // Gateway commands have moved away from it, including other profiles.
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { isPotentialGatewayServiceName } from "../../src/daemon/inspect-files.ts";
+import { execLaunchctl } from "../../src/daemon/launchd-exec.ts";
 import { resolveLaunchAgentLabel } from "../../src/daemon/launchd-label.ts";
 import { readLaunchAgentProgramArgumentsFromFile } from "../../src/daemon/launchd-plist.ts";
+import { resolveLaunchAgentGuiDomain } from "../../src/daemon/launchd-runtime.ts";
 import {
   resolveLaunchAgentEnvironmentReadOptions,
   resolveLaunchAgentPlistPath,
@@ -21,6 +24,19 @@ async function packageIsUnused(root: string) {
     includeInvoking: true,
     requireComplete: true,
   });
+  // A profile can remain registered after its plist disappears. File discovery cannot inspect it.
+  const domain = await execLaunchctl(["print", resolveLaunchAgentGuiDomain()], 5000);
+  const services = domain.stdout.match(/^\tservices = \{\n((?:\t\t[^\n]*\n)*)\t\}$/m);
+  if (domain.code !== 0 || !services) {
+    return false;
+  }
+  const known = new Set(bindings.map(({ env }) => resolveLaunchAgentLabel(env)));
+  for (const row of services[1]!.trim().split("\n").filter(Boolean)) {
+    const label = row.trim().split(/\s+/, 3)[2];
+    if (!label || (isPotentialGatewayServiceName(label, "darwin") && !known.has(label))) {
+      return false;
+    }
+  }
   for (const binding of bindings) {
     const { env } = binding;
     const live = await readManagedGatewayBindingState(binding);

@@ -158,8 +158,12 @@ async function gatherDaemonStatusImpl(
   const timeoutMs = parseTimeoutMsWithFallback(opts.rpc.timeout, 10_000, {
     invalidType: "error",
   });
+  let manualLaunchAgent: boolean | undefined;
   const { service, state: serviceState } = await readDaemonServiceStatus({
     env: process.env,
+    onManualLaunchAgent: (manual) => {
+      manualLaunchAgent = manual;
+    },
     timeoutMs:
       process.platform === "win32" && opts.rpc.timeout === undefined ? undefined : timeoutMs,
   });
@@ -581,6 +585,7 @@ async function gatherDaemonStatusImpl(
       notLoadedText: service.notLoadedText,
       targetRole,
       command,
+      ...(command && manualLaunchAgent !== undefined ? { manualLaunchAgent } : {}),
       ...projection.runtimeIntent,
       ...(serviceLayout ? { layout: serviceLayout } : {}),
       ...(installationDrift

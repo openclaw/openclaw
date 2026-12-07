@@ -3413,7 +3413,9 @@ try {
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
   const [before, requestedBun] = process.argv.slice(-2);
-  const needsRebind = service?.installationDrift || (requestedBun && service?.command && service.command.programArguments?.[0] !== requestedBun);
+  // Older CLIs can parse --stage-only but only implement it for systemd.
+  const stageLaunchAgent = typeof service?.manualLaunchAgent === "boolean" &&
+    (service.installationDrift || (requestedBun && service.command?.programArguments?.[0] !== requestedBun));
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");

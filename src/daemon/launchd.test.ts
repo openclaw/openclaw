@@ -320,10 +320,13 @@ describe("launchd install", () => {
     "stages an idle Gateway without replaying login (RunAtLoad=%s)",
     async (runAtLoad) => {
       setLegacyGatewayLaunchAgentPlist(PLIST, [
-        ...(runAtLoad ? ["<key>RunAtLoad</key><true/>"] : []),
+        runAtLoad
+          ? "<key>RunAtLoad</key><true/>"
+          : "<key>WatchPaths</key><array><string>/fixture/incoming</string></array>",
         "<key>KeepAlive</key><false/>",
       ]);
       Object.assign(state, {
+        serviceLoaded: Boolean(runAtLoad),
         serviceRunning: false,
         printOutput: "state = not running\nproperties = inferred program",
       });
@@ -331,6 +334,7 @@ describe("launchd install", () => {
       const plist = await decodeLaunchdPlistMetadata(await fs.readFile(PLIST));
       expect(plist?.ProgramArguments).toEqual(defaultProgramArguments);
       expect(plist?.RunAtLoad).toBe(runAtLoad);
+      expect(plist?.WatchPaths).toEqual(runAtLoad ? undefined : ["/fixture/incoming"]);
       expect(plist?.KeepAlive).toBe(false);
       expect(state.serviceLoaded).toBe(false);
       expect(launchctlCommandNames()).not.toContain("bootstrap");
@@ -382,6 +386,10 @@ describe("launchd install", () => {
       bootstrapLoadsServiceOnFailure: true,
       bootstrapTransient: true,
     });
+    const onManualLaunchAgent = vi.fn();
+    const command = await readLaunchAgentProgramArguments(ENV, { onManualLaunchAgent });
+    expect(onManualLaunchAgent).toHaveBeenCalledWith(true);
+    expect(command).not.toHaveProperty("manualLaunchAgent");
 
     await installLaunchAgent({ ...defaultLaunchAgentFixture(ENV), programArguments });
 

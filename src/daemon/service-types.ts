@@ -230,12 +230,15 @@ export type GatewayServiceReadOptions = {
   onCommandInspection?: (inspection: GatewayServiceCommandInspection) => void;
   /** Same-read native executable; separate from persisted argv and command fingerprints. */
   onEffectiveExecutable?: (executable: string) => void;
+  /** Status-only fact from the saved plist, outside the command used for rebind receipts. */
+  onManualLaunchAgent?: (manual: boolean) => void;
   /** Command inspection must not load an unloaded native unit. */
   requireLoaded?: boolean;
   loadForInspection?: GatewayServiceUnitInspection;
 };
 
 export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
+  onManualLaunchAgent?: GatewayServiceReadOptions["onManualLaunchAgent"];
   windowsStartupEntry?: string;
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"];
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
@@ -327,8 +330,6 @@ export type GatewayServiceManagedOverrides = {
 
 /** Effective platform command with its authored base and inspected override metadata. */
 export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
-  /** Both startup flags in the installed Gateway plist are explicitly false. */
-  manualLaunchAgent?: true;
   sourcePath?: string;
   definitionPaths?: string[];
   /** Selected login items observed with the Scheduled Task registration missing. */

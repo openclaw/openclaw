@@ -290,14 +290,12 @@ async function prepareLaunchAgentPlist(
   if (!params.preservePolicy?.length && !params.parkIdleLaunchAgent) {
     return plist;
   }
-  const { preserveServicePolicyXml } = await import("./service-policy-xml.js");
-  return preserveServicePolicyXml(
-    plist,
-    await normalizeLaunchdPlistXml(await fs.readFile(params.plistPath)),
-    params.preservePolicy ?? [],
-    "plist",
-    params.parkIdleLaunchAgent ? ["RunAtLoad", "KeepAlive"] : undefined,
-  );
+  const { preserveServicePolicyXml, rebindLaunchAgentCommandXml } =
+    await import("./service-policy-xml.js");
+  const previous = await normalizeLaunchdPlistXml(await fs.readFile(params.plistPath));
+  return params.parkIdleLaunchAgent
+    ? rebindLaunchAgentCommandXml(previous, plist)
+    : preserveServicePolicyXml(plist, previous, params.preservePolicy ?? [], "plist");
 }
 
 export function resolveLaunchAgentPlistPath(env: GatewayServiceEnv): string {

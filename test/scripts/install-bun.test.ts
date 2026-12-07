@@ -480,7 +480,7 @@ describe("install.sh Bun runtime", () => {
       OSTYPE: "darwin",
       OPENCLAW_SQLITE_LIBRARY: join(f.root, "pin.json"),
       FIXTURE_DAEMON_STATUS:
-        '{"service":{"label":"LaunchAgent","loaded":true,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":{"programArguments":["/old/bun","/openclaw/dist/index.js","gateway"]}}}',
+        '{"service":{"label":"LaunchAgent","loaded":true,"manualLaunchAgent":false,"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":{"programArguments":["/old/bun","/openclaw/dist/index.js","gateway"]}}}',
     });
     expect(result.status, output(result)).toBe(0);
     const effects = readFileSync(join(f.root, "effects"), "utf8");

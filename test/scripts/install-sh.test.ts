@@ -3336,6 +3336,7 @@ esac
       drift: true,
     },
     { initiallyRunning: false, manual: false, method: "git", drift: true, unloaded: true },
+    { initiallyRunning: false, method: "git", drift: true, unloaded: true },
   ])(
     "preserves the Gateway state across package replacement: %j",
     ({
@@ -3356,7 +3357,16 @@ esac
         writeFileSync(join(home, "openclaw"), brokenShim, { mode: 0o755 });
       }
       const actions = join(home, "actions");
-      const command = manual ? { manualLaunchAgent: true } : {};
+      const afterInstall = JSON.stringify({
+        service: {
+          label: "LaunchAgent",
+          loaded: !unloaded,
+          runtime: { status: "stopped", state: "not running", subState: "idle" },
+          command: {},
+          manualLaunchAgent: manual,
+          installationDrift: drift ? "moved" : undefined,
+        },
+      });
       writeFileSync(actions, "");
       writeFileSync(
         join(bin, "openclaw"),
@@ -3365,7 +3375,7 @@ ${method === "git" ? '"$FIXTURE_NODE"' : "node"} --version >/dev/null || exit 12
 case "$*" in
   'daemon status --no-probe --json')
     if [ -f "$HOME/replaced" ]; then
-      echo '{"service":{"label":"LaunchAgent","loaded":${!unloaded},"runtime":{"status":"stopped","state":"not running","subState":"idle"},"command":${JSON.stringify(command)}${drift ? ',"installationDrift":"moved"' : ""}}}'
+      echo '${afterInstall}'
     else
       echo '{"service":{"loaded":true,"runtime":{"status":"${initiallyRunning ? "running" : "stopped"}"}}}'
     fi ;;
@@ -3396,7 +3406,7 @@ esac\n`,
       );
       expect(readFileSync(actions, "utf8").trim().split("\n").filter(Boolean)).toEqual([
         ...(manual ? ["gateway install --force"] : []),
-        ...(drift ? ["gateway install --force --stage-only"] : []),
+        ...(drift && manual !== undefined ? ["gateway install --force --stage-only"] : []),
         ...(initiallyRunning ? ["daemon restart", "gateway status --deep --require-rpc"] : []),
       ]);
       expect(result.status, result.stdout + result.stderr).toBe(initiallyRunning ? 1 : 0);
