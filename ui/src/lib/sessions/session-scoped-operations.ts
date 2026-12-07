@@ -242,18 +242,15 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           .getGatewaySessionMessageSubscriptionCoordinator(client, {
             keysEquivalent: areUiSessionKeysEquivalent,
           })
-          .acquire(
-            normalizedKey,
-            {
-              agentId,
-              includeApprovals,
-              includeLiveToolOutput,
-              mode,
-              initialHistory,
-              signal,
-            },
+          .acquire(normalizedKey, {
+            agentId,
+            includeApprovals,
+            includeLiveToolOutput,
+            mode,
+            initialHistory,
+            signal,
             retainFailedCleanup,
-          ));
+          }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         // Retire admission before hello can reuse it; the coordinator retains pending cleanup.

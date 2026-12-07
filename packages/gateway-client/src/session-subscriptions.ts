@@ -121,14 +121,16 @@ export class GatewaySessionMessageSubscriptionCoordinator {
 
   async acquire(
     key: string,
-    options: GatewaySessionMessageSubscriptionOptions = {},
-    retainFailedCleanup?: (retry: () => Promise<void>) => () => void,
+    options: GatewaySessionMessageSubscriptionOptions & {
+      retainFailedCleanup?: (retry: () => Promise<void>) => () => void;
+    } = {},
   ): Promise<GatewaySessionMessageSubscription> {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
       throw new Error("Session message subscription requires a session key");
     }
-    const waiter: PendingSubscription = { ...options };
+    const { retainFailedCleanup, ...subscriptionOptions } = options;
+    const waiter: PendingSubscription = subscriptionOptions;
     const agentId = waiter.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
     const signal = waiter.signal;
@@ -246,9 +248,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     } finally {
       entry.pending.delete(waiter);
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
-        try {
-          await this.#release(entry);
-        } catch (error) {
+        await this.#release(entry).catch((error: unknown) => {
           if (retainFailedCleanup && !this.#retired) {
             // The canceled caller receives no lease. Its facade can retry once it disposes.
             const retry = () =>
@@ -256,7 +256,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
             (entry.cleanupRegistrations ??= new Set()).add(retainFailedCleanup(retry));
           }
           throw error;
-        }
+        });
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
@@ -446,7 +446,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
       const initialHistory = historyOwner?.initialHistory;
       const includeApprovals =
-        !!replay ||
+        replay !== undefined ||
         (entry.includeApprovals && (entry.admission === "active" || entry.handles.size > 0));
       let includeLiveToolOutput = false;
       let hasFullOwner = false;
