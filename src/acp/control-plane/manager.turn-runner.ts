@@ -344,6 +344,7 @@ export async function runManagerTurn(params: {
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
+            let turnProgress: ReturnType<typeof createAcpTurnProgressReporter> | undefined;
             try {
               // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
@@ -457,7 +458,8 @@ export async function runManagerTurn(params: {
               };
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
-              const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              turnProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              const reportProgress = turnProgress.report;
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -644,6 +646,7 @@ export async function runManagerTurn(params: {
               }
               break;
             } finally {
+              turnProgress?.close();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }

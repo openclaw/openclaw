@@ -368,7 +368,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     },
   );
 
-  it.each(["tool result", "thought", "noise"] as const)(
+  it.each(["tool result", "thought", "running tool", "noise"] as const)(
     "tracks ACP reply progress when the backend emits %s",
     async (activity) => {
       vi.useFakeTimers({ toFake: ["Date"] });
@@ -389,9 +389,11 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           yield { ...completed, toolCallId: "tool-2" };
         } else if (activity === "thought") {
           yield { type: "text_delta", text: "Working in ACP", stream: "thought" };
+        } else if (activity === "running tool") {
+          yield { ...completed, toolCallId: "tool-2", status: "in_progress" };
         } else {
           yield completed;
-          yield { ...completed, toolCallId: "tool-2", status: "in_progress" };
+          yield { ...completed, status: "in_progress" };
           yield { type: "text_delta", text: " " };
           yield { type: "status", text: "usage update", tag: "usage_update" };
         }
@@ -407,11 +409,15 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       try {
         await awaitGateBeforeSettlement(observed.started, turn, "ACP output was not consumed");
         const watchdog = source?.claim?.operation?.watchdog;
-        expect(watchdog?.snapshot().semanticProgressAtMs).toBe(
-          start + (activity === "noise" ? 60_000 : 300_000),
-        );
+        const quiet = activity === "noise" || activity === "running tool";
+        expect(watchdog?.snapshot().semanticProgressAtMs).toBe(start + (quiet ? 60_000 : 300_000));
         vi.setSystemTime(start + 435_000);
         expect(watchdog?.decide().action).toBe(activity === "noise" ? "stop" : "observe");
+        if (activity === "running tool") {
+          // A running tool gets the same bounded quiet allowance as in native runs.
+          vi.setSystemTime(start + 300_000 + 15 * 60_000);
+          expect(watchdog?.decide().action).toBe("stop");
+        }
         observed.resolve();
         await turn;
       } finally {
