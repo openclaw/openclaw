@@ -588,7 +588,7 @@ export async function uninstallScheduledTask({
   if (exists === null) {
     throw new Error(`Could not verify whether Scheduled Task ${taskName} exists.`);
   }
-  if (!exists && (await isStartupEntryInstalled(env))) {
+  if (!exists && shouldManageGatewayListenerPort(env) && (await isStartupEntryInstalled(env))) {
     const runtime = await resolveControllableFallbackRuntime(env);
     if (runtime.status !== "stopped") {
       throw new Error("Windows login item is still running; stop it before uninstalling.");

@@ -5,6 +5,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it as base, vi } from "vitest";
 import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
+import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import {
   installScheduledTask,
   stageScheduledTask,
@@ -480,18 +481,29 @@ describe("installScheduledTask", () => {
     expect(remaining).toEqual([]);
   });
 
-  it("preserves a Startup entry when its missing script prevents stop verification", async ({
-    profile: { env },
-  }) => {
-    schtasksResponses.push(okSchtasksResponse, missingTaskResponse, missingTaskResponse);
-    const startupPath = resolveStartupEntryPath(env);
-    const launcher = buildStartupLauncherScript({ scriptPath: resolveTaskScriptPath(env) });
-    await fs.mkdir(path.dirname(startupPath), { recursive: true });
-    await fs.writeFile(startupPath, launcher);
+  it.for(["gateway", "node"])(
+    "requires stop verification only for Gateway Startup entries (%s)",
+    async (kind, { profile: { env } }) => {
+      const serviceEnv =
+        kind === "node" ? { ...env, ...resolveNodeServiceIdentityEnvironment(env) } : env;
+      schtasksResponses.push(okSchtasksResponse, missingTaskResponse, missingTaskResponse);
+      const startupPath = resolveStartupEntryPath(serviceEnv);
+      const launcher = buildStartupLauncherScript({
+        scriptPath: resolveTaskScriptPath(serviceEnv),
+      });
+      await fs.mkdir(path.dirname(startupPath), { recursive: true });
+      await fs.writeFile(startupPath, launcher);
 
-    await expect(uninstallScheduledTask({ env, stdout: new PassThrough() })).rejects.toThrow();
-    expect(await fs.readFile(startupPath, "utf8")).toBe(launcher);
-  });
+      const uninstall = uninstallScheduledTask({ env: serviceEnv, stdout: new PassThrough() });
+      if (kind === "gateway") {
+        await expect(uninstall).rejects.toThrow();
+        expect(await fs.readFile(startupPath, "utf8")).toBe(launcher);
+      } else {
+        await uninstall;
+        await expect(fs.access(startupPath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
 
   it("refreshes an existing Password task without discarding its stored credential or triggers", async ({
     profile: { env },
