@@ -30,6 +30,7 @@ const WhatsAppCommonShape = {
   ...accountShape,
   sendReadReceipts: ChannelSendReadReceiptsSchema,
   selfChatMode: z.boolean().optional(),
+  blockedDmReply: z.string().trim().min(1).optional(),
   groups: z.record(z.string(), WhatsAppGroupEntrySchema).optional(),
   direct: z.record(z.string(), WhatsAppDirectEntrySchema).optional(),
   ...buildChannelReactionShape({

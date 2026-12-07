@@ -21,6 +21,10 @@ const whatsAppChannelConfigUiHints = {
     label: "WhatsApp Self-Phone Mode",
     help: "Same-phone setup (bot uses your personal WhatsApp number).",
   },
+  blockedDmReply: {
+    label: "WhatsApp Blocked DM Reply",
+    help: 'Fixed text sent once per sender, without an agent turn, when dmPolicy "allowlist" blocks a direct message. Unset keeps blocked senders silent.',
+  },
   direct: {
     label: "WhatsApp Direct Chat Overrides",
     help: 'Per-conversation overrides keyed by WhatsApp DM id. Applied after a DM is already admitted by dmPolicy; "*" supplies a default without admitting anyone.',

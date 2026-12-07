@@ -230,6 +230,48 @@ describe("web monitor inbox", () => {
     }
   });
 
+  it("sends the configured blockedDmReply once to a sender outside allowFrom", async () => {
+    mockLoadConfig.mockReturnValue(
+      createInboxConfig({
+        dmPolicy: "allowlist",
+        allowFrom: ["+111"],
+        blockedDmReply: "This assistant is for staff only.",
+      }),
+    );
+    const { onMessage, listener, sock } = await openInboxMonitor();
+    try {
+      emitText(sock, "blocked-1", "999@s.whatsapp.net", "hello");
+      emitText(sock, "blocked-2", "999@s.whatsapp.net", "anyone there?");
+      await waitForInboundWorkDrained();
+
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+      expect(sock.sendMessage.mock.calls[0]?.slice(0, 2)).toEqual([
+        "999@s.whatsapp.net",
+        { text: "This assistant is for staff only." },
+      ]);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("stays silent to a blocked DM sender when dmPolicy is disabled", async () => {
+    mockLoadConfig.mockReturnValue(
+      createInboxConfig({ dmPolicy: "disabled", blockedDmReply: "Staff only." }),
+    );
+    const { onMessage, listener, sock } = await openInboxMonitor();
+    try {
+      emitText(sock, "blocked-silent", "999@s.whatsapp.net", "hello");
+      await waitForInboundWorkDrained();
+
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await listener.close();
+    }
+  });
+
   it("blocks allowlisted same-phone fromMe DMs when self-chat mode is disabled", async () => {
     mockLoadConfig.mockReturnValue(
       createInboxConfig({

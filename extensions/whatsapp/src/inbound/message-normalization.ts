@@ -14,6 +14,7 @@ import { isJidGroup } from "./runtime-api.js";
 import type { WhatsAppAttachedSocketSession } from "./socket-session.js";
 
 const PAIRING_REPLY_HISTORY_GRACE_MS = 30_000;
+const BLOCKED_DM_REPLY_WINDOW_MS = 24 * 60 * 60_000;
 
 export type WhatsAppNormalizedInboundMessage = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createWhatsAppInboundMessageNormalizer>["normalize"]>>
@@ -39,6 +40,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     denialLogs.check(reasonCode);
     whatsappInboundLog.info(`Inbound message blocked (reason=${reasonCode})`);
   };
+  const blockedDmReplies = createDedupeCache({ ttlMs: BLOCKED_DM_REPLY_WINDOW_MS, maxSize: 1_000 });
   const shouldSkipRecentOutboundEcho = (msg: WAMessage): boolean => {
     const id = msg.key?.id ?? undefined;
     const remoteJid = msg.key?.remoteJid;
@@ -221,6 +223,21 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       }
       if (senderAccess.decision !== "allow") {
         logAccessDenial(senderAccess.reasonCode);
+        const blockedDmReply = policy.account.blockedDmReply;
+        if (
+          blockedDmReply &&
+          senderAccess.reasonCode === "dm_policy_not_allowlisted" &&
+          !isFromMe &&
+          !suppressPairingReply &&
+          !blockedDmReplies.peek(from)
+        ) {
+          blockedDmReplies.check(from);
+          try {
+            await socketSession.sendTrackedMessage(remoteJid, { text: blockedDmReply });
+          } catch (err) {
+            logWhatsAppVerbose(options.verbose, `whatsapp blocked DM reply failed: ${String(err)}`);
+          }
+        }
         return null;
       }
     }

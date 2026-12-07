@@ -34,6 +34,7 @@ export type ResolvedWhatsAppAccount = {
   groupPolicy?: GroupPolicy;
   mentionPatterns?: WhatsAppAccountConfig["mentionPatterns"];
   dmPolicy?: DmPolicy;
+  blockedDmReply?: string;
   historyLimit?: number;
   textChunkLimit?: number;
   streaming?: WhatsAppAccountConfig["streaming"];
@@ -111,6 +112,7 @@ export function resolveWhatsAppAccount(params: {
     isLegacyAuthDir: isLegacy,
     selfChatMode: merged.selfChatMode,
     dmPolicy: merged.dmPolicy,
+    blockedDmReply: merged.blockedDmReply,
     allowFrom: merged.allowFrom,
     groupAllowFrom: merged.groupAllowFrom,
     groupPolicy: merged.groupPolicy,

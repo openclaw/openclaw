@@ -288,6 +288,7 @@ Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHoo
     - scheduled automation and heartbeat recipient fallback use explicit delivery targets or configured `allowFrom`; DM pairing approvals are not implicit cron/heartbeat recipients
     - same-number self-DMs are allowed unless `selfChatMode: false` or `dmPolicy: "disabled"`; see [Self-chat behavior](/channels/whatsapp#personal-number-and-self-chat-behavior)
     - OpenClaw never auto-pairs outbound `fromMe` DMs (messages you send yourself from the linked device)
+    - with `dmPolicy: "allowlist"`, a blocked sender gets no reply unless you set `channels.whatsapp.blockedDmReply` (or `channels.whatsapp.accounts.<id>.blockedDmReply`). OpenClaw then sends exactly that text, with no agent turn and no pairing request, at most once per sender per day, and not to history synced after a reconnect. It does not apply to groups or `dmPolicy: "disabled"`.
 
   </Tab>
 
