@@ -235,9 +235,10 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       let accepted = false;
+      // The sender is checked only until the receiver accepts; accepted mail is the receiver's.
       const assertInputCurrent = () => {
-        selection.assertCurrent();
         if (!accepted) {
+          selection.assertCurrent();
           params.assertSendCurrent?.();
         }
       };
