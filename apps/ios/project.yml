@@ -188,14 +188,14 @@ targets:
           - _openclaw-gw._tcp
         NSBluetoothAlwaysUsageDescription: OpenClaw uses Bluetooth to securely set up a nearby ESP device when you choose device setup.
         NSCameraUsageDescription: OpenClaw uses the camera when you scan a Gateway or device setup QR code or ask your paired Gateway or assistant to capture a photo or short video from this iPhone, for example to connect to your Gateway or show your assistant a document, device screen, or workspace.
-        NSCalendarsUsageDescription: OpenClaw uses your calendars to show events and scheduling context when you enable calendar access.
-        NSCalendarsFullAccessUsageDescription: OpenClaw uses your calendars to show events and scheduling context when you enable calendar access.
-        NSCalendarsWriteOnlyAccessUsageDescription: OpenClaw uses your calendars to add events when you enable calendar access.
-        NSContactsUsageDescription: OpenClaw uses your contacts so you can search and reference people while using the assistant.
-        NSLocationWhenInUseUsageDescription: OpenClaw uses your location when you allow location sharing.
-        NSLocationAlwaysAndWhenInUseUsageDescription: OpenClaw can share your location in the background when you enable Always.
+        NSCalendarsUsageDescription: OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider.
+        NSCalendarsFullAccessUsageDescription: OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider.
+        NSCalendarsWriteOnlyAccessUsageDescription: OpenClaw uses your calendars to add events when you enable calendar access. When your assistant adds an event, OpenClaw sends its details through your paired Gateway to your configured AI provider.
+        NSContactsUsageDescription: OpenClaw uses your contacts so you can search and reference people while using the assistant. When your assistant uses contact details, OpenClaw sends them through your paired Gateway to your configured AI provider.
+        NSLocationWhenInUseUsageDescription: OpenClaw uses your location when you allow location sharing. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider.
+        NSLocationAlwaysAndWhenInUseUsageDescription: OpenClaw can share your location in the background when you enable Always. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider.
         NSMicrophoneUsageDescription: OpenClaw uses the microphone for realtime chat, voice wake, push-to-talk, and voice notes.
-        NSMotionUsageDescription: OpenClaw may use motion data to support device-aware interactions and automations.
+        NSMotionUsageDescription: OpenClaw may use motion data to support device-aware interactions and automations. When your assistant uses motion data, OpenClaw sends it through your paired Gateway to your configured AI provider.
         NSHealthShareUsageDescription: OpenClaw reads your steps, sleep, resting heart rate, and workouts from the Apple Health app to create summaries you request and send them through your Gateway to your configured AI provider.
         NSHealthUpdateUsageDescription: OpenClaw does not write to the Apple Health app. It uses read-only data to create summaries you request and send them through your Gateway to your configured AI provider.
         NSPhotoLibraryUsageDescription: OpenClaw lets your assistant read photos you allow and lets you choose photos to share.
