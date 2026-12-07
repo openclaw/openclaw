@@ -389,6 +389,31 @@ export async function disposeDurableProcesses() {
   store = undefined;
 }
 
+/**
+ * The one durable eligibility rule: a Gateway owner, a stored chat session and a host service
+ * manager that can run the unit. Anything else runs as ordinary background exec.
+ */
+export async function canStartDurableExecProcess(
+  session: ProcessSession,
+  env?: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (
+    !store ||
+    !session.agentId ||
+    !session.sessionKey ||
+    // Incognito state stays in memory; a durable row would reach shared storage.
+    isIncognitoSessionKey(session.sessionKey)
+  ) {
+    return false;
+  }
+  return supervisor()
+    .requireHost(env)
+    .then(
+      () => true,
+      () => false,
+    );
+}
+
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
@@ -396,12 +421,9 @@ export async function startDurableExecProcess(
   spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
   if (!store || !session.agentId || !session.sessionKey || input.mode !== "child") {
-    throw new Error(
-      "Durable exec requires a Gateway-host session on Linux with systemd 250 or newer and a reachable user manager, or on macOS in a logged-in GUI session; sandbox, node, worker, and one-shot execution are unsupported.",
-    );
+    throw new Error("Durable process Gateway owner is closed");
   }
   const persistence = store;
-  await supervisor().requireHost(input.env);
   const unitName = supervisor().unitName(session.id);
   const logPath = path.join(await ensureDurableLogDir(spillOwner), `${unitName}.log`);
   const log = await open(logPath, "wx", 0o600);

@@ -372,7 +372,9 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             const script = `fetch(${JSON.stringify(callback)},{method:'POST',body:'{}'}).then(()=>setInterval(()=>{},1000))`;
             tool("exec", {
               command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`,
-              ...(name === "background" ? { background: true } : { yieldMs: 120_000 }),
+              // pty keeps the service ordinary; without it the service runs durable on
+              // hosts with a user service manager and survives the restart.
+              ...(name === "background" ? { background: true, pty: true } : { yieldMs: 120_000 }),
               timeoutSeconds: 600,
             });
             return;

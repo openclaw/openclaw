@@ -29,7 +29,6 @@ import {
   clearSecretEgressProxy,
   publishSecretEgressProxy,
 } from "../secrets/egress-proxy/registry.js";
-import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -45,12 +44,13 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
-import { captureExecRequestCancellation } from "./bash-process-control.js";
+import { stopSessionExecProcesses } from "./bash-process-control.js";
 import {
   disposeDurableProcesses,
   initializeDurableProcesses,
   startDurableExecProcess,
 } from "./bash-process-durable.js";
+import { launchdDurableSupervisor } from "./bash-process-launchd.js";
 import {
   getSession,
   getFinishedSession,
@@ -160,7 +160,7 @@ type ManagerRecord = {
 
 async function scenario(
   run: (state: OpenClawTestState, managerFile: string) => Promise<void>,
-  // Ordinary exec runs on the real host, without the proxy's admitted-run requirement.
+  // Ordinary-exec scenarios keep the real host platform.
   { ordinaryExec = false } = {},
 ) {
   await withOpenClawTestState({ label: "durable-registry" }, async (state) => {
@@ -182,16 +182,6 @@ async function scenario(
       },
       async () => {
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-        const proxy: SecretEgressProxyHandle = {
-          caCertPath: "unused",
-          proxyOrigin: "http://127.0.0.1:19090",
-          getCertificateStatus: () => assert.fail("Durable exec must not use the proxy"),
-          registerProcess: () => assert.fail("Durable exec must not create a proxy grant"),
-          stop: async () => {},
-        };
-        if (!ordinaryExec) {
-          publishSecretEgressProxy(proxy);
-        }
         try {
           setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
           openOpenClawStateDatabase({ env: state.env });
@@ -221,9 +211,6 @@ async function scenario(
             await broker.close();
           }
         } finally {
-          if (!ordinaryExec) {
-            clearSecretEgressProxy(proxy);
-          }
           await disposeDurableProcesses();
           resetProcessRegistryForTests();
           resetGatewayWorkAdmission();
@@ -235,12 +222,7 @@ async function scenario(
   });
 }
 
-async function launch(
-  state: OpenClawTestState,
-  notifyOnExit: boolean,
-  yieldMs?: number,
-  signal?: AbortSignal,
-) {
+async function launch(state: OpenClawTestState, notifyOnExit: boolean, signal?: AbortSignal) {
   const tool = createExecTool({
     host: "gateway",
     security: "full",
@@ -262,12 +244,12 @@ async function launch(
     },
     preparedSubagentExecution: false,
   });
+  // A background service runs durable by default wherever the host service manager can run it.
   const result = await tool.execute(
     "durable-launch",
     {
       command: "printf worker --credential synthetic-command-secret",
-      ...(yieldMs === undefined ? { background: true } : { yieldMs }),
-      durable: true,
+      background: true,
       timeoutSeconds: 60,
     },
     signal,
@@ -304,7 +286,7 @@ void it("observes durable completion outside the initiating request context", as
   });
 });
 
-void it("retires a chat admission with a yielded durable exec and a pending status check", async (t) => {
+void it("retires a chat admission with a durable service and a pending status check", async (t) => {
   await scenario(async (state) => {
     const connection = new GatewayConnectionWork();
     await initializeDurableProcesses({ observationSignal: connection.signal });
@@ -328,7 +310,7 @@ void it("retires a chat admission with a yielded durable exec and a pending stat
           withExecRequestTurn(
             { identity: { sessionKey, sessionId }, abortSignal: connection.signal },
             async () => {
-              const { id } = await launch(state, false, 10);
+              const { id } = await launch(state, false);
               const before = await records.list();
               t.mock.method(systemdDurableSupervisor, "read", () => {
                 entered.resolve({ id, before });
@@ -369,50 +351,38 @@ void it("retires a chat admission with a yielded durable exec and a pending stat
   });
 });
 
-void it("releases a durable exec invocation interrupted before it yields for restart", async (t) => {
-  await scenario(async (state) => {
+void it("releases a durable exec invocation interrupted for restart during its launch", async (t) => {
+  await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
-    const launched = createDeferredCore();
+    const controller = new AbortController();
+    const reason = createAgentRunRestartAbortError();
     const launchUnit = systemdDurableSupervisor.launch.bind(systemdDurableSupervisor);
     t.mock.method(
       systemdDurableSupervisor,
       "launch",
       async (params: Parameters<typeof launchUnit>[0]) => {
         const result = await launchUnit(params);
-        launched.resolve();
+        controller.abort(reason);
         return result;
       },
     );
-    const controller = new AbortController();
-    const reason = createAgentRunRestartAbortError();
-    const outcome = launch(state, false, 120_000, controller.signal).then(
+    const outcome = await launch(state, false, controller.signal).then(
       () => "returned a handle",
       (error: unknown) => error,
     );
-    await Promise.race([
-      launched.promise,
-      outcome.then(() => assert.fail("Expected a durable launch")),
-    ]);
-    await nextTurn();
-    const records = createDurableProcessStore();
-    const before = await records.list();
-    controller.abort(reason);
-    try {
-      assert.equal(await Promise.race([outcome, nextTurn("still waiting to yield")]), reason);
-      assert.deepEqual(await records.list(), before);
-    } finally {
-      await outcome;
-    }
+    assert.equal(outcome, reason);
+    // The saved launch belongs to the next Gateway: neither stopped nor cancelled.
+    const [record] = await createDurableProcessStore().list();
+    assert.ok(record && !record.cancellationRequested);
+    assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")).state, "running");
   });
 });
 
-void it("settles an accepted durable exec Stop when Gateway close interrupts observation", async (t) => {
+void it("settles an accepted durable kill when Gateway close interrupts observation", async (t) => {
   await scenario(async (state) => {
     const connection = new GatewayConnectionWork();
     await initializeDurableProcesses({ observationSignal: connection.signal });
-    await withExecRequestTurn({ identity: { sessionKey, sessionId } }, () =>
-      launch(state, false, 10),
-    );
+    const { id } = await launch(state, false);
 
     const stopUnit = systemdDurableSupervisor.stop.bind(systemdDurableSupervisor);
     t.mock.method(
@@ -423,30 +393,20 @@ void it("settles an accepted durable exec Stop when Gateway close interrupts obs
         connection.beginClose(createAgentRunRestartAbortError());
       },
     );
-    const stopped = captureExecRequestCancellation({ sessionKey, sessionId });
-    assert.equal(stopped.cancel(), true);
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    await tool.execute("kill", { action: "kill", sessionId: id });
     await disposeDurableProcesses();
     assert.partialDeepStrictEqual((await createDurableProcessStore().list())[0], {
       cancellationRequested: true,
       result: { reason: "manual-cancel" },
     });
-    await stopped.settle();
   });
 });
 
 void it("re-adopts persisted work with scoped list/log/poll/kill and restart admission", async () => {
   await scenario(async (state, managerFile) => {
-    await writeSecretStoreEntry({
-      scope: { kind: "team" },
-      kind: "secret",
-      name: "SERVICE_API_KEY",
-      value: "synthetic-store-secret",
-      allowedHosts: ["api.example.com"],
-      updatedBy: "test",
-    });
     await initializeDurableProcesses();
-    const { id, content } = await launch(state, true);
-    assert.match(JSON.stringify(content), /without 1 secret-store credential/);
+    const { id } = await launch(state, true);
     const store = createDurableProcessStore();
     const [record] = await store.list();
     assert.equal(record?.id, id);
@@ -455,8 +415,6 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.equal(getActiveBackgroundExecSessionCount(), 0);
     const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
     assert.equal(manager.credentialInjected, true);
-    assert.equal(manager.secretEgressInjected, false);
-    assert.ok(!manager.envNames.includes("--setenv=SERVICE_API_KEY"));
     assert.equal(manager.properties.KillMode, "control-group");
     assert.equal(manager.properties.RuntimeMaxSec, "60s");
     assert.equal(manager.properties.UnsetEnvironment, "UNRELATED_TOKEN");
@@ -472,7 +430,6 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     const log = await tool.execute("log", { action: "log", sessionId: id });
     assert.match(JSON.stringify(log), /worker ready/);
     assert.doesNotMatch(JSON.stringify(log), /synthetic-env-secret/);
-    assert.doesNotMatch(JSON.stringify(log), /synthetic-store-secret|oc-sent-v2\./);
     const write = await tool.execute("write", { action: "write", sessionId: id, data: "input" });
     assert.match(JSON.stringify(write), /no interactive input/);
     const adopted = getSession(id)!;
@@ -559,8 +516,7 @@ void it("keeps a running durable process removed across restart", async () => {
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
-    const { id, content } = await launch(state, true);
-    assert.doesNotMatch(JSON.stringify(content), /secret-store credential/);
+    const { id } = await launch(state, true);
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
@@ -716,7 +672,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           cwd: state.workspaceDir,
           notifyOnExit: true,
         });
-        const result = await tool.execute("ordinary-launch", { command, background: true });
+        // Yielded commands stay ordinary; only background services run durable.
+        const result = await tool.execute("ordinary-launch", { command, yieldMs: 10 });
         assert.ok(result.details?.status === "running", JSON.stringify(result));
         return getSession(result.details.sessionId!)!;
       };
@@ -729,7 +686,7 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       };
       await initializeDurableProcesses();
       // A command that exits on its own leaves no row behind.
-      await waitForExecSession(await ordinary("printf finished"));
+      await waitForExecSession(await ordinary("sleep 0.2; printf finished"));
       await stop(await ordinary("sleep 30"), "remove");
       const crashed = await ordinary("sleep 30");
       await delay(5);
@@ -848,6 +805,82 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       } finally {
         suspended!.release("fixture complete");
       }
+    },
+    { ordinaryExec: true },
+  );
+});
+
+void it("stops a durable service when its session is reset", async () => {
+  await scenario(async (state, managerFile) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const session = getSession(id)!;
+    assert.ok(session.durable);
+    await stopSessionExecProcesses([sessionKey], () => {});
+    assert.equal(session.exitReason, "manual-cancel");
+    assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
+  });
+});
+
+void it("runs a service ordinarily where a durable unit cannot keep its contract", async (t) => {
+  await scenario(
+    async (state) => {
+      await initializeDurableProcesses();
+      const service = async (args: Record<string, unknown>) => {
+        const tool = createExecTool({
+          host: "gateway",
+          security: "full",
+          ask: "off",
+          bypassHostApprovalFloors: true,
+          agentId: "main",
+          sessionKey,
+          sessionId,
+          scopeKey: sessionKey,
+          cwd: state.workspaceDir,
+          notifyOnExit: false,
+        });
+        const result = await tool.execute("ordinary-service", {
+          command: "printf ready",
+          background: true,
+          ...args,
+        });
+        assert.ok(result.details?.status === "running", JSON.stringify(result));
+        const session = getSession(result.details.sessionId!)!;
+        assert.equal(session.durable, undefined);
+        await waitForExecSession(session);
+        assert.match(session.aggregated, /ready/);
+      };
+      // Interactive input needs the Gateway's own pipe.
+      await service({ pty: true });
+
+      // Secret-egress grants end with the Gateway, so with the proxy enabled a service stays
+      // ordinary and keeps it.
+      const proxy: SecretEgressProxyHandle = {
+        caCertPath: "unused",
+        proxyOrigin: "http://127.0.0.1:19090",
+        getCertificateStatus: () => assert.fail("unused"),
+        registerProcess: () => assert.fail("unused"),
+        stop: async () => {},
+      };
+      publishSecretEgressProxy(proxy);
+      try {
+        // Reaching the ordinary proxy check proves the service did not drop the proxy.
+        await assert.rejects(
+          service({}),
+          /Secret egress proxy requires an admitted agent run instance/,
+        );
+      } finally {
+        clearSecretEgressProxy(proxy);
+      }
+
+      // A host without a reachable user manager (for example a service account) runs it ordinary.
+      for (const manager of [systemdDurableSupervisor, launchdDurableSupervisor]) {
+        t.mock.method(manager, "requireHost", async () => {
+          throw new Error("no user manager");
+        });
+      }
+      await service({});
+      assert.deepEqual(await createDurableProcessStore().list(), []);
     },
     { ordinaryExec: true },
   );

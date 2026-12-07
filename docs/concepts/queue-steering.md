@@ -45,8 +45,8 @@ tool is running because the model is still answering, the UI shows the steer as
 
 Foreground local `exec` waits for process cleanup before delivery. Interrupting a
 `process` poll only stops that wait; its independently owned background command
-keeps running, and the tool result tells the model how to poll or stop it. Node,
-durable, and explicitly backgrounded execution do not offer this shortcut.
+keeps running, and the tool result tells the model how to poll or stop it. Node
+and explicitly backgrounded execution do not offer this shortcut.
 Code Mode aggregate tools and native or remote backends do not support tool-only
 interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
