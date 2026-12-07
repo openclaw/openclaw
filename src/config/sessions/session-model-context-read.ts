@@ -90,7 +90,14 @@ export function projectSessionModelContext(
         prepared?.prefix,
       )
     : requests;
-  const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  // Tool-result projection checkpoints decide how already-sent results render, so a reader of
+  // this view (a session fork) rebuilds the same prompt as the session's own turns.
+  const checkpoints = entries.flatMap((entry) =>
+    entry.type === "custom" && entry.customType === "openclaw.cache-ttl"
+      ? [{ entry, omitCheckpoint: false }]
+      : [],
+  );
+  const payloads = readModelEntries([...selected, ...pending, ...checkpoints]);
   const placedSources = new Set<ContextEntry>();
   const placements = new Map<ContextEntry, SessionTreeEntry[]>();
   for (const { entry, placement } of selected) {
