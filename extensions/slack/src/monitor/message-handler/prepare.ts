@@ -1140,7 +1140,8 @@ export async function prepareSlackMessage(params: {
       ? await resolveSlackDmHistoryContext({
           ctx,
           channelId: message.channel,
-          currentMessageTs: message.ts,
+          // History precedes the whole batch, not its newest reply target.
+          currentMessageTs: [...excludedMessageIds].toSorted((a, b) => Number(a) - Number(b))[0],
           limit: dmHistoryLimit,
           envelopeOptions,
           eventScope: opts.eventScope,

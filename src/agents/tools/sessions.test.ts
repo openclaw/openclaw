@@ -428,7 +428,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         message: "ping",
         timeoutSeconds,
-        watch: true,
       });
 
       expect(requireDetails(result)).toMatchObject({
@@ -436,7 +435,6 @@ describe("sessions_send gating", () => {
         sessionKey: targetSessionKey,
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect(

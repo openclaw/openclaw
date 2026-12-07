@@ -251,23 +251,22 @@ suite.define(() => {
         await send.click();
         const sent = await gateway.waitForRequest("chat.send", { after: sendCount });
         expect(sent.params, "submitted draft").toMatchObject({ message: "Review this draft." });
-        const mobileStop = chatInput.getByRole("button", { name: "Stop generating", exact: true });
-        const desktopStop = chatInput.getByRole("button", { name: "Stop", exact: true });
-        await mobileStop.waitFor({ state: "visible" });
+        const stop = chatInput.getByRole("button", { name: "Stop", exact: true });
+        await stop.waitFor({ state: "visible" });
         const stopSamples = [];
         for (const appearance of themes) {
           await page.setViewportSize({ width: 390, height: 844 });
           const id = await applyAppearance(appearance);
-          const stopMobile = await inspectStates(page, mobileStop, `${id} stop`, "var(--danger)");
+          const stopMobile = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           await screenshot(page, `${id}-mobile-stop`, [chatInput]);
           await page.setViewportSize({ width: 1440, height: 900 });
-          const stopDesktop = await inspectStates(page, desktopStop, `${id} stop`, "var(--danger)");
+          const stopDesktop = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           stopSamples.push({ stopMobile, stopDesktop });
         }
         const abortCount = (await gateway.getRequests("chat.abort")).length;
-        await desktopStop.click();
+        await stop.click();
         await gateway.waitForRequest("chat.abort", { after: abortCount });
-        await desktopStop.waitFor({ state: "detached" });
+        await stop.waitFor({ state: "detached" });
         await evaluateControlUiContext(page, (app) => app.navigate("new-session"));
         await waitForControlUiRoute(page, { routeId: "new-session" });
         await page.setViewportSize({ width: 390, height: 844 });

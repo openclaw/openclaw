@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "../src/agents/embedded-agent-runner/run/transcript-continuation-prompt.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
@@ -98,7 +99,7 @@ function currentInput(body: Record<string, unknown>): string {
   );
 }
 
-function hasNewResumeInput(body: Record<string, unknown>): boolean {
+function hasNewResumeInput(body: Record<string, unknown>, text = RESUME): boolean {
   const input = Array.isArray(body.input) ? body.input : [];
   const lastResponse = input.findLastIndex(
     (item) =>
@@ -109,9 +110,7 @@ function hasNewResumeInput(body: Record<string, unknown>): boolean {
   );
   return input
     .slice(lastResponse + 1)
-    .some(
-      (item) => isRecord(item) && item.role === "user" && JSON.stringify(item).includes(RESUME),
-    );
+    .some((item) => isRecord(item) && item.role === "user" && JSON.stringify(item).includes(text));
 }
 
 async function providerFixture(signal: AbortSignal, childTimer = false) {
@@ -214,18 +213,24 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
               : CASES.find((candidate) => candidate === match?.[2]);
           assert(name, `Unexpected synthetic model input: ${current}`);
           const cycle = Number(name === "child" ? child?.[1] : match?.[1]);
+          const resumeInput =
+            hasNewResumeInput(body) ||
+            (restarting &&
+              name === "compact" &&
+              summaries.some((summary) => summary.cycle === cycle && summary.name === name) &&
+              hasNewResumeInput(body, TRANSCRIPT_CONTINUATION_PROMPT));
           calls.push({
             cycle,
             name,
             input,
             current,
-            resumeInput: hasNewResumeInput(body),
+            resumeInput,
             ordinal: requestOrdinal,
           });
           if (name === "child") {
             gate(`child:${cycle}`).resolve();
             // A graceful restart resumes the running child; it finishes and its result reaches the parent.
-            if (hasNewResumeInput(body)) {
+            if (resumeInput) {
               text(`CHILD_RESUMED_${cycle}`);
               return;
             }
@@ -273,7 +278,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             const file = path.join(shellWorkspace, shellEffectFile(cycle));
             if (current.includes(queued(cycle, 1))) {
               text(`HANDLED_${queued(cycle, 1)}`);
-            } else if (hasNewResumeInput(body)) {
+            } else if (resumeInput) {
               if (effect === "saved") {
                 expect(toolOutput.output).toContain("SAVED_SHELL_RESULT");
                 expect(current).not.toContain(SHELL_CHECKPOINT);
@@ -318,7 +323,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             return;
           }
           if (restarting) {
-            if (hasNewResumeInput(body)) {
+            if (resumeInput) {
               if (name === "stream") {
                 // Compaction can replay this turn after the test releases its first request.
                 if (!releasedResumes.has(cycle)) {

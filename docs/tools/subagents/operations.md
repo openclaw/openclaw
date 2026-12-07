@@ -103,7 +103,8 @@ once when that run ends. If the resume is refused (for example, the requester's
 sign-in was not saved) or fails, the run settles once as interrupted and the parent
 is woken once. Background commands follow the usual restart rules: an ordinary
 background command reports that it was lost, and a durable `background: true` service
-can still be polled by id.
+can still be polled by id. A sub-agent waiting in `sessions_yield` on a durable service
+is not resumed by the restart; the service's exit resumes it once.
 
 Shutdown alone is not a requester cancellation. Shutdown clears a live child's
 pending Stop and records the child as killed, unless its run deadline expired before

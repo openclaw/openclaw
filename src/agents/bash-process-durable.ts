@@ -109,8 +109,10 @@ function canWakeRestoredChat(record: DurableProcessRecord): boolean {
     !record.cancellationRequested &&
     !record.notificationSettled &&
     Boolean(record.agentId && record.sessionKey) &&
+    // A cron run's yield resume lives in its executor, which the restart ended.
     !isCronSessionKey(record.sessionKey) &&
-    !isSubagentSessionKey(record.sessionKey)
+    // A worker whose command the restart lost resumes from its restart marker instead.
+    !(record.kind === "ordinary" && isSubagentSessionKey(record.sessionKey))
   );
 }
 function isExecNotifyOnExitEnabled(agentId: string): boolean {
@@ -235,6 +237,7 @@ async function settleLostOrdinaryProcess(
       : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
   );
   session.finalizing = true;
+  session.notifyOnExit = canWakeRestoredChat(record);
   // After a crash, agent database preparation finishes after the listener binds.
   await waitForAgentDatabasePreparation(record.agentId);
   // Eligibility and authority are rechecked against the current session, as for durable outcomes.
@@ -481,7 +484,13 @@ export async function startDurableExecProcess(
       "Durable launch was not confirmed. Check this process and the systemd user manager or launchd before repeating work.\n",
     );
   }
-  const run = bind(session, record, persistence);
+  // The unit enforces the timeout; the deadline also bounds a one-shot run's yield on it.
+  const run = bind(
+    session,
+    record,
+    persistence,
+    input.timeoutMs ? record.startedAt + input.timeoutMs : undefined,
+  );
   setDurableProcessObserver(observe);
   return run;
 }
@@ -490,6 +499,7 @@ function bind(
   session: ProcessSession,
   record: DurableProcessRecord,
   persistence: DurableProcessStore,
+  deadlineAtMs?: number,
 ): ManagedRun {
   const broker = getSpawnBroker();
   const { observationSignal } = persistence;
@@ -673,6 +683,7 @@ function bind(
     },
   };
   const activity = {
+    deadlineAtMs,
     get resultSettled() {
       return terminal;
     },
