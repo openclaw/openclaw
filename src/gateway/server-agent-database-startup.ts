@@ -36,6 +36,7 @@ function assertAgentDatabaseConfiguration(
 export function activateGatewayAgentDatabaseStartup(params: {
   admission: ReturnType<typeof getAgentDatabaseStartupAdmission>;
   context: GatewayRequestContext;
+  defaultWorkspaceDir: string;
   preparationReady: Promise<void>;
   waitForPostReadyWork: () => Promise<void>;
   scheduleSessionFactsBackfill?: GatewaySessionFactsBackfillScheduler;
@@ -45,6 +46,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
   isCurrent: () => boolean;
   log: { info: (message: string) => void; warn: (message: string) => void };
 }): void {
+  const { defaultWorkspaceDir } = params;
   const broker = getSpawnBroker();
   const createPreparationGuard = (
     agentId: string,
@@ -245,6 +247,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
         await withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
           refreshPreparedModelRuntimeSnapshots(cfg, {
             agentIds: new Set([agentId]),
+            defaultWorkspaceDir,
             catalogMode: "static",
             allowGatewaySubagentBinding: true,
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
@@ -260,7 +263,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
           throw new AgentDatabaseStartupSupersededError(agentId, "startup");
         });
         assertPreparationCurrent();
-        const preparedInput = listConfiguredOwnerInputs(cfg, undefined, true).find(
+        const preparedInput = listConfiguredOwnerInputs(cfg, defaultWorkspaceDir, true).find(
           (input) => input.agentId === agentId,
         );
         if (!preparedInput) {

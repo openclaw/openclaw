@@ -206,6 +206,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           const startup = {
             admission,
             context,
+            defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
             preparationReady: preparationReady.promise,
             waitForPostReadyWork: async () => {},
             getConfig: () => config,

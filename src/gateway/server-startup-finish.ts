@@ -193,6 +193,7 @@ export async function finishGatewayStartup(params: {
       activateGatewayAgentDatabaseStartup({
         admission: databaseStartupAdmission,
         context: gatewayRequestContext,
+        defaultWorkspaceDir,
         preparationReady: databasePreparationReady.promise,
         waitForPostReadyWork: params.waitForPostReadyWork,
         scheduleSessionFactsBackfill,
