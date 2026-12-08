@@ -1,12 +1,13 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
-import type {
+import {
   ComposerDictationCommits,
   ComposerDictationSession,
-  placeComposerDictation,
+  describeDictationStartError,
+  showDictationUnavailable,
+  type placeComposerDictation,
 } from "./composer-dictation-session.ts";
 import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
@@ -38,7 +39,6 @@ export class ComposerDictationOwner extends EventTarget {
   private cancellationListeners: AbortController | null = null;
   private captureStart: object | undefined;
   private session: ComposerDictationSession | null = null;
-  // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
   private disposed = false;
 
@@ -71,7 +71,6 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase !== "idle";
   }
 
-  /** Places a transcript in a draft; there is nothing to place before capture loads. */
   placeTranscript(
     ...args: Parameters<typeof placeComposerDictation>
   ): ReturnType<typeof placeComposerDictation> | undefined {
@@ -177,40 +176,8 @@ export class ComposerDictationOwner extends EventTarget {
     if (this.captureStart !== captureStart) {
       return;
     }
-    let describeStartError = (error: unknown): [string, ComposerDictationFailure["kind"]] => [
-      formatUiError(error),
-      "start",
-    ];
     try {
-      // Preserve Safari playback activation before the lazy capture module loads.
       this.playback.prepare(client, () => this.cancel());
-      const sessionKey = this.options.prepareSession
-        ? await this.options.prepareSession()
-        : this.options.sessionKey;
-      const ready =
-        this.options.prepareSession || !this.options.readDictationReady
-          ? true
-          : await this.options.readDictationReady();
-      const {
-        ComposerDictationSession,
-        ComposerDictationCommits,
-        describeDictationStartError,
-        showDictationUnavailable,
-      } = await import("./composer-dictation-session.ts");
-      if (
-        this.captureStart !== captureStart ||
-        this.disposed ||
-        !this.connecting ||
-        !this.canStart()
-      ) {
-        return;
-      }
-      if (!ready) {
-        showDictationUnavailable(ready, this.options.onOpenDictationSettings);
-        await this.stop({ commit: false });
-        return;
-      }
-      describeStartError = describeDictationStartError;
       const commits = (this.commits ??= new ComposerDictationCommits());
       const session = new ComposerDictationSession(
         client,
@@ -236,15 +203,34 @@ export class ComposerDictationOwner extends EventTarget {
             }
           },
         },
-        { sessionKey, fastFirstFrame: true },
+        { fastFirstFrame: true },
       );
       this.session = session;
-      await session.start();
+      await session.start(async () => {
+        const sessionKey = this.options.prepareSession
+          ? await this.options.prepareSession()
+          : this.options.sessionKey;
+        if (this.session !== session && !commits.has(session)) {
+          return undefined;
+        }
+        const ready =
+          this.options.prepareSession || !this.options.readDictationReady
+            ? true
+            : await this.options.readDictationReady();
+        if (!ready && (this.session === session || commits.has(session))) {
+          showDictationUnavailable(ready, this.options.onOpenDictationSettings);
+          void session.cancel().catch(() => undefined);
+          if (this.session === session) {
+            void this.stop({ commit: false });
+          }
+        }
+        return sessionKey;
+      });
     } catch (error) {
       if (this.captureStart !== captureStart || this.disposed || this.finalizing) {
         return;
       }
-      const [message, kind] = describeStartError(error);
+      const [message, kind] = describeDictationStartError(error);
       this.options.onError(message, { kind, preservesText: false });
       await this.stop({ commit: false });
     }

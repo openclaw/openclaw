@@ -24,6 +24,7 @@ const DICTATION_ENCODING = "g711_ulaw";
 const DICTATION_SAMPLE_RATE_HZ = 8000;
 const DICTATION_FIRST_FRAME_SAMPLES = 256;
 const DICTATION_RELAY_PACKET_SAMPLES = 4096;
+const DICTATION_OPENING_MAX_SAMPLES = 30 * DICTATION_SAMPLE_RATE_HZ;
 
 type DictationSessionResult = {
   sessionId: string;
@@ -164,8 +165,6 @@ export function placeComposerDictation(
 }
 
 export function describeDictationStartError(error: unknown): [string, "busy" | "start"] {
-  // Stopped recordings hold their Gateway sessions until transcribed; a full
-  // connection refuses the next one before its microphone opens.
   const details = asOptionalObjectRecord(asOptionalObjectRecord(error)?.details);
   return details?.code === "TALK_SESSION_CAPACITY"
     ? [t("chat.dictation.busy"), "busy"]
@@ -212,6 +211,10 @@ export class ComposerDictationSession {
   private silentSamples = 0;
   private pendingAudio?: Float32Array;
   private pendingSamples = 0;
+  private openingAudio: Uint8Array[] = [];
+  private openingSamples = 0;
+  private admitted = false;
+  private captured = false;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -224,42 +227,67 @@ export class ComposerDictationSession {
     },
   ) {}
 
-  start(): Promise<void> {
-    this.startPromise ??= this.startInternal();
+  start(prepareSession?: () => Promise<string | undefined>): Promise<void> {
+    this.startPromise ??= this.startInternal(prepareSession);
     return this.startPromise;
   }
 
-  private async startInternal(): Promise<void> {
-    const inputDeviceId =
-      this.options && "inputDeviceId" in this.options
-        ? this.options.inputDeviceId
-        : loadSettings().realtimeTalkInputDeviceId?.trim() || undefined;
-    // Start the audio graph while the Gateway admits the session instead of after it.
-    // stopCapture() closes the context on every exit.
+  private async startInternal(prepareSession?: () => Promise<string | undefined>): Promise<void> {
     try {
       this.context = new AudioContext({ sampleRate: DICTATION_SAMPLE_RATE_HZ });
-    } catch {
-      this.context = null;
+      if (prepareSession) {
+        await Promise.all([this.startCapture(), this.admit(prepareSession)]);
+      } else {
+        await this.admit();
+        if (!this.stopped) {
+          await this.startCapture();
+        }
+      }
+      if (this.discarded) {
+        return;
+      }
+      this.admitted = true;
+      for (const audio of this.openingAudio) {
+        this.appendAudio(audio);
+      }
+      this.openingAudio = [];
+      this.openingSamples = 0;
+      if (this.pendingAudio && this.pendingSamples > 0) {
+        this.queueAudio(this.pendingAudio.subarray(0, this.pendingSamples));
+        this.pendingSamples = 0;
+      }
+      if (!this.stopped && (this.captured || !this.options?.fastFirstFrame)) {
+        this.callbacks.onReady();
+      }
+    } catch (error) {
+      this.discarded = true;
+      await this.stopCapture();
+      await this.closeRemote();
+      throw error;
     }
-    // Claim the Gateway session before the microphone opens. Stopped recordings
-    // hold their sessions while they transcribe, so a full connection must refuse
-    // here rather than after the user has started speaking.
+  }
+
+  private async admit(prepareSession?: () => Promise<string | undefined>): Promise<void> {
+    const sessionKey = prepareSession ? await prepareSession() : this.options?.sessionKey;
+    if (this.discarded) {
+      return;
+    }
     const result = await this.client.request<DictationSessionResult>("talk.session.create", {
       mode: "transcription",
       transport: "gateway-relay",
       brain: "none",
-      ...(this.options?.sessionKey ? { sessionKey: this.options.sessionKey } : {}),
+      ...(sessionKey ? { sessionKey } : {}),
     });
     this.sessionId = result.sessionId;
     this.transcriptionSessionId = result.transcriptionSessionId ?? result.sessionId;
-    if (this.stopped) {
+    if (this.discarded) {
+      await this.closeRemote();
       return;
     }
     if (
       result.audio?.inputEncoding !== DICTATION_ENCODING ||
       result.audio.inputSampleRateHz !== DICTATION_SAMPLE_RATE_HZ
     ) {
-      await this.closeRemote();
       throw new Error(t("chat.composer.dictationAudioUnsupported"));
     }
     // Listen before awaiting the permission prompt: a provider failure while it is
@@ -300,6 +328,13 @@ export class ComposerDictationSession {
         this.reportFailure(t("chat.composer.dictationDisconnected"));
       }
     });
+  }
+
+  private async startCapture(): Promise<void> {
+    const inputDeviceId =
+      this.options && "inputDeviceId" in this.options
+        ? this.options.inputDeviceId
+        : loadSettings().realtimeTalkInputDeviceId?.trim() || undefined;
     const media = await this.input.open(inputDeviceId);
     if (this.stopped || this.failed) {
       return;
@@ -322,6 +357,13 @@ export class ComposerDictationSession {
         if (this.stopped || !samples.length) {
           return;
         }
+        if (
+          !this.admitted &&
+          this.openingSamples + this.pendingSamples + samples.length > DICTATION_OPENING_MAX_SAMPLES
+        ) {
+          this.reportFailure(t("chat.dictation.connectionTooSlow"));
+          return;
+        }
         if (firstFrame || !fastFirstFrame) {
           this.queueAudio(samples);
         } else {
@@ -336,15 +378,17 @@ export class ComposerDictationSession {
         }
         if (firstFrame) {
           firstFrame = false;
-          this.callbacks.onReady();
+          this.captured = true;
+          if (this.admitted) {
+            this.callbacks.onReady();
+          }
         }
-        this.detectSilence(samples);
+        if (this.admitted) {
+          this.detectSilence(samples);
+        }
       },
       fastFirstFrame ? DICTATION_FIRST_FRAME_SAMPLES : undefined,
     );
-    if (!fastFirstFrame) {
-      this.callbacks.onReady();
-    }
   }
 
   hasEchoCancellation(): boolean {
@@ -356,9 +400,12 @@ export class ComposerDictationSession {
   }
 
   async finish(requireTranscript?: true): Promise<string> {
+    if (!this.admitted && !this.openingSamples && !this.pendingSamples) {
+      void this.cancel().catch(() => undefined);
+      return "";
+    }
     const transcript =
       this.gatewayDisconnected || this.failed ? this.transcriptSnapshot() : this.waitForLateFinal();
-    // Bound admission separately; a started close uses the media provider timeout.
     void this.stopAndClose(true).catch(() => undefined);
     const text = await transcript;
     // Composer dictation needs a visible outcome; split Talk can quietly listen again.
@@ -420,11 +467,20 @@ export class ComposerDictationSession {
   }
 
   private queueAudio(samples: Float32Array): void {
-    if (!this.sessionId) {
+    if (this.discarded) {
       return;
     }
+    if (!this.admitted) {
+      this.openingAudio.push(floatToG711Ulaw(samples));
+      this.openingSamples += samples.length;
+      return;
+    }
+    this.appendAudio(floatToG711Ulaw(samples));
+  }
+
+  private appendAudio(audio: Uint8Array): void {
     const sessionId = this.sessionId;
-    const audioBase64 = bytesToBase64(floatToG711Ulaw(samples));
+    const audioBase64 = bytesToBase64(audio);
     this.appendChain = this.appendChain
       .then(async () => {
         if (this.discarded) {
@@ -442,6 +498,9 @@ export class ComposerDictationSession {
       return;
     }
     this.failed = true;
+    if (!this.admitted) {
+      void this.cancel().catch(() => undefined);
+    }
     this.settleLateFinalDrain?.(false);
     this.callbacks.onError(message, this.hasTranscript());
   }
@@ -451,6 +510,10 @@ export class ComposerDictationSession {
   }
 
   private async stopCapture(): Promise<void> {
+    if (this.discarded) {
+      this.openingAudio = [];
+      this.openingSamples = 0;
+    }
     if (this.stopped) {
       return;
     }
@@ -513,7 +576,9 @@ export class ComposerDictationSession {
       this.resumeFinalDrain = () => {
         timer = globalThis.setTimeout(() => finish(transcript()), FINAL_TRANSCRIPT_MAX_WAIT_MS);
       };
-      this.resumeFinalDrain();
+      if (this.admitted) {
+        this.resumeFinalDrain();
+      }
       unsubscribe = this.client.addEventListener((frame) => {
         const payload = eventPayload(frame);
         if (!payload || payload.transcriptionSessionId !== this.transcriptionSessionId) {

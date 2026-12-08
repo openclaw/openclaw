@@ -3,12 +3,8 @@ import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import {
-  floatToPcm16,
-  RealtimeTalkMediaStreamMeter,
-  RealtimeTalkPcmInputPump,
-  RealtimeTalkPcmOutputQueue,
-} from "./audio.ts";
+import { RealtimeTalkPcmOutputQueue } from "./audio-output.ts";
+import { floatToPcm16, RealtimeTalkMediaStreamMeter, RealtimeTalkPcmInputPump } from "./audio.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
 import { buildGoogleLiveUrl, GOOGLE_LIVE_SETUP_TIMEOUT_MS } from "./google-live-lifecycle.ts";
 import { GoogleLiveToolOwner, type GoogleLiveFunctionCall } from "./google-live-tools.ts";

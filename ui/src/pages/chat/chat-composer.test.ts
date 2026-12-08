@@ -168,6 +168,7 @@ it("labels the send action as Suggest and emits ephemeral typing state", () => {
 });
 
 beforeEach(() => {
+  vi.stubGlobal("AudioContext", MockDictationAudioContext);
   onTestFinished(installChatComposerPickerDismissal(document));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
@@ -237,7 +238,6 @@ it("shows actionable connecting guidance in a visible status region", () => {
 });
 
 it("shows dictation starting at once and microphone guidance only when access is slow", async () => {
-  // Exercise the pending microphone phase with both lazy dictation modules already loaded.
   await import("./components/composer-dictation-status.tsx");
   await import("./composer-dictation-session.ts");
   openMicrophoneMock.mockReturnValue(new Promise(() => {}));
@@ -431,7 +431,6 @@ it("keeps send and dictation distinct for attachment-only drafts", () => {
 it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
   const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
   openMicrophoneMock.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
-  vi.stubGlobal("AudioContext", MockDictationAudioContext);
   const { container, query, request } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: true } },
     {},
@@ -472,7 +471,6 @@ it("does not discover microphones or start Talk when dictation is unavailable", 
 
 it("shows an actionable error status and returns the microphone to idle on startup failure", async () => {
   openMicrophoneMock.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
-  // Dictation claims its Gateway session before the microphone opens.
   const { container, query } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: true } },
     {},

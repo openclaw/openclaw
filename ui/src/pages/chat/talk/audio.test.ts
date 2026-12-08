@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
-import { RealtimeTalkMediaStreamMeter, RealtimeTalkPcmOutputQueue } from "./audio.ts";
+import { RealtimeTalkPcmOutputQueue } from "./audio-output.ts";
+import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
 
 class MockAudioBufferSource {
   buffer: unknown = null;
