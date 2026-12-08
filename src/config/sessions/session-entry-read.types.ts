@@ -56,6 +56,7 @@ export type SessionEntryListWorkerInput = {
     cleanupSession?: string;
     keySelection?: SessionEntryKeySelection;
     promptCacheSince?: number;
+    restartRecoveryAfter?: string;
   };
   expectedIdentity?: DatabasePathIdentity;
   continuation?: CanonicalSessionReaderContinuation;
@@ -74,6 +75,7 @@ export type SessionEntryListWorkerResult = {
   nextCronRunUpdatedAt?: number | null;
   /** Last scanned cron key when another retention page may remain. */
   nextCronRunSessionKey?: string | null;
+  nextRestartRecoveryKey?: string;
 };
 
 export type SessionExactEntriesWorkerInput = {
