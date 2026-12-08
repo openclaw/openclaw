@@ -4,7 +4,7 @@ import { stagedPostCompactionDelegateCount } from "../auto-reply/continuation/de
 import { pendingDelegateCount } from "../auto-reply/continuation/delegate-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-export function formatStatusTextContinuationLine(params: {
+function formatStatusTextContinuationLine(params: {
   maxChainLength: number;
   chainCount: number;
   pending: number;

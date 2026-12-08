@@ -37,7 +37,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
-import { bindManagedDeliveryReplyTurn } from "../reply/managed-delivery-turn-lifecycle.js";
+import { prepareManagedDeliveryTurn } from "../reply/managed-delivery-turn-lifecycle.js";
 import { settleManagedSystemEventsAfterTurnAdoption } from "../reply/session-system-event-adoption.js";
 import { prepareFormattedSystemEvents } from "../reply/session-system-events.js";
 import { requestContinuationWake } from "./continuation-wake.js";
@@ -615,9 +615,11 @@ describe("pending rows nothing armed: periodic sweep without duplicate adoption"
     const prepared = await preparePrompt();
     expect(prepared.managedDeliveries.map((delivery) => delivery.id)).toEqual([deliveryId]);
     const turnEnded = { abandoned: 0, settled: 0, adopted: 0 };
-    const turn = bindManagedDeliveryReplyTurn({
-      deliveries: new Map(prepared.managedDeliveries.map((delivery) => [delivery.id, delivery])),
-      opts: {
+    const turn = prepareManagedDeliveryTurn(
+      new Map(prepared.managedDeliveries.map((delivery) => [delivery.id, delivery])),
+    ).bind(
+      {},
+      {
         turnAdoptionLifecycle: {
           onAdopted: () => {
             turnEnded.adopted += 1;
@@ -630,8 +632,8 @@ describe("pending rows nothing armed: periodic sweep without duplicate adoption"
           },
         },
       },
-      getPersistedMessage: () => ({ __openclaw: { sessionDeliveryAckIds: [deliveryId] } }),
-    });
+      { getPersistedMessage: () => ({ __openclaw: { sessionDeliveryAckIds: [deliveryId] } }) },
+    );
     expect(peekSystemEvents(SESSION_KEY)).toEqual([]);
 
     const realNow = Date.now();
@@ -677,11 +679,9 @@ describe("pending rows nothing armed: periodic sweep without duplicate adoption"
     await seedRecipientSession(stateDir);
     const deliveryId = await admitTargetedReturn(stateDir, "q4-l2");
     const prepared = await preparePrompt();
-    const turn = bindManagedDeliveryReplyTurn({
-      deliveries: new Map(prepared.managedDeliveries.map((delivery) => [delivery.id, delivery])),
-      opts: { turnAdoptionLifecycle: { onAdopted: () => {} } },
-      getPersistedMessage: () => undefined,
-    });
+    const turn = prepareManagedDeliveryTurn(
+      new Map(prepared.managedDeliveries.map((delivery) => [delivery.id, delivery])),
+    ).bind({}, { turnAdoptionLifecycle: { onAdopted: () => {} } }, undefined);
     const realNow = Date.now();
     const wallClock = vi.spyOn(Date, "now").mockReturnValue(realNow + 30 * 60_000);
     try {

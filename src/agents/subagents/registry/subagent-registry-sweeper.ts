@@ -46,7 +46,7 @@ import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-livene
 export { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
 
 /** Fork-owned expiry for a suspended continuation outcome with no requester binding. */
-export const CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRuntime>;
 type SubagentRunManager = ReturnType<typeof createSubagentRunManager>;

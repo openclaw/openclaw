@@ -72,7 +72,6 @@ import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import "./subagent-registry-maintenance.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS } from "./subagent-registry-sweeper.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
 import {
   activateSubagentRegistry,
@@ -82,6 +81,8 @@ import {
   testing,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+
+const UNBOUND_SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 const {
   fixture,
@@ -959,7 +960,7 @@ it.each(UNBOUND)(
       await resumeRoots();
       expect(loadSubagentRegistryFromSqlite().get(delegate.runId)).toEqual(durable);
       vi.spyOn(Date, "now").mockReturnValue(
-        durable!.delivery!.suspendedAt! + CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS,
+        durable!.delivery!.suspendedAt! + UNBOUND_SUSPENDED_RETENTION_MS,
       );
       await vi.advanceTimersByTimeAsync(60_000);
       await fixture.settle();
@@ -1043,7 +1044,7 @@ it("7: a later session at an unbound outcome's requester key is not its requeste
 
   // Retention discards the unbound row without settling it into the later session's history.
   vi.spyOn(Date, "now").mockReturnValue(
-    durable!.delivery!.suspendedAt! + CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS + 1,
+    durable!.delivery!.suspendedAt! + UNBOUND_SUSPENDED_RETENTION_MS + 1,
   );
   const worker = sqliteWorkerOwnerProbe.command(
     stateWorker,

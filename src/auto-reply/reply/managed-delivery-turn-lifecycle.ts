@@ -100,7 +100,7 @@ function composeManagedDeliveryTurnLifecycle(params: {
  * Continuation's user-turn input: transcript ack ids for the managed deliveries the turn adopts,
  * and the returns a host-issued event turn consumes. Only the host names those; plugins cannot.
  */
-export function resolveContinuationTurnInput(
+function resolveContinuationTurnInput(
   deliveries: ReadonlyMap<string, PreparedManagedSystemEventDelivery>,
   opts: InternalGetReplyOptions | undefined,
 ): {
@@ -120,7 +120,7 @@ export function resolveContinuationTurnInput(
  * queued run and the runner opts carry one settle-on-adoption lifecycle, and the
  * immediate run restores the deliveries it neither adopted nor handed off.
  */
-export function bindManagedDeliveryReplyTurn(params: {
+function bindManagedDeliveryReplyTurn(params: {
   deliveries: ReadonlyMap<string, PreparedManagedSystemEventDelivery>;
   opts: InternalGetReplyOptions | undefined;
   getPersistedMessage: () => unknown;

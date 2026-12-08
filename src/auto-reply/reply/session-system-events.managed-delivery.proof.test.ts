@@ -32,7 +32,7 @@ import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.
 import { useContinuationCustodyTestState } from "../continuation/custody/custody.test-support.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import { enqueueContinuationReturnDeliveries } from "../continuation/targeting.js";
-import { bindManagedDeliveryReplyTurn } from "./managed-delivery-turn-lifecycle.js";
+import { prepareManagedDeliveryTurn } from "./managed-delivery-turn-lifecycle.js";
 import {
   resolveFinalSystemEventAdoption,
   type PreparedManagedSystemEventDelivery,
@@ -127,11 +127,11 @@ async function prepareTurn(scope: Scope): Promise<{ prompt: string; deliveries: 
 
 /** The turn's lifecycle takes the prepared deliveries, as get-reply-run-execute binds them. */
 function bindTurn(deliveries: Deliveries, persisted: () => unknown = () => undefined) {
-  return bindManagedDeliveryReplyTurn({
-    deliveries,
-    opts: { turnAdoptionLifecycle: { onAdopted: () => {} } },
-    getPersistedMessage: persisted,
-  });
+  return prepareManagedDeliveryTurn(deliveries).bind(
+    {},
+    { turnAdoptionLifecycle: { onAdopted: () => {} } },
+    { getPersistedMessage: persisted },
+  );
 }
 
 /** The recorder's durable user turn: the transcript row carries the adopted ack ids. */

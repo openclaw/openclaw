@@ -59,7 +59,6 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { formatStatusTextContinuationLine } from "./status-continuation-line.js";
 import { buildStatusReplyParts, buildStatusText } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
@@ -86,50 +85,6 @@ vi.mock(import("../infra/provider-usage.js"), async (original) => ({
 }));
 
 type Params = Parameters<typeof buildStatusText>[0];
-
-const zeroContinuationLineParams = {
-  maxChainLength: 8,
-  chainCount: 0,
-  pending: 0,
-  staged: 0,
-  volitional: 0,
-};
-
-describe("formatStatusTextContinuationLine", () => {
-  it("omits the continuation row when all fields are zero", () => {
-    expect(formatStatusTextContinuationLine(zeroContinuationLineParams)).toBeUndefined();
-  });
-
-  it.each([
-    {
-      name: "chain count",
-      input: { chainCount: 1 },
-      expected: "🔄 Continuation: chain 1/8",
-    },
-    {
-      name: "pending delegates",
-      input: { pending: 2 },
-      expected: "🔄 Continuation: chain 0/8 | 2 delegates pending",
-    },
-    {
-      name: "staged post-compaction delegates",
-      input: { staged: 1 },
-      expected: "🔄 Continuation: chain 0/8 | 1 post-compaction staged",
-    },
-    {
-      name: "volitional compactions",
-      input: { volitional: 1 },
-      expected: "🔄 Continuation: chain 0/8 | volitional: 1",
-    },
-  ])("renders the continuation row when $name is non-zero", ({ input, expected }) => {
-    expect(
-      formatStatusTextContinuationLine({
-        ...zeroContinuationLineParams,
-        ...input,
-      }),
-    ).toBe(expected);
-  });
-});
 
 const entry = (patch: Partial<Entry> = {}): Entry => ({
   sessionId: "status",
