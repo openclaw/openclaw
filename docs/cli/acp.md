@@ -55,8 +55,6 @@ After a brief reconnect, the bridge resumes tool events for its own in-flight pr
 
 If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel. If the Gateway confirms a timed-out run had no reply, the editor shows the timeout. If its reply is still being published, the bridge rechecks the run and recovers the saved text. If live delivery resumes and the Gateway has not reported a final result yet, the prompt keeps waiting for its reply.
 
-Session replay preserves message boundaries with `messageId`: transcript chunks share their stored message identity, and ledger prompt chunks share a prompt identity. This also applies to existing sessions, so retrying the same prompt after a failure does not merge the two user messages on reload.
-
 ## Known limitations
 
 - ACP v1 cannot retract or replace text already displayed. Repeated snapshots of the same item append only a suffix that extends the displayed text; incompatible rewrites are ignored rather than replayed as duplicated narration.
