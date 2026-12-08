@@ -30,11 +30,34 @@ Advantages:
 
   </Step>
   <Step title="Run a SearXNG instance">
+    OpenClaw requests `format=json`, which SearXNG disables by default. Create a
+    settings file that enables it, then start the container with that directory
+    mounted:
+
     ```bash
-    docker run -d -p 8888:8080 searxng/searxng
+    mkdir -p searxng
+    cat > searxng/settings.yml <<'EOF'
+    use_default_settings: true
+    search:
+      formats:
+        - html
+        - json
+    EOF
+    docker run -d --name searxng -p 127.0.0.1:8888:8080 \
+      -e SEARXNG_SECRET="$(openssl rand -hex 32)" \
+      -v "$PWD/searxng:/etc/searxng" \
+      searxng/searxng
     ```
 
-    Or use any existing SearXNG deployment you have access to. See the
+    Check that JSON search works before configuring OpenClaw. HTTP 403 means
+    the `json` format is still disabled:
+
+    ```bash
+    curl -s "http://localhost:8888/search?q=openclaw&format=json" | head -c 200
+    ```
+
+    Or use any existing SearXNG deployment you have access to, with `json` added
+    to `search.formats` in its `settings.yml`. See the
     [SearXNG documentation](https://docs.searxng.org/) for production setup.
 
   </Step>
@@ -124,7 +147,7 @@ and `language` as per-call overrides.
 - **JSON API** -- uses SearXNG's native `format=json` endpoint, not HTML scraping
 - **Image result URLs** -- image-category results include `img_src` when SearXNG
   returns a direct image URL
-- **No API key** -- works with any SearXNG instance out of the box
+- **No API key** -- works with any SearXNG instance that has JSON output enabled
 - **Base URL validation** -- `baseUrl` must be a valid `http://` or `https://`
   URL
 - **Network guard** -- `http://` base URLs must target a trusted private or
