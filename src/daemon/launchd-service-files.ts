@@ -554,6 +554,10 @@ export async function writeLaunchAgentPlist(
   return { plistPath, stdoutPath };
 }
 
+function resolveNvmOpenClawPackageRoot(entry: string): string | undefined {
+  return entry.match(/^(\/.*\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u)?.[1];
+}
+
 /** Switch only the managed runtime prefix. The saved CLI arguments and launchd policy belong to the service. */
 export async function stageLaunchAgentBunRuntime({
   env,
@@ -581,12 +585,16 @@ export async function stageLaunchAgentBunRuntime({
   });
   const argv = command.programArguments;
   const gateway = argv.indexOf("gateway");
-  const oldEntry = argv[gateway - 1];
+  const oldEntry = argv[gateway - 1] ?? "";
   const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
   const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
     await import("./gateway-entrypoint.js");
   // The service installer saves pnpm's stable package link, not its versioned store path.
-  const oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  let oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  const nvmRoot = resolveNvmOpenClawPackageRoot(oldEntry);
+  if (!oldRoot && nvmRoot && (await fs.lstat(nvmRoot).then(() => false, isMissingPathError))) {
+    oldRoot = nvmRoot;
+  }
   const packaged =
     oldRoot &&
     [
@@ -694,11 +702,8 @@ async function repairMissingLaunchAgentPaths(
   if (typeof position === "number") {
     const entry = argv[position]!;
     if (path.isAbsolute(entry) && (await isMissing(entry))) {
-      // nvm's npm prefix can differ from the prefix of the Node saved by launchd.
-      const nvmRoot = entry.match(
-        /^(.+\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u,
-      )?.[1];
-      const oldRoot = nvmRoot ?? path.resolve(path.dirname(node), "..", npmPackage);
+      const oldRoot =
+        resolveNvmOpenClawPackageRoot(entry) ?? path.resolve(path.dirname(node), "..", npmPackage);
       const { buildGatewayInstallEntrypointCandidates } = await import("./gateway-entrypoint.js");
       if (buildGatewayInstallEntrypointCandidates(oldRoot).includes(entry)) {
         missingEntry = position;
